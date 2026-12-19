@@ -6,6 +6,7 @@
 let invalid_ca = [
   "invalid",
   "abce",
+  "islamic-rgsa",
 ];
 
 // https://www.unicode.org/repos/cldr/tags/latest/common/bcp47/calendar.xml
@@ -23,7 +24,6 @@ let valid_ca= [
   "islamic-umalqura",
   "islamic-tbla",
   "islamic-civil",
-  "islamic-rgsa",
   "iso8601",
   "japanese",
   "persian",

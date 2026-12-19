@@ -104,6 +104,7 @@ IsolateForPointerCompression::GetExternalPointerTableSpaceFor(
                   ReadOnlyHeap::Contains(host))) {
     return isolate_->heap()->read_only_external_pointer_space();
   }
+  DCHECK(!ReadOnlyHeap::Contains(host));
 
   if (TrustedHeapLayout::InYoungGeneration(HeapObject::FromAddress(host))) {
     return isolate_->heap()->young_external_pointer_space();

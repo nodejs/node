@@ -1229,6 +1229,8 @@ constexpr IndependentHeapType kWasmSharedEqRef{GenericKind::kEq, kNullable,
                                                SharedFlag{true}};
 constexpr IndependentHeapType kWasmI31Ref{GenericKind::kI31};
 constexpr IndependentHeapType kWasmRefI31{GenericKind::kI31, kNonNullable};
+constexpr IndependentHeapType kWasmSharedRefI31{GenericKind::kI31, kNonNullable,
+                                                SharedFlag{true}};
 constexpr IndependentHeapType kWasmStructRef{GenericKind::kStruct};
 constexpr IndependentHeapType kWasmArrayRef{GenericKind::kArray};
 // Exceptionally, the default waitqueue type is shared, because unshared

@@ -159,7 +159,7 @@ struct kUniqueMapRangeOfStringType {
       StaticReadOnlyRoot::kExternalOneByteStringMap};
   static constexpr TaggedAddressRange kUncachedExternalString = {
       StaticReadOnlyRoot::kUncachedExternalInternalizedTwoByteStringMap,
-      StaticReadOnlyRoot::kSharedUncachedExternalOneByteStringMap};
+      StaticReadOnlyRoot::kUncachedExternalOneByteStringMap};
   static constexpr TaggedAddressRange kConsString = {
       StaticReadOnlyRoot::kConsTwoByteStringMap,
       StaticReadOnlyRoot::kConsOneByteStringMap};
@@ -172,9 +172,6 @@ struct kUniqueMapRangeOfStringType {
   static constexpr TaggedAddressRange kSharedSeqString = {
       InstanceTypeChecker::kStringMapLowerBound,
       StaticReadOnlyRoot::kSharedSeqOneByteStringMap};
-  static constexpr TaggedAddressRange kSharedExternalString = {
-      StaticReadOnlyRoot::kSharedUncachedExternalTwoByteStringMap,
-      StaticReadOnlyRoot::kSharedExternalOneByteStringMap};
   static constexpr TaggedAddressRange kDirectString = {
       InstanceTypeChecker::kStringMapLowerBound,
       StaticReadOnlyRoot::kExternalOneByteStringMap};
@@ -555,11 +552,8 @@ V8_INLINE bool IsSharedString(Tagged<Map> map_object) {
   DCHECK(IsStringMap(map_object));
   // TODO(v8:12007): Set is_shared to true on internalized string when
   // v8_flags.shared_string_table is removed.
-  return (CheckInstanceMapRange(kUniqueMapRangeOfStringType::kSharedSeqString,
-                                map_object) ||
-          CheckInstanceMapRange(
-              kUniqueMapRangeOfStringType::kSharedExternalString,
-              map_object)) ||
+  return CheckInstanceMapRange(kUniqueMapRangeOfStringType::kSharedSeqString,
+                               map_object) ||
          (v8_flags.shared_string_table && IsInternalizedString(map_object));
 #else
   return IsSharedString(map_object->instance_type());
@@ -648,14 +642,6 @@ V8_INLINE bool IsMaybeReadOnlyJSObject(Tagged<Map> map_object) {
   return IsMaybeReadOnlyJSObject(map_object->instance_type());
 }
 
-V8_INLINE constexpr bool IsPropertyDictionary(InstanceType instance_type) {
-  return instance_type == PROPERTY_DICTIONARY_TYPE;
-}
-
-V8_INLINE bool IsPropertyDictionary(Tagged<Map> map_object) {
-  return IsPropertyDictionary(map_object->instance_type());
-}
-
 // Returns true for those heap object types that must be tied to some native
 // context.
 V8_INLINE constexpr bool IsNativeContextSpecific(InstanceType instance_type) {
@@ -693,12 +679,16 @@ V8_INLINE bool IsJSApiWrapperObject(Tagged<Map> map_object) {
   return IsJSApiWrapperObject(map_object->instance_type());
 }
 
+// Covers any HeapObject that can contain a CppHeapPointerSlot (including
+// objects like NativeContext with inline EmbedderDataSlots), used by write
+// barriers and remembered-set iteration.
+// Note that CppHeapObjectWrapper only supports single-pointer wrapper types.
 V8_INLINE constexpr bool IsCppHeapPointerWrapperObject(
     InstanceType instance_type) {
   return IsJSApiWrapperObject(instance_type) ||
          IsCppHeapExternalObject(instance_type) ||
-         IsCppGCManagedBase(instance_type) ||
-         IsEmbedderDataArray(instance_type) || IsExternalString(instance_type);
+         IsCppGCManagedBase(instance_type) || IsNativeContext(instance_type) ||
+         IsExternalString(instance_type);
 }
 
 V8_INLINE bool IsCppHeapPointerWrapperObject(Tagged<Map> map_object) {

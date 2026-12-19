@@ -29,6 +29,7 @@
 #include "src/objects/js-promise.h"
 #include "src/objects/js-regexp-inl.h"
 #include "src/objects/objects-inl.h"
+#include "src/sandbox/check.h"
 
 namespace v8 {
 namespace internal {
@@ -438,7 +439,7 @@ Reduction JSCreateLowering::ReduceJSCreateGeneratorObject(Node* node) {
     a.Store(AccessBuilder::ForJSGeneratorObjectContext(), context);
     a.Store(AccessBuilder::ForJSGeneratorObjectFunction(), closure);
     a.Store(AccessBuilder::ForJSGeneratorObjectReceiver(), receiver);
-    a.Store(AccessBuilder::ForJSGeneratorObjectInputOrDebugPos(), undefined);
+    a.Store(AccessBuilder::ForJSGeneratorObjectInput(), undefined);
     a.Store(AccessBuilder::ForJSGeneratorObjectResumeMode(),
             jsgraph()->ConstantNoHole(JSGeneratorObject::kNext));
     a.Store(AccessBuilder::ForJSGeneratorObjectContinuation(),
@@ -806,7 +807,7 @@ Reduction JSCreateLowering::ReduceJSCreateAsyncFunctionObject(Node* node) {
   a.Store(AccessBuilder::ForJSGeneratorObjectContext(), context);
   a.Store(AccessBuilder::ForJSGeneratorObjectFunction(), closure);
   a.Store(AccessBuilder::ForJSGeneratorObjectReceiver(), receiver);
-  a.Store(AccessBuilder::ForJSGeneratorObjectInputOrDebugPos(),
+  a.Store(AccessBuilder::ForJSGeneratorObjectInput(),
           jsgraph()->UndefinedConstant());
   a.Store(AccessBuilder::ForJSGeneratorObjectResumeMode(),
           jsgraph()->ConstantNoHole(JSGeneratorObject::kNext));
@@ -1769,8 +1770,9 @@ std::optional<Node*> JSCreateLowering::TryAllocateFastLiteral(
   }
 
   // Compute the in-object properties to store first (might have effects).
+  int const inobject_properties = boilerplate_map.GetInObjectProperties();
   ZoneVector<std::pair<FieldAccess, Node*>> inobject_fields(zone());
-  inobject_fields.reserve(boilerplate_map.GetInObjectProperties());
+  inobject_fields.reserve(inobject_properties);
   int const boilerplate_nof = boilerplate_map.NumberOfOwnDescriptors();
   for (InternalIndex i : InternalIndex::Range(boilerplate_nof)) {
     PropertyDetails const property_details =
@@ -1779,9 +1781,20 @@ std::optional<Node*> JSCreateLowering::TryAllocateFastLiteral(
     DCHECK_EQ(PropertyKind::kData, property_details.kind());
     if ((*max_properties)-- == 0) return {};
 
-    NameRef property_name = boilerplate_map.GetPropertyKey(broker(), i);
-    FieldIndex index =
+    int const field_num = static_cast<int>(inobject_fields.size());
+    SBXCHECK_LT(field_num, inobject_properties);
+    int const offset = boilerplate_map.GetInObjectPropertyOffset(field_num);
+#ifdef DEBUG
+    FieldIndex const debug_index =
         FieldIndex::ForDetails(*boilerplate_map.object(), property_details);
+    DCHECK(debug_index.is_inobject());
+    DCHECK_EQ(field_num, debug_index.property_index());
+    DCHECK_EQ(offset, debug_index.offset());
+#endif
+    FieldIndex index =
+        FieldIndex::ForInObjectOffset(offset, FieldIndex::kTagged);
+
+    NameRef property_name = boilerplate_map.GetPropertyKey(broker(), i);
     ConstFieldInfo const_field_info(boilerplate_map);
     FieldAccess access = {kTaggedBase,
                           index.offset(),

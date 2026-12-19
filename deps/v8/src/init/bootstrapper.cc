@@ -78,7 +78,6 @@
 #include "src/objects/property-cell-inl.h"
 #include "src/objects/property-descriptor.h"
 #include "src/objects/slots-inl.h"
-#include "src/objects/swiss-name-dictionary-inl.h"
 #include "src/objects/templates.h"
 #include "src/snapshot/snapshot.h"
 #include "src/zone/zone-hashmap.h"
@@ -107,7 +106,7 @@ void SourceCodeCache::Iterate(RootVisitor* v) {
 
 bool SourceCodeCache::Lookup(Isolate* isolate, std::string_view name,
                              DirectHandle<SharedFunctionInfo>* handle) {
-  uint32_t cache_len = cache_->ulength().value();
+  const uint32_t cache_len = cache_->length().value();
   for (uint32_t i = 0; i < cache_len; i += 2) {
     Tagged<SeqOneByteString> str = Cast<SeqOneByteString>(cache_->get(i));
     if (str->IsOneByteEqualTo(name)) {
@@ -123,7 +122,7 @@ void SourceCodeCache::Add(Isolate* isolate, std::string_view name,
                           DirectHandle<SharedFunctionInfo> shared) {
   Factory* factory = isolate->factory();
   HandleScope scope(isolate);
-  uint32_t length = cache_->ulength().value();
+  const uint32_t length = cache_->length().value();
   DirectHandle<FixedArray> new_array =
       factory->NewFixedArray(length + 2, AllocationType::kOld);
   FixedArray::CopyElements(isolate, *new_array, 0, cache_, 0, length);
@@ -267,7 +266,6 @@ class Genesis {
 #if V8_ENABLE_WEBASSEMBLY
   void InitializeWasmJSPI();
 #endif
-  void InitializeGlobal_queueMicrotask();
 
   enum ArrayBufferKind { ARRAY_BUFFER, SHARED_ARRAY_BUFFER };
   DirectHandle<JSFunction> CreateArrayBuffer(DirectHandle<String> name,
@@ -364,7 +362,8 @@ DirectHandle<NativeContext> Bootstrapper::CreateEnvironment(
                     context_snapshot_index, embedder_fields_deserializer,
                     microtask_queue);
     env = genesis.result();
-    if (env.is_null() || !InstallExtensions(env, extensions)) {
+    if (env.is_null() ||
+        (extensions != nullptr && !InstallExtensions(env, extensions))) {
       return {};
     }
   }
@@ -2200,10 +2199,9 @@ void Genesis::InitializeGlobal(DirectHandle<JSGlobalObject> global_object,
     SimpleInstallFunction(
         isolate_, isolate_->initial_object_prototype(), "propertyIsEnumerable",
         Builtin::kObjectPrototypePropertyIsEnumerable, 1, kDontAdapt);
-    DirectHandle<JSFunction> object_to_string = SimpleInstallFunction(
-        isolate_, isolate_->initial_object_prototype(), "toString",
-        Builtin::kObjectPrototypeToString, 0, kAdapt);
-    native_context()->set_object_to_string(*object_to_string);
+    SimpleInstallFunction(isolate_, isolate_->initial_object_prototype(),
+                          "toString", Builtin::kObjectPrototypeToString, 0,
+                          kAdapt);
     DirectHandle<JSFunction> object_value_of = SimpleInstallFunction(
         isolate_, isolate_->initial_object_prototype(), "valueOf",
         Builtin::kObjectPrototypeValueOf, 0, kAdapt);
@@ -3041,10 +3039,8 @@ void Genesis::InitializeGlobal(DirectHandle<JSGlobalObject> global_object,
     InstallFunctionWithBuiltinId(isolate_, promise_fun, "race",
                                  Builtin::kPromiseRace, 1, kAdapt);
 
-    DirectHandle<JSFunction> promise_resolve = InstallFunctionWithBuiltinId(
-        isolate_, promise_fun, "resolve", Builtin::kPromiseResolveTrampoline, 1,
-        kAdapt);
-    native_context()->set_promise_resolve(*promise_resolve);
+    InstallFunctionWithBuiltinId(isolate_, promise_fun, "resolve",
+                                 Builtin::kPromiseResolveTrampoline, 1, kAdapt);
 
     InstallFunctionWithBuiltinId(isolate_, promise_fun, "reject",
                                  Builtin::kPromiseReject, 1, kAdapt);
@@ -3074,11 +3070,6 @@ void Genesis::InitializeGlobal(DirectHandle<JSGlobalObject> global_object,
         isolate_, prototype, "then", Builtin::kPromisePrototypeThen, 2, kAdapt);
     native_context()->set_promise_then(*promise_then);
 
-    DirectHandle<JSFunction> perform_promise_then =
-        SimpleCreateFunction(isolate_, factory->empty_string(),
-                             Builtin::kPerformPromiseThenFunction, 3, kAdapt);
-    native_context()->set_perform_promise_then(*perform_promise_then);
-
     InstallFunctionWithBuiltinId(isolate_, prototype, "catch",
                                  Builtin::kPromisePrototypeCatch, 1, kAdapt);
 
@@ -3094,6 +3085,17 @@ void Genesis::InitializeGlobal(DirectHandle<JSGlobalObject> global_object,
     prototype->map()->set_instance_type(JS_PROMISE_PROTOTYPE_TYPE);
 
     DCHECK(promise_fun->HasFastProperties());
+  }
+
+  {  // -- queueMicrotask
+    // Allocate queueMicrotask on the native context without installing it on
+    // the global object, so embedders can expose it via
+    // v8::Intrinsic::kGlobalQueueMicrotask.
+    DirectHandle<String> name =
+        factory->InternalizeUtf8String("queueMicrotask");
+    DirectHandle<JSFunction> queue_microtask_fun = SimpleCreateFunction(
+        isolate_, name, Builtin::kGlobalQueueMicrotask, 1, kAdapt);
+    native_context()->set_global_queue_microtask_fun(*queue_microtask_fun);
   }
 
   {  // -- R e g E x p
@@ -3355,13 +3357,6 @@ void Genesis::InitializeGlobal(DirectHandle<JSGlobalObject> global_object,
                Context::SUPPRESSED_ERROR_FUNCTION_INDEX,
                Builtin::kSuppressedErrorConstructor, 3);
 
-  // Initialize the embedder data slot.
-  // TODO(ishell): microtask queue pointer will be moved from native context
-  // to the embedder data array so we don't need an empty embedder data array.
-  DirectHandle<EmbedderDataArray> embedder_data =
-      factory->NewEmbedderDataArray(V8_EMBEDDER_DATA_ARRAY_SIZE);
-  native_context()->set_embedder_data(*embedder_data);
-
   {  // -- g l o b a l T h i s
     DirectHandle<JSGlobalProxy> global_proxy(native_context()->global_proxy(),
                                              isolate_);
@@ -3380,7 +3375,7 @@ void Genesis::InitializeGlobal(DirectHandle<JSGlobalObject> global_object,
           Representation::Tagged(), true);
       raw_json_map->AppendDescriptor(isolate(), &d);
     }
-    raw_json_map->SetPrototype(isolate(), raw_json_map, factory->null_value());
+    Map::SetPrototype(isolate(), raw_json_map, factory->null_value());
     raw_json_map->SetConstructor(native_context()->object_function());
     native_context()->set_js_raw_json_map(*raw_json_map);
 
@@ -4676,6 +4671,11 @@ void Genesis::InitializeGlobal(DirectHandle<JSGlobalObject> global_object,
     // V(ITERATOR_FUNCTION, zip, Zip, ZIP, 1, kDontAdapt)
     // V(ITERATOR_FUNCTION, zipKeyed, ZipKeyed, ZIP_KEYED, 1, kDontAdapt)
 
+    // TODO(nikolaos, 504663595): Once the --js-iterator-chunking flag is
+    // removed, add the following lines to the above macro:
+    // V(ITERATOR_PROTOTYPE, chunks, Chunks, CHUNKS, 1, kAdapt)
+    // V(ITERATOR_PROTOTYPE, windows, Windows, WINDOWS, 1, kDontAdapt)
+
     ITERATOR_HELPERS(INSTALL_ITERATOR_HELPER)
 
 #undef INSTALL_ITERATOR_HELPER
@@ -4683,9 +4683,12 @@ void Genesis::InitializeGlobal(DirectHandle<JSGlobalObject> global_object,
 #undef ITERATOR_FUNCTION
 #undef ITERATOR_HELPERS
 
-    // TODO(nikolaos, 434977727): Once the --js-iterator-sequencing flag is
-    // removed, remove the three lines below.
+    // TODO(nikolaos, 434977727, 465357675, 504663595): Once the
+    // --js-iterator-sequencing, --js-joint-iteration, and
+    // --js-iterator-chunking flags are removed, remove the lines below.
     USE(v8_flags.js_iterator_sequencing);
+    USE(v8_flags.js_joint_iteration);
+    USE(v8_flags.js_iterator_chunking);
     native_context()->set_initial_iterator_helper_prototype(
         *iterator_helper_prototype);
     native_context()->set_initial_iterator_function(*iterator_function);
@@ -5209,8 +5212,6 @@ void Genesis::InitializeExperimentalGlobal() {
 #undef IGNORE_FEATURE
   InitializeGlobal_regexp_linear_flag();
   InitializeGlobal_sharedarraybuffer();
-
-  InitializeGlobal_queueMicrotask();
 }
 
 namespace {
@@ -5607,6 +5608,7 @@ EMPTY_INITIALIZE_GLOBAL_FOR_FEATURE(js_import_text)
 EMPTY_INITIALIZE_GLOBAL_FOR_FEATURE(js_regexp_buffer_boundaries)
 EMPTY_INITIALIZE_GLOBAL_FOR_FEATURE(js_decorators)
 EMPTY_INITIALIZE_GLOBAL_FOR_FEATURE(js_import_bytes)
+EMPTY_INITIALIZE_GLOBAL_FOR_FEATURE(js_nonextensible_applies_to_private)
 
 #ifdef V8_INTL_SUPPORT
 EMPTY_INITIALIZE_GLOBAL_FOR_FEATURE(harmony_intl_best_fit_matcher)
@@ -5704,6 +5706,53 @@ void Genesis::InitializeGlobal_js_iterator_includes() {
       native_context()->initial_iterator_prototype(), isolate());
   SimpleInstallFunction(isolate(), iterator_prototype, "includes",
                         Builtin::kIteratorPrototypeIncludes, 1, kDontAdapt);
+}
+
+void Genesis::InitializeGlobal_js_await_dictionary() {
+  if (!v8_flags.js_await_dictionary) return;
+
+  DirectHandle<JSFunction> promise_fun(native_context()->promise_function(),
+                                       isolate());
+  InstallFunctionWithBuiltinId(isolate(), promise_fun, "allKeyed",
+                               Builtin::kPromiseAllKeyed, 1, kAdapt);
+  InstallFunctionWithBuiltinId(isolate(), promise_fun, "allSettledKeyed",
+                               Builtin::kPromiseAllSettledKeyed, 1, kAdapt);
+}
+
+void Genesis::InitializeGlobal_js_iterator_chunking() {
+  if (!v8_flags.js_iterator_chunking) return;
+  DirectHandle<JSObject> iterator_helper_prototype(
+      native_context()->initial_iterator_helper_prototype(), isolate());
+  DirectHandle<JSObject> iterator_prototype(
+      native_context()->initial_iterator_prototype(), isolate());
+  DirectHandle<JSFunction> iterator_function(
+      native_context()->initial_iterator_function(), isolate());
+
+  {
+    DirectHandle<Map> map =
+        isolate_->factory()->NewContextfulMapForCurrentContext(
+            JS_ITERATOR_CHUNKS_HELPER_TYPE, sizeof(JSIteratorChunksHelper),
+            TERMINAL_FAST_ELEMENTS_KIND, 0);
+    Map::SetPrototype(isolate(), map, iterator_helper_prototype);
+    map->SetConstructor(*iterator_function);
+    native_context()->set_iterator_chunks_helper_map(*map);
+    LOG(isolate_, MapDetails(*map));
+    SimpleInstallFunction(isolate(), iterator_prototype, "chunks",
+                          Builtin::kIteratorPrototypeChunks, 1, kAdapt);
+  }
+
+  {
+    DirectHandle<Map> map =
+        isolate_->factory()->NewContextfulMapForCurrentContext(
+            JS_ITERATOR_WINDOWS_HELPER_TYPE, sizeof(JSIteratorWindowsHelper),
+            TERMINAL_FAST_ELEMENTS_KIND, 0);
+    Map::SetPrototype(isolate(), map, iterator_helper_prototype);
+    map->SetConstructor(*iterator_function);
+    native_context()->set_iterator_windows_helper_map(*map);
+    LOG(isolate_, MapDetails(*map));
+    SimpleInstallFunction(isolate(), iterator_prototype, "windows",
+                          Builtin::kIteratorPrototypeWindows, 1, kDontAdapt);
+  }
 }
 
 void Genesis::InitializeGlobal_harmony_shadow_realm() {
@@ -5867,16 +5916,6 @@ void Genesis::InitializeGlobal_harmony_temporal() {
 #endif  // V8_TEMPORAL_SUPPORT
 }
 
-void Genesis::InitializeGlobal_queueMicrotask() {
-  if (!v8_flags.enable_queue_microtask) return;
-
-  // Install Global.queueMicrotask
-  DirectHandle<JSGlobalObject> global_object(native_context()->global_object(),
-                                             isolate());
-  InstallFunctionWithBuiltinId(isolate(), global_object, "queueMicrotask",
-                               Builtin::kGlobalQueueMicrotask, 1, kAdapt);
-}
-
 DirectHandle<JSFunction> Genesis::CreateArrayBuffer(
     DirectHandle<String> name, ArrayBufferKind array_buffer_kind) {
   // Create the %ArrayBufferPrototype%
@@ -5999,6 +6038,15 @@ bool Genesis::InstallABunchOfRandomThings() {
     DirectHandle<JSFunction> eval = SimpleInstallFunction(
         isolate(), global_object, "eval", Builtin::kGlobalEval, 1, kDontAdapt);
     native_context()->set_global_eval_fun(*eval);
+
+    // Internal helper returned by ResolvePossiblyDirectEval when the argument
+    // is an unhandled non-String object, so direct eval(obj) returns obj (or
+    // undefined for zero arguments) without re-running codegen callbacks.
+    DirectHandle<JSFunction> eval_return_first_arg =
+        SimpleCreateFunction(isolate(), factory()->empty_string(),
+                             Builtin::kGlobalEvalReturnFirstArg, 1, kDontAdapt);
+    native_context()->set_global_eval_return_first_arg_fun(
+        *eval_return_first_arg);
   }
 
   // Install Global.isFinite
@@ -6693,7 +6741,7 @@ void Genesis::TransferNamedProperties(DirectHandle<JSObject> from,
         isolate());
     DirectHandle<FixedArray> indices =
         GlobalDictionary::IterationIndices(isolate(), properties);
-    uint32_t indices_len = indices->ulength().value();
+    const uint32_t indices_len = indices->length().value();
     for (uint32_t i = 0; i < indices_len; i++) {
       InternalIndex index(Smi::ToInt(indices->get(i)));
       DirectHandle<PropertyCell> cell(properties->CellAt(index), isolate());
@@ -6715,34 +6763,13 @@ void Genesis::TransferNamedProperties(DirectHandle<JSObject> from,
       }
     }
 
-  } else if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    // Copy all keys and values in enumeration order.
-    DirectHandle<SwissNameDictionary> properties(
-        from->property_dictionary_swiss(), isolate());
-    ReadOnlyRoots roots(isolate());
-    for (InternalIndex entry : properties->IterateEntriesOrdered()) {
-      Tagged<Object> raw_key;
-      if (!properties->ToKey(roots, entry, &raw_key)) continue;
-
-      DCHECK(IsName(raw_key));
-      DirectHandle<Name> key(Cast<Name>(raw_key), isolate());
-      // If the property is already there we skip it.
-      if (PropertyAlreadyExists(isolate(), to, key)) continue;
-      // Set the property.
-      DirectHandle<Object> value(properties->ValueAt(entry), isolate());
-      DCHECK(!IsCell(*value));
-      DCHECK(!IsTheHole(*value));
-      PropertyDetails details = properties->DetailsAt(entry);
-      DCHECK_EQ(PropertyKind::kData, details.kind());
-      JSObject::AddProperty(isolate(), to, key, value, details.attributes());
-    }
   } else {
     // Copy all keys and values in enumeration order.
     DirectHandle<NameDictionary> properties(from->property_dictionary(),
                                             isolate());
     DirectHandle<FixedArray> key_indices =
         NameDictionary::IterationIndices(isolate(), properties);
-    uint32_t key_indices_len = key_indices->ulength().value();
+    const uint32_t key_indices_len = key_indices->length().value();
     ReadOnlyRoots roots(isolate());
     for (uint32_t i = 0; i < key_indices_len; i++) {
       InternalIndex key_index(Smi::ToInt(key_indices->get(i)));

@@ -5,6 +5,7 @@
 #ifndef V8_COMPILER_TURBOSHAFT_LOAD_STORE_SIMPLIFICATION_REDUCER_H_
 #define V8_COMPILER_TURBOSHAFT_LOAD_STORE_SIMPLIFICATION_REDUCER_H_
 
+#include "src/codegen/macro-assembler.h"
 #include "src/compiler/turboshaft/assembler.h"
 #include "src/compiler/turboshaft/operation-matcher.h"
 #include "src/compiler/turboshaft/operations.h"
@@ -69,21 +70,21 @@ class LoadStoreSimplificationReducer : public Next,
   OpIndex REDUCE(Load)(OpIndex base, OptionalOpIndex index, LoadOp::Kind kind,
                        MemoryRepresentation loaded_rep,
                        RegisterRepresentation result_rep, int32_t offset,
-                       uint8_t element_size_log2) {
+                       uint8_t element_size_log2, GCReordering gc_reordering) {
     SimplifyLoadStore(base, index, kind, offset, element_size_log2,
-                      !kind.tagged_base);
+                      loaded_rep.SizeInBytesLog2(), !kind.tagged_base);
     return Next::ReduceLoad(base, index, kind, loaded_rep, result_rep, offset,
-                            element_size_log2);
+                            element_size_log2, gc_reordering);
   }
 
   OpIndex REDUCE(Store)(OpIndex base, OptionalOpIndex index, OpIndex value,
                         StoreOp::Kind kind, MemoryRepresentation stored_rep,
-                        WriteBarrierKind write_barrier,
-                        std::optional<AtomicMemoryOrder> memory_order,
-                        int32_t offset, uint8_t element_size_log2,
+                        WriteBarrierKind write_barrier, int32_t offset,
+                        uint8_t element_size_log2,
                         bool maybe_initializing_or_transitioning,
                         TrustedPointerTag maybe_trusted_pointer_tag) {
     SimplifyLoadStore(base, index, kind, offset, element_size_log2,
+                      stored_rep.SizeInBytesLog2(),
                       (write_barrier == WriteBarrierKind::kNoWriteBarrier &&
                        !kind.tagged_base));
     if (write_barrier != WriteBarrierKind::kNoWriteBarrier &&
@@ -100,10 +101,10 @@ class LoadStoreSimplificationReducer : public Next,
         return OpIndex::Invalid();
       }
     }
-    return Next::ReduceStore(
-        base, index, value, kind, stored_rep, write_barrier, memory_order,
-        offset, element_size_log2, maybe_initializing_or_transitioning,
-        maybe_trusted_pointer_tag);
+    return Next::ReduceStore(base, index, value, kind, stored_rep,
+                             write_barrier, offset, element_size_log2,
+                             maybe_initializing_or_transitioning,
+                             maybe_trusted_pointer_tag);
   }
 
   OpIndex REDUCE(AtomicWord32Pair)(V<WordPtr> base, OptionalV<WordPtr> index,
@@ -138,7 +139,7 @@ class LoadStoreSimplificationReducer : public Next,
 
   void SimplifyLoadStore(OpIndex& base, OptionalOpIndex& index,
                          LoadOp::Kind& kind, int32_t& offset,
-                         uint8_t& element_size_log2,
+                         uint8_t& element_size_log2, uint8_t access_size_log2,
                          bool allow_base_index_hoisting) {
     if (element_size_log2 > kMaxElementSizeLog2) {
       DCHECK(index.valid());
@@ -162,6 +163,9 @@ class LoadStoreSimplificationReducer : public Next,
       // As tagged loads result in modifying the offset by -1, those loads are
       // converted into raw loads (above).
       if (!index.has_value() || matcher_.MatchIntegralZero(index.value())) {
+        if (allow_base_index_hoisting) {
+          SplitDisplacement(base, displacement, access_size_log2);
+        }
         index = __ IntPtrConstant(displacement);
         element_size_log2 = 0;
       } else {
@@ -178,6 +182,7 @@ class LoadStoreSimplificationReducer : public Next,
             // the redundant adds.
             DCHECK(!kind.tagged_base);
             base = __ WordPtrAdd(base, index.value());
+            SplitDisplacement(base, displacement, access_size_log2);
             index = __ IntPtrConstant(displacement);
           } else {
             index = __ WordPtrAdd(index.value(), displacement);
@@ -190,6 +195,33 @@ class LoadStoreSimplificationReducer : public Next,
       DCHECK_EQ(offset, 0);
       DCHECK_EQ(element_size_log2, 0);
     }
+  }
+
+  // Moves the upper bits of a {displacement} that takes several instructions
+  // to materialize into the {base}, if the rest then fits the immediate offset
+  // of the access. Common subexpression elimination shares the new base
+  // between the accesses near each other.
+  void SplitDisplacement(OpIndex& base, intptr_t& displacement,
+                         uint8_t access_size_log2) {
+#if V8_TARGET_ARCH_ARM64
+    // A single movz or orr materializes these.
+    unsigned n, imm_s, imm_r;
+    if (internal::MacroAssembler::IsImmMovz(displacement, kXRegSizeInBits) ||
+        internal::Assembler::IsImmLogical(displacement, kXRegSizeInBits, &n,
+                                          &imm_s, &imm_r)) {
+      return;
+    }
+    // The upper part has to fit the shifted immediate of an add.
+    constexpr intptr_t kLowMask = (intptr_t{1} << 12) - 1;
+    const intptr_t low = displacement & kLowMask;
+    if (!internal::Assembler::IsImmAddSub(displacement - low)) return;
+    if (!internal::Assembler::IsImmLSScaled(low, access_size_log2) &&
+        !internal::Assembler::IsImmLSUnscaled(low)) {
+      return;
+    }
+    base = __ WordPtrAdd(base, displacement - low);
+    displacement = low;
+#endif
   }
 
   OperationMatcher matcher_{__ output_graph()};

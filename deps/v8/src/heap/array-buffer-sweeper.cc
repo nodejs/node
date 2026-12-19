@@ -164,8 +164,7 @@ class ArrayBufferSweeper::SweepingState::SweepingJob final : public JobTask {
         old_(old),
         type_(type),
         treat_all_young_as_promoted_(treat_all_young_as_promoted),
-        trace_id_(trace_id),
-        local_sweeper_(heap_->sweeper()) {}
+        trace_id_(trace_id) {}
 
   ~SweepingJob() override = default;
 
@@ -194,7 +193,6 @@ class ArrayBufferSweeper::SweepingState::SweepingJob final : public JobTask {
   const SweepingType type_;
   const TreatAllYoungAsPromoted treat_all_young_as_promoted_;
   [[maybe_unused]] const uint64_t trace_id_;
-  Sweeper::LocalSweeper local_sweeper_;
 };
 
 void ArrayBufferSweeper::SweepingState::SweepingJob::Run(
@@ -204,27 +202,6 @@ void ArrayBufferSweeper::SweepingState::SweepingJob::Run(
   SetCurrentIsolateScope isolate_scope(heap_->isolate());
   const ThreadKind thread_kind =
       delegate->IsJoiningThread() ? ThreadKind::kMain : ThreadKind::kBackground;
-  if (treat_all_young_as_promoted_ == TreatAllYoungAsPromoted::kNo) {
-    // Waiting for promoted page iteration is only needed when not all young
-    // array buffers are promoted.
-    GCTracer::Scope::ScopeId scope_id =
-        type_ == SweepingType::kYoung
-            ? thread_kind == ThreadKind::kMain
-                  ? GCTracer::Scope::MINOR_MS_SWEEP
-                  : GCTracer::Scope::MINOR_MS_BACKGROUND_SWEEPING
-        : thread_kind == ThreadKind::kMain
-            ? GCTracer::Scope::MC_SWEEP
-            : GCTracer::Scope::MC_BACKGROUND_SWEEPING;
-    TRACE_GC_EPOCH_WITH_FLOW(
-        heap_->tracer(), scope_id, thread_kind,
-        perfetto::Flow::ProcessScoped(
-            heap_->sweeper()->GetTraceIdForFlowEvent(scope_id)));
-    const bool finished =
-        local_sweeper_.ContributeAndWaitForPromotedPagesIteration(delegate);
-    DCHECK_IMPLIES(delegate->IsJoiningThread(), finished);
-    if (!finished) return;
-    DCHECK(!heap_->sweeper()->IsIteratingPromotedPages());
-  }
   GCTracer::Scope::ScopeId scope_id =
       type_ == SweepingType::kYoung
           ? thread_kind == ThreadKind::kMain
@@ -293,9 +270,7 @@ void ArrayBufferSweeper::RequestSweep(
 
   GCTracer::Scope::ScopeId scope_id =
       type == SweepingType::kYoung
-          ? v8_flags.minor_ms
-                ? GCTracer::Scope::MINOR_MS_FINISH_SWEEP_ARRAY_BUFFERS
-                : GCTracer::Scope::SCAVENGER_SWEEP_ARRAY_BUFFERS
+          ? GCTracer::Scope::SCAVENGER_SWEEP_ARRAY_BUFFERS
           : GCTracer::Scope::MC_FINISH_SWEEP_ARRAY_BUFFERS;
   auto trace_id = GetTraceIdForFlowEvent();
   TRACE_GC_WITH_FLOW(heap_->tracer(), scope_id,
@@ -313,8 +288,6 @@ void ArrayBufferSweeper::RequestSweep(
       static_cast<size_t>(total_sweep_bytes - marked_bytes);
   DecrementExternalMemoryCounters(dead_bytes);
   Prepare(type, treat_all_young_as_promoted, trace_id);
-  DCHECK_IMPLIES(v8_flags.minor_ms && type == SweepingType::kYoung,
-                 !heap_->ShouldReduceMemory());
   if (!heap_->IsTearingDown() && !heap_->ShouldReduceMemory() &&
       v8_flags.concurrent_array_buffer_sweeping &&
       heap_->ShouldUseBackgroundThreads()) {
@@ -330,6 +303,7 @@ void ArrayBufferSweeper::Prepare(
   DCHECK(!sweeping_in_progress());
   DCHECK_IMPLIES(type == SweepingType::kFull,
                  treat_all_young_as_promoted == TreatAllYoungAsPromoted::kYes);
+  heap_->tracer()->NotifyArrayBufferSweepingStarted();
   switch (type) {
     case SweepingType::kYoung: {
       state_ = std::make_unique<SweepingState>(
@@ -355,6 +329,7 @@ void ArrayBufferSweeper::Finalize() {
   state_.reset();
   marked_bytes_.store(0, std::memory_order_relaxed);
   DCHECK(!sweeping_in_progress());
+  heap_->tracer()->NotifyArrayBufferSweepingCompleted();
 }
 
 void ArrayBufferSweeper::ReleaseAll(ArrayBufferList* list) {
@@ -570,7 +545,7 @@ bool ArrayBufferSweeper::SweepingState::SweepingJob::SweepYoung(
 
     if (!current->IsYoungMarked()) {
       const size_t bytes = current->accounting_length();
-      // Minor GCs don't run during major marking, and full sweeping clears all
+      // Minor GCs don't run during marking, and full sweeping clears all
       // mark bits before the next minor GC.
       DCHECK(!current->IsMarked());
       FinalizeAndDelete(current);

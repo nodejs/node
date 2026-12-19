@@ -350,7 +350,6 @@
       {'name': 'test262', 'variant': 'future', 'shards': 4},
       {'name': 'v8testing', 'shards': 9},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 6},
-      {'name': 'v8testing', 'variant': 'minor_ms', 'shards': 2},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning', 'shards': 3},
       {'name': 'v8testing', 'variant': 'no_lfa', 'shards': 2},
       {'name': 'v8testing', 'variant': 'stress_instruction_scheduling', 'shards': 2},
@@ -359,13 +358,10 @@
       {'name': 'v8testing', 'variant': 'turbofan_random_rescheduling', 'shards': 2},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode', 'shards': 3},
       {'name': 'mjsunit', 'variant': 'stress_maglev_tests_with_turbofan', 'shards': 2},
-      # Maglev -- move to extra once more architectures are supported.
-      {'name': 'v8testing', 'variant': 'maglev', 'shards': 2},
       {'name': 'v8testing', 'variant': 'maglev_future', 'shards': 2},
       {'name': 'v8testing', 'variant': 'stress_maglev', 'shards': 2},
       {'name': 'v8testing', 'variant': 'stress_maglev_non_eager_inlining', 'shards': 2},
       {'name': 'v8testing', 'variant': 'stress_maglev_future', 'shards': 2},
-      {'name': 'v8testing', 'variant': 'turbolev', 'shards': 2},
       {'name': 'v8testing', 'variant': 'stress_turbolev_future', 'shards': 2},
       {'name': 'v8testing', 'variant': 'verify_turboshaft', 'shards': 2},
       # Code serializer.
@@ -422,6 +418,7 @@
       {'name': 'v8testing', 'variant': 'default', 'shards': 8},
     ],
   },
+  # Used by v8-internal (Fuzzilli).
   'v8_linux64_fuzzilli_imports_rel': {
     'swarming_dimensions' : {
       'cpu': 'x86-64-avx2',
@@ -495,18 +492,6 @@
         'shards': 2
       },
       {
-        'name': 'd8testing',
-        'variant': 'maglev',
-        'test_args': ['--gc-stress'],
-        'shards': 2
-      },
-      {
-        'name': 'mjsunit',
-        'variant': 'minor_ms',
-        'test_args': ['--gc-stress'],
-        'shards': 2
-      },
-      {
         'name': 'mjsunit',
         'variant': 'conservative_stack_scanning',
         'test_args': ['--gc-stress'],
@@ -571,15 +556,11 @@
       {'name': 'v8testing', 'variant': 'stress_instruction_scheduling'},
       {'name': 'v8testing', 'variant': 'turbofan_random_rescheduling'},
       {'name': 'mjsunit', 'variant': 'stress_maglev_tests_with_turbofan'},
-      # Maglev -- move to extra once more architectures are supported.
-      {'name': 'v8testing', 'variant': 'maglev'},
       {'name': 'v8testing', 'variant': 'maglev_future'},
       {'name': 'v8testing', 'variant': 'stress_maglev'},
       {'name': 'v8testing', 'variant': 'stress_maglev_non_eager_inlining'},
       {'name': 'v8testing', 'variant': 'stress_maglev_future'},
-      {'name': 'v8testing', 'variant': 'turbolev'},
       {'name': 'v8testing', 'variant': 'stress_turbolev_future'},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
       {
@@ -594,7 +575,7 @@
       'os': 'Ubuntu-22.04',
     },
     'tests': [
-      {'name': 'v8testing', 'shards': 3},
+      {'name': 'v8testing', 'shards': 7},
     ],
   },
   'v8_linux64_no_shared_cage_dbg': {
@@ -685,15 +666,6 @@
       {'name': 'v8testing', 'shards': 7},
     ],
   },
-  'v8_linux64_sticky_mark_bits_dbg': {
-    'swarming_dimensions' : {
-      'os': 'Ubuntu-22.04',
-      'cpu': 'x86-64',
-    },
-    'tests': [
-      {'name': 'v8testing', 'shards': 3},
-    ],
-  },
   'v8_linux64_rel': {
     'swarming_dimensions' : {
       'cpu': 'x86-64-avx2',
@@ -707,7 +679,6 @@
       {'name': 'v8initializers'},
       {'name': 'v8testing', 'shards': 2},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 2},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'no_lfa'},
       {'name': 'v8testing', 'variant': 'slow_path'},
@@ -715,13 +686,10 @@
       {'name': 'v8testing', 'variant': 'turbofan_random_rescheduling'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
       {'name': 'mjsunit', 'variant': 'stress_maglev_tests_with_turbofan'},
-      # Maglev -- move to extra once more architectures are supported.
-      {'name': 'v8testing', 'variant': 'maglev'},
       {'name': 'v8testing', 'variant': 'maglev_future'},
       {'name': 'v8testing', 'variant': 'stress_maglev'},
       {'name': 'v8testing', 'variant': 'stress_maglev_non_eager_inlining'},
       {'name': 'v8testing', 'variant': 'stress_maglev_future'},
-      {'name': 'v8testing', 'variant': 'turbolev'},
       {'name': 'v8testing', 'variant': 'stress_turbolev_future'},
       # Code serializer.
       {'name': 'benchmarks', 'variant': 'code_serializer', 'shards': 1},
@@ -776,7 +744,6 @@
       {'name': 'v8testing', 'variant': 'extra', 'shards': 5},
       {'name': 'v8testing', 'variant': 'slow_path', 'shards': 2},
       {'name': 'v8testing', 'variant': 'stress_concurrent_allocation', 'shards': 2},
-      {'name': 'v8testing', 'variant': 'minor_ms', 'shards': 2},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning', 'shards': 2},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
     ],
@@ -932,6 +899,24 @@
     ],
   },
   ##############################################################################
+  # Linux with IBM simulators
+  'v8_linux64_ppc64_rel': {
+    'swarming_dimensions': {
+      'os': 'Ubuntu-22.04',
+    },
+    'tests': [
+      {'name': 'v8testing', 'shards': 4},
+    ],
+  },
+  'v8_linux64_s390x_rel': {
+    'swarming_dimensions': {
+      'os': 'Ubuntu-22.04',
+    },
+    'tests': [
+      {'name': 'v8testing', 'shards': 4},
+    ],
+  },
+  ##############################################################################
   # Win32
   'v8_win_dbg': {
     'swarming_dimensions' : {
@@ -961,17 +946,20 @@
       'os': 'Windows-10-19045',
     },
     'tests': [
-      {'name': 'v8testing', 'shards': 5},
+      {'name': 'd8testing', 'variant': 'default'},
     ],
   },
   'v8_win64_cet_shadow_stack_rel': {
     'swarming_dimensions' : {
       'os': 'Windows-11',
-      'cpu': 'x86-64-Sapphire_Rapids_GCE',
       'pool': 'v8.tests',
     },
     'tests': [
-      {'name': 'v8testing', 'variant': 'default'},
+      {
+        'name': 'v8testing',
+        'variant': 'default',
+        'test_args': ['--extra-flags', '--force-cet-shadow-stack'],
+      },
     ],
   },
   'v8_win64_dbg': {
@@ -984,7 +972,6 @@
       {'name': 'test262', 'variant': 'default', 'shards': 6},
       {'name': 'v8testing', 'shards': 4},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 3},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
       {'name': 'benchmarks', 'variant': 'validate_generated_code', 'shards': 2},
@@ -1011,7 +998,6 @@
       {'name': 'test262', 'variant': 'default', 'shards': 2},
       {'name': 'v8testing', 'shards': 2},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 2},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
     ],
@@ -1026,7 +1012,6 @@
       {'name': 'test262', 'variant': 'default', 'shards': 2},
       {'name': 'v8testing', 'shards': 2},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 2},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
     ],
@@ -1039,7 +1024,7 @@
       'os': 'Mac-15',
     },
     'tests': [
-      {'name': 'v8testing', 'shards': 8},
+      {'name': 'd8testing', 'variant': 'default', 'shards': 2},
     ],
   },
   'v8_mac64_dbg': {
@@ -1052,7 +1037,6 @@
       {'name': 'test262', 'variant': 'default', 'shards': 6},
       {'name': 'v8testing', 'shards': 8},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 7},
-      {'name': 'v8testing', 'variant': 'minor_ms', 'shards': 2},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning', 'shards': 2},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
       {'name': 'benchmarks', 'variant': 'validate_generated_code', 'shards': 2},
@@ -1087,7 +1071,6 @@
       {'name': 'test262', 'variant': 'default', 'shards': 3},
       {'name': 'v8testing', 'shards': 3},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 3},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
     ],
@@ -1100,15 +1083,11 @@
     'tests': [
       {'name': 'v8testing'},
       {'name': 'mjsunit', 'variant': 'stress_maglev_tests_with_turbofan'},
-      # Maglev -- move to extra once more architectures are supported.
-      {'name': 'v8testing', 'variant': 'maglev'},
       {'name': 'v8testing', 'variant': 'maglev_future'},
       {'name': 'v8testing', 'variant': 'stress_maglev'},
       {'name': 'v8testing', 'variant': 'stress_maglev_non_eager_inlining'},
       {'name': 'v8testing', 'variant': 'stress_maglev_future'},
-      {'name': 'v8testing', 'variant': 'turbolev'},
       {'name': 'v8testing', 'variant': 'stress_turbolev_future'},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
     ],
@@ -1121,15 +1100,11 @@
     'tests': [
       {'name': 'v8testing', 'shards': 2},
       {'name': 'mjsunit', 'variant': 'stress_maglev_tests_with_turbofan'},
-      # Maglev -- move to extra once more architectures are supported.
-      {'name': 'v8testing', 'variant': 'maglev'},
       {'name': 'v8testing', 'variant': 'maglev_future'},
       {'name': 'v8testing', 'variant': 'stress_maglev'},
       {'name': 'v8testing', 'variant': 'stress_maglev_non_eager_inlining'},
       {'name': 'v8testing', 'variant': 'stress_maglev_future'},
-      {'name': 'v8testing', 'variant': 'turbolev'},
       {'name': 'v8testing', 'variant': 'stress_turbolev_future'},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
       {'name': 'benchmarks', 'variant': 'validate_generated_code', 'shards': 2},
@@ -1144,15 +1119,11 @@
     'tests': [
       {'name': 'v8testing'},
       {'name': 'mjsunit', 'variant': 'stress_maglev_tests_with_turbofan'},
-      # Maglev -- move to extra once more architectures are supported.
-      {'name': 'v8testing', 'variant': 'maglev'},
       {'name': 'v8testing', 'variant': 'maglev_future'},
       {'name': 'v8testing', 'variant': 'stress_maglev'},
       {'name': 'v8testing', 'variant': 'stress_maglev_non_eager_inlining'},
       {'name': 'v8testing', 'variant': 'stress_maglev_future'},
-      {'name': 'v8testing', 'variant': 'turbolev'},
       {'name': 'v8testing', 'variant': 'stress_turbolev_future'},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
     ],
@@ -1377,20 +1348,16 @@
       {'name': 'v8testing', 'variant': 'assert_types'},
       {'name': 'v8testing', 'variant': 'wasm_assert_types'},
       {'name': 'v8testing', 'variant': 'extra'},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'no_lfa'},
       {'name': 'v8testing', 'variant': 'stress_instruction_scheduling'},
       {'name': 'v8testing', 'variant': 'turbofan_random_rescheduling'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
       {'name': 'mjsunit', 'variant': 'stress_maglev_tests_with_turbofan'},
-      # Maglev -- move to extra once more architectures are supported.
-      {'name': 'v8testing', 'variant': 'maglev'},
       {'name': 'v8testing', 'variant': 'maglev_future'},
       {'name': 'v8testing', 'variant': 'stress_maglev'},
       {'name': 'v8testing', 'variant': 'stress_maglev_non_eager_inlining'},
       {'name': 'v8testing', 'variant': 'stress_maglev_future'},
-      {'name': 'v8testing', 'variant': 'turbolev'},
       {'name': 'v8testing', 'variant': 'stress_turbolev_future'},
       {
         'name': 'v8testing',
@@ -1481,7 +1448,6 @@
       {'name': 'test262', 'variant': 'extra', 'shards': 12},
       {'name': 'v8testing', 'shards': 7},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 4},
-      {'name': 'v8testing', 'variant': 'minor_ms', 'shards': 2},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning', 'shards': 2},
       {'name': 'v8testing', 'variant': 'no_lfa', 'shards': 2},
       {'name': 'v8testing', 'variant': 'slow_path', 'shards': 2},
@@ -1491,13 +1457,10 @@
       {'name': 'v8testing', 'variant': 'turbofan_random_rescheduling', 'shards': 2},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode', 'shards': 2},
       {'name': 'mjsunit', 'variant': 'stress_maglev_tests_with_turbofan', 'shards': 2},
-      # Maglev -- move to extra once more architectures are supported.
-      {'name': 'v8testing', 'variant': 'maglev', 'shards': 2},
       {'name': 'v8testing', 'variant': 'maglev_future', 'shards': 2},
       {'name': 'v8testing', 'variant': 'stress_maglev', 'shards': 2},
       {'name': 'v8testing', 'variant': 'stress_maglev_non_eager_inlining', 'shards': 2},
       {'name': 'v8testing', 'variant': 'stress_maglev_future', 'shards': 2},
-      {'name': 'v8testing', 'variant': 'turbolev', 'shards': 2},
       {'name': 'v8testing', 'variant': 'stress_turbolev_future', 'shards': 2},
       {'name': 'v8testing', 'variant': 'verify_turboshaft', 'shards': 2},
       # Noavx.
@@ -1577,13 +1540,8 @@
     'swarming_dimensions' : {
       'os': 'Ubuntu-22.04',
     },
-    'swarming_task_attrs': {
-      'expiration': 14400,
-      'hard_timeout': 3600,
-      'priority': 35,
-    },
     'tests': [
-      {'name': 'v8testing', 'shards': 2},
+      {'name': 'v8testing', 'shards': 7},
     ],
   },
   'V8 Linux64 - debug - single generation': {
@@ -1670,18 +1628,6 @@
         'variant': 'slow_path',
         'test_args': ['--gc-stress'],
         'shards': 2,
-      },
-      {
-        'name': 'd8testing',
-        'variant': 'maglev',
-        'test_args': ['--gc-stress'],
-        'shards': 2
-      },
-      {
-        'name': 'mjsunit',
-        'variant': 'minor_ms',
-        'test_args': ['--gc-stress'],
-        'shards': 2
       },
       {
         'name': 'mjsunit',
@@ -1795,15 +1741,6 @@
       {'name': 'v8testing'},
     ],
   },
-  'V8 Linux64 - sticky mark bits - debug': {
-    'swarming_dimensions' : {
-      'os': 'Ubuntu-22.04',
-      'cpu': 'x86-64',
-    },
-    'tests': [
-      {'name': 'v8testing', 'shards': 3},
-    ],
-  },
   'V8 Linux64 - undefined double - debug': {
     'swarming_dimensions' : {
       'os': 'Ubuntu-22.04',
@@ -1876,7 +1813,6 @@
       {'name': 'v8testing', 'variant': 'extra', 'shards': 5},
       {'name': 'v8testing', 'variant': 'slow_path', 'shards': 2},
       {'name': 'v8testing', 'variant': 'stress_concurrent_allocation', 'shards': 2},
-      {'name': 'v8testing', 'variant': 'minor_ms', 'shards': 2},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning', 'shards': 2},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode', 'shards': 2},
     ],
@@ -1964,7 +1900,6 @@
       {'name': 'test262', 'variant': 'default', 'shards': 3},
       {'name': 'v8testing', 'shards': 3},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 3},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
     ],
@@ -1979,7 +1914,6 @@
       {'name': 'test262', 'variant': 'default', 'shards': 4},
       {'name': 'v8testing', 'shards': 6},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 5},
-      {'name': 'v8testing', 'variant': 'minor_ms', 'shards': 2},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning', 'shards': 2},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode', 'shards': 2},
       {'name': 'benchmarks', 'variant': 'validate_generated_code', 'shards': 2},
@@ -1992,7 +1926,7 @@
       'os': 'Mac-15',
     },
     'tests': [
-      {'name': 'v8testing', 'shards': 10},
+      {'name': 'd8testing', 'variant': 'default', 'shards': 2},
     ],
   },
   'V8 Mac - arm64 - gc stress': {
@@ -2013,15 +1947,11 @@
       {'name': 'v8testing'},
       {'name': 'v8testing', 'variant': 'extra'},
       {'name': 'mjsunit', 'variant': 'stress_maglev_tests_with_turbofan'},
-      # Maglev -- move to extra once more architectures are supported.
-      {'name': 'v8testing', 'variant': 'maglev'},
       {'name': 'v8testing', 'variant': 'maglev_future'},
       {'name': 'v8testing', 'variant': 'stress_maglev'},
       {'name': 'v8testing', 'variant': 'stress_maglev_non_eager_inlining'},
       {'name': 'v8testing', 'variant': 'stress_maglev_future'},
-      {'name': 'v8testing', 'variant': 'turbolev'},
       {'name': 'v8testing', 'variant': 'stress_turbolev_future'},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
     ],
@@ -2035,15 +1965,11 @@
       {'name': 'v8testing'},
       {'name': 'v8testing', 'variant': 'extra'},
       {'name': 'mjsunit', 'variant': 'stress_maglev_tests_with_turbofan'},
-      # Maglev -- move to extra once more architectures are supported.
-      {'name': 'v8testing', 'variant': 'maglev'},
       {'name': 'v8testing', 'variant': 'maglev_future'},
       {'name': 'v8testing', 'variant': 'stress_maglev'},
       {'name': 'v8testing', 'variant': 'stress_maglev_non_eager_inlining'},
       {'name': 'v8testing', 'variant': 'stress_maglev_future'},
-      {'name': 'v8testing', 'variant': 'turbolev'},
       {'name': 'v8testing', 'variant': 'stress_turbolev_future'},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
     ],
@@ -2057,15 +1983,11 @@
       {'name': 'v8testing', 'shards': 2},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 2},
       {'name': 'mjsunit', 'variant': 'stress_maglev_tests_with_turbofan'},
-      # Maglev -- move to extra once more architectures are supported.
-      {'name': 'v8testing', 'variant': 'maglev'},
       {'name': 'v8testing', 'variant': 'maglev_future'},
       {'name': 'v8testing', 'variant': 'stress_maglev'},
       {'name': 'v8testing', 'variant': 'stress_maglev_non_eager_inlining'},
       {'name': 'v8testing', 'variant': 'stress_maglev_future'},
-      {'name': 'v8testing', 'variant': 'turbolev'},
       {'name': 'v8testing', 'variant': 'stress_turbolev_future'},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
       {'name': 'benchmarks', 'variant': 'validate_generated_code', 'shards': 2},
@@ -2121,7 +2043,6 @@
       {'name': 'test262', 'variant': 'default', 'shards': 2},
       {'name': 'v8testing', 'shards': 2},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 2},
-      {'name': 'v8testing', 'variant': 'minor_ms'},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning'},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode'},
     ],
@@ -2129,11 +2050,14 @@
   'V8 Win64 - CET shadow stack': {
     'swarming_dimensions' : {
       'os': 'Windows-11',
-      'cpu': 'x86-64-Sapphire_Rapids_GCE',
       'pool': 'v8.tests',
     },
     'tests': [
-      {'name': 'v8testing', 'variant': 'default'},
+      {
+        'name': 'v8testing',
+        'variant': 'default',
+        'test_args': ['--extra-flags', '--force-cet-shadow-stack'],
+      },
     ],
   },
   'V8 Win64 - debug': {
@@ -2145,7 +2069,6 @@
       {'name': 'test262', 'variant': 'default', 'shards': 4},
       {'name': 'v8testing', 'shards': 4},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 3},
-      {'name': 'v8testing', 'variant': 'minor_ms', 'shards': 2},
       {'name': 'v8testing', 'variant': 'conservative_stack_scanning', 'shards': 2},
       {'name': 'v8testing', 'variant': 'scavenger_chaos_mode', 'shards': 2},
       {'name': 'benchmarks', 'variant': 'validate_generated_code', 'shards': 2},
@@ -2172,7 +2095,7 @@
       'os': 'Windows-10-19045',
     },
     'tests': [
-      {'name': 'v8testing', 'shards': 7},
+      {'name': 'd8testing', 'variant': 'default', 'shards': 2},
     ],
   },
   'V8 Win64 PGO instrumentation - builder' : {
@@ -2206,7 +2129,6 @@
       {'name': 'test262', 'variant': 'default', 'shards': 2},
       {'name': 'v8testing', 'shards': 6},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 3},
-      {'name': 'v8testing', 'variant': 'turbolev'},
       # Armv8-a.
       {
         'name': 'mozilla',
@@ -2258,7 +2180,6 @@
       {'name': 'test262', 'variant': 'default', 'shards': 6},
       {'name': 'v8testing', 'shards': 10},
       {'name': 'v8testing', 'variant': 'extra', 'shards': 9},
-      {'name': 'v8testing', 'variant': 'turbolev', 'shards': 2},
       # Armv8-a.
       {
         'name': 'mozilla',

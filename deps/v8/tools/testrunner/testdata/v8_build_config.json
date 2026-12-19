@@ -1,6 +1,7 @@
 {
   "arch": "x64",
   "asan": false,
+  "cet_shadow_stack": false,
   "cfi": false,
   "component_build": false,
   "dcheck_always_on": false,
@@ -12,6 +13,7 @@
   "lite_mode": false,
   "memory_corruption_api": false,
   "msan": false,
+  "promise_hooks": true,
   "sandbox_hardware_support": false,
   "simulator_run": false,
   "tsan": false,

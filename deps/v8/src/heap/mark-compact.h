@@ -145,6 +145,11 @@ class MarkCompactCollector final {
   V8_INLINE static void RecordSlot(MemoryChunk* source_chunk,
                                    THeapObjectSlot slot,
                                    Tagged<HeapObject> target);
+  template <typename THeapObjectSlot,
+            RecordYoungSlot kRecordYoung = RecordYoungSlot::kNo>
+  V8_NOINLINE V8_PRESERVE_MOST static void RecordSlotSlow(
+      MemoryChunk* source_chunk, const MemoryChunk* target_chunk,
+      THeapObjectSlot slot, Tagged<HeapObject> target);
 
   bool is_compacting() const { return compacting_; }
 
@@ -159,7 +164,7 @@ class MarkCompactCollector final {
   void VerifyMarking();
 #ifdef VERIFY_HEAP
   void VerifyMarkbitsAreClean();
-  void VerifyMarkbitsAreClean(PagedSpaceBase* space);
+  void VerifyMarkbitsAreClean(PagedSpace* space);
   void VerifyMarkbitsAreClean(NewSpace* space);
   void VerifyMarkbitsAreClean(LargeObjectSpace* space);
 #endif
@@ -192,8 +197,6 @@ class MarkCompactCollector final {
   ~MarkCompactCollector();
 
  private:
-  using ResizeNewSpaceMode = Heap::ResizeNewSpaceMode;
-
   void ComputeEvacuationHeuristics(size_t area_size,
                                    int* target_fragmentation_percent,
                                    size_t* max_evacuated_bytes);
@@ -361,7 +364,7 @@ class MarkCompactCollector final {
   void EvacuatePagesInParallel();
   void UpdatePointersAfterEvacuation();
 
-  void ReleasePage(PagedSpaceBase* space, NormalPage* page);
+  void ReleasePage(PagedSpace* space, NormalPage* page);
 
   // Returns number of aborted pages.
   size_t PostProcessAbortedEvacuationCandidates();
@@ -374,7 +377,6 @@ class MarkCompactCollector final {
 
   int NumberOfParallelEphemeronVisitingTasks(size_t elements);
 
-  void StartSweepNewSpace();
   void SweepLargeSpace(LargeObjectSpace* space);
 
   void ResetAndRelinkBlackAllocatedPage(PagedSpace*, NormalPage*);
@@ -403,7 +405,6 @@ class MarkCompactCollector final {
   // True if we are collecting slots to perform evacuation from evacuation
   // candidates.
   bool compacting_ = false;
-  bool black_allocation_ = false;
   bool have_code_to_deoptimize_ = false;
   bool parallel_marking_ = false;
 
@@ -448,8 +449,6 @@ class MarkCompactCollector final {
   // code_flush_mode_ to remain the same through out a GC, we record this at
   // the start of each GC.
   base::EnumSet<CodeFlushMode> code_flush_mode_;
-
-  std::vector<NormalPage*> empty_new_space_pages_to_be_swept_;
 
   bool use_background_threads_in_cycle_ = false;
 

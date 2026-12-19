@@ -40,7 +40,6 @@ const kJSFunctionType = Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE');
 const kSharedFunctionInfoType = Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO_TYPE');
 const kJSFunctionSFIOffset = Sandbox.getFieldOffset(kJSFunctionType, 'shared_function_info');
 const kSharedFunctionInfoTrustedFunctionDataOffset = Sandbox.getFieldOffset(kSharedFunctionInfoType, 'trusted_function_data');
-assertEquals(kSharedFunctionInfoTrustedFunctionDataOffset, 4);     // Required below, in the workerTemplate
 
 let memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 function getPtr(obj) {
@@ -63,9 +62,10 @@ let writer_tfd = getField(writer_sfi, kSharedFunctionInfoTrustedFunctionDataOffs
 let dummy_sfi = getField(getPtr(dummy), kJSFunctionSFIOffset);
 let dummy_tfd = getField(dummy_sfi, kSharedFunctionInfoTrustedFunctionDataOffset);
 
-function workerTemplate(writer_sfi, writer_tfd, dummy_tfd) {
+function workerTemplate(
+    writer_sfi, writer_tfd, dummy_tfd,
+    kSharedFunctionInfoTrustedFunctionDataOffset) {
   const kHeapObjectTag = 1;
-  const kSharedFunctionInfoTrustedFunctionDataOffset = 4;
   let memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
   function setField(obj, offset, value) {
     memory.setUint32(obj + offset - kHeapObjectTag, value, true);
@@ -76,7 +76,8 @@ function workerTemplate(writer_sfi, writer_tfd, dummy_tfd) {
   }
 }
 const workerCode = new Function(
-    `(${workerTemplate})(${writer_sfi}, ${writer_tfd}, ${dummy_tfd})`);
+    `(${workerTemplate})(${writer_sfi}, ${writer_tfd}, ${dummy_tfd}, ` +
+    `${kSharedFunctionInfoTrustedFunctionDataOffset})`);
 let worker = new Worker(workerCode, {type: 'function'});
 
 // Before fixing the issue, this usually took 1-5 iterations until it got

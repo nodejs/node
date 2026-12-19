@@ -9,6 +9,8 @@
 #error This header should only be included if WebAssembly is enabled.
 #endif  // !V8_ENABLE_WEBASSEMBLY
 
+#include <iterator>
+
 #include "src/base/logging.h"
 #include "src/base/memory.h"
 #include "src/common/simd128.h"
@@ -157,7 +159,7 @@ class WasmValue {
         std::stringstream stream;
         stream << "0x" << std::hex;
         std::vector<uint8_t> native_pattern(
-            bit_pattern_, bit_pattern_ + arraysize(bit_pattern_));
+            bit_pattern_, bit_pattern_ + std::size(bit_pattern_));
 #if V8_TARGET_LITTLE_ENDIAN
         std::reverse(native_pattern.begin(), native_pattern.end());
 #endif

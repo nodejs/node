@@ -224,18 +224,8 @@ test(BigInt(999999999), %GetUndetectable(), false, 'Any');
 // BigInt, Oddball
 test(BigInt(1000000002), true, false, 'Any');
 test(BigInt(1000000002), false, false, 'Any');
-
-// TODO(397375000): Investigate this inconsistency. Should this be 'Any'?
-testOneWay(BigInt(10000000002), null, '==', false, 'BigInt');
-testOneWay(null, BigInt(10000000002), '==', false, 'Any');
-
-testStrict(BigInt(1000000002), null, false, 'Any');
-
-// TODO(397375000): Investigate this inconsistency. Should this be 'Any'?
-testOneWay(BigInt(10000000002), undefined, '==', false, 'BigInt');
-testOneWay(undefined, BigInt(10000000002), '==', false, 'Any');
-
-testStrict(BigInt(1000000002), undefined, false, 'Any');
+test(BigInt(1000000002), null, false, 'Any');
+test(BigInt(1000000002), undefined, false, 'Any');
 
 // BigInt, internalized string
 testLoose(BigInt(1000000003), '1000000003', true, 'Any');
@@ -250,15 +240,11 @@ testStrict(BigInt(1000000003), '1000000003', false, 'Any');
 }
 
 // BigInt, Symbol
-
-// TODO(397375000): Investigate this inconsistency. Should this be 'Any'?
-testOneWay(BigInt(1000000005), Symbol('s'), '==', false, 'BigInt');
-testOneWay(Symbol('s'), BigInt(100000005), '==', false, 'Any');
-
-testStrict(BigInt(1000000005), Symbol('s'), false, 'Any');
+test(BigInt(1000000005), Symbol('s'), false, 'Any');
 
 // BigInt, Object
 test(BigInt(1000000006), {c: 16}, false, 'Any');
+test(BigInt(1000000006), {valueOf() { return 2n; }}, false, 'Any');
 
 // undetectable, undetectable
 test(%GetUndetectable(), %GetUndetectable(), false, 'Receiver');

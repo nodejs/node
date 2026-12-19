@@ -5,6 +5,8 @@
 #ifndef V8_WASM_BASELINE_ARM64_LIFTOFF_ASSEMBLER_ARM64_INL_H_
 #define V8_WASM_BASELINE_ARM64_LIFTOFF_ASSEMBLER_ARM64_INL_H_
 
+#include <iterator>
+
 #include "src/codegen/arm64/macro-assembler-arm64-inl.h"
 #include "src/codegen/atomic-memory-order.h"
 #include "src/codegen/interface-descriptors-inl.h"
@@ -257,7 +259,7 @@ int LiftoffAssembler::PrepareStackFrame() {
   return offset;
 }
 
-void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
+void LiftoffAssembler::CallFrameSetupStub(int defined_function_index) {
 // The standard library used by gcc tryjobs does not consider `std::find` to be
 // `constexpr`, so wrap it in a `#ifdef __clang__` block.
 #ifdef __clang__
@@ -272,7 +274,7 @@ void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
   // up the frame here.
   EnterFrame(StackFrame::WASM);
   LoadConstant(LiftoffRegister(kLiftoffFrameSetupFunctionReg),
-               WasmValue(declared_function_index));
+               WasmValue(defined_function_index));
   CallBuiltin(Builtin::kWasmLiftoffFrameSetup);
 }
 
@@ -375,16 +377,16 @@ void LiftoffAssembler::PatchPrepareStackFrame(
   patching_assembler.b((pc_offset() - offset) >> kInstrSizeLog2);
 
   // If the frame is bigger than the stack, we throw the stack overflow
-  // exception unconditionally. Thereby we can avoid the integer overflow
-  // check in the condition code.
+  // exception unconditionally.
   RecordComment("OOL: stack check for large frame");
   Label continuation;
   if (max_stack_space < v8_flags.stack_size * 1024) {
     UseScratchRegisterScope temps(this);
+    Register sp_minus_space = temps.AcquireX();
+    Subs(sp_minus_space, sp, Operand(max_stack_space));
     Register stack_limit = temps.AcquireX();
     LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
-    Add(stack_limit, stack_limit, Operand(max_stack_space));
-    Cmp(sp, stack_limit);
+    Ccmp(sp_minus_space, stack_limit, NoFlag, hs);
     B(hs /* higher or same */, &continuation);
   }
 
@@ -451,7 +453,7 @@ bool LiftoffAssembler::NeedsAlignment(ValueKind kind) {
   return kind == kS128 || is_reference(kind);
 }
 
-void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
+void LiftoffAssembler::CheckTierUp(int defined_func_index, int budget_used,
                                    Label* ool_label,
                                    const FreezeCacheState& frozen) {
   UseScratchRegisterScope temps{this};
@@ -467,7 +469,7 @@ void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
       FieldMemOperand(instance_data,
                       WasmTrustedInstanceData::kTieringBudgetArrayOffset));
 
-  int budget_arr_offset = kInt32Size * declared_func_index;
+  int budget_arr_offset = kInt32Size * defined_func_index;
   // If the offset cannot be used in the operand directly, add it once to the
   // budget_array to avoid doing that two times below.
   if (!IsImmLSScaled(budget_arr_offset, 2 /* log2(sizeof(i32)) */) &&
@@ -479,11 +481,12 @@ void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
   Register budget = temps.AcquireW();
   MemOperand budget_addr{budget_array, budget_arr_offset};
   ldr(budget, budget_addr);
-  // Make sure that the {budget_used} can be used as an immediate for SUB.
-  if (budget_used > 0xFFF000) {
+  // Make sure that {budget_used} can be encoded as a single SUB immediate
+  // (exact up to 0xFFF, rounded to the nearest 4096 above 0xFFF).
+  if (budget_used >= 0xFFF000) {
     budget_used = 0xFFF000;  // 16'773'120
   } else if (budget_used > 0xFFF) {
-    budget_used &= 0xFFF000;
+    budget_used = (budget_used + 0x800) & 0xFFF000;
   }
   DCHECK(IsImmAddSub(budget_used));
   AddSub(budget, budget, Operand{budget_used}, SetFlags, SUB);
@@ -1819,7 +1822,7 @@ void LiftoffAssembler::emit_i64_rol(LiftoffRegister dst, LiftoffRegister src,
 }
 void LiftoffAssembler::emit_i64_roli(LiftoffRegister dst, LiftoffRegister src,
                                      int32_t amount) {
-  Ror(dst.gp().X(), src.gp().X(), (64 - amount) & 63);
+  Ror(dst.gp().X(), src.gp().X(), (64 - (amount & 63)) & 63);
 }
 
 void LiftoffAssembler::emit_i64_ror(LiftoffRegister dst, LiftoffRegister src,
@@ -2196,6 +2199,13 @@ bool LiftoffAssembler::emit_i64_remu(LiftoffRegister dst, LiftoffRegister lhs,
 
 void LiftoffAssembler::emit_u32_to_uintptr(Register dst, Register src) {
   Uxtw(dst, src);
+}
+
+void LiftoffAssembler::emit_u32_index_bounds_check(
+    Register index, Register size, Label* label,
+    const FreezeCacheState& frozen) {
+  Cmp(size.X(), Operand(index.W(), UXTW));
+  B(label, ls);
 }
 
 void LiftoffAssembler::clear_i32_upper_half(Register dst) { Uxtw(dst, dst); }
@@ -4047,14 +4057,29 @@ void LiftoffAssembler::emit_i32x4_dot_i8x16_i7x16_add_s(LiftoffRegister dst,
                                                         LiftoffRegister lhs,
                                                         LiftoffRegister rhs,
                                                         LiftoffRegister acc) {
-  UseScratchRegisterScope scope(this);
-  VRegister tmp1 = scope.AcquireV(kFormat8H);
-  VRegister tmp2 = scope.AcquireV(kFormat8H);
-  Smull(tmp1, lhs.fp().V8B(), rhs.fp().V8B());
-  Smull2(tmp2, lhs.fp().V16B(), rhs.fp().V16B());
-  Addp(tmp1, tmp1, tmp2);
-  Saddlp(tmp1.V4S(), tmp1);
-  Add(dst.fp().V4S(), tmp1.V4S(), acc.fp().V4S());
+  // Match TurboFan's DOTPROD dispatch so both tiers agree on int16 overflow.
+  if (CpuFeatures::IsSupported(DOTPROD)) {
+    CpuFeatureScope scope(this, DOTPROD);
+    if (dst != acc) {
+      DCHECK_NE(dst, lhs);
+      DCHECK_NE(dst, rhs);
+      Mov(dst.fp().V4S(), acc.fp().V4S());
+    }
+    Sdot(dst.fp().V4S(), lhs.fp().V16B(), rhs.fp().V16B());
+  } else {
+    UseScratchRegisterScope scope(this);
+    VRegister tmp1 = scope.AcquireV(kFormat8H);
+    VRegister tmp2 = scope.AcquireV(kFormat8H);
+    Smull(tmp1, lhs.fp().V8B(), rhs.fp().V8B());
+    Smull2(tmp2, lhs.fp().V16B(), rhs.fp().V16B());
+    Addp(tmp1, tmp1, tmp2);
+    if (dst == acc) {
+      Sadalp(dst.fp().V4S(), tmp1);
+    } else {
+      Saddlp(tmp1.V4S(), tmp1);
+      Add(dst.fp().V4S(), tmp1.V4S(), acc.fp().V4S());
+    }
+  }
 }
 
 void LiftoffAssembler::emit_i32x4_abs(LiftoffRegister dst,
@@ -4576,7 +4601,7 @@ void LiftoffAssembler::CallC(const std::initializer_list<VarState> args_list,
   // the stack.
 
   // Execute the parallel register move for register parameters.
-  DCHECK_GE(arraysize(kCArgRegs), num_args);
+  DCHECK_GE(std::size(kCArgRegs), num_args);
   ParallelMove parallel_move{this};
   for (int reg_arg = 0; reg_arg < num_args; ++reg_arg) {
     parallel_move.LoadIntoRegister(LiftoffRegister{kCArgRegs[reg_arg]},

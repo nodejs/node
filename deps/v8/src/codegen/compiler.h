@@ -7,6 +7,8 @@
 
 #include <forward_list>
 #include <memory>
+#include <optional>
+#include <span>
 
 #include "src/ast/ast-value-factory.h"
 #include "src/base/platform/elapsed-timer.h"
@@ -171,9 +173,13 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
                       bool private_name_lookup_skips_outer_class = false);
 
   // Create a function that results from wrapping |source| in a function,
-  // with |arguments| being a list of parameters for that function.
+  // with |script_details.wrapped_arguments| being a list of parameters for that
+  // function and |context_extensions| being a list of objects to wrap the
+  // function's |context| in WithContexts (from outermost to innermost).
   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSFunction> GetWrappedFunction(
-      Isolate* isolate, Handle<String> source, DirectHandle<Context> context,
+      Isolate* isolate, Handle<String> source,
+      DirectHandle<NativeContext> context,
+      base::Vector<const DirectHandle<JSReceiver>> context_extensions,
       const ScriptDetails& script_details, AlignedCachedData* cached_data,
       v8::ScriptCompiler::CompileOptions compile_options,
       v8::ScriptCompiler::NoCacheReason no_cache_reason);
@@ -184,13 +190,40 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
                         Handle<i::Object> source, int parameters_end_pos,
                         bool is_code_like);
 
-  // Decompose GetFunctionFromString into two functions, to allow callers to
-  // deal separately with a case of object not handled by the embedder.
-  V8_WARN_UNUSED_RESULT static std::pair<MaybeDirectHandle<String>, bool>
-  ValidateDynamicCompilationSource(Isolate* isolate,
-                                   DirectHandle<NativeContext> context,
-                                   Handle<i::Object> source_object,
-                                   bool is_code_like = false);
+  // Runs the embedder's ModifyCodeGenerationFromStrings callback on {source}.
+  // Returns whether code generation is allowed. When allowed, {source} holds
+  // the source to use.
+  V8_WARN_UNUSED_RESULT static Maybe<bool> ModifyCodeGenerationFromStrings(
+      Isolate* isolate, DirectHandle<NativeContext> context,
+      Handle<i::Object>* source, bool is_code_like);
+
+  struct ValidatedCompilationSource {
+    // Compiled source string when allowed, null if blocked or unhandled.
+    MaybeDirectHandle<String> source;
+    // True when the input was not a String and not handled by the embedder.
+    bool unhandled_object = false;
+  };
+
+  // Spec-aligned helpers corresponding to HostGetCodeForEval and
+  // HostEnsureCanCompileStrings.
+  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<UnionOf<String, Undefined>>
+  GetCodeForEval(Isolate* isolate, DirectHandle<NativeContext> context,
+                 DirectHandle<JSReceiver> argument);
+
+  V8_WARN_UNUSED_RESULT static bool EnsureCanCompileStrings(
+      Isolate* isolate, DirectHandle<NativeContext> callee_context,
+      std::span<const DirectHandle<String>> parameter_strings,
+      DirectHandle<String> body_string, DirectHandle<String> code_string,
+      v8::CodeCompilationType compilation_type,
+      std::span<const DirectHandle<Object>> parameter_args,
+      DirectHandle<Object> body_arg);
+
+  V8_WARN_UNUSED_RESULT static std::optional<ValidatedCompilationSource>
+  ValidateDynamicCompilationSourceForEval(
+      Isolate* isolate, DirectHandle<NativeContext> callee_context,
+      Handle<i::Object> source_object,
+      v8::CodeCompilationType compilation_type);
+
   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSFunction>
   GetFunctionFromValidatedString(Isolate* isolate,
                                  DirectHandle<NativeContext> context,

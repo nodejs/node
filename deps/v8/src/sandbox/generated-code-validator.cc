@@ -267,7 +267,7 @@ bool GeneratedCodeValidator::Utils::IsEntryCode(const Tagged<Code> code) {
       DCHECK(code->is_builtin());
       static constexpr Builtin entry_builtins[] = {
           Builtin::kJSEntry, Builtin::kJSConstructEntry,
-          Builtin::kJSRunMicrotasksEntry};
+          Builtin::kJSRunMicrotasksEntry, Builtin::kJSBuiltinEntry};
       return std::find(std::begin(entry_builtins), std::end(entry_builtins),
                        code->builtin_id()) != std::end(entry_builtins);
     default:

@@ -736,15 +736,16 @@ void WritableRelocInfo::set_target_external_reference(
                                    &jit_allocation_, icache_flush_mode);
 }
 
-Address RelocInfo::wasm_code_pointer() const {
-  DCHECK(rmode_ == RelocInfo::WASM_CODE_POINTER);
+Address RelocInfo::wasm_effect_handler_slice() const {
+  DCHECK(rmode_ == RelocInfo::WASM_EFFECT_HANDLER_SLICE);
   return Assembler::target_address_at(pc_, constant_pool_);
 }
 
-void WritableRelocInfo::set_wasm_code_pointer(Address target) {
-  DCHECK(rmode_ == RelocInfo::WASM_CODE_POINTER);
-  // We only call `set_wasm_code_pointer` while processing an entire code
-  // object, and will always flush the i-cache at the end of that operation.
+void WritableRelocInfo::set_wasm_effect_handler_slice(Address target) {
+  DCHECK(rmode_ == RelocInfo::WASM_EFFECT_HANDLER_SLICE);
+  // We only call `set_wasm_effect_handler_slice` while processing an entire
+  // code object, and will always flush the i-cache at the end of that
+  // operation.
   Assembler::set_target_address_at(pc_, constant_pool_, target,
                                    &jit_allocation_, SKIP_ICACHE_FLUSH);
 }
@@ -927,10 +928,6 @@ int Assembler::LinkAndGetBranchInstructionOffsetTo(Label* label) {
   DCHECK_EQ(kStartOfLabelLinkChain, 0);
   int offset = LinkAndGetByteOffsetTo(label);
   DCHECK(IsAligned(offset, kInstrSize));
-  if (label->is_linked() && (offset != kStartOfLabelLinkChain)) {
-    branch_link_chain_back_edge_.emplace(
-        std::pair<int, int>(pc_offset() + offset, pc_offset()));
-  }
   return offset >> kInstrSizeLog2;
 }
 

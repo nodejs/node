@@ -3,7 +3,9 @@
 // found in the LICENSE file.
 
 #include "src/wasm/wasm-module-sourcemap.h"
+
 #include <memory>
+#include <string>
 
 #include "src/api/api.h"
 #include "test/common/wasm/flag-utils.h"
@@ -92,6 +94,75 @@ TEST_F(WasmModuleSourceMapTest, InvalidSourceMap) {
   std::unique_ptr<WasmModuleSourceMap> wrong_mappings_ptr(
       new WasmModuleSourceMap(v8_isolate, wrong_mappings_str));
   EXPECT_FALSE(wrong_mappings_ptr->IsValid());
+}
+
+TEST_F(WasmModuleSourceMapTest, DiscardInvalidEntries) {
+  const char* source_maps[] = {
+      // The second filename is not a string.
+      R"({"version":3,"sources":["a",42],"mappings":""})",
+      // File index 0 with no sources.
+      R"({"version":3,"sources":[],"mappings":"AAAA"})",
+      // File index 1 with only one source.
+      R"({"version":3,"sources":["a"],"mappings":"ACAA"})",
+      // The second entry moves the file index from 0 to -1.
+      R"({"version":3,"sources":["a"],"mappings":"AAAA,ADAA"})",
+      // The byte offset would become negative.
+      R"({"version":3,"sources":["a"],"mappings":"AAAA,DAAA"})",
+      // The source line would become negative.
+      R"({"version":3,"sources":["a"],"mappings":"AAAA,AADA"})",
+  };
+
+  for (const char* source_map : source_maps) {
+    WasmModuleSourceMap parsed(v8_isolate(), NewString(source_map));
+    EXPECT_FALSE(parsed.IsValid()) << source_map;
+    EXPECT_EQ(sizeof(parsed), parsed.EstimateCurrentMemoryConsumption())
+        << source_map;
+  }
+}
+
+TEST_F(WasmModuleSourceMapTest, EmptyMappings) {
+  const char* source_maps[] = {
+      R"({"version":3,"sources":[],"mappings":""})",
+      R"({"version":3,"sources":["a"],"mappings":""})",
+      R"({"version":3,"sources":["a"],"mappings":",,"})",
+  };
+  for (const char* source_map : source_maps) {
+    WasmModuleSourceMap parsed(v8_isolate(), NewString(source_map));
+    ASSERT_TRUE(parsed.IsValid()) << source_map;
+    EXPECT_FALSE(parsed.HasSource(0, 1));
+    EXPECT_FALSE(parsed.HasValidEntry(0, 0));
+  }
+}
+
+TEST_F(WasmModuleSourceMapTest, UnsortedMappingsWithRepeatedOffset) {
+  // Repeat the mapping from offset 2 to a:1. An unstable sort can preserve
+  // the order of equal offsets by chance on small inputs.
+  std::string source_map =
+      R"({"version":3,"sources":["a","b","c"],"mappings":"EACA)";
+  for (int i = 0; i < 32; ++i) source_map += ",AAAA";
+  // Offset 0 maps to b:3, then offset 2 maps to c:5.
+  source_map += R"(,FCEA,ECEA"})";
+  WasmModuleSourceMap parsed(v8_isolate(), NewString(source_map.c_str()));
+
+  ASSERT_TRUE(parsed.IsValid());
+  EXPECT_TRUE(parsed.HasSource(0, 1));
+  EXPECT_EQ("b", parsed.GetFilename(1));
+  EXPECT_EQ(3u, parsed.GetSourceLine(1));
+  EXPECT_EQ("c", parsed.GetFilename(2));
+  EXPECT_EQ(5u, parsed.GetSourceLine(2));
+}
+
+TEST_F(WasmModuleSourceMapTest, ValidBackwardSourceDeltas) {
+  // Offset 0 maps to b:1, then both the file index and line return to 0.
+  const char source_map[] =
+      R"({"version":3,"sources":["a","b"],"mappings":"ACCA,CDDA"})";
+  WasmModuleSourceMap parsed(v8_isolate(), NewString(source_map));
+
+  ASSERT_TRUE(parsed.IsValid());
+  EXPECT_EQ("b", parsed.GetFilename(0));
+  EXPECT_EQ(1u, parsed.GetSourceLine(0));
+  EXPECT_EQ("a", parsed.GetFilename(1));
+  EXPECT_EQ(0u, parsed.GetSourceLine(1));
 }
 
 TEST_F(WasmModuleSourceMapTest, HasSource) {

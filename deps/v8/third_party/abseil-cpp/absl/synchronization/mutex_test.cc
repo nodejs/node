@@ -36,6 +36,7 @@
 #include "absl/random/random.h"
 #include "absl/synchronization/internal/create_thread_identity.h"
 #include "absl/synchronization/internal/thread_pool.h"
+#include "absl/synchronization/notification.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 
@@ -1119,11 +1120,15 @@ struct AcquireFromConditionStruct {
   absl::Mutex mu1;   // used to attempt to mess up state of mu0
   absl::CondVar cv;  // so the condition function can be invoked from
                      // CondVar::Wait().
+  absl::Notification started;
 };
 
 static bool ConditionWithAcquire(AcquireFromConditionStruct *x) {
   x->value++;  // count times this function is called
 
+  if (x->value == 1) {
+    x->started.Notify();
+  }
   if (x->value == 2 || x->value == 3) {
     // On the second and third invocation of this function, sleep for 100ms,
     // but with the side-effect of altering the state of a Mutex other than
@@ -1144,6 +1149,7 @@ static void WaitForCond2(AcquireFromConditionStruct *x) {
   // wait for cond0 to become true
   x->mu0.LockWhen(absl::Condition(&ConditionWithAcquire, x));
   x->done = true;
+  x->cv.Signal();
   x->mu0.unlock();
 }
 
@@ -1158,10 +1164,10 @@ TEST(Mutex, AcquireFromCondition) {
       std::bind(&WaitForCond2, &x));  // run WaitForCond2() in a thread T
   // T will hang because the first invocation of ConditionWithAcquire() will
   // return false.
-  absl::SleepFor(absl::Milliseconds(500));  // allow T time to hang
+  x.started.WaitForNotification();  // allow T time to hang
 
   x.mu0.lock();
-  x.cv.WaitWithTimeout(&x.mu0, absl::Milliseconds(500));  // wake T
+  x.cv.Wait(&x.mu0);  // wake T
   // T will be woken because the Wait() will call ConditionWithAcquire()
   // for the second time, and it will return true.
 
@@ -2340,6 +2346,200 @@ TEST(Mutex, ScopedLock) {
   {
     std::shared_lock l(mu);
     EXPECT_TRUE(l.owns_lock());
+  }
+}
+
+}  // namespace
+
+namespace absl {
+ABSL_NAMESPACE_BEGIN
+namespace synchronization_internal {
+
+class MutexTestPeer {
+ public:
+  [[nodiscard]] static bool TryLockSharedLooping(Mutex& mu)
+      ABSL_SHARED_TRYLOCK_FUNCTION(true, mu) {
+    return mu.TryLockSharedLooping();
+  }
+};
+
+}  // namespace synchronization_internal
+ABSL_NAMESPACE_END
+}  // namespace absl
+
+namespace {
+
+using absl::synchronization_internal::MutexTestPeer;
+
+TEST(Mutex, TryLockSharedLoopingBasic) {
+  struct {
+    absl::Mutex mu;
+    int value ABSL_GUARDED_BY(mu) = 0;
+  } state;
+
+  absl::Notification writer_locked;
+  absl::Notification release_writer;
+  std::thread writer([&]() {
+    state.mu.lock();
+    state.value = 1;
+    writer_locked.Notify();
+    release_writer.WaitForNotification();
+    state.mu.unlock();
+  });
+  writer_locked.WaitForNotification();
+  if (MutexTestPeer::TryLockSharedLooping(state.mu)) {
+    state.mu.unlock_shared();
+    ADD_FAILURE() << "TryLockSharedLooping succeeded while writer held mutex";
+  }
+  release_writer.Notify();
+  writer.join();
+
+  if (MutexTestPeer::TryLockSharedLooping(state.mu)) {
+    EXPECT_EQ(state.value, 1);
+    EXPECT_FALSE(state.mu.try_lock());
+    std::thread reader([&]() {
+      if (MutexTestPeer::TryLockSharedLooping(state.mu)) {
+        EXPECT_EQ(state.value, 1);
+        state.mu.unlock_shared();
+      } else {
+        ADD_FAILURE() << "concurrent TryLockSharedLooping failed";
+      }
+    });
+    reader.join();
+    EXPECT_FALSE(state.mu.try_lock());
+    state.mu.unlock_shared();
+  } else {
+    ADD_FAILURE() << "TryLockSharedLooping failed on unlocked mutex";
+  }
+
+  if (state.mu.try_lock()) {
+    state.mu.unlock();
+  } else {
+    ADD_FAILURE() << "try_lock failed after all shared locks released";
+  }
+}
+
+TEST(Mutex, TryLockSharedLoopingWithDebugLog) {
+  struct {
+    absl::Mutex mu;
+    int value ABSL_GUARDED_BY(mu) = 0;
+  } state;
+  state.mu.EnableDebugLog("looping_try_lock_mutex");
+
+  absl::Notification writer_locked;
+  absl::Notification release_writer;
+  std::thread writer([&]() {
+    state.mu.lock();
+    state.value = 1;
+    writer_locked.Notify();
+    release_writer.WaitForNotification();
+    state.mu.unlock();
+  });
+  writer_locked.WaitForNotification();
+  if (MutexTestPeer::TryLockSharedLooping(state.mu)) {
+    state.mu.unlock_shared();
+    ADD_FAILURE() << "TryLockSharedLooping succeeded while writer held mutex";
+  }
+  release_writer.Notify();
+  writer.join();
+
+  if (MutexTestPeer::TryLockSharedLooping(state.mu)) {
+    EXPECT_EQ(state.value, 1);
+    state.mu.unlock_shared();
+  } else {
+    ADD_FAILURE() << "TryLockSharedLooping failed on unlocked mutex";
+  }
+}
+
+TEST(Mutex, TryLockSharedLoopingReaderOnlyContention) {
+  constexpr int kNumThreads = 8;
+  constexpr int kItersPerThread = 20000;
+
+  absl::Mutex mu;
+  std::atomic<int> ready{0};
+  absl::Notification start;
+  std::atomic<bool> failed{false};
+
+  std::vector<std::thread> threads;
+  threads.reserve(kNumThreads);
+  for (int i = 0; i < kNumThreads; ++i) {
+    threads.emplace_back([&]() {
+      if (ready.fetch_add(1, std::memory_order_acq_rel) + 1 == kNumThreads) {
+        start.Notify();
+      }
+      start.WaitForNotification();
+      for (int iter = 0;
+           iter < kItersPerThread && !failed.load(std::memory_order_relaxed);
+           ++iter) {
+        if (MutexTestPeer::TryLockSharedLooping(mu)) {
+          mu.unlock_shared();
+        } else {
+          failed.store(true, std::memory_order_relaxed);
+          break;
+        }
+      }
+    });
+  }
+  for (std::thread& t : threads) {
+    t.join();
+  }
+  EXPECT_FALSE(failed.load(std::memory_order_relaxed));
+}
+
+TEST(Mutex, TryLockSharedLoopingReturnsFalseWhenWriterWaiting) {
+  struct {
+    absl::Mutex mu;
+    int value ABSL_GUARDED_BY(mu) = 0;
+  } state;
+  absl::Notification reader_acquired;
+  absl::Notification release_reader;
+  absl::Notification writer_started;
+
+  std::thread reader([&]() {
+    state.mu.lock_shared();
+    reader_acquired.Notify();
+    release_reader.WaitForNotification();
+    state.mu.unlock_shared();
+  });
+  reader_acquired.WaitForNotification();
+
+  std::thread writer([&]() {
+    writer_started.Notify();
+    state.mu.lock();
+    state.value = 1;
+    state.mu.unlock();
+  });
+
+  writer_started.WaitForNotification();
+  const absl::Time deadline = absl::Now() + absl::Seconds(15);
+  bool writer_queued = false;
+  while (absl::Now() < deadline) {
+    if (state.mu.try_lock_shared()) {
+      state.mu.unlock_shared();
+      absl::SleepFor(absl::Milliseconds(1));
+    } else {
+      writer_queued = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(writer_queued) << "timed out waiting for writer to queue";
+  if (writer_queued) {
+    if (MutexTestPeer::TryLockSharedLooping(state.mu)) {
+      state.mu.unlock_shared();
+      ADD_FAILURE()
+          << "TryLockSharedLooping succeeded while writer was waiting";
+    }
+  }
+
+  release_reader.Notify();
+  reader.join();
+  writer.join();
+
+  if (MutexTestPeer::TryLockSharedLooping(state.mu)) {
+    EXPECT_EQ(state.value, 1);
+    state.mu.unlock_shared();
+  } else {
+    ADD_FAILURE() << "TryLockSharedLooping failed after writer released";
   }
 }
 

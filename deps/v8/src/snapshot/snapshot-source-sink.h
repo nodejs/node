@@ -57,6 +57,7 @@ class SnapshotByteSource final {
   void Advance(int by) { position_ += by; }
 
   void CopyRaw(void* to, size_t number_of_bytes) {
+    DCHECK_GT(number_of_bytes, 0);
     DCHECK_LE(position_ + number_of_bytes, length_);
     memcpy(to, data_ + position_, number_of_bytes);
     position_ += number_of_bytes;
@@ -154,6 +155,7 @@ class V8_EXPORT_PRIVATE SnapshotByteSink {
 
   const std::vector<uint8_t>* data() const { return &data_; }
   uint8_t* MutableData() { return data_.data(); }
+  void Reserve(size_t size) { data_.reserve(size); }
   void Resize(size_t size) { data_.resize(size); }
 
  private:

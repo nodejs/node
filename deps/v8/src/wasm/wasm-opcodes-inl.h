@@ -13,6 +13,7 @@
 // Include the non-inl header before the rest of the headers.
 
 #include <array>
+#include <iterator>
 
 #include "src/base/template-utils.h"
 #include "src/codegen/signature.h"
@@ -41,18 +42,6 @@ constexpr const char* WasmOpcodes::OpcodeName(WasmOpcode opcode) {
   // random modules (e.g. fuzzer generated) can call this function with
   // random (invalid) opcodes. Handle those here:
   return "invalid opcode";
-}
-
-// static
-constexpr bool WasmOpcodes::IsPrefixOpcode(WasmOpcode opcode) {
-  switch (opcode) {
-#define CHECK_PREFIX(name, opcode) case k##name##Prefix:
-    FOREACH_PREFIX(CHECK_PREFIX)
-#undef CHECK_PREFIX
-    return true;
-    default:
-      return false;
-  }
 }
 
 // static
@@ -112,7 +101,7 @@ enum WasmOpcodeSig : uint8_t {
   constexpr inline int kReturnsCount_##name =                               \
       kTypes_##name[0] == kWasmVoid ? 0 : 1;                                \
   constexpr inline FunctionSig kSig_##name(                                 \
-      kReturnsCount_##name, static_cast<int>(arraysize(kTypes_##name)) - 1, \
+      kReturnsCount_##name, static_cast<int>(std::size(kTypes_##name)) - 1, \
       kTypes_##name + (1 - kReturnsCount_##name));
 FOREACH_SIGNATURE(DECLARE_SIG)
 #undef DECLARE_SIG

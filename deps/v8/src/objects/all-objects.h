@@ -9,15 +9,9 @@
 // plain headers: tools/metagen parses it before generated instance types and
 // builtin definitions exist, and object layout generation only needs class
 // declarations. PRESUBMIT.py checks that every V8_OBJECT header is listed.
-//
-// The includes must be direct because BUILD.gn declares only this file as an
-// input of the harvest. A header included through an intermediate header is
-// still harvested, but the intermediate is in neither the action's inputs nor
-// the depfile, so an incremental build keeps a stale instance-types.h.
 
 #include "src/ic/handler-configuration.h"
 #include "src/objects/abstract-code.h"
-#include "src/objects/allocation-site-scopes.h"
 #include "src/objects/allocation-site.h"
 #include "src/objects/api-callbacks.h"
 #include "src/objects/arguments.h"
@@ -38,7 +32,6 @@
 #include "src/objects/descriptor-array.h"
 #include "src/objects/dictionary.h"
 #include "src/objects/elements.h"
-#include "src/objects/embedder-data-array.h"
 #include "src/objects/embedder-data-slot.h"
 #include "src/objects/feedback-cell.h"
 #include "src/objects/feedback-vector.h"
@@ -82,7 +75,6 @@
 #include "src/objects/managed.h"
 #include "src/objects/map.h"
 #include "src/objects/maybe-object.h"
-#include "src/objects/megadom-handler.h"
 #include "src/objects/microtask.h"
 #include "src/objects/module.h"
 #include "src/objects/name.h"
@@ -104,12 +96,10 @@
 #include "src/objects/slots.h"
 #include "src/objects/sort-state.h"
 #include "src/objects/source-text-module.h"
-#include "src/objects/string-forwarding-table.h"
 #include "src/objects/string-set.h"
 #include "src/objects/string-table.h"
 #include "src/objects/string.h"
 #include "src/objects/struct.h"
-#include "src/objects/swiss-name-dictionary.h"
 #include "src/objects/synthetic-module.h"
 #include "src/objects/tagged-field.h"
 #include "src/objects/tagged-impl.h"

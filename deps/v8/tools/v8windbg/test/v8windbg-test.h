@@ -10,7 +10,7 @@ namespace internal {
 namespace v8windbg_test {
 
 void RunTests();
-
+void RunHandleTests(bool optimized = false);
 }
 }  // namespace internal
 }  // namespace v8

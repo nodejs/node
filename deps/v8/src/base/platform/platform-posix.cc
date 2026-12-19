@@ -531,7 +531,11 @@ void* OS::AllocateShared(size_t size, MemoryPermission access) {
 void OS::Free(void* address, size_t size) {
   DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % AllocatePageSize());
   DCHECK_EQ(0, size % AllocatePageSize());
-  CHECK_EQ(0, munmap(address, size));
+  if (munmap(address, size) != 0) [[unlikely]] {
+    // Unmapping can fail if the limit of VMAs is exceeded.
+    CHECK_EQ(ENOMEM, errno);
+    FatalOOM(OOMType::kProcess, "OS::Free");
+  }
 }
 
 // Darwin specific implementation in platform-darwin.cc.
@@ -551,14 +555,22 @@ void* OS::AllocateShared(void* hint, size_t size, MemoryPermission access,
 // static
 void OS::FreeShared(void* address, size_t size) {
   DCHECK_EQ(0, size % AllocatePageSize());
-  CHECK_EQ(0, munmap(address, size));
+  if (munmap(address, size) != 0) [[unlikely]] {
+    // Unmapping can fail if the limit of VMAs is exceeded.
+    CHECK_EQ(ENOMEM, errno);
+    FatalOOM(OOMType::kProcess, "OS::FreeShared");
+  }
 }
 
 // static
 void OS::Release(void* address, size_t size) {
   DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % CommitPageSize());
   DCHECK_EQ(0, size % CommitPageSize());
-  CHECK_EQ(0, munmap(address, size));
+  if (munmap(address, size) != 0) [[unlikely]] {
+    // Unmapping can fail if the limit of VMAs is exceeded.
+    CHECK_EQ(ENOMEM, errno);
+    FatalOOM(OOMType::kProcess, "OS::Release");
+  }
 }
 
 // static
@@ -870,7 +882,8 @@ class PosixMemoryMappedFile final : public OS::MemoryMappedFile {
 
 // static
 OS::MemoryMappedFile* OS::MemoryMappedFile::open(const char* name,
-                                                 FileMode mode) {
+                                                 FileMode mode,
+                                                 std::optional<void*> hint) {
   const char* fopen_mode = (mode == FileMode::kReadOnly) ? "r" : "r+";
   struct stat statbuf;
   // Make sure path exists and is not a directory.
@@ -886,8 +899,9 @@ OS::MemoryMappedFile* OS::MemoryMappedFile::open(const char* name,
             prot |= PROT_WRITE;
             flags = MAP_SHARED;
           }
+          void* const mmap_hint = hint ? *hint : OS::GetRandomMmapAddr();
           void* const memory =
-              mmap(OS::GetRandomMmapAddr(), size, prot, flags, fileno(file), 0);
+              mmap(mmap_hint, size, prot, flags, fileno(file), 0);
           if (memory != MAP_FAILED) {
             return new PosixMemoryMappedFile(file, memory, size);
           }
@@ -1189,8 +1203,15 @@ bool AddressSpaceReservation::AllocateShared(void* address, size_t size,
 
 bool AddressSpaceReservation::FreeShared(void* address, size_t size) {
   DCHECK(Contains(address, size));
-  return mmap(address, size, PROT_NONE, MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE,
-              -1, 0) == address;
+  void* ret = mmap(address, size, PROT_NONE,
+                   MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+  if (ret == MAP_FAILED) [[unlikely]] {
+    // Freeing shared pages can fail if the limit of VMAs is exceeded.
+    CHECK_EQ(ENOMEM, errno);
+    return false;
+  }
+  CHECK_EQ(ret, address);
+  return true;
 }
 #endif  // !V8_OS_ZOS
 
@@ -1294,18 +1315,9 @@ static void* ThreadEntry(void* arg) {
       break;
   }
 #elif V8_OS_LINUX || V8_OS_ZOS
-  switch (thread->priority()) {
-    case Thread::Priority::kBestEffort:
-      setpriority(PRIO_PROCESS, 0, 10);
-      break;
-    case Thread::Priority::kUserVisible:
-      setpriority(PRIO_PROCESS, 0, 1);
-      break;
-    case Thread::Priority::kUserBlocking:
-      setpriority(PRIO_PROCESS, 0, 0);
-      break;
-    case Thread::Priority::kDefault:
-      break;
+  if (std::optional<int> nice_value =
+          Thread::PriorityToNiceValue(thread->priority())) {
+    setpriority(PRIO_PROCESS, 0, *nice_value);
   }
 #endif
   DCHECK_NE(thread->data()->thread_, kNoThread);
@@ -1342,15 +1354,20 @@ bool Thread::Start() {
   {
     MutexGuard lock_guard(&data_->thread_creation_mutex_);
     result = pthread_create(&data_->thread_, &attr, ThreadEntry, this);
-    if (result != 0 || data_->thread_ == kNoThread) {
+    if (result != 0) {
+      data_->thread_ = kNoThread;
       return pthread_attr_destroy(&attr), false;
     }
+    DCHECK_NE(data_->thread_, kNoThread);
   }
-  result = pthread_attr_destroy(&attr);
-  return result == 0;
+  CHECK_EQ(0, pthread_attr_destroy(&attr));
+  return true;
 }
 
-void Thread::Join() { pthread_join(data_->thread_, nullptr); }
+void Thread::Join() {
+  DCHECK_NE(data_->thread_, kNoThread);
+  pthread_join(data_->thread_, nullptr);
+}
 
 static Thread::LocalStorageKey PthreadKeyToLocalKey(pthread_key_t pthread_key) {
 #if V8_OS_CYGWIN
@@ -1445,18 +1462,18 @@ bool MainThreadIsCurrentThread() {
 }  // namespace
 
 // static
-Stack::StackSlot Stack::ObtainCurrentThreadStackStart() {
+Stack::StackBounds Stack::ObtainCurrentThreadStackBounds() {
 #if V8_OS_ZOS
-  return __get_stack_start();
+  return {__get_stack_start(), nullptr};
 #elif V8_OS_OPENBSD
   stack_t stack;
   int error = pthread_stackseg_np(pthread_self(), &stack);
-  if(error) {
+  if (error) {
     DCHECK(MainThreadIsCurrentThread());
-    return nullptr;
+    return {nullptr, nullptr};
   }
   void* stack_start = reinterpret_cast<uint8_t*>(stack.ss_sp) + stack.ss_size;
-  return stack_start;
+  return {stack_start, stack.ss_sp};
 #else
   pthread_attr_t attr;
   int error = pthread_getattr_np(pthread_self(), &attr);
@@ -1466,9 +1483,9 @@ Stack::StackSlot Stack::ObtainCurrentThreadStackStart() {
     // pthread_getattr_np can fail for the main thread.
     // For the main thread we prefer using __libc_stack_end (if it exists) since
     // it generally provides a tighter limit for CSS.
-    return __libc_stack_end;
+    return {__libc_stack_end, nullptr};
 #else
-    return nullptr;
+    return {nullptr, nullptr};
 #endif  // !defined(V8_LIBC_GLIBC)
   }
   void* base;
@@ -1477,52 +1494,33 @@ Stack::StackSlot Stack::ObtainCurrentThreadStackStart() {
   CHECK(!error);
   pthread_attr_destroy(&attr);
   void* stack_start = reinterpret_cast<uint8_t*>(base) + size;
+  void* reserved_limit = base;
 #if defined(V8_LIBC_GLIBC)
   // __libc_stack_end is process global and thus is only valid for
   // the main thread. Check whether this is the main thread by checking
   // __libc_stack_end is within the thread's stack.
   if ((base <= __libc_stack_end) && (__libc_stack_end <= stack_start)) {
     DCHECK(MainThreadIsCurrentThread());
-    return __libc_stack_end;
+    stack_start = __libc_stack_end;
+    // Under `ulimit -s unlimited`, glibc clamps `base` to the highest mapping
+    // below the stack at startup, while later bottom-up mmaps (e.g. secondary
+    // Wasm stacks) can land above `base`. Fall back to nullptr in that case.
+    struct rlimit rlim;
+    if (getrlimit(RLIMIT_STACK, &rlim) != 0 || rlim.rlim_cur == RLIM_INFINITY) {
+      reserved_limit = nullptr;
+    }
   }
-#endif  // !defined(V8_LIBC_GLIBC)
-  return stack_start;
-#endif  // V8_OS_ZOS
-}
-
-// static
-Stack::StackSlot Stack::ObtainCurrentThreadStackReservedLimit() {
-#if V8_OS_ZOS
-  return nullptr;
-#elif V8_OS_OPENBSD
-  stack_t stack;
-  int error = pthread_stackseg_np(pthread_self(), &stack);
-  if (error) {
-    DCHECK(MainThreadIsCurrentThread());
-    return nullptr;
-  }
-  return stack.ss_sp;
-#else
-// For most libcs, pthread_getattr_np() returns the the stack reserved
-// limit on the main thread, but musl only returns the current high-water
-// mark at the time of the call. There's no macro to detect musl, so
-// let the caller do a fallback in cases where the libc is not one that
-// is known to work.
+#endif  // defined(V8_LIBC_GLIBC)
+  // For most libcs, pthread_getattr_np() returns the stack reserved limit on
+  // the main thread, but musl only returns the current high-water mark at the
+  // time of the call. There's no macro to detect musl, so let the caller do a
+  // fallback in cases where the libc is not one that is known to work.
 #if V8_OS_LINUX && !V8_LIBC_GLIBC && !V8_LIBC_BIONIC && !V8_LIBC_UCLIBC
-  if (syscall(__NR_gettid) == getpid()) return nullptr;
-#endif
-  pthread_attr_t attr;
-  int error = pthread_getattr_np(pthread_self(), &attr);
-  if (error) {
-    DCHECK(MainThreadIsCurrentThread());
-    return nullptr;
+  if (syscall(__NR_gettid) == getpid()) {
+    reserved_limit = nullptr;
   }
-  void* base;
-  size_t size;
-  error = pthread_attr_getstack(&attr, &base, &size);
-  CHECK(!error);
-  pthread_attr_destroy(&attr);
-  return base;
+#endif
+  return {stack_start, reserved_limit};
 #endif  // V8_OS_ZOS
 }
 

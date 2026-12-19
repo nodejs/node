@@ -7,6 +7,7 @@
 #endif  // V8_INTL_SUPPORT
 
 #include <cmath>
+#include <iterator>
 #include <list>
 #include <memory>
 
@@ -763,7 +764,9 @@ BUILTIN(LocaleConstructor) {
   // slot, then
   if (IsJSLocale(*tag)) {
     // a. Let tag be tag.[[Locale]].
-    locale_string = JSLocale::ToString(isolate, Cast<JSLocale>(tag));
+    ASSIGN_RETURN_FAILURE_ON_EXCEPTION(
+        isolate, locale_string,
+        JSLocale::ToString(isolate, Cast<JSLocale>(tag)));
   } else {  // 9. Else,
     // a. Let tag be ? ToString(tag).
     ASSIGN_RETURN_FAILURE_ON_EXCEPTION(isolate, locale_string,
@@ -999,7 +1002,7 @@ BUILTIN(LocalePrototypeToString) {
   HandleScope scope(isolate);
   CHECK_RECEIVER(JSLocale, locale, "Intl.Locale.prototype.toString");
 
-  return *JSLocale::ToString(isolate, locale);
+  RETURN_RESULT_OR_FAILURE(isolate, JSLocale::ToString(isolate, locale));
 }
 
 // https://tc39.es/ecma402/#sec-intl.RelativeTimeFormat.constructor
@@ -1039,7 +1042,7 @@ bool IsFastLocale(Tagged<Object> maybe_locale) {
   char second = chars[1] | 0x20;
   char language[] = {first, second};
   return !Intl::LocaleRequiresSpecialCaseMapping(
-      std::string_view(language, arraysize(language)));
+      std::string_view(language, std::size(language)));
 }
 
 // https://tc39.es/ecma402/#sup-string.prototype.tolocaleuppercase

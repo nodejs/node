@@ -129,6 +129,18 @@ crossbench_cbb_builder(
         ],
     },
 )
+crossbench_cbb_builder(
+    "web Linux x64 Try",
+    "perf/crossbench_web",
+    "Ubuntu-22.04",
+    "x86-64",
+    caches = [
+        swarming.cache(
+            path = "npmcache",
+            name = "npmcache",
+        ),
+    ],
+)
 
 luci.cq_group(
     name = "crossbench-main-cq",
@@ -169,6 +181,9 @@ luci.cq_group(
         ),
         luci.cq_tryjob_verifier(
             builder = "e2e-Others Android x64 Try",
+        ),
+        luci.cq_tryjob_verifier(
+            builder = "web Linux x64 Try",
         ),
     ],
 )

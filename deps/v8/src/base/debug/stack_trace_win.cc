@@ -15,15 +15,18 @@
 #endif
 
 #include <windows.h>
+
+// This has to come after windows.h.
 #include <dbghelp.h>
 #include <stddef.h>
 
+#include <atomic>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <string>
 
 #include "src/base/logging.h"
-#include "src/base/macros.h"
 
 namespace v8 {
 namespace base {
@@ -35,14 +38,14 @@ namespace {
 // exception. Only used in unit tests.
 LPTOP_LEVEL_EXCEPTION_FILTER g_previous_filter = nullptr;
 
-bool g_dump_stack_in_signal_handler = true;
+std::atomic<bool> g_dump_stack_in_signal_handler{true};
 bool g_initialized_symbols = false;
 DWORD g_init_error = ERROR_SUCCESS;
 
 // Prints the exception call stack.
 // This is the unit tests exception filter.
 long WINAPI StackDumpExceptionFilter(EXCEPTION_POINTERS* info) {  // NOLINT
-  if (g_dump_stack_in_signal_handler) {
+  if (g_dump_stack_in_signal_handler.load(std::memory_order_relaxed)) {
     debug::StackTrace(info).Print();
   }
   if (g_previous_filter) return g_previous_filter(info);
@@ -162,7 +165,7 @@ bool EnableInProcessStackDumping() {
   // Add stack dumping support on exception on windows. Similar to OS_POSIX
   // signal() handling in process_util_posix.cc.
   g_previous_filter = SetUnhandledExceptionFilter(&StackDumpExceptionFilter);
-  g_dump_stack_in_signal_handler = true;
+  g_dump_stack_in_signal_handler.store(true, std::memory_order_relaxed);
 
   // Need to initialize symbols early in the process or else this fails on
   // swarming (since symbols are in different directory than in the exes) and
@@ -171,12 +174,13 @@ bool EnableInProcessStackDumping() {
 }
 
 void DisableSignalStackDump() {
-  g_dump_stack_in_signal_handler = false;
+  g_dump_stack_in_signal_handler.store(false, std::memory_order_relaxed);
 }
 
 StackTrace::StackTrace() {
   // When walking our own stack, use CaptureStackBackTrace().
-  count_ = CaptureStackBackTrace(0, arraysize(trace_), trace_, nullptr);
+  count_ = CaptureStackBackTrace(0, static_cast<ULONG>(std::size(trace_)),
+                                 trace_, nullptr);
 }
 
 StackTrace::StackTrace(EXCEPTION_POINTERS* exception_pointers) {
@@ -225,11 +229,11 @@ void StackTrace::InitTrace(const CONTEXT* context_record) {
   while (StackWalk64(machine_type, GetCurrentProcess(), GetCurrentThread(),
                      &stack_frame, &context_copy, nullptr,
                      &SymFunctionTableAccess64, &SymGetModuleBase64, nullptr) &&
-         count_ < arraysize(trace_)) {
+         count_ < std::size(trace_)) {
     trace_[count_++] = reinterpret_cast<void*>(stack_frame.AddrPC.Offset);
   }
 
-  for (size_t i = count_; i < arraysize(trace_); ++i) trace_[i] = nullptr;
+  for (size_t i = count_; i < std::size(trace_); ++i) trace_[i] = nullptr;
 }
 
 void StackTrace::Print() const { OutputToStream(&std::cerr); }

@@ -32,8 +32,10 @@ assertEquals([1, /*hole*/, 2, 42, 43], smi_arr);
 push_arr(obj_arr, [], "c");
 assertEquals([{}, /*hole*/, "ab", [], "c"], obj_arr);
 
-// Storing a non-smi into a Smi array will deopt.
+// Storing a non-smi into a Smi array transitions it in-place without deopting.
 smi_arr = [1, /*hole*/, 2];
 push_arr(smi_arr, 17, "x");
 assertEquals([1, /*hole*/, 2, 17, "x"], smi_arr);
-assertUnoptimized(push_arr);
+assertTrue(%HasObjectElements(smi_arr));
+assertTrue(%HasHoleyElements(smi_arr));
+assertOptimized(push_arr);

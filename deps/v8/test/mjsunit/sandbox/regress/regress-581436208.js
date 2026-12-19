@@ -10,13 +10,23 @@ const write32 = (addr, val) => memory.setUint32(addr >>> 0, val >>> 0, true);
 const addressOf = (obj) => Sandbox.getAddressOf(obj) >>> 0;
 const tagged = (obj) => (addressOf(obj) + 1) >>> 0;
 
+const kMapBitField3Offset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('MAP_TYPE'), 'bit_field3');
+const kNameDictionaryObjectsOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('NAME_DICTIONARY_TYPE'), 'objects');
+// HashTable::kCapacityIndex = 2, NameDictionary::kElementsStartIndex = 6.
+const kNameDictionaryCapacityOffset = kNameDictionaryObjectsOffset + 2 * 4;
+const kNameDictionaryElementsStartOffset = kNameDictionaryObjectsOffset + 6 * 4;
+
 function findPropertySlot(obj, key) {
   const map = (read32(addressOf(obj)) - 1) >>> 0;
-  assertTrue((read32(map + 12) & (1 << 21)) !== 0);
-  const dictionary = (read32(addressOf(obj) + 4) - 1) >>> 0;
-  const capacity = read32(dictionary + 16) >>> 1;
+  assertTrue((read32(map + kMapBitField3Offset) & (1 << 21)) !== 0);
+  const propertiesOffset = Sandbox.getFieldOffset(
+      Sandbox.getInstanceTypeIdOf(obj), 'properties_or_hash');
+  const dictionary = (read32(addressOf(obj) + propertiesOffset) - 1) >>> 0;
+  const capacity = read32(dictionary + kNameDictionaryCapacityOffset) >>> 1;
   for (let i = 0; i < capacity; ++i) {
-    const entry = dictionary + 32 + 12 * i;
+    const entry = dictionary + kNameDictionaryElementsStartOffset + 12 * i;
     if (read32(entry) === tagged(key)) return entry + 4;
   }
   throw new Error('Property slot not found: ' + key);

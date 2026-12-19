@@ -15,6 +15,7 @@
 
 #include "include/v8-metrics.h"
 #include "src/base/platform/time.h"
+#include "src/base/strong-alias.h"
 #include "src/base/unique-array.h"
 #include "src/common/globals.h"
 #include "src/handles/maybe-handles.h"
@@ -67,15 +68,21 @@ V8_EXPORT_PRIVATE WasmError ValidateAndSetBuiltinImports(
 V8_EXPORT_PRIVATE
 std::shared_ptr<wasm::WasmWrapperHandle> CompileImportWrapperForTest(
     Isolate* isolate, ImportCallKind kind, const CanonicalSig* sig,
-    int expected_arity, Suspend suspend);
+    uint16_t expected_arity, Suspend suspend);
 
 // Triggered by the WasmCompileLazy builtin.
 void CompileLazy(Isolate*, NativeModule*, int func_index);
 
+using AllowBackpressure = base::StrongAlias<struct AllowBackpressureTag, bool>;
+
 // Trigger tier-up of a particular function to TurboFan. If tier-up was already
-// triggered, we instead increase the priority with exponential back-off.
-V8_EXPORT_PRIVATE void TriggerTierUp(Isolate*, Tagged<WasmTrustedInstanceData>,
-                                     int func_index);
+// triggered, we instead increase the priority with exponential back-off. When
+// `allow_backpressure` is true, first-time triggers may be deferred and the
+// function's tiering budget reset to a larger value under background
+// compilation backlog.
+V8_EXPORT_PRIVATE void TriggerTierUp(
+    Isolate*, Tagged<WasmTrustedInstanceData>, int func_index,
+    AllowBackpressure allow_backpressure = AllowBackpressure{true});
 // Synchronous version of the above.
 V8_EXPORT_PRIVATE void TierUpNowForTesting(Isolate*,
                                            Tagged<WasmTrustedInstanceData>,
@@ -295,11 +302,7 @@ class V8_EXPORT_PRIVATE TransitiveTypeFeedbackProcessor {
  public:
   static void Process(Isolate* isolate,
                       Tagged<WasmTrustedInstanceData> trusted_instance_data,
-                      int func_index) {
-    TransitiveTypeFeedbackProcessor ttfp{isolate, trusted_instance_data};
-    ttfp.queue_.insert(func_index);
-    ttfp.ProcessQueue();
-  }
+                      int func_index);
 
   static void ProcessAll(Isolate* isolate,
                          Tagged<WasmTrustedInstanceData> trusted_instance_data);

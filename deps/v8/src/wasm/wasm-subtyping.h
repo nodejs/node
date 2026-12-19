@@ -76,6 +76,17 @@ V8_INLINE bool IsSubtypeOf(ValueType subtype, ValueType supertype,
   return IsSubtypeOfImpl(subtype, supertype, sub_module, super_module);
 }
 
+// Fast check for trivial subtyping: exact equality, or (ref H) <: (ref null H)
+// for the same heap type H (common in WasmGC). {kIsNullableBit} is always 0 for
+// non-reference types, so this folds to {subtype == supertype} when {supertype}
+// is a non-nullable constant.
+V8_INLINE constexpr bool IsTrivialSubtypeOf(ValueType subtype,
+                                            ValueType supertype) {
+  uint32_t sub = subtype.raw_bit_field();
+  uint32_t super = supertype.raw_bit_field();
+  return (sub | (super & ValueTypeBase::kIsNullableBit)) == super;
+}
+
 // Checks if {subtype} is a subtype of {supertype} (both defined in {module}).
 // TODO(369369573): Make sure this overload is not misused.
 V8_INLINE bool IsSubtypeOf(ValueType subtype, ValueType supertype,

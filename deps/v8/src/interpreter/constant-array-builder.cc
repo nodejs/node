@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <functional>
+#include <iterator>
 #include <set>
 
 #include "src/ast/ast-value-factory.h"
@@ -149,7 +150,7 @@ ConstantArrayBuilder::ConstantArrayBuilder(Zone* zone)
 }
 
 size_t ConstantArrayBuilder::size() const {
-  size_t i = arraysize(idx_slice_);
+  size_t i = std::size(idx_slice_);
   while (i > 0) {
     ConstantArraySlice* slice = idx_slice_[--i];
     if (slice->size() > 0) {
@@ -298,7 +299,7 @@ ConstantArrayBuilder::index_t ConstantArrayBuilder::AllocateIndex(
 
 ConstantArrayBuilder::index_t ConstantArrayBuilder::AllocateIndexArray(
     ConstantArrayBuilder::Entry entry, size_t count) {
-  for (size_t i = 0; i < arraysize(idx_slice_); ++i) {
+  for (size_t i = 0; i < std::size(idx_slice_); ++i) {
     if (idx_slice_[i]->available() >= count) {
       return static_cast<index_t>(idx_slice_[i]->Allocate(entry, count));
     }
@@ -350,7 +351,7 @@ void ConstantArrayBuilder::SetJumpTableSmi(size_t index, Tagged<Smi> smi) {
 
 OperandSize ConstantArrayBuilder::CreateReservedEntry(
     OperandSize minimum_operand_size) {
-  for (size_t i = 0; i < arraysize(idx_slice_); ++i) {
+  for (size_t i = 0; i < std::size(idx_slice_); ++i) {
     if (idx_slice_[i]->available() > 0 &&
         idx_slice_[i]->operand_size() >= minimum_operand_size) {
       idx_slice_[i]->Reserve();

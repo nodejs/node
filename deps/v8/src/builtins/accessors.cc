@@ -25,14 +25,14 @@
 #include "src/objects/object-conversions-inl.h"
 #include "src/objects/property-details.h"
 #include "src/objects/prototype.h"
+#include "src/objects/script-inl.h"
 
 namespace v8 {
 namespace internal {
 
 DirectHandle<AccessorInfo> Accessors::MakeAccessor(
     Isolate* isolate, DirectHandle<Name> name_for_cpu_profiler,
-    AccessorNameGetterCallback getter,
-    AccessorNameBooleanSetterCallback setter) {
+    AccessorNameGetterCallback getter, AccessorNameSetterCallback setter) {
   Factory* factory = isolate->factory();
   name_for_cpu_profiler = factory->InternalizeName(name_for_cpu_profiler);
   DirectHandle<AccessorInfo> info = factory->NewAccessorInfo();
@@ -209,10 +209,8 @@ void Accessors::ArrayLengthSetter(
   }
 
   if (JSArray::SetLength(isolate, array, length).IsNothing()) {
-    // TODO(victorgomes): AccessorNameBooleanSetterCallback does not handle
-    // exceptions.
-    FATAL("Fatal JavaScript invalid array length %u", length);
-    UNREACHABLE();
+    DCHECK(isolate->has_exception());
+    return;
   }
 
   uint32_t actual_new_len = 0;
@@ -382,6 +380,14 @@ DirectHandle<AccessorInfo> Accessors::MakeFunctionNameInfo(Isolate* isolate) {
 
 namespace {
 
+// Parameter values may be unavailable, e.g. generators pass dummy arguments
+// when resuming, and optimized code may elide unused parameters. Report those
+// as undefined.
+Tagged<Object> SanitizeArgument(Isolate* isolate, Tagged<Object> value) {
+  if (IsAnyHole(value)) return ReadOnlyRoots(isolate).undefined_value();
+  return value;
+}
+
 Handle<JSObject> ArgumentsFromDeoptInfo(JavaScriptFrame* frame,
                                         int inlined_frame_index) {
   Isolate* isolate = frame->isolate();
@@ -412,8 +418,8 @@ Handle<JSObject> ArgumentsFromDeoptInfo(JavaScriptFrame* frame,
     // If we materialize any object, we should deoptimize the frame because we
     // might alias an object that was eliminated by escape analysis.
     should_deoptimize = should_deoptimize || iter->IsMaterializedObject();
-    DirectHandle<Object> value = iter->GetValue();
-    array->set(i, *value);
+    Tagged<Object> value = SanitizeArgument(isolate, *iter->GetValue());
+    array->set(i, value);
     iter++;
   }
   arguments->set_elements(*array);
@@ -448,16 +454,13 @@ Handle<JSObject> GetFrameArguments(Isolate* isolate,
   DirectHandle<FixedArray> array = isolate->factory()->NewFixedArray(length);
 
   // Copy the parameters to the arguments object.
-  DCHECK_EQ(array->ulength().value(), length);
+  DCHECK_EQ(array->length().value(), length);
   for (uint32_t i = 0; i < length; i++) {
     Tagged<Object> value = frame->GetParameter(i);
-    if (IsTheHole(value)) {
-      // Generators currently use holes as dummy arguments when resuming.  We
-      // must not leak those.
-      DCHECK(IsResumableFunction(function->shared()->kind()));
-      value = ReadOnlyRoots(isolate).undefined_value();
-    }
-    array->set(i, value);
+    // Generators currently use holes as dummy arguments when resuming.
+    DCHECK_IMPLIES(IsTheHole(value),
+                   IsResumableFunction(function->shared()->kind()));
+    array->set(i, SanitizeArgument(isolate, value));
   }
   arguments->set_elements(*array);
 
@@ -469,8 +472,8 @@ Handle<JSObject> GetFrameArguments(Isolate* isolate,
         ArgumentsFromDeoptInfo(frame, function_index);
     DirectHandle<FixedArray> elements_from_deopt_info(
         Cast<FixedArray>(arguments_from_deopt_info->elements()), isolate);
-    uint32_t common_length =
-        std::min(length, elements_from_deopt_info->ulength().value());
+    const uint32_t common_length =
+        std::min(length, elements_from_deopt_info->length().value());
     for (uint32_t i = 0; i < common_length; i++) {
       array->set(i, elements_from_deopt_info->get(i));
     }
@@ -497,8 +500,16 @@ Handle<JSObject> Accessors::FunctionGetArguments(JavaScriptFrame* frame,
 
 static inline bool AllowAccessToFunction(Tagged<Context> current_context,
                                          Tagged<JSFunction> function) {
-  return current_context->native_context()->HasSameSecurityTokenAs(
-      function->context()->native_context());
+  if (!current_context->native_context()->HasSameSecurityTokenAs(
+          function->context()->native_context())) {
+    return false;
+  }
+  // Opaque scripts run in the embedder's native context, so the security token
+  // check above passes. Treat their functions as inaccessible to avoid leaking
+  // them or their arguments via legacy caller/arguments.
+  Tagged<Object> script = function->shared()->script();
+  return !IsScript(script) ||
+         !Cast<Script>(script)->IsOpaqueAndNotSharedCrossOrigin();
 }
 
 // static
@@ -513,6 +524,7 @@ DirectHandle<Object> Accessors::GetLegacyFunctionArguments(
       JavaScriptFrame* frame = it.frame();
       FrameSummaries summaries = frame->Summarize();
       for (int i = summaries.size() - 1; i >= 0; i--) {
+        if (!summaries.frames[i].IsJavaScript()) continue;
         DirectHandle<JSFunction> frame_function =
             summaries.frames[i].AsJavaScript().function();
         // Don't cross origins boundary we are not allowed to access.
@@ -520,7 +532,7 @@ DirectHandle<Object> Accessors::GetLegacyFunctionArguments(
           return null_value;
         }
         if (*frame_function == *function) {
-          return GetFrameArguments(isolate, &it, i);
+          return GetFrameArguments(isolate, &it, summaries.GetJSFrameIndex(i));
         }
       }
     }
@@ -567,14 +579,15 @@ class FrameFunctionIterator {
   // the value to JavaScript. Make sure to store the materialized value and
   // trigger a deoptimization of the underlying frame.
   DirectHandle<JSFunction> MaterializeFunction() {
-    if (inlined_frame_index_ == 0) return function_;
+    int jsframe_index = summaries_.GetJSFrameIndex(inlined_frame_index_);
+    if (jsframe_index == 0) return function_;
 
     JavaScriptFrame* frame = frame_iterator_.frame();
     TranslatedState translated_values(frame);
     translated_values.Prepare(frame->fp());
 
     TranslatedFrame* translated_frame =
-        translated_values.GetFrameFromJSFrameIndex(inlined_frame_index_);
+        translated_values.GetFrameFromJSFrameIndex(jsframe_index);
     TranslatedFrame::iterator iter = translated_frame->begin();
 
     // First value is the function.
@@ -601,6 +614,7 @@ class FrameFunctionIterator {
       }
 
       --inlined_frame_index_;
+      if (!summaries_.frames[inlined_frame_index_].IsJavaScript()) continue;
       DirectHandle<JSFunction> next_function =
           summaries_.frames[inlined_frame_index_].AsJavaScript().function();
       // Don't cross origins boundary we are not allowed to access.

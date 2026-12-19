@@ -44,6 +44,15 @@ defaults_crossbench_try = {
     "resultdb_bq_table_prefix": "try",
 }
 
+defaults_web_tests_try = {
+    "executable": "recipe:v8",
+    "swarming_tags": ["vpython:native-python-wrapper"],
+    "dimensions": {"pool": "luci.flex.try"},
+    "service_account": V8_TRY_ACCOUNT,
+    "execution_timeout": 1800,
+    "resultdb_bq_table_prefix": "try",
+}
+
 defaults_triggered = {
     "executable": "recipe:v8",
     "swarming_tags": ["vpython:native-python-wrapper"],
@@ -62,8 +71,10 @@ defaults_triggered = {
 
 bucket_defaults = {
     "ci": defaults_ci,
+    "ci.experimental": defaults_ci,
     "ci-hp": defaults_ci_hp,
     "crossbench.try": defaults_crossbench_try,
     "try": defaults_try,
     "try.triggered": defaults_triggered,
+    "web_tests.try": defaults_web_tests_try,
 }

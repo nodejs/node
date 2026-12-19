@@ -7,13 +7,20 @@
 %define class-name PerfectKeywordHash
 %define word-array-name kPerfectKeywordHashTable
 %define length-table-name kPerfectKeywordLengthTable
-%7bit
 %compare-lengths
 %enum
 %readonly-tables
 %compare-strncmp
 
-struct PerfectKeywordHashTableEntry { const char* name; Token::Value value; };
+// The name is stored inline to avoid a dependent load and relocations. Entries
+// are aligned to their size so they don't cross a cache line.
+struct PerfectKeywordHashTableEntry {
+  static constexpr int kSize = 16;
+  alignas(kSize) char name[kSize - sizeof(Token::Value)];
+  Token::Value value;
+};
+static_assert(sizeof(PerfectKeywordHashTableEntry) ==
+              PerfectKeywordHashTableEntry::kSize);
 %%
 accessor, Token::kAccessor
 async, Token::kAsync

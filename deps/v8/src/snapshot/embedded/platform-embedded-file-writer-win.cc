@@ -116,8 +116,9 @@ void EmitUnwindData(PlatformEmbeddedFileWriterWin* w,
   {
     static_assert(Builtins::kAllBuiltinsAreIsolateIndependent);
     Address prev_builtin_end_offset = 0;
-    for (Builtin builtin = Builtins::kFirst; builtin <= Builtins::kLast;
-         ++builtin) {
+    for (ReorderedBuiltinIndex embedded_index = 0;
+         embedded_index < Builtins::kBuiltinCount; ++embedded_index) {
+      Builtin builtin = blob->GetBuiltinId(embedded_index);
       const int builtin_index = static_cast<int>(builtin);
       // Some builtins are leaf functions from the point of view of Win64 stack
       // walking: they do not move the stack pointer and do not require a PDATA
@@ -202,8 +203,9 @@ void EmitUnwindData(PlatformEmbeddedFileWriterWin* w,
   std::vector<win64_unwindinfo::FrameOffsets> fp_adjustments;
 
   static_assert(Builtins::kAllBuiltinsAreIsolateIndependent);
-  for (Builtin builtin = Builtins::kFirst; builtin <= Builtins::kLast;
-       ++builtin) {
+  for (ReorderedBuiltinIndex embedded_index = 0;
+       embedded_index < Builtins::kBuiltinCount; ++embedded_index) {
+    Builtin builtin = blob->GetBuiltinId(embedded_index);
     const int builtin_index = static_cast<int>(builtin);
     if (unwind_infos[builtin_index].is_leaf_function()) continue;
 

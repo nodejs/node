@@ -15,6 +15,10 @@
 #include "src/deoptimizer/deoptimizer.h"
 #include "src/objects/code-inl.h"
 
+#if V8_ENABLE_WEBASSEMBLY
+#include "src/wasm/wasm-objects-inl.h"
+#endif  // V8_ENABLE_WEBASSEMBLY
+
 #ifdef ENABLE_DISASSEMBLER
 #include "src/diagnostics/disassembler.h"
 #include "src/diagnostics/eh-frame.h"
@@ -47,7 +51,8 @@ void Code::ClearEmbeddedObjectsAndJSDispatchHandles(Heap* heap) {
          !it.done(); it.next()) {
       const auto mode = it.rinfo()->rmode();
       if (RelocInfo::IsEmbeddedObjectMode(mode)) {
-        it.rinfo()->set_target_object(istream, undefined, SKIP_WRITE_BARRIER);
+        it.rinfo()->set_target_object(heap->isolate(), istream, undefined,
+                                      SKIP_WRITE_BARRIER);
       } else {
         it.rinfo()->set_js_dispatch_handle(istream, kNullJSDispatchHandle,
                                            SKIP_WRITE_BARRIER);
@@ -104,7 +109,7 @@ bool Code::IsIsolateIndependent(Isolate* isolate) {
       ~RelocInfo::ModeMask(RelocInfo::VENEER_POOL) &
       ~RelocInfo::ModeMask(RelocInfo::WASM_CANONICAL_SIG_ID) &
       ~RelocInfo::ModeMask(RelocInfo::WASM_CODE_POINTER_TABLE_ENTRY) &
-      ~RelocInfo::ModeMask(RelocInfo::WASM_CODE_POINTER);
+      ~RelocInfo::ModeMask(RelocInfo::WASM_EFFECT_HANDLER_SLICE);
   static_assert(kModeMask ==
                 (RelocInfo::ModeMask(RelocInfo::CODE_TARGET) |
                  RelocInfo::ModeMask(RelocInfo::RELATIVE_CODE_TARGET) |
@@ -153,7 +158,7 @@ bool Code::Inlines(Tagged<SharedFunctionInfo> sfi) {
   DCHECK(is_optimized_code());
   DisallowGarbageCollection no_gc;
   Tagged<DeoptimizationData> const data = deoptimization_data();
-  if (data->ulength().value() == 0) return false;
+  if (data->length().value() == 0) return false;
   if (data->GetSharedFunctionInfo() == sfi) return true;
   Tagged<DeoptimizationLiteralArray> const literals = data->LiteralArray();
   int const inlined_count = data->InlinedFunctionCount().value();
@@ -162,6 +167,31 @@ bool Code::Inlines(Tagged<SharedFunctionInfo> sfi) {
   }
   return false;
 }
+
+#if V8_ENABLE_WEBASSEMBLY
+bool Code::InlinesWasmFunction(const wasm::NativeModule* native_module,
+                               int func_index) {
+  DCHECK(is_optimized_code());
+  DisallowGarbageCollection no_gc;
+  Tagged<DeoptimizationData> const data = deoptimization_data();
+  if (data->length().value() == 0) return false;
+  IsolateForSandbox isolate = GetCurrentIsolateForSandbox();
+  Tagged<DeoptimizationLiteralArray> const literals = data->LiteralArray();
+  int const inlined_count = data->InlinedFunctionCount().value();
+  for (int i = 0; i < inlined_count; ++i) {
+    Tagged<SharedFunctionInfo> sfi = Cast<SharedFunctionInfo>(literals->get(i));
+    if (sfi->HasWasmExportedFunctionData(isolate)) {
+      Tagged<WasmExportedFunctionData> wasm_data =
+          sfi->wasm_exported_function_data();
+      if (wasm_data->instance_data()->native_module() == native_module &&
+          (func_index < 0 || wasm_data->function_index() == func_index)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+#endif  // V8_ENABLE_WEBASSEMBLY
 
 void Code::SetMarkedForDeoptimization(Isolate* isolate,
                                       LazyDeoptimizeReason reason) {
@@ -235,7 +265,7 @@ void Code::SetMarkedForDeoptimization(Isolate* isolate,
     Address end = instruction_end();
     if (uses_deoptimization_data()) {
       Tagged<DeoptimizationData> data = deoptimization_data();
-      if (data->ulength().value() > 0) {
+      if (data->length().value() > 0) {
         end = start + data->DeoptExitStart().value();
       }
     }

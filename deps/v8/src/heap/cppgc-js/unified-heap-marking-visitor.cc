@@ -9,7 +9,6 @@
 #include "src/heap/cppgc-js/unified-heap-marking-state-inl.h"
 #include "src/heap/heap.h"
 #include "src/heap/mark-compact.h"
-#include "src/heap/minor-mark-sweep.h"
 
 namespace v8 {
 namespace internal {
@@ -18,11 +17,9 @@ namespace {
 std::unique_ptr<MarkingWorklists::Local> GetV8MarkingWorklists(
     Heap* heap, cppgc::internal::CollectionType collection_type) {
   if (!heap) return {};
-  auto* worklist =
-      (collection_type == cppgc::internal::CollectionType::kMajor)
-          ? heap->mark_compact_collector()->marking_worklists()
-          : heap->minor_mark_sweep_collector()->marking_worklists();
-  return std::make_unique<MarkingWorklists::Local>(worklist);
+  DCHECK_EQ(cppgc::internal::CollectionType::kMajor, collection_type);
+  return std::make_unique<MarkingWorklists::Local>(
+      heap->mark_compact_collector()->marking_worklists());
 }
 }  // namespace
 
@@ -124,12 +121,6 @@ ConcurrentUnifiedHeapMarkingVisitor::ConcurrentUnifiedHeapMarkingVisitor(
   // are not yet attached to an Isolate.
   if (v8_heap) {
     current_isolate_scope_.emplace(v8_heap->isolate());
-#ifdef V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
-    // This method might be called on a thread that's not bound to any Isolate
-    // and thus IsolateGroup::current could be unset.
-    saved_isolate_group_ = IsolateGroup::current();
-    IsolateGroup::set_current(v8_heap->isolate()->isolate_group());
-#endif
   }
 }
 
@@ -137,9 +128,6 @@ ConcurrentUnifiedHeapMarkingVisitor::~ConcurrentUnifiedHeapMarkingVisitor() {
   if (local_marking_worklist_) {
     local_marking_worklist_->Publish();
   }
-#ifdef V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
-  IsolateGroup::set_current(saved_isolate_group_);
-#endif
 }
 
 bool ConcurrentUnifiedHeapMarkingVisitor::DeferTraceToMutatorThreadIfConcurrent(

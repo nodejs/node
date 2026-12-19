@@ -708,20 +708,20 @@ int Assembler::target_at(int pos, bool is_internal) {
   }
   // Check we have a branch or jump instruction.
   DCHECK(IsBranch(instr) || IsJ(instr) || IsJal(instr) || IsLui(instr) ||
-         IsMov(instr, t8, ra));
+         IsMov(instr, t8, ra) || IsAddImmediate(instr));
   // Do NOT change this to <<2. We rely on arithmetic shifts here, assuming
   // the compiler uses arithmetic shifts for signed integers.
   if (IsBranch(instr)) {
     return AddBranchOffset(pos, instr);
+  } else if (IsAddImmediate(instr)) {
+    int32_t imm32 = instr & static_cast<int32_t>(kImm16Mask);
+    imm32 = (imm32 << 16) >> 16;
+    if (imm32 == kEndOfChain) {
+      return kEndOfChain;
+    }
+    return pos + Assembler::kBranchPCOffset + imm32;
   } else if (IsMov(instr, t8, ra)) {
     int32_t imm32;
-    if (IsAddImmediate(instr_at(pos + kInstrSize))) {
-      Instr instr_daddiu = instr_at(pos + kInstrSize);
-      imm32 = instr_daddiu & static_cast<int32_t>(kImm16Mask);
-      imm32 = (imm32 << 16) >> 16;
-      return imm32;
-    }
-
     Instr instr_lui = instr_at(pos + 2 * kInstrSize);
     Instr instr_ori = instr_at(pos + 3 * kInstrSize);
     DCHECK(IsLui(instr_lui));
@@ -869,17 +869,14 @@ void Assembler::target_at_put(int pos, int target_pos, bool is_internal) {
                    instr_ori | ((imm >> 16) & kImm16Mask));
       instr_at_put(pos + 3 * kInstrSize, instr_ori2 | (imm & kImm16Mask));
     }
+  } else if (IsAddImmediate(instr)) {
+    int32_t imm_short = target_pos - pos;
+    CHECK(is_int16(imm_short));
+
+    instr &= ~kImm16Mask;
+    instr_at_put(pos, instr | (imm_short & kImm16Mask));
+    return;
   } else if (IsMov(instr, t8, ra)) {
-    if (IsAddImmediate(instr_at(pos + kInstrSize))) {
-      Instr instr_daddiu = instr_at(pos + kInstrSize);
-      int32_t imm_short = target_pos - pos;
-      DCHECK(is_int16(imm_short));
-
-      instr_daddiu &= ~kImm16Mask;
-      instr_at_put(pos + kInstrSize, instr_daddiu | (imm_short & kImm16Mask));
-      return;
-    }
-
     Instr instr_lui = instr_at(pos + 2 * kInstrSize);
     Instr instr_ori = instr_at(pos + 3 * kInstrSize);
     DCHECK(IsLui(instr_lui));
@@ -969,9 +966,7 @@ void Assembler::bind_to(Label* L, int pos) {
   bool is_internal = false;
   if (L->is_linked() && !trampoline_emitted_) {
     unbound_labels_count_--;
-    if (!is_internal_reference(L)) {
-      next_buffer_check_ += kTrampolineSlotsSize;
-    }
+    next_buffer_check_ += kTrampolineSlotsSize;
   }
 
   while (L->is_linked()) {
@@ -998,7 +993,8 @@ void Assembler::bind_to(Label* L, int pos) {
         target_at_put(fixup_pos, pos, false);
       } else {
         DCHECK(IsJ(instr) || IsJal(instr) || IsLui(instr) ||
-               IsEmittedConstant(instr) || IsMov(instr, t8, ra));
+               IsEmittedConstant(instr) || IsMov(instr, t8, ra) ||
+               IsAddImmediate(instr));
         target_at_put(fixup_pos, pos, false);
       }
     }
@@ -1415,7 +1411,7 @@ int32_t Assembler::branch_offset_helper(Label* L, OffsetSize bits) {
   }
 
   int32_t offset = target_pos - (pc_offset() + kBranchPCOffset + pad);
-  DCHECK(is_intn(offset, bits + 2));
+  CHECK(is_intn(offset, bits + 2));
   DCHECK_EQ(offset & 3, 0);
 
   return offset;
@@ -3822,8 +3818,11 @@ void Assembler::dd(Label* label) {
   if (label->is_bound()) {
     data = reinterpret_cast<uint64_t>(buffer_start_ + label->pos());
   } else {
+    if (!label->is_linked() && !trampoline_emitted_) {
+      unbound_labels_count_++;
+      next_buffer_check_ -= kTrampolineSlotsSize;
+    }
     data = jump_address(label);
-    unbound_labels_count_++;
     internal_reference_positions_.insert(label->pos());
   }
   RecordRelocInfo(RelocInfo::INTERNAL_REFERENCE);

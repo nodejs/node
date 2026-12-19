@@ -1,9 +1,14 @@
-//===--- Definitions of common thread items ---------------------*- C++ -*-===//
+//===----------------------------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// Platform-independent definitions of common thread items.
+///
 //===----------------------------------------------------------------------===//
 
 #include "src/__support/threads/thread.h"
@@ -86,6 +91,8 @@ public:
   }
 
   bool is_valid_key(unsigned int key) {
+    if (key >= TSS_KEY_COUNT)
+      return false;
     cpp::lock_guard lock(mtx);
     return units[key].active;
   }

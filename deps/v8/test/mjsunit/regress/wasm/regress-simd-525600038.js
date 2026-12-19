@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// Flags: --allow-natives-syntax --future-wasm-simd-opt
+// Flags: --allow-natives-syntax --wasm-deep-shuffle-opt
 
 d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
 

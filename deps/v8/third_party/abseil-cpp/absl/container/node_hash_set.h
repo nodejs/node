@@ -513,35 +513,6 @@ void swap(node_hash_set<T, H, E, A>& x,
 
 namespace container_internal {
 
-// c_for_each_fast(node_hash_set<>, Function)
-//
-// Container-based version of the <algorithm> `std::for_each()` function to
-// apply a function to a container's elements.
-// There is no guarantees on the order of the function calls.
-// Erasure and/or insertion of elements in the function is not allowed.
-template <typename T, typename H, typename E, typename A, typename Function>
-std::decay_t<Function> c_for_each_fast(const node_hash_set<T, H, E, A>& c,
-                                       Function&& f) {
-  container_internal::ForEach(f, &c);
-  return f;
-}
-template <typename T, typename H, typename E, typename A, typename Function>
-std::decay_t<Function> c_for_each_fast(node_hash_set<T, H, E, A>& c,
-                                       Function&& f) {
-  container_internal::ForEach(f, &c);
-  return f;
-}
-template <typename T, typename H, typename E, typename A, typename Function>
-std::decay_t<Function> c_for_each_fast(node_hash_set<T, H, E, A>&& c,
-                                       Function&& f) {
-  container_internal::ForEach(f, &c);
-  return f;
-}
-
-}  // namespace container_internal
-
-namespace container_internal {
-
 template <class T>
 struct NodeHashSetPolicy
     : absl::container_internal::node_slot_policy<T&, NodeHashSetPolicy<T>> {
@@ -552,26 +523,7 @@ struct NodeHashSetPolicy
   using DefaultHash = DefaultHashContainerHash<T>;
   using DefaultEq = DefaultHashContainerEq<T>;
   using DefaultAlloc = std::allocator<T>;
-
-  template <class Allocator, class... Args>
-  static T* new_element(Allocator* alloc, Args&&... args) {
-    using ValueAlloc =
-        typename std::allocator_traits<Allocator>::template rebind_alloc<T>;
-    ValueAlloc value_alloc(*alloc);
-    T* res = std::allocator_traits<ValueAlloc>::allocate(value_alloc, 1);
-    std::allocator_traits<ValueAlloc>::construct(value_alloc, res,
-                                                 std::forward<Args>(args)...);
-    return res;
-  }
-
-  template <class Allocator>
-  static void delete_element(Allocator* alloc, T* elem) {
-    using ValueAlloc =
-        typename std::allocator_traits<Allocator>::template rebind_alloc<T>;
-    ValueAlloc value_alloc(*alloc);
-    std::allocator_traits<ValueAlloc>::destroy(value_alloc, elem);
-    std::allocator_traits<ValueAlloc>::deallocate(value_alloc, elem, 1);
-  }
+  using SlotEq = SlotEqFn<T, /*kDerefSlot=*/true>;
 
   template <class F, class... Args>
   static decltype(absl::container_internal::DecomposeValue(
@@ -581,11 +533,10 @@ struct NodeHashSetPolicy
         std::forward<F>(f), std::forward<Args>(args)...);
   }
 
-  static size_t element_space_used(const T*) { return sizeof(T); }
-
   template <class Hash, bool kIsAbsl, size_t kSeedShift>
   static constexpr HashSlotFn get_hash_slot_fn() {
-    return &TypeErasedDerefAndApplyToSlotFn<Hash, T, kIsAbsl, kSeedShift>;
+    return GetTypeErasedApplyToSlotFn<Hash, T, kIsAbsl, kSeedShift,
+                                      /*kDerefSlot=*/true>();
   }
 };
 }  // namespace container_internal

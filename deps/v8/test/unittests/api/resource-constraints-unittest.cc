@@ -26,21 +26,18 @@ TEST(ResourceConstraints, ConfigureDefaultsFromHeapSizeLarge) {
   const size_t heap_max_size = Heap::kDefaultMaxHeapSize;
   v8::ResourceConstraints constraints;
   const size_t expected_young_gen_max_size =
-      Heap::DefaultMaxSemiSpaceSize(physical_memory) *
-      (internal::v8_flags.minor_ms ? 2 : 3);
+      Heap::DefaultMaxSemiSpaceSize(physical_memory) * 3;
   constraints.ConfigureDefaultsFromHeapSize(
       8u * MB, heap_max_size + expected_young_gen_max_size);
   // Check that for large heap sizes max semi space size is set to the maximum
-  // supported capacity (i.e. 8MB with pointer compression and 16MB without;
-  // MinorMS supports double capacity).
+  // supported capacity (i.e. 8MB with pointer compression and 16MB without).
   ASSERT_EQ(expected_young_gen_max_size,
             constraints.max_young_generation_size_in_bytes());
   ASSERT_EQ(heap_max_size, constraints.max_old_generation_size_in_bytes());
   // Check that for small initial heap sizes initial semi space size is set to
   // the minimum supported capacity.
-  ASSERT_EQ((internal::v8_flags.minor_ms ? 2 : 3) * 2u * MB,
-            constraints.initial_young_generation_size_in_bytes());
-  ASSERT_EQ(8u * MB - (internal::v8_flags.minor_ms ? 2 : 3) * 2u * MB,
+  ASSERT_EQ(3 * 2u * MB, constraints.initial_young_generation_size_in_bytes());
+  ASSERT_EQ(8u * MB - 3 * 2u * MB,
             constraints.initial_old_generation_size_in_bytes());
 }
 
@@ -54,8 +51,7 @@ TEST(ResourceConstraints, ConfigureDefaults) {
   ASSERT_EQ(1u * GB, constraints.max_old_generation_size_in_bytes());
 #endif
   ASSERT_EQ(0u, constraints.initial_old_generation_size_in_bytes());
-  ASSERT_EQ(Heap::DefaultMaxSemiSpaceSize(physical_memory) / 2 *
-                (internal::v8_flags.minor_ms ? (2 * 2) : 3),
+  ASSERT_EQ(Heap::DefaultMaxSemiSpaceSize(physical_memory) / 2 * 3,
             constraints.max_young_generation_size_in_bytes());
   ASSERT_EQ(0u, constraints.initial_young_generation_size_in_bytes());
 }

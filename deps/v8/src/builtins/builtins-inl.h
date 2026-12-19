@@ -257,6 +257,7 @@ constexpr bool Builtins::IsJSEntryVariant(Builtin builtin) {
     case Builtin::kJSEntry:
     case Builtin::kJSConstructEntry:
     case Builtin::kJSRunMicrotasksEntry:
+    case Builtin::kJSBuiltinEntry:
       return true;
     default:
       return false;

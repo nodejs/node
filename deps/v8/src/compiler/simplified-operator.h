@@ -134,6 +134,9 @@ struct FieldAccess {
                                         // decoding.
   bool is_immutable = false;  // Whether this field is known to be immutable for
                               // the purpose of loads.
+  bool mutable_by_gc = false;  // Whether GC can mutate this field in-place
+                               // (e.g. Map::bit_field3_), preventing reordering
+                               // or elimination of loads across GC safepoints.
   SharedFlag shared_base = SharedFlag{false};  // Whether the base is a shared
                                                // tagged object.
 
@@ -299,9 +302,13 @@ enum class CheckBoundsFlag : uint8_t {
   kConvertStringAndMinusZero = 1 << 0,  // instead of deopting on such inputs
   kAbortOnOutOfBounds = 1 << 1,         // instead of deopting if input is OOB
   kAllow64BitBounds = 1 << 2,           // the bounds may exceed 32 bit range
+  // Deopt with kSpeculativeBoundsCheckFailed instead of kOutOfBounds.
+  kSpeculativeBoundsCheck = 1 << 3,
 };
 using CheckBoundsFlags = base::Flags<CheckBoundsFlag>;
 DEFINE_OPERATORS_FOR_FLAGS(CheckBoundsFlags)
+
+std::ostream& operator<<(std::ostream&, CheckBoundsFlags);
 
 class CheckBoundsParameters final {
  public:
@@ -829,13 +836,11 @@ struct FastApiCallFunction {
 class FastApiCallParameters {
  public:
   explicit FastApiCallParameters(FastApiCallFunction c_function,
-                                 FeedbackSource const& feedback,
-                                 CallDescriptor* descriptor)
-      : c_function_(c_function), feedback_(feedback), descriptor_(descriptor) {}
+                                 FeedbackSource const& feedback)
+      : c_function_(c_function), feedback_(feedback) {}
 
   FastApiCallFunction c_function() const { return c_function_; }
   FeedbackSource const& feedback() const { return feedback_; }
-  CallDescriptor* descriptor() const { return descriptor_; }
   const CFunctionInfo* signature() const { return c_function_.signature; }
   unsigned int argument_count() const {
     const unsigned int count = signature()->ArgumentCount();
@@ -844,9 +849,7 @@ class FastApiCallParameters {
 
  private:
   FastApiCallFunction c_function_;
-
   const FeedbackSource feedback_;
-  CallDescriptor* descriptor_;
 };
 
 FastApiCallParameters const& FastApiCallParametersOf(const Operator* op)
@@ -1326,11 +1329,8 @@ class V8_EXPORT_PRIVATE SimplifiedOperatorBuilder final
 #if V8_ENABLE_WEBASSEMBLY
   const Operator* AssertNotNull(wasm::ValueType type, TrapId trap_id);
   const Operator* IsNull(wasm::ValueType type);
-  const Operator* IsNotNull(wasm::ValueType type);
   const Operator* Null(wasm::ValueType type);
   const Operator* RttCanon(wasm::ModuleTypeIndex index);
-  const Operator* WasmTypeCheck(WasmTypeCheckConfig config);
-  const Operator* WasmTypeCheckAbstract(WasmTypeCheckConfig config);
   const Operator* WasmTypeCast(WasmTypeCheckConfig config);
   const Operator* WasmTypeCastAbstract(WasmTypeCheckConfig config);
   const Operator* WasmAnyConvertExtern();
@@ -1342,9 +1342,6 @@ class V8_EXPORT_PRIVATE SimplifiedOperatorBuilder final
   const Operator* WasmArrayGet(const wasm::ArrayType* type, bool is_signed);
   const Operator* WasmArraySet(const wasm::ArrayType* type);
   const Operator* WasmArrayLength(CheckForNull);
-  const Operator* WasmArrayInitializeLength();
-  const Operator* StringAsWtf16();
-  const Operator* StringPrepareForGetCodeunit();
 #endif
 
   const Operator* DateNow();
@@ -1359,10 +1356,9 @@ class V8_EXPORT_PRIVATE SimplifiedOperatorBuilder final
   // is required to allow consistent typing of the graph.
   const Operator* Unsigned32Divide();
 
-  // Represents the inputs necessary to construct a fast and a slow API call.
+  // Represents the inputs necessary to construct a fast API call.
   const Operator* FastApiCall(FastApiCallFunction c_function,
-                              FeedbackSource const& feedback,
-                              CallDescriptor* descriptor);
+                              FeedbackSource const& feedback);
 
 #ifdef V8_ENABLE_CONTINUATION_PRESERVED_EMBEDDER_DATA
   const Operator* GetContinuationPreservedEmbedderData();
@@ -1420,8 +1416,7 @@ class FastApiCallNode final : public SimplifiedNodeWrapperBase {
  public:
   explicit FastApiCallNode(Node* node)
       : SimplifiedNodeWrapperBase(node),
-        c_arg_count_(FastCallArgumentCount(node)),
-        slow_arg_count_(SlowCallArgumentCount(node)) {
+        c_arg_count_(FastCallArgumentCount(node)) {
     DCHECK_EQ(IrOpcode::kFastApiCall, node->opcode());
   }
 
@@ -1434,95 +1429,44 @@ class FastApiCallNode final : public SimplifiedNodeWrapperBase {
 #undef INPUTS
 
   // Callback data passed to fast calls via FastApiCallbackOptions struct.
-  constexpr int CallbackDataIndex() const {
-    // The last fast argument is the callback data.
-    return FastCallArgumentCount() - 1;
-  }
+  constexpr int CallbackDataIndex() const { return CArgumentCount(); }
   TNode<Object> CallbackData() const {
     return TNode<Object>::UncheckedCast(
         NodeProperties::GetValueInput(node(), CallbackDataIndex()));
   }
 
-  // Context passed to slow fallback.
   constexpr int ContextIndex() const {
-    // The last slow call argument is the frame state, the one before is the
-    // context.
-    return SlowCallArgumentIndex(SlowCallArgumentCount() - kFrameState - 1);
+    return CArgumentCount() + kCallbackData;
   }
   TNode<Object> Context() const {
     return TNode<Object>::UncheckedCast(
         NodeProperties::GetValueInput(node(), ContextIndex()));
   }
 
-  // Frame state to slow fallback.
   constexpr int FrameStateIndex() const {
-    // The last slow call argument is the frame state.
-    return SlowCallArgumentIndex(SlowCallArgumentCount() - 1);
+    return CArgumentCount() + kCallbackData + kContext;
+  }
+  TNode<Object> FrameState() const {
+    return TNode<Object>::UncheckedCast(
+        NodeProperties::GetValueInput(node(), FrameStateIndex()));
   }
 
   // Besides actual C arguments (which already include receiver), FastApiCall
-  // nodes also take extra arguments for fast call and a pack of arguments for
-  // generating a slow call.
-  // Extra fast arguments:
-  //  - callback data (passed to fast callback via FastApiCallbackOptions
-  //    struct),
+  // nodes also take callback data, context, and frame state.
   static constexpr int kCallbackData = 1;
-
-  // A pack of arguments required for a call to slow version (one of the
-  // CallApiCallbackOptimizedXXX builtins) includes:
-  //  - builtin target code,
-  static constexpr int kSlowCodeTarget = 1;
-  //  - params for builtin including context plus JS arguments including
-  //    receiver, see CallApiCallbackOptimizedDescriptor. This value is
-  //    provided as |slow_arg_count|,
-  //  - a frame state.
+  static constexpr int kContext = 1;
   static constexpr int kFrameState = 1;
 
-  // This is the number of inputs fed into FastApiCall operator.
-  // |slow_arg_count| is the number of params for the slow builtin plus
-  // JS arguments including receiver.
-  static constexpr int ArityForArgc(int c_arg_count, int slow_arg_count) {
-    return c_arg_count + kCallbackData + kSlowCodeTarget + slow_arg_count +
-           kFrameState;
+  static constexpr int ArityForArgc(int c_arg_count) {
+    return c_arg_count + kCallbackData + kContext + kFrameState;
   }
 
   constexpr int CArgumentCount() const { return c_arg_count_; }
 
-  constexpr int FastCallArgumentCount() const {
-    return CArgumentCount() + kCallbackData;
-  }
-  constexpr int SlowCallArgumentCount() const { return slow_arg_count_; }
-
-  constexpr int FirstFastCallArgumentIndex() const {
-    return ReceiverIndex() + 1;
-  }
-  constexpr int FastCallArgumentIndex(int i) const {
-    return FirstFastCallArgumentIndex() + i;
-  }
-  TNode<Object> FastCallArgument(int i) const {
-    DCHECK_LT(i, FastCallArgumentCount());
-    return TNode<Object>::UncheckedCast(
-        NodeProperties::GetValueInput(node(), FastCallArgumentIndex(i)));
-  }
-
-  constexpr int FirstSlowCallArgumentIndex() const {
-    return FastCallArgumentCount();
-  }
-  constexpr int SlowCallArgumentIndex(int i) const {
-    return FirstSlowCallArgumentIndex() + i;
-  }
-  TNode<Object> SlowCallArgument(int i) const {
-    DCHECK_LT(i, SlowCallArgumentCount());
-    return TNode<Object>::UncheckedCast(
-        NodeProperties::GetValueInput(node(), SlowCallArgumentIndex(i)));
-  }
-
  private:
   static int FastCallArgumentCount(Node* node);
-  static int SlowCallArgumentCount(Node* node);
 
   const int c_arg_count_;
-  const int slow_arg_count_;
 };
 
 #undef DEFINE_INPUT_ACCESSORS

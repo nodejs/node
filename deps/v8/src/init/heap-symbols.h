@@ -895,8 +895,7 @@
   V(_, not_mapped_symbol)                             \
   V(_, uninitialized_symbol)                          \
   V(_, megamorphic_symbol)                            \
-  V(_, elements_transition_symbol)                    \
-  V(_, mega_dom_symbol)
+  V(_, elements_transition_symbol)
 
 #define NOT_IMPORTANT_PRIVATE_SYMBOL_LIST_GENERATOR(V, _) \
   V(_, array_buffer_wasm_memory_symbol)                   \
@@ -985,8 +984,6 @@
   F(MC_INCREMENTAL_START)                                          \
   F(MC_INCREMENTAL_SWEEPING)
 
-#define MINOR_MS_INCREMENTAL_SCOPES(F) F(MINOR_MS_INCREMENTAL_START)
-
 #define TOP_MC_SCOPES(F) \
   F(MC_CLEAR)            \
   F(MC_EPILOGUE)         \
@@ -995,39 +992,6 @@
   F(MC_MARK)             \
   F(MC_PROLOGUE)         \
   F(MC_SWEEP)
-
-#define TOP_MINOR_MS_SCOPES(F) \
-  F(MINOR_MS_CLEAR)            \
-  F(MINOR_MS_FINISH)           \
-  F(MINOR_MS_MARK)             \
-  F(MINOR_MS_SWEEP)
-
-#define MINOR_MS_MAIN_THREAD_SCOPES(F)      \
-  F(MINOR_MARK_SWEEPER)                     \
-  F(MINOR_MS)                               \
-  TOP_MINOR_MS_SCOPES(F)                    \
-  F(MINOR_MS_CLEAR_STRING_TABLE)            \
-  F(MINOR_MS_CLEAR_WEAK_GLOBAL_HANDLES)     \
-  F(MINOR_MS_COMPLETE_SWEEP_ARRAY_BUFFERS)  \
-  F(MINOR_MS_COMPLETE_SWEEPING)             \
-  F(MINOR_MS_MARK_FINISH_INCREMENTAL)       \
-  F(MINOR_MS_MARK_PARALLEL)                 \
-  F(MINOR_MS_MARK_INCREMENTAL_SEED)         \
-  F(MINOR_MS_MARK_SEED)                     \
-  F(MINOR_MS_MARK_TRACED_HANDLES)           \
-  F(MINOR_MS_MARK_CONSERVATIVE_STACK)       \
-  F(MINOR_MS_MARK_CLOSURE_PARALLEL)         \
-  F(MINOR_MS_MARK_CLOSURE)                  \
-  F(MINOR_MS_MARK_EMBEDDER_PROLOGUE)        \
-  F(MINOR_MS_MARK_EMBEDDER_TRACING)         \
-  F(MINOR_MS_MARK_VERIFY)                   \
-  F(MINOR_MS_INCREMENTAL_STEP)              \
-  F(MINOR_MS_SWEEP_NEW)                     \
-  F(MINOR_MS_SWEEP_NEW_LO)                  \
-  F(MINOR_MS_SWEEP_UPDATE_STRING_TABLE)     \
-  F(MINOR_MS_SWEEP_START_JOBS)              \
-  F(MINOR_MS_FINISH_SWEEP_ARRAY_BUFFERS)    \
-  F(MINOR_MS_FINISH_ENSURE_CAPACITY)
 
 #define SCAVENGER_MAIN_THREAD_SCOPES(F)                 \
   F(SCAVENGER)                                          \
@@ -1055,7 +1019,6 @@
   F(MARK_COMPACTOR)                             \
   TOP_MC_SCOPES(F)                              \
   F(MC_CLEAR_DEPENDENT_CODE)                    \
-  F(MC_CLEAR_EXTERNAL_STRING_TABLE)             \
   F(MC_CLEAR_FLUSHABLE_BYTECODE)                \
   F(MC_CLEAR_FLUSHED_JS_FUNCTIONS)              \
   F(MC_CLEAR_JOIN_JOB)                          \
@@ -1108,7 +1071,6 @@
   F(MC_SWEEP_CODE_LO)                           \
   F(MC_SWEEP_LO)                                \
   F(MC_SWEEP_MAP)                               \
-  F(MC_SWEEP_NEW)                               \
   F(MC_SWEEP_NEW_LO)                            \
   F(MC_SWEEP_OLD)                               \
   F(MC_SWEEP_SHARED)                            \
@@ -1120,7 +1082,6 @@
 
 #define TRACER_SCOPES(F)                 \
   MC_INCREMENTAL_SCOPES(F)               \
-  MINOR_MS_INCREMENTAL_SCOPES(F)         \
   F(HEAP_EMBEDDER_TRACING_EPILOGUE)      \
   F(HEAP_ENSURE_SWEEPING_COMPLETED)      \
   F(HEAP_EPILOGUE)                       \
@@ -1133,7 +1094,6 @@
   F(HEAP_PROLOGUE)                       \
   F(HEAP_PROLOGUE_SAFEPOINT)             \
   MC_MAIN_THREAD_SCOPES(F)               \
-  MINOR_MS_MAIN_THREAD_SCOPES(F)         \
   F(SAFEPOINT)                           \
   SCAVENGER_MAIN_THREAD_SCOPES(F)        \
   F(TIME_TO_GLOBAL_SAFEPOINT)            \
@@ -1155,9 +1115,6 @@
   F(MC_BACKGROUND_MARKING)                              \
   F(MC_BACKGROUND_SWEEPING)                             \
   F(MC_CLEAR_STRING_TABLE)                              \
-  F(MINOR_MS_BACKGROUND_MARKING)                        \
-  F(MINOR_MS_BACKGROUND_SWEEPING)                       \
-  F(MINOR_MS_BACKGROUND_MARKING_CLOSURE)                \
   F(SCAVENGER_BACKGROUND_SCAVENGE_PARALLEL)             \
   F(SCAVENGER_BACKGROUND_QUARANTINED_PAGE_SWEEPING)     \
   F(SCAVENGER_BACKGROUND_TRACED_HANDLES_RESET_PARALLEL) \
@@ -1167,11 +1124,6 @@
 #define TRACER_YOUNG_EPOCH_SCOPES(F)                    \
   F(YOUNG_ARRAY_BUFFER_SWEEP)                           \
   F(BACKGROUND_YOUNG_ARRAY_BUFFER_SWEEP)                \
-  MINOR_MS_INCREMENTAL_SCOPES(F)                        \
-  MINOR_MS_MAIN_THREAD_SCOPES(F)                        \
-  F(MINOR_MS_BACKGROUND_MARKING)                        \
-  F(MINOR_MS_BACKGROUND_SWEEPING)                       \
-  F(MINOR_MS_BACKGROUND_MARKING_CLOSURE)                \
   SCAVENGER_MAIN_THREAD_SCOPES(F)                       \
   F(SCAVENGER_BACKGROUND_SCAVENGE_PARALLEL)             \
   F(SCAVENGER_BACKGROUND_QUARANTINED_PAGE_SWEEPING)     \

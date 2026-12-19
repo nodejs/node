@@ -781,7 +781,7 @@ void KeyedStoreGenericAssembler::LookupPropertyOnPrototypeChain(
 
       BIND(&found_dict);
       {
-        TNode<PropertyDictionary> dictionary = CAST(var_meta_storage.value());
+        TNode<NameDictionary> dictionary = CAST(var_meta_storage.value());
         TNode<IntPtrT> entry = var_entry.value();
         TNode<Uint32T> details = LoadDetailsByKeyIndex(dictionary, entry);
         JumpIfDataProperty(details, &ok_to_write, readonly);
@@ -907,8 +907,9 @@ void KeyedStoreGenericAssembler::EmitGenericPropertyStore(
   // LoadAccessorFromFastObject instead of LoadPropertyFromFastObject.
   TVARIABLE(Object, var_accessor_pair);
   TVARIABLE(HeapObject, var_accessor_holder);
-  Label fast_properties(this), dictionary_properties(this), accessor(this),
-      readonly(this), try_stub_cache(this);
+  Label fast_properties(this), dictionary_properties(this),
+      accessor(this, Label::kDeferred), readonly(this, Label::kDeferred),
+      try_stub_cache(this);
   TNode<Uint32T> bitfield3 = LoadMapBitField3(receiver_map);
   TNode<Name> name = CAST(p->name());
   Branch(IsSetWord32<Map::Bits3::IsDictionaryMapBit>(bitfield3),
@@ -990,18 +991,18 @@ void KeyedStoreGenericAssembler::EmitGenericPropertyStore(
     TVARIABLE(IntPtrT, var_name_index);
     Label dictionary_found(this, &var_name_index),
         not_found(this, &var_name_index);
-    TNode<PropertyDictionary> properties = CAST(LoadSlowProperties(receiver));
+    TNode<NameDictionary> properties = CAST(LoadSlowProperties(receiver));
 
     // When dealing with class fields defined with DefineKeyedOwnIC or
     // DefineNamedOwnIC, use the slow path to check the existing property.
-    NameDictionaryLookup<PropertyDictionary>(
+    NameDictionaryLookup<NameDictionary>(
         properties, name, IsAnyDefineOwn() ? slow : &dictionary_found,
         &var_name_index, &not_found, kFindExistingOrInsertionIndex);
 
     if (!IsAnyDefineOwn()) {
       BIND(&dictionary_found);
       {
-        Label check_const(this), overwrite(this), done(this);
+        Label check_const(this), overwrite(this), store_value(this), done(this);
         TNode<Uint32T> details =
             LoadDetailsByKeyIndex(properties, var_name_index.value());
         JumpIfDataProperty(details, &check_const,
@@ -1021,12 +1022,26 @@ void KeyedStoreGenericAssembler::EmitGenericPropertyStore(
 
         BIND(&check_const);
         {
-          if (V8_DICT_PROPERTY_CONST_TRACKING_BOOL) {
-            GotoIfNot(IsPropertyDetailsConst(details), &overwrite);
+          if constexpr (V8_DICT_PROPERTY_CONST_TRACKING_BOOL) {
+            Label if_const(this, Label::kDeferred);
+            Branch(IsPropertyDetailsConst(details), &if_const, &overwrite);
+
+            BIND(&if_const);
             TNode<Object> prev_value =
                 LoadValueByKeyIndex(properties, var_name_index.value());
-
-            Branch(TaggedEqual(prev_value, p->value()), &done, slow);
+            GotoIf(TaggedEqual(prev_value, p->value()), &done);
+            if constexpr (V8_DICT_PROTOTYPES_BOOL) {
+              Goto(slow);
+            } else {
+              CheckForAssociatedProtector(name, slow);
+              TNode<Smi> new_details = SmiFromInt32(
+                  Signed(UpdateWord32<PropertyDetails::ConstnessField>(
+                      details, Uint32Constant(static_cast<uint32_t>(
+                                   PropertyConstness::kMutable)))));
+              StoreDetailsByKeyIndex<NameDictionary>(
+                  properties, var_name_index.value(), new_details);
+              Goto(&store_value);
+            }
           } else {
             Goto(&overwrite);
           }
@@ -1035,7 +1050,12 @@ void KeyedStoreGenericAssembler::EmitGenericPropertyStore(
         BIND(&overwrite);
         {
           CheckForAssociatedProtector(name, slow);
-          StoreValueByKeyIndex<PropertyDictionary>(
+          Goto(&store_value);
+        }
+
+        BIND(&store_value);
+        {
+          StoreValueByKeyIndex<NameDictionary>(
               properties, var_name_index.value(), p->value());
           Goto(&done);
         }
@@ -1072,12 +1092,12 @@ void KeyedStoreGenericAssembler::EmitGenericPropertyStore(
             &var_accessor_holder,
             ShouldReconfigureExisting() ? nullptr : &readonly, slow);
       }
-      Label add_dictionary_property_slow(this);
+      Label add_dictionary_property_slow(this, Label::kDeferred);
       InvalidateValidityCellIfPrototype(receiver_map, bitfield3);
       UpdateMayHaveInterestingProperty(properties, name);
-      AddToDictionary<PropertyDictionary>(properties, name, p->value(),
-                                          &add_dictionary_property_slow,
-                                          var_name_index.value());
+      AddToDictionary<NameDictionary>(properties, name, p->value(),
+                                      &add_dictionary_property_slow,
+                                      var_name_index.value());
       exit_point->Return(p->value());
 
       BIND(&add_dictionary_property_slow);
@@ -1186,7 +1206,7 @@ void KeyedStoreGenericAssembler::KeyedStoreGeneric(
   TVARIABLE(IntPtrT, var_index);
   TVARIABLE(Name, var_unique);
   Label if_index(this, &var_index), if_unique_name(this),
-      not_internalized(this), slow(this);
+      not_internalized(this, Label::kDeferred), slow(this, Label::kDeferred);
 
   GotoIf(TaggedIsSmi(receiver_maybe_smi), &slow);
   TNode<JSAnyNotSmi> receiver = CAST(receiver_maybe_smi);

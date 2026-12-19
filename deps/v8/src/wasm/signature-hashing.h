@@ -9,6 +9,8 @@
 #error This header should only be included if WebAssembly is enabled.
 #endif  // !V8_ENABLE_WEBASSEMBLY
 
+#include <iterator>
+
 #include "src/codegen/linkage-location.h"
 #include "src/codegen/machine-type.h"
 #include "src/codegen/signature.h"
@@ -116,7 +118,9 @@ void IterateSignatureImpl(const SigType* sig, bool extra_callable_param,
       locations.AddReturnAt(i, rets.Next(ret));
     }
   }
-  if (total_return_slots) *total_return_slots = rets.NumStackSlots();
+  if (total_return_slots) {
+    *total_return_slots = AddArgumentPaddingSlots(rets.NumStackSlots());
+  }
 }
 
 #if V8_ENABLE_SANDBOX
@@ -179,12 +183,12 @@ class SignatureHasher {
   static_assert(kTotalWidth * 2 < 64);
 
   // Make sure we chose the bit fields large enough.
-  static_assert(arraysize(wasm::kGpParamRegisters) <=
+  static_assert(std::size(wasm::kGpParamRegisters) <=
                 UntaggedInReg::kNumValues);
-  static_assert(arraysize(wasm::kGpParamRegisters) <= TaggedInReg::kNumValues);
-  static_assert(arraysize(wasm::kGpReturnRegisters) <=
+  static_assert(std::size(wasm::kGpParamRegisters) <= TaggedInReg::kNumValues);
+  static_assert(std::size(wasm::kGpReturnRegisters) <=
                 UntaggedInReg::kNumValues);
-  static_assert(arraysize(wasm::kGpReturnRegisters) <= TaggedInReg::kNumValues);
+  static_assert(std::size(wasm::kGpReturnRegisters) <= TaggedInReg::kNumValues);
   static constexpr int kMaxValueSizeInPointers =
       kMaxValueTypeSize / kSystemPointerSize;
   static_assert(wasm::kV8MaxWasmFunctionParams * kMaxValueSizeInPointers <=

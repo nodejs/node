@@ -142,6 +142,7 @@ class NativeModuleCache {
   std::shared_ptr<NativeModule> Update(
       std::shared_ptr<NativeModule> native_module, bool error);
   void Erase(NativeModule* native_module);
+  void Clear();
 
   bool empty() const { return map_.empty(); }
 
@@ -371,6 +372,10 @@ class V8_EXPORT_PRIVATE WasmEngine {
   void StreamingCompilationFailed(size_t prefix_hash,
                                   WasmEnabledFeatures enabled_features,
                                   const CompileTimeImports& compile_imports);
+
+  // Evict all completed modules from the native module cache (preserving any
+  // in-progress compilation placeholders).
+  void ClearNativeModuleCacheForTesting();
 
   void FreeNativeModule(NativeModule*);
   void ClearWeakScriptHandle(Isolate* isolate,

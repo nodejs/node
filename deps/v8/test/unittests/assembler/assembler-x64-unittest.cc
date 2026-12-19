@@ -25,6 +25,8 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+#include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -33,12 +35,14 @@
 #include "src/base/numbers/double.h"
 #include "src/base/platform/platform.h"
 #include "src/base/utils/random-number-generator.h"
+#include "src/codegen/assembler-inl.h"
 #include "src/codegen/macro-assembler.h"
 #include "src/execution/simulator.h"
 #include "src/heap/factory.h"
 #include "src/objects/objects-inl.h"
 #include "src/utils/ostreams.h"
 #include "test/common/assembler-tester.h"
+#include "test/common/flag-utils.h"
 #include "test/unittests/test-utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -648,6 +652,69 @@ TEST_F(AssemblerX64Test, OperandRegisterDependency) {
     CHECK(!Operand(rsp, rbp, times_1, offset).AddressUsesRegister(r13));
   }
 }
+
+#ifdef V8_ENABLE_APX_F
+TEST_F(AssemblerX64Test, APXRegisterCodes) {
+  CHECK_EQ(32, Register::kNumRegisters);
+  CHECK_EQ(16, r16.code());
+  CHECK_EQ(31, r31.code());
+  CHECK_EQ(1, r16.bit4());  // bit 4 set
+  CHECK_EQ(0, r15.bit4());
+  CHECK_EQ(0, r16.high_bit());               // bit 3 clear for code 16
+  CHECK_EQ(1, r24.high_bit());               // bit 3 set for code 24
+  CHECK_EQ(rsp.low_bits(), r20.low_bits());  // r20 shares rsp's low bits
+
+  RegList list = {r16, r31};
+  CHECK(list.has(r16));
+  CHECK(list.has(r31));
+  CHECK(!list.has(rax));
+  CHECK(!list.has(r15));
+  CHECK_EQ(2u, list.Count());
+  CHECK_EQ(r16, list.first());
+  CHECK_EQ(r31, list.last());
+  CHECK_EQ((uint64_t{1} << 16) | (uint64_t{1} << 31), uint64_t{list.bits()});
+}
+
+TEST_F(AssemblerX64Test, OperandRegisterDependencyAPX) {
+  int offsets[4] = {0, 1, 0xFED, 0xBEEFCAD};
+  for (int i = 0; i < 4; i++) {
+    int offset = offsets[i];
+    // r26 aliases r10 (kScratchRegister) in its low four bits.
+    CHECK(Operand(r26, offset).AddressUsesRegister(r26));
+    CHECK(!Operand(r26, offset).AddressUsesRegister(r10));
+    CHECK(!Operand(r10, offset).AddressUsesRegister(r26));
+
+    // r16 aliases rax, r24 aliases r8.
+    CHECK(Operand(r16, r24, times_1, offset).AddressUsesRegister(r16));
+    CHECK(Operand(r16, r24, times_1, offset).AddressUsesRegister(r24));
+    CHECK(!Operand(r16, r24, times_1, offset).AddressUsesRegister(rax));
+    CHECK(!Operand(r16, r24, times_1, offset).AddressUsesRegister(r8));
+    CHECK(Operand(rax, r8, times_1, offset).AddressUsesRegister(rax));
+    CHECK(!Operand(rax, r8, times_1, offset).AddressUsesRegister(r16));
+    CHECK(!Operand(rax, r8, times_1, offset).AddressUsesRegister(r24));
+
+    // r20 has rsp's index encoding but, unlike rsp, is a valid index.
+    CHECK(Operand(rax, r20, times_1, offset).AddressUsesRegister(r20));
+    CHECK(Operand(rax, r20, times_1, offset).AddressUsesRegister(rax));
+    CHECK(!Operand(rax, r20, times_1, offset).AddressUsesRegister(rsp));
+    CHECK(!Operand(rax, r20, times_1, offset).AddressUsesRegister(r12));
+
+    // r20 and r28 bases need a SIB byte, like rsp and r12.
+    CHECK(Operand(r20, offset).AddressUsesRegister(r20));
+    CHECK(!Operand(r20, offset).AddressUsesRegister(rsp));
+    CHECK(!Operand(r20, offset).AddressUsesRegister(r28));
+    CHECK(Operand(r28, offset).AddressUsesRegister(r28));
+    CHECK(!Operand(r28, offset).AddressUsesRegister(r12));
+
+    // r21 and r29 bases share rbp's and r13's low bits.
+    CHECK(Operand(r21, offset).AddressUsesRegister(r21));
+    CHECK(!Operand(r21, offset).AddressUsesRegister(rbp));
+    CHECK(Operand(r29, rcx, times_1, offset).AddressUsesRegister(r29));
+    CHECK(Operand(r29, rcx, times_1, offset).AddressUsesRegister(rcx));
+    CHECK(!Operand(r29, rcx, times_1, offset).AddressUsesRegister(r13));
+  }
+}
+#endif  // V8_ENABLE_APX_F
 
 TEST_F(AssemblerX64Test, AssemblerX64LabelChaining) {
   // Test chaining of label usages within instructions (issue 1644).
@@ -3281,6 +3348,72 @@ TEST_F(AssemblerX64Test, AVX10RegisterCodes) {
 #endif  // V8_ENABLE_AVX10_1
 
 #ifdef V8_ENABLE_AVX10_1
+TEST_F(AssemblerX64Test, AVX10OpMaskRegisterCodes) {
+  CHECK_EQ(0, KRegister::k0.code());
+  CHECK_EQ(7, KRegister::k7.code());
+}
+
+TEST_F(AssemblerX64Test, AVX10Vcmpph) {
+  auto buffer = AllocateAssemblerBuffer();
+  Assembler masm(AssemblerOptions{}, buffer->CreateView());
+  // Encoding only: do not execute AVX10.1 instructions on the test host.
+  CpuFeatureScope fscope(&masm, AVX10_1, CpuFeatureScope::kDontCheckSupported);
+
+  __ vcmpph(KRegister::k1, xmm2, xmm1, 0x0);
+  __ vcmpph(KRegister::k1, xmm2, xmm1, 0x1);
+  __ vcmpph(KRegister::k1, xmm2, xmm1, 0x2);
+  __ vcmpph(KRegister::k1, xmm2, xmm1, 0x4);
+  __ vcmpph(KRegister::k3, ymm2, ymm1, 0x0);
+  __ vcmpph(KRegister::k1, xmm2, Operand(rbx, 64), 0x0);
+  __ vcmpph(KRegister::k1, ymm2, Operand(rbx, 128), 0x0);
+
+  int instruction_length = masm.pc_offset();
+  CodeDesc desc;
+  masm.GetCode(i_isolate(), &desc);
+  // Independently checked with LLVM's assembler: EVEX.NP.0F3A.W0 C2 /r ib.
+  // Keep one instruction per line.
+  // clang-format off
+  const uint8_t expected[] = {
+      // Opmask destination in ModR/M.reg, first source in EVEX.vvvv.
+      0x62, 0xf3, 0x6c, 0x08, 0xc2, 0xc9, 0x00,
+      0x62, 0xf3, 0x6c, 0x08, 0xc2, 0xc9, 0x01,
+      0x62, 0xf3, 0x6c, 0x08, 0xc2, 0xc9, 0x02,
+      0x62, 0xf3, 0x6c, 0x08, 0xc2, 0xc9, 0x04,
+      0x62, 0xf3, 0x6c, 0x28, 0xc2, 0xd9, 0x00,
+      // Compressed disp8: scale is 16 bytes for XMM, 32 for YMM.
+      0x62, 0xf3, 0x6c, 0x08, 0xc2, 0x4b, 0x04, 0x00,
+      0x62, 0xf3, 0x6c, 0x28, 0xc2, 0x4b, 0x04, 0x00};
+  // clang-format on
+  CHECK_EQ(static_cast<int>(sizeof(expected)), instruction_length);
+  CHECK_EQ(0, memcmp(expected, desc.buffer, sizeof(expected)));
+}
+
+TEST_F(AssemblerX64Test, AVX10Vpmovm2w) {
+  auto buffer = AllocateAssemblerBuffer();
+  Assembler masm(AssemblerOptions{}, buffer->CreateView());
+  CpuFeatureScope fscope(&masm, AVX10_1, CpuFeatureScope::kDontCheckSupported);
+
+  __ vpmovm2w(xmm3, KRegister::k1);
+  __ vpmovm2w(ymm3, KRegister::k1);
+  __ vpmovm2w(xmm3, KRegister::k7);
+
+  int instruction_length = masm.pc_offset();
+  CodeDesc desc;
+  masm.GetCode(i_isolate(), &desc);
+  // Independently checked with LLVM's assembler: EVEX.F3.0F38.W1 28 /r.
+  // EVEX.vvvv is reserved and encoded as all-ones.
+  // clang-format off
+  const uint8_t expected[] = {
+      0x62, 0xf2, 0xfe, 0x08, 0x28, 0xd9,
+      0x62, 0xf2, 0xfe, 0x28, 0x28, 0xd9,
+      0x62, 0xf2, 0xfe, 0x08, 0x28, 0xdf};
+  // clang-format on
+  CHECK_EQ(static_cast<int>(sizeof(expected)), instruction_length);
+  CHECK_EQ(0, memcmp(expected, desc.buffer, sizeof(expected)));
+}
+#endif  // V8_ENABLE_AVX10_1
+
+#ifdef V8_ENABLE_AVX10_1
 TEST_F(AssemblerX64Test, AVX10Vaddph) {
   auto buffer = AllocateAssemblerBuffer();
   Assembler masm(AssemblerOptions{}, buffer->CreateView());
@@ -3897,8 +4030,8 @@ TEST_F(AssemblerX64Test, AVX10TernaryLogic) {
   __ vpternlogq(xmm3, xmm2, xmm1, 0xca);
   __ vpternlogq(ymm3, ymm2, ymm1, 0xca);
   // Masking: {k1} merging and {k1}{z} zeroing.
-  __ vpternlogd(xmm3, xmm2, xmm1, 0x33, Assembler::k1);
-  __ vpternlogd(xmm3, xmm2, xmm1, 0x33, Assembler::k1, Assembler::kZeroing);
+  __ vpternlogd(xmm3, xmm2, xmm1, 0x33, KRegister::k1);
+  __ vpternlogd(xmm3, xmm2, xmm1, 0x33, KRegister::k1, Assembler::kZeroing);
 
   int instruction_length = masm.pc_offset();
   CodeDesc desc;
@@ -3933,6 +4066,12 @@ TEST_F(AssemblerX64Test, CpuFeatures_ProbeImpl) {
                 CpuFeatures::IsSupported(AVX));
   CHECK_IMPLIES(CpuFeatures::IsSupported(AVX_VNNI),
                 CpuFeatures::IsSupported(AVX));
+#ifdef V8_ENABLE_AVX10_1
+  CHECK_IMPLIES(CpuFeatures::IsSupported(AVX10_2),
+                CpuFeatures::IsSupported(AVX10_1));
+  CHECK_IMPLIES(CpuFeatures::IsSupported(AVX10_1),
+                CpuFeatures::IsSupported(AVX2));
+#endif  // V8_ENABLE_AVX10_1
   CHECK_IMPLIES(CpuFeatures::IsSupported(AVX2), CpuFeatures::IsSupported(AVX));
   CHECK_IMPLIES(CpuFeatures::IsSupported(AVX),
                 CpuFeatures::IsSupported(SSE4_2));
@@ -3942,25 +4081,6 @@ TEST_F(AssemblerX64Test, CpuFeatures_ProbeImpl) {
                 CpuFeatures::IsSupported(SSSE3));
   CHECK_IMPLIES(CpuFeatures::IsSupported(SSSE3),
                 CpuFeatures::IsSupported(SSE3));
-
-  // Check the reverse, if an older extension is not supported, a newer
-  // extension cannot be supported.
-  CHECK_IMPLIES(!CpuFeatures::IsSupported(SSE3),
-                !CpuFeatures::IsSupported(SSSE3));
-  CHECK_IMPLIES(!CpuFeatures::IsSupported(SSSE3),
-                !CpuFeatures::IsSupported(SSE4_1));
-  CHECK_IMPLIES(!CpuFeatures::IsSupported(SSE4_1),
-                !CpuFeatures::IsSupported(SSE4_2));
-  CHECK_IMPLIES(!CpuFeatures::IsSupported(SSE4_2),
-                !CpuFeatures::IsSupported(AVX));
-  CHECK_IMPLIES(!CpuFeatures::IsSupported(AVX),
-                !CpuFeatures::IsSupported(AVX2));
-  CHECK_IMPLIES(!CpuFeatures::IsSupported(AVX),
-                !CpuFeatures::IsSupported(AVX_VNNI));
-  CHECK_IMPLIES(!CpuFeatures::IsSupported(AVX),
-                !CpuFeatures::IsSupported(AVX_VNNI_INT8));
-  CHECK_IMPLIES(!CpuFeatures::IsSupported(AVX),
-                !CpuFeatures::IsSupported(FMA3));
 }
 
 #ifdef V8_ENABLE_APX_F
@@ -4258,25 +4378,74 @@ TEST_F(AssemblerX64Test, AssemblerX64APX_F_CMOV) {
                         0x62, 0x54, 0xfc, 0x08, 0x42, 0xe5,
                         // cfcmovnl r12, qword ptr [rsp+0x8]
                         0x62, 0x74, 0xfc, 0x08, 0x4d, 0x64, 0x24, 0x08,
-                        // cmovnl ax, ax, word ptr [rsp+0x8]
-                        0x62, 0xf4, 0x7d, 0x18, 0x4d, 0x44, 0x24, 0x08,
-                        // cmovnl eax, r13d, dword ptr [rsp+0x8]
-                        0x62, 0x74, 0x7c, 0x18, 0x4d, 0x6c, 0x24, 0x08,
-                        // cmovb rax, r12, qword ptr [rsp+0x8]
-                        0x62, 0x74, 0xfc, 0x18, 0x42, 0x64, 0x24, 0x08,
+                        // cfcmovnl word ptr [rsp+0x8], ax
+                        0x62, 0xf4, 0x7d, 0x0c, 0x4d, 0x44, 0x24, 0x08,
+                        // cfcmovnl dword ptr [rsp+0x8], r13d
+                        0x62, 0x74, 0x7c, 0x0c, 0x4d, 0x6c, 0x24, 0x08,
+                        // cfcmovb qword ptr [rsp+0x8], r12
+                        0x62, 0x74, 0xfc, 0x0c, 0x42, 0x64, 0x24, 0x08,
                         // cfcmovbe r10w, r11w, r13w
                         0x62, 0x54, 0x2d, 0x1c, 0x46, 0xdd,
                         // cfcmovbe r11d, r12d, dword ptr [rsp+0x8]
                         0x62, 0x74, 0x24, 0x1c, 0x46, 0x64, 0x24, 0x08,
                         // cfcmovnl rax, r10, qword ptr [rsp+0x8]
                         0x62, 0x74, 0xfc, 0x1c, 0x4d, 0x54, 0x24, 0x08,
-                        // cfcmovbe r13w, r11w
-                        0x62, 0x54, 0x7d, 0x0c, 0x46, 0xdd,
-                        // cfcmovbe dword ptr [rsp+0x8], r12d
-                        0x62, 0x74, 0x7c, 0x0c, 0x46, 0x64, 0x24, 0x08,
-                        // cfcmovnl qword ptr [rsp+0x8], r10
-                        0x62, 0x74, 0xfc, 0x0c, 0x4d, 0x54, 0x24, 0x08};
+                        // cmovbe ax, r11w, r13w
+                        0x62, 0x54, 0x7d, 0x18, 0x46, 0xdd,
+                        // cmovbe eax, r12d, dword ptr [rsp+0x8]
+                        0x62, 0x74, 0x7c, 0x18, 0x46, 0x64, 0x24, 0x08,
+                        // cmovnl rax, r10, qword ptr [rsp+0x8]
+                        0x62, 0x74, 0xfc, 0x18, 0x4d, 0x54, 0x24, 0x08};
   CHECK_EQ(0, memcmp(expected, desc.buffer, sizeof(expected)));
+}
+
+// Executes the CMOVcc NDD and CFCMOVcc store forms and checks their results,
+// since the encoding tests above cannot catch an encoding that the assembler
+// and the disassembler agree on but the hardware does not.
+TEST_F(AssemblerX64Test, AssemblerX64APX_F_CMOV_Semantics) {
+  if (!CpuFeatures::IsSupported(APX_F)) return;
+
+  for (Condition cc : {equal, not_equal}) {
+    const bool taken = cc == equal;
+    auto buffer = AllocateAssemblerBuffer();
+    Assembler masm(AssemblerOptions{}, buffer->CreateView());
+    CpuFeatureScope fscope(&masm, APX_F);
+
+    // Avoid rdi/rsi/rcx/rdx because arg1/arg2 map to them on SysV and Win64.
+    __ movq(rax, Immediate(0x1111));
+    __ movq(r8, Immediate(0x2222));
+    __ movq(r9, Immediate(0x4444));
+    __ cmpq(r8, r8);  // ZF = 1.
+
+    // [arg2 + 8] = cc ? r8 : [arg2 + 8]; rax must not change.
+    __ cfcmovq(cc, Operand(arg2, 8), r8);
+    __ movq(Operand(arg1, 0 * kInt64Size), rax);
+
+    // rax = cc ? r9 : r8; r9 must not change.
+    __ cmovq(cc, rax, r8, r9);
+    __ movq(Operand(arg1, 1 * kInt64Size), rax);
+    __ movq(Operand(arg1, 2 * kInt64Size), r9);
+
+    // r10 = cc ? [arg2] : r8.
+    __ cmovq(cc, r10, r8, Operand(arg2, 0));
+    __ movq(Operand(arg1, 3 * kInt64Size), r10);
+    __ ret(0);
+
+    CodeDesc desc;
+    masm.GetCode(i_isolate(), &desc);
+    buffer->MakeExecutable();
+    uint64_t out[4] = {};
+    uint64_t mem[2] = {0x3333, 0x5555};
+    auto f = GeneratedCode<F4>::FromBuffer(i_isolate(), buffer->start());
+    f.Call(out, mem);
+
+    CHECK_EQ(0x1111u, out[0]);
+    CHECK_EQ(taken ? 0x4444u : 0x2222u, out[1]);
+    CHECK_EQ(0x4444u, out[2]);
+    CHECK_EQ(taken ? 0x3333u : 0x2222u, out[3]);
+    CHECK_EQ(0x3333u, mem[0]);
+    CHECK_EQ(taken ? 0x2222u : 0x5555u, mem[1]);
+  }
 }
 
 TEST_F(AssemblerX64Test, AssemblerX64APX_F_NDD) {
@@ -4303,11 +4472,11 @@ TEST_F(AssemblerX64Test, AssemblerX64APX_F_NDD) {
   __ notq(rcx, Operand(r13, r11, times_1, 10000));
 
   __ roll(rax, rcx, Immediate(1));
-  __ rorq(r12, r13, Immediate(0x123));
+  __ rorq(r12, r13, Immediate(0x23));
   __ rcll(r8, Operand(rcx, rdx, times_1, 10000), Immediate(1));
-  __ rcrq(r8, Operand(r11, r13, times_2, 10000), Immediate(0x123));
+  __ rcrq(r8, Operand(r11, r13, times_2, 10000), Immediate(0x23));
   __ shrq(r15, r11, Immediate(1));
-  __ sarq(r10, r13, Immediate(0x123));
+  __ sarq(r10, r13, Immediate(0x23));
 
   __ shll_cl(r10, Operand(r8, rdx, times_1, 10000));
   __ sarq_cl(r13, Operand(r8, rdx, times_1, 10000));
@@ -4371,6 +4540,108 @@ TEST_F(AssemblerX64Test, AssemblerX64APX_F_NDD) {
   CHECK_EQ(0, memcmp(expected, desc.buffer, sizeof(expected)));
 }
 #endif  // V8_ENABLE_APX_F
+
+// Verifies that x64's partial constant pool separates entries with distinct
+// RelocInfo::Modes even when their 64-bit bit patterns are identical, while
+// continuing to deduplicate repeated loads of the same (value, mode) pair.
+TEST_F(AssemblerX64Test, PartialConstPoolSeparatesRelocModes) {
+  FlagScope<bool> partial_pool(&v8_flags.partial_constant_pool, true);
+  // Use non-int32 64-bit patterns so movq must emit a 64-bit immediate.
+  constexpr Address kValue = 0x00007f1234560000;
+  constexpr Address kPatchedExtRef = 0x00007f9988770000;
+  std::array<RelocInfo::Mode, 3> modes = {
+      RelocInfo::NO_INFO,
+      RelocInfo::EXTERNAL_REFERENCE,
+      RelocInfo::OFF_HEAP_TARGET,
+  };
+  std::sort(modes.begin(), modes.end());
+
+  // Exercise all 6 permutations of the three pool-eligible relocation modes.
+  do {
+    auto buffer = AllocateAssemblerBuffer();
+    AssemblerOptions options;
+    // Ensure EXTERNAL_REFERENCE and OFF_HEAP_TARGET relocations are emitted
+    // even when --debug-code is disabled.
+    options.record_reloc_info_for_serialization = true;
+    Assembler masm(options, buffer->CreateView());
+
+    // Emit the same 64-bit pattern once per mode, then repeat modes[0] to
+    // ensure same-mode deduplication stays intact while cross-mode loads remain
+    // distinct. Avoid rdi/rcx because arg1 maps to rdi on SysV and rcx on
+    // Win64.
+    int offsets[5];
+    offsets[0] = masm.pc_offset();
+    __ movq(rax, Immediate64(kValue, modes[0]));
+    offsets[1] = masm.pc_offset();
+    __ movq(r9, Immediate64(kValue, modes[1]));
+    offsets[2] = masm.pc_offset();
+    __ movq(rdx, Immediate64(kValue, modes[2]));
+    offsets[3] = masm.pc_offset();
+    __ movq(r8, Immediate64(kValue, modes[0]));
+    offsets[4] = masm.pc_offset();
+
+    __ movq(Operand(arg1, 0 * kInt64Size), rax);
+    __ movq(Operand(arg1, 1 * kInt64Size), r9);
+    __ movq(Operand(arg1, 2 * kInt64Size), rdx);
+    __ movq(Operand(arg1, 3 * kInt64Size), r8);
+    __ ret(0);
+
+    CodeDesc desc;
+    masm.GetCode(isolate(), &desc);
+
+    // Distinct modes must each emit a full 10-byte `REX.W movq reg, imm64`;
+    // the repeated modes[0] load should fold into a 7-byte RIP-relative load.
+    EXPECT_EQ(offsets[1] - offsets[0], 10);
+    EXPECT_EQ(offsets[2] - offsets[1], 10);
+    EXPECT_EQ(offsets[3] - offsets[2], 10);
+    EXPECT_EQ(offsets[4] - offsets[3], 7);
+
+    // Verify both relocatable modes retained their own RelocInfo entry, and
+    // patch EXTERNAL_REFERENCE in place to simulate relocation.
+    int ext_ref_count = 0;
+    int off_heap_count = 0;
+    constexpr int kMask = RelocInfo::ModeMask(RelocInfo::EXTERNAL_REFERENCE) |
+                          RelocInfo::ModeMask(RelocInfo::OFF_HEAP_TARGET);
+    WritableJitAllocation jit_allocation =
+        WritableJitAllocation::ForNonExecutableMemory(
+            reinterpret_cast<Address>(desc.buffer), desc.instr_size,
+            ThreadIsolation::JitAllocationType::kInstructionStream);
+    base::Vector<uint8_t> instructions(desc.buffer, desc.instr_size);
+    base::Vector<const uint8_t> reloc_info(
+        desc.buffer + desc.buffer_size - desc.reloc_size, desc.reloc_size);
+    for (WritableRelocIterator it(jit_allocation, instructions, reloc_info,
+                                  kNullAddress, kMask);
+         !it.done(); it.next()) {
+      if (it.rinfo()->rmode() == RelocInfo::EXTERNAL_REFERENCE) {
+        ++ext_ref_count;
+        it.rinfo()->set_target_external_reference(kPatchedExtRef,
+                                                  SKIP_ICACHE_FLUSH);
+      } else if (it.rinfo()->rmode() == RelocInfo::OFF_HEAP_TARGET) {
+        ++off_heap_count;
+      }
+    }
+    EXPECT_EQ(ext_ref_count, 1);
+    EXPECT_EQ(off_heap_count, 1);
+
+    // Execute the patched code and confirm only the EXTERNAL_REFERENCE load(s)
+    // observe kPatchedExtRef while NO_INFO and OFF_HEAP_TARGET keep kValue.
+    buffer->MakeExecutable();
+    auto fn =
+        GeneratedCode<void(uint64_t*)>::FromBuffer(isolate(), buffer->start());
+    uint64_t results[4] = {};
+    fn.Call(results);
+
+    auto expected_for = [&](RelocInfo::Mode mode) -> uint64_t {
+      return mode == RelocInfo::EXTERNAL_REFERENCE
+                 ? static_cast<uint64_t>(kPatchedExtRef)
+                 : static_cast<uint64_t>(kValue);
+    };
+    EXPECT_EQ(results[0], expected_for(modes[0]));
+    EXPECT_EQ(results[1], expected_for(modes[1]));
+    EXPECT_EQ(results[2], expected_for(modes[2]));
+    EXPECT_EQ(results[3], expected_for(modes[0]));
+  } while (std::next_permutation(modes.begin(), modes.end()));
+}
 
 #undef __
 

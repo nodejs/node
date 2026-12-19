@@ -554,7 +554,7 @@ MaybeDirectHandle<WeakFixedArray> MaybeGrowRtts(
   const uint32_t length = id.index + 1;
 
   // Fast path: length is sufficient.
-  uint32_t old_length = old_rtts_raw->ulength().value();
+  const uint32_t old_length = old_rtts_raw->length().value();
   if (old_length >= length) return {};
 
   // Allocate a bigger WeakFixedArray, growing exponentially.

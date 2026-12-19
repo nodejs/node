@@ -2,10 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <string_view>
+
+#include "src/common/ptr-compr-inl.h"
 #include "src/execution/isolate.h"
 #include "src/heap/heap-allocator.h"
 #include "src/heap/heap.h"
 #include "src/wasm/c-api.h"
+#include "src/wasm/wasm-limits.h"
 #include "test/wasm-api-tests/wasm-api-test.h"
 
 namespace v8 {
@@ -521,6 +525,483 @@ TEST_F(WasmCapiTest, FuncRefCallbackAndReturn) {
   EXPECT_TRUE(call_cb_null->same(global->get().ref()));
   global->set(Val::ref(own<Ref>()));
   EXPECT_EQ(nullptr, global->get().ref());
+}
+
+namespace {
+
+own<Trap> PlusTen(const vec<Val>& args, vec<Val>& results) {
+  results[0] = Val::i32(args[0].i32() + 10);
+  return nullptr;
+}
+
+own<Trap> PlusTenI64(const vec<Val>& args, vec<Val>& results) {
+  results[0] = Val::i64(args[0].i64() + 10);
+  return nullptr;
+}
+
+own<Trap> PlusOneF32(const vec<Val>& args, vec<Val>& results) {
+  results[0] = Val::f32(args[0].f32() + 1.0f);
+  return nullptr;
+}
+
+own<Trap> ManyReturns(const vec<Val>& args, vec<Val>& results) {
+  for (size_t i = 0; i < results.size(); ++i) {
+    results[i] = Val::i32(static_cast<int32_t>(i));
+  }
+  return nullptr;
+}
+
+own<Trap> ManyParams(const vec<Val>& args, vec<Val>& results) {
+  results[0] = Val::i32(args[args.size() - 1].i32());
+  return nullptr;
+}
+
+own<Trap> TrappingCallback(void* env, const vec<Val>& args, vec<Val>& results) {
+  Store* store = reinterpret_cast<Store*>(env);
+  return Trap::make(store, ::wasm::Message::make(std::string("capi trap")));
+}
+
+own<Trap> ReturnCapiFunc(void* env, const vec<Val>& args, vec<Val>& results) {
+  Func* func = reinterpret_cast<Func*>(env);
+  results[0] = Val::ref(func->copy());
+  return nullptr;
+}
+
+struct GcCallbackEnv {
+  i::Isolate* isolate;
+  bool finalized = false;
+};
+
+own<Trap> GcInsideCallbackI64(void* env_ptr, const vec<Val>& args,
+                              vec<Val>& results) {
+  GcCallbackEnv* env = reinterpret_cast<GcCallbackEnv*>(env_ptr);
+  env->isolate->heap()->PreciseCollectAllGarbage(
+      GCFlag::kForced, GarbageCollectionReason::kTesting);
+  results[0] = Val::i64(args[0].i64() + 100);
+  return nullptr;
+}
+
+void FinalizeGcCallbackEnv(void* env_ptr) {
+  GcCallbackEnv* env = reinterpret_cast<GcCallbackEnv*>(env_ptr);
+  env->finalized = true;
+}
+
+}  // namespace
+
+TEST_F(WasmCapiTest, CapiFuncRefTypeCheckAndCallRef) {
+  // Created before Instantiate to exercise canonical RTT creation when
+  // wasm_canonical_rtts has not yet been prepared for this signature.
+  own<Func> capi_func_before = Func::make(store(), cpp_i_i_sig(), PlusTen);
+  own<Func> trapping_func =
+      Func::make(store(), cpp_i_i_sig(), TrappingCallback, store());
+
+  own<FuncType> cpp_l_l_sig = FuncType::make(
+      ownvec<ValType>::make(ValType::make(::wasm::ValKind::I64)),
+      ownvec<ValType>::make(ValType::make(::wasm::ValKind::I64)));
+  own<Func> capi_other_sig = Func::make(store(), cpp_l_l_sig.get(), PlusTenI64);
+
+  own<FuncType> get_func_cpp_sig = FuncType::make(
+      ownvec<ValType>::make(),
+      ownvec<ValType>::make(ValType::make(::wasm::ValKind::FUNCREF)));
+  own<Func> return_capi_func = Func::make(
+      store(), get_func_cpp_sig.get(), ReturnCapiFunc, capi_func_before.get());
+
+  ModuleTypeIndex sig_i_i =
+      builder()->AddSignature(wasm_i_i_sig(), /*is_final=*/true);
+  ValueType l_l_types[] = {kWasmI64, kWasmI64};
+  FunctionSig wasm_l_l_sig(1, 1, l_l_types);
+  ModuleTypeIndex sig_l_l =
+      builder()->AddSignature(&wasm_l_l_sig, /*is_final=*/true);
+  ModuleTypeIndex sig_nonfinal_0 =
+      builder()->ForceAddSignature(wasm_i_i_sig(), /*is_final=*/false);
+  ModuleTypeIndex sig_nonfinal_1 = builder()->ForceAddSignature(
+      wasm_i_i_sig(), /*is_final=*/false, sig_nonfinal_0);
+  ModuleTypeIndex sig_nonfinal_2 = builder()->ForceAddSignature(
+      wasm_i_i_sig(), /*is_final=*/false, sig_nonfinal_1);
+  ModuleTypeIndex sig_nonfinal_3 = builder()->ForceAddSignature(
+      wasm_i_i_sig(), /*is_final=*/false, sig_nonfinal_2);
+
+  uint32_t imported_idx = builder()->AddImport("capi_func", wasm_i_i_sig());
+  ValueType funcref_ret[] = {kWasmFuncRef};
+  FunctionSig sig_r_v(1, 0, funcref_ret);
+  uint32_t return_capi_idx = builder()->AddImport("return_capi_func", &sig_r_v);
+
+  // Declare imported_idx in a global init expr so ref.func is valid.
+  builder()->AddGlobal(kWasmFuncRef, false,
+                       WasmInitExpr::RefFuncConst(imported_idx));
+  uint32_t mut_global_idx = builder()->AddGlobal(
+      kWasmFuncRef, true, WasmInitExpr::RefNullConst(kWasmFuncRef.heap_type()));
+  builder()->AddExport("mut_global", kExternalGlobal, mut_global_idx);
+
+  uint32_t table_idx = builder()->AddTable(kWasmFuncRef, 4, 4);
+  builder()->AddExport("table", kExternalTable, table_idx);
+
+  // Bitmask: bit 0 = sig_i_i, bit 1 = sig_l_l,
+  // bit 2 = sig_nonfinal_0, bit 3 = sig_nonfinal_3.
+  ValueType i_r_types[] = {kWasmI32, kWasmFuncRef};
+  FunctionSig sig_i_r(1, 1, i_r_types);
+  uint8_t test_code[] = {WASM_I32_IOR(
+      WASM_I32_IOR(WASM_REF_TEST(WASM_LOCAL_GET(0), sig_i_i.index),
+                   WASM_I32_SHL(WASM_REF_TEST(WASM_LOCAL_GET(0), sig_l_l.index),
+                                WASM_I32V_1(1))),
+      WASM_I32_IOR(
+          WASM_I32_SHL(WASM_REF_TEST(WASM_LOCAL_GET(0), sig_nonfinal_0.index),
+                       WASM_I32V_1(2)),
+          WASM_I32_SHL(WASM_REF_TEST(WASM_LOCAL_GET(0), sig_nonfinal_3.index),
+                       WASM_I32V_1(3))))};
+  AddExportedFunction("test_funcref", test_code, sizeof(test_code), &sig_i_r);
+
+  ValueType i_ri_types[] = {kWasmI32, kWasmFuncRef, kWasmI32};
+  FunctionSig sig_i_ri(1, 2, i_ri_types);
+  uint8_t cast_and_call_code[] = {
+      WASM_CALL_REF(WASM_REF_CAST(WASM_LOCAL_GET(0), sig_i_i.index),
+                    sig_i_i.index, WASM_LOCAL_GET(1))};
+  AddExportedFunction("cast_and_call", cast_and_call_code,
+                      sizeof(cast_and_call_code), &sig_i_ri);
+
+  uint8_t cast_and_return_call_code[] = {
+      WASM_RETURN_CALL_REF(WASM_REF_CAST(WASM_LOCAL_GET(0), sig_i_i.index),
+                           sig_i_i.index, WASM_LOCAL_GET(1))};
+  AddExportedFunction("cast_and_return_call", cast_and_return_call_code,
+                      sizeof(cast_and_return_call_code), &sig_i_ri);
+
+  uint8_t cast_nonfinal_0_code[] = {
+      WASM_REF_CAST(WASM_LOCAL_GET(0), sig_nonfinal_0.index), WASM_DROP,
+      WASM_I32V_1(1)};
+  AddExportedFunction("cast_nonfinal_0", cast_nonfinal_0_code,
+                      sizeof(cast_nonfinal_0_code), &sig_i_r);
+
+  uint8_t cast_nonfinal_3_code[] = {
+      WASM_REF_CAST(WASM_LOCAL_GET(0), sig_nonfinal_3.index), WASM_DROP,
+      WASM_I32V_1(1)};
+  AddExportedFunction("cast_nonfinal_3", cast_nonfinal_3_code,
+                      sizeof(cast_nonfinal_3_code), &sig_i_r);
+
+  uint8_t cast_other_final_code[] = {
+      WASM_REF_CAST(WASM_LOCAL_GET(0), sig_l_l.index), WASM_DROP,
+      WASM_I32V_1(1)};
+  AddExportedFunction("cast_other_final", cast_other_final_code,
+                      sizeof(cast_other_final_code), &sig_i_r);
+
+  uint8_t call_ref_func_code[] = {WASM_CALL_REF(
+      WASM_REF_FUNC(ToByte(imported_idx)), sig_i_i.index, WASM_LOCAL_GET(0))};
+  AddExportedFunction("call_imported_ref_func", call_ref_func_code,
+                      sizeof(call_ref_func_code), wasm_i_i_sig());
+
+  uint8_t return_call_ref_func_code[] = {WASM_RETURN_CALL_REF(
+      WASM_REF_FUNC(ToByte(imported_idx)), sig_i_i.index, WASM_LOCAL_GET(0))};
+  AddExportedFunction("return_call_imported_ref_func",
+                      return_call_ref_func_code,
+                      sizeof(return_call_ref_func_code), wasm_i_i_sig());
+
+  ValueType i_ii_types[] = {kWasmI32, kWasmI32, kWasmI32};
+  FunctionSig sig_i_ii(1, 2, i_ii_types);
+  uint8_t call_table_ref_code[] = {
+      WASM_CALL_REF(WASM_REF_CAST(WASM_TABLE_GET(table_idx, WASM_LOCAL_GET(0)),
+                                  sig_i_i.index),
+                    sig_i_i.index, WASM_LOCAL_GET(1))};
+  AddExportedFunction("call_table_ref", call_table_ref_code,
+                      sizeof(call_table_ref_code), &sig_i_ii);
+
+  uint8_t call_table_indirect_final_code[] = {WASM_CALL_INDIRECT_TABLE(
+      table_idx, sig_i_i.index, WASM_LOCAL_GET(1), WASM_LOCAL_GET(0))};
+  AddExportedFunction("call_table_indirect_final",
+                      call_table_indirect_final_code,
+                      sizeof(call_table_indirect_final_code), &sig_i_ii);
+
+  uint8_t call_table_indirect_nonfinal_0_code[] = {WASM_CALL_INDIRECT_TABLE(
+      table_idx, sig_nonfinal_0.index, WASM_LOCAL_GET(1), WASM_LOCAL_GET(0))};
+  AddExportedFunction("call_table_indirect_nonfinal_0",
+                      call_table_indirect_nonfinal_0_code,
+                      sizeof(call_table_indirect_nonfinal_0_code), &sig_i_ii);
+
+  uint8_t call_table_indirect_nonfinal_3_code[] = {WASM_CALL_INDIRECT_TABLE(
+      table_idx, sig_nonfinal_3.index, WASM_LOCAL_GET(1), WASM_LOCAL_GET(0))};
+  AddExportedFunction("call_table_indirect_nonfinal_3",
+                      call_table_indirect_nonfinal_3_code,
+                      sizeof(call_table_indirect_nonfinal_3_code), &sig_i_ii);
+
+  uint8_t call_global_ref_code[] = {WASM_CALL_REF(
+      WASM_REF_CAST(WASM_GLOBAL_GET(mut_global_idx), sig_i_i.index),
+      sig_i_i.index, WASM_LOCAL_GET(0))};
+  AddExportedFunction("call_global_ref", call_global_ref_code,
+                      sizeof(call_global_ref_code), wasm_i_i_sig());
+
+  uint8_t call_returned_capi_code[] = {WASM_CALL_REF(
+      WASM_REF_CAST(WASM_CALL_FUNCTION0(return_capi_idx), sig_i_i.index),
+      sig_i_i.index, WASM_LOCAL_GET(0))};
+  AddExportedFunction("call_returned_capi_ref", call_returned_capi_code,
+                      sizeof(call_returned_capi_code), wasm_i_i_sig());
+
+  vec<Extern*> imports =
+      vec<Extern*>::make(capi_func_before.get(), return_capi_func.get());
+  Instantiate(imports);
+
+  // Created after Instantiate to exercise reusing an existing canonical RTT.
+  own<Func> capi_func_after = Func::make(store(), cpp_i_i_sig(), PlusTen);
+
+  // Created after Instantiate with a signature never declared in the Wasm
+  // module so its canonical type index exceeds module_->MaxCanonicalTypeIndex()
+  // and verifies non-final call_indirect does not read OOB in
+  // wasm_canonical_rtts.
+  own<FuncType> cpp_f_f_sig = FuncType::make(
+      ownvec<ValType>::make(ValType::make(::wasm::ValKind::F32)),
+      ownvec<ValType>::make(ValType::make(::wasm::ValKind::F32)));
+  own<Func> capi_unseen_sig =
+      Func::make(store(), cpp_f_f_sig.get(), PlusOneF32);
+
+  Global* mut_global = GetExportedGlobal(0);
+  Table* table = GetExportedTable(1);
+  Func* test_funcref = GetExportedFunction(2);
+  Func* cast_and_call = GetExportedFunction(3);
+  Func* cast_and_return_call = GetExportedFunction(4);
+  Func* cast_nonfinal_0 = GetExportedFunction(5);
+  Func* cast_nonfinal_3 = GetExportedFunction(6);
+  Func* cast_other_final = GetExportedFunction(7);
+  Func* call_imported_ref_func = GetExportedFunction(8);
+  Func* return_call_imported_ref_func = GetExportedFunction(9);
+  Func* call_table_ref = GetExportedFunction(10);
+  Func* call_table_indirect_final = GetExportedFunction(11);
+  Func* call_table_indirect_nonfinal_0 = GetExportedFunction(12);
+  Func* call_table_indirect_nonfinal_3 = GetExportedFunction(13);
+  Func* call_global_ref = GetExportedFunction(14);
+  Func* call_returned_capi_ref = GetExportedFunction(15);
+
+  vec<Val> results = vec<Val>::make_uninitialized(1);
+
+  for (Func* fn : {capi_func_before.get(), capi_func_after.get()}) {
+    vec<Val> test_args = vec<Val>::make(Val::ref(fn->copy()));
+    ASSERT_EQ(nullptr, test_funcref->call(test_args, results));
+    EXPECT_EQ(0b0001, results[0].i32());
+
+    EXPECT_NE(nullptr, cast_nonfinal_0->call(test_args, results));
+    EXPECT_NE(nullptr, cast_nonfinal_3->call(test_args, results));
+    EXPECT_NE(nullptr, cast_other_final->call(test_args, results));
+
+    vec<Val> cast_args = vec<Val>::make(Val::ref(fn->copy()), Val::i32(32));
+    ASSERT_EQ(nullptr, cast_and_call->call(cast_args, results));
+    EXPECT_EQ(42, results[0].i32());
+
+    ASSERT_EQ(nullptr, cast_and_return_call->call(cast_args, results));
+    EXPECT_EQ(42, results[0].i32());
+  }
+
+  // Mismatched final signature matches sig_l_l (bit 1) and traps on sig_i_i.
+  {
+    vec<Val> test_args = vec<Val>::make(Val::ref(capi_other_sig->copy()));
+    ASSERT_EQ(nullptr, test_funcref->call(test_args, results));
+    EXPECT_EQ(0b0010, results[0].i32());
+
+    vec<Val> bad_cast_args =
+        vec<Val>::make(Val::ref(capi_other_sig->copy()), Val::i32(1));
+    EXPECT_NE(nullptr, cast_and_call->call(bad_cast_args, results));
+  }
+
+  // Trap propagation through call_ref and return_call_ref.
+  {
+    vec<Val> trap_args =
+        vec<Val>::make(Val::ref(trapping_func->copy()), Val::i32(1));
+    for (Func* caller : {cast_and_call, cast_and_return_call}) {
+      own<Trap> trap = caller->call(trap_args, results);
+      ASSERT_NE(nullptr, trap);
+      ::wasm::Message msg = trap->message();
+      EXPECT_NE(std::string_view(msg.get(), msg.size()).find("capi trap"),
+                std::string_view::npos);
+    }
+  }
+
+  // ref.func on imported C-API function via call_ref and return_call_ref.
+  vec<Val> call_args = vec<Val>::make(Val::i32(32));
+  ASSERT_EQ(nullptr, call_imported_ref_func->call(call_args, results));
+  EXPECT_EQ(42, results[0].i32());
+
+  ASSERT_EQ(nullptr, return_call_imported_ref_func->call(call_args, results));
+  EXPECT_EQ(42, results[0].i32());
+
+  // Table::set with table.get + ref.cast + call_ref and final/non-final
+  // call_indirect (including a C-API function whose signature is unseen by the
+  // module).
+  ASSERT_TRUE(table->set(0, capi_func_before.get()));
+  ASSERT_TRUE(table->set(1, capi_func_after.get()));
+  ASSERT_TRUE(table->set(2, capi_unseen_sig.get()));
+  for (int idx = 0; idx < 2; ++idx) {
+    vec<Val> tbl_args = vec<Val>::make(Val::i32(idx), Val::i32(32));
+    ASSERT_EQ(nullptr, call_table_ref->call(tbl_args, results));
+    EXPECT_EQ(42, results[0].i32());
+
+    ASSERT_EQ(nullptr, call_table_indirect_final->call(tbl_args, results));
+    EXPECT_EQ(42, results[0].i32());
+
+    EXPECT_NE(nullptr, call_table_indirect_nonfinal_0->call(tbl_args, results));
+    EXPECT_NE(nullptr, call_table_indirect_nonfinal_3->call(tbl_args, results));
+  }
+  {
+    vec<Val> unseen_args = vec<Val>::make(Val::i32(2), Val::i32(32));
+    EXPECT_NE(nullptr,
+              call_table_indirect_nonfinal_0->call(unseen_args, results));
+    EXPECT_NE(nullptr,
+              call_table_indirect_nonfinal_3->call(unseen_args, results));
+  }
+
+  // Global::set + global.get + ref.cast + call_ref.
+  mut_global->set(Val::ref(capi_func_after->copy()));
+  ASSERT_EQ(nullptr, call_global_ref->call(call_args, results));
+  EXPECT_EQ(42, results[0].i32());
+
+  // C-API callback returning a C-API funcref.
+  ASSERT_EQ(nullptr, call_returned_capi_ref->call(call_args, results));
+  EXPECT_EQ(42, results[0].i32());
+
+  // Inclusive Wasm return limit (kV8MaxWasmFunctionReturns) and
+  // direct-call-only oversized return counts.
+  for (size_t return_count :
+       {kV8MaxWasmFunctionReturns, kV8MaxWasmFunctionReturns + 1}) {
+    ownvec<ValType> ret_types =
+        ownvec<ValType>::make_uninitialized(return_count);
+    for (size_t i = 0; i < return_count; ++i) {
+      ret_types[i] = ValType::make(::wasm::ValKind::I32);
+    }
+    own<FuncType> many_ret_sig =
+        FuncType::make(ownvec<ValType>::make(), std::move(ret_types));
+    own<Func> many_ret_func =
+        Func::make(store(), many_ret_sig.get(), ManyReturns);
+    vec<Val> empty_args = vec<Val>::make();
+    vec<Val> many_results = vec<Val>::make_uninitialized(return_count);
+    ASSERT_EQ(nullptr, many_ret_func->call(empty_args, many_results));
+    EXPECT_EQ(static_cast<int32_t>(return_count - 1),
+              many_results[return_count - 1].i32());
+
+    // Storing in a funcref table and checking via ref.test/call_indirect must
+    // behave cleanly without crashing.
+    ASSERT_TRUE(table->set(3, many_ret_func.get()));
+    vec<Val> test_args = vec<Val>::make(Val::ref(many_ret_func->copy()));
+    ASSERT_EQ(nullptr, test_funcref->call(test_args, results));
+    EXPECT_EQ(0, results[0].i32());
+    vec<Val> tbl_args = vec<Val>::make(Val::i32(3), Val::i32(0));
+    EXPECT_NE(nullptr, call_table_indirect_nonfinal_0->call(tbl_args, results));
+  }
+
+  // Inclusive Wasm parameter limit (kV8MaxWasmFunctionParams) and
+  // direct-call-only oversized parameter counts.
+  for (size_t param_count :
+       {kV8MaxWasmFunctionParams, kV8MaxWasmFunctionParams + 1}) {
+    ownvec<ValType> param_types =
+        ownvec<ValType>::make_uninitialized(param_count);
+    for (size_t i = 0; i < param_count; ++i) {
+      param_types[i] = ValType::make(::wasm::ValKind::I32);
+    }
+    own<FuncType> many_param_sig = FuncType::make(
+        std::move(param_types),
+        ownvec<ValType>::make(ValType::make(::wasm::ValKind::I32)));
+    own<Func> many_param_func =
+        Func::make(store(), many_param_sig.get(), ManyParams);
+    vec<Val> many_args = vec<Val>::make_uninitialized(param_count);
+    for (size_t i = 0; i < param_count; ++i) {
+      many_args[i] = Val::i32(static_cast<int32_t>(i));
+    }
+    ASSERT_EQ(nullptr, many_param_func->call(many_args, results));
+    EXPECT_EQ(static_cast<int32_t>(param_count - 1), results[0].i32());
+
+    ASSERT_TRUE(table->set(3, many_param_func.get()));
+    vec<Val> test_args = vec<Val>::make(Val::ref(many_param_func->copy()));
+    ASSERT_EQ(nullptr, test_funcref->call(test_args, results));
+    EXPECT_EQ(0, results[0].i32());
+    vec<Val> tbl_args = vec<Val>::make(Val::i32(3), Val::i32(0));
+    EXPECT_NE(nullptr, call_table_indirect_nonfinal_0->call(tbl_args, results));
+  }
+}
+
+TEST_F(WasmCapiTest, CapiFuncRefLifetimeAndGc) {
+  // Use a distinct (i64) -> (i64) signature not shared with any other live
+  // Func, import, or table entry so WasmImportData::wrapper_handle is the sole
+  // strong owner of the wrapper across GC.
+  ValueType l_l_types[] = {kWasmI64, kWasmI64};
+  FunctionSig wasm_l_l_sig(1, 1, l_l_types);
+  ModuleTypeIndex sig_l_l =
+      builder()->AddSignature(&wasm_l_l_sig, /*is_final=*/true);
+  uint32_t global_idx = builder()->AddGlobal(
+      kWasmFuncRef, true, WasmInitExpr::RefNullConst(kWasmFuncRef.heap_type()));
+  builder()->AddExport("g", kExternalGlobal, global_idx);
+
+  ValueType i_v_types[] = {kWasmI32};
+  FunctionSig sig_i_v(1, 0, i_v_types);
+  uint8_t test_code[] = {
+      WASM_REF_TEST(WASM_GLOBAL_GET(global_idx), sig_l_l.index)};
+  AddExportedFunction("test_global", test_code, sizeof(test_code), &sig_i_v);
+
+  uint8_t call_code[] = {
+      WASM_CALL_REF(WASM_REF_CAST(WASM_GLOBAL_GET(global_idx), sig_l_l.index),
+                    sig_l_l.index, WASM_LOCAL_GET(0))};
+  AddExportedFunction("call_global", call_code, sizeof(call_code),
+                      &wasm_l_l_sig);
+
+  Compile();
+
+  i::Isolate* isolate =
+      reinterpret_cast<::wasm::StoreImpl*>(store())->i_isolate();
+  GcCallbackEnv env{isolate, false};
+  struct ShutdownGuard {
+    WasmCapiTest* test;
+    ~ShutdownGuard() { test->Shutdown(); }
+  } shutdown_guard{this};
+
+  auto force_gc = [isolate]() {
+    v8::Isolate::Scope isolate_scope(reinterpret_cast<v8::Isolate*>(isolate));
+    i::PtrComprCageAccessScope ptr_compr_cage_access_scope(isolate);
+    Heap* heap = isolate->heap();
+    DisableConservativeStackScanningScopeForTesting no_stack_scanning(heap);
+    heap->PreciseCollectAllGarbage(GCFlag::kForced,
+                                   GarbageCollectionReason::kTesting);
+    heap->PreciseCollectAllGarbage(GCFlag::kForced,
+                                   GarbageCollectionReason::kTesting);
+  };
+
+  {
+    vec<Extern*> imports = vec<Extern*>::make();
+    own<Instance> inst = Instance::make(store(), module(), imports);
+    ASSERT_NE(nullptr, inst.get());
+    ownvec<Extern> inst_exports = inst->exports();
+    Global* global = inst_exports[0]->global();
+    Func* test_global = inst_exports[1]->func();
+    Func* call_global = inst_exports[2]->func();
+
+    {
+      own<FuncType> cpp_l_l_sig = FuncType::make(
+          ownvec<ValType>::make(ValType::make(::wasm::ValKind::I64)),
+          ownvec<ValType>::make(ValType::make(::wasm::ValKind::I64)));
+      own<Func> func =
+          Func::make(store(), cpp_l_l_sig.get(), GcInsideCallbackI64, &env,
+                     FinalizeGcCallbackEnv);
+      global->set(Val::ref(func->copy()));
+    }
+
+    // Force full GC after dropping the C++ Func handle; the WasmFuncRef in the
+    // Wasm global must keep the callback, canonical RTT, and wrapper alive.
+    force_gc();
+    EXPECT_FALSE(env.finalized);
+
+    vec<Val> empty_args = vec<Val>::make();
+    vec<Val> results = vec<Val>::make_uninitialized(1);
+    ASSERT_EQ(nullptr, test_global->call(empty_args, results));
+    EXPECT_EQ(1, results[0].i32());
+
+    vec<Val> args1 = vec<Val>::make(Val::i64(23));
+    ASSERT_EQ(nullptr, call_global->call(args1, results));
+    EXPECT_EQ(123, results[0].i64());
+    EXPECT_FALSE(env.finalized);
+
+    vec<Val> args2 = vec<Val>::make(Val::i64(7));
+    ASSERT_EQ(nullptr, call_global->call(args2, results));
+    EXPECT_EQ(107, results[0].i64());
+    EXPECT_FALSE(env.finalized);
+
+    global->set(Val::ref(own<Ref>()));
+  }
+
+  // After dropping the instance (including CallRefIC feedback), verify normal
+  // GC reclaims the function and runs its finalizer prior to isolate shutdown.
+  force_gc();
+  EXPECT_TRUE(env.finalized);
 }
 }  // namespace wasm
 }  // namespace internal

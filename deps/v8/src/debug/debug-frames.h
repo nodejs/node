@@ -18,6 +18,7 @@ namespace internal {
 class JavaScriptFrame;
 class CommonFrame;
 class WasmFrame;
+class DebugInfo;
 
 class V8_EXPORT_PRIVATE FrameInspector {
  public:
@@ -32,30 +33,37 @@ class V8_EXPORT_PRIVATE FrameInspector {
   Handle<Object> GetParameter(int index);
   Handle<Object> GetExpression(int index);
   int GetSourcePosition() { return source_position_; }
-  bool IsConstructor() { return is_constructor_; }
+  bool IsConstructor() const { return is_constructor_; }
   Handle<Object> GetContext();
   Handle<Object> GetReceiver() { return receiver_; }
 
   DirectHandle<String> GetFunctionName();
 
 #if V8_ENABLE_WEBASSEMBLY
-  bool IsWasm();
+  bool IsWasm() const;
+  bool IsWasmInlined() const { return is_wasm_inlined_; }
 #if V8_ENABLE_DRUMBRAKE
-  bool IsWasmInterpreter();
+  bool IsWasmInterpreter() const;
 #endif  // V8_ENABLE_DRUMBRAKE
 #endif  // V8_ENABLE_WEBASSEMBLY
-  bool IsJavaScript();
+  bool IsJavaScript() const;
 
   JavaScriptFrame* javascript_frame();
 
-  int inlined_frame_index() const { return inlined_frame_index_; }
+  int inlined_jsframe_index() const {
+    DCHECK(IsJavaScript());
+    return inlined_jsframe_index_;
+  }
 
  private:
   bool ParameterIsShadowedByContextLocal(DirectHandle<ScopeInfo> info,
                                          DirectHandle<String> parameter_name);
 
   CommonFrame* frame_;
+#if V8_ENABLE_WEBASSEMBLY
   int inlined_frame_index_;
+#endif  // V8_ENABLE_WEBASSEMBLY
+  int inlined_jsframe_index_ = 0;
   std::unique_ptr<DeoptimizedFrameInfo> deoptimized_frame_;
   Isolate* isolate_;
   Handle<Script> script_;
@@ -64,6 +72,9 @@ class V8_EXPORT_PRIVATE FrameInspector {
   int source_position_ = -1;
   bool is_optimized_ = false;
   bool is_constructor_ = false;
+#if V8_ENABLE_WEBASSEMBLY
+  bool is_wasm_inlined_ = false;
+#endif  // V8_ENABLE_WEBASSEMBLY
 };
 
 class RedirectActiveFunctions : public ThreadVisitor {
@@ -73,13 +84,13 @@ class RedirectActiveFunctions : public ThreadVisitor {
     kUseDebugBytecode,
   };
 
-  RedirectActiveFunctions(Isolate* isolate, Tagged<SharedFunctionInfo> shared,
+  RedirectActiveFunctions(Isolate* isolate, Tagged<DebugInfo> debug_info,
                           Mode mode);
 
   void VisitThread(Isolate* isolate, ThreadLocalTop* top) override;
 
  private:
-  Tagged<SharedFunctionInfo> shared_;
+  Tagged<DebugInfo> debug_info_;
   Mode mode_;
   DISALLOW_GARBAGE_COLLECTION(no_gc_)
 };

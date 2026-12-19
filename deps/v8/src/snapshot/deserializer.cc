@@ -6,8 +6,6 @@
 
 #include <inttypes.h>
 
-#include <span>
-
 #include "src/base/logging.h"
 #include "src/base/strong-alias.h"
 #include "src/codegen/assembler-inl.h"
@@ -39,6 +37,7 @@
 #include "src/sandbox/bytecode-verifier.h"
 #include "src/sandbox/check.h"
 #include "src/sandbox/js-dispatch-table-inl.h"
+#include "src/sandbox/sandbox.h"
 #include "src/snapshot/embedded/embedded-data-inl.h"
 #include "src/snapshot/references.h"
 #include "src/snapshot/serializer-deserializer.h"
@@ -84,7 +83,11 @@ class SlotAccessorForHeapObject {
   // writes). Returns the number of slots written (which is one).
   int Write(Tagged<MaybeObject> value, int slot_offset, WriteBarrierMode mode) {
     MaybeObjectSlot current_slot = slot() + slot_offset;
-    current_slot.Relaxed_Store(value);
+    // Release semantics pair with concurrent marking's acquire loads (e.g.
+    // JSFunction::shared_function_info_). We only need this for a small set of
+    // fields, but do it unconditionally because this did not regress
+    // deserialization performance on benchmarks while conditional versions did.
+    current_slot.Release_Store(value);
 #ifdef V8_STATIC_ROOTS_BOOL
     if (mode != SKIP_WRITE_BARRIER && FastInReadOnlySpaceOrSmallSmi(value)) {
       // TODO(jgruber): Remove this once WriteBarrier::ForValue() contains the
@@ -105,20 +108,14 @@ class SlotAccessorForHeapObject {
     return Write(*value, ref_type, slot_offset, mode);
   }
 
-  int WriteTrustedPointerTo(Tagged<HeapObject> value, WriteBarrierMode mode) {
-    // Only ExposedTrustedObjects can be referenced via indirect pointers, so
-    // we must have one of these objects here. See the comments in
-    // trusted-object.h for more details.
-    DCHECK(IsExposedTrustedObject(value));
-    Tagged<ExposedTrustedObject> object =
-        TrustedCast<ExposedTrustedObject>(value);
-
+  int WriteTrustedPointerTo(Tagged<ExposedTrustedObject> value,
+                            WriteBarrierMode mode) {
     InstanceType instance_type = value->map()->instance_type();
     SharedFlag shared = SharedFlag(HeapLayout::InAnySharedSpace(value));
     TrustedPointerTag tag =
         TrustedPointerTagFromInstanceType(instance_type, shared);
     TrustedPointerSlot dest = object_->RawTrustedPointerField(offset_, tag);
-    dest.store(object);
+    dest.store(value);
 
     WriteBarrier::ForTrustedPointer(*object_, dest, value, mode);
     return 1;
@@ -129,8 +126,18 @@ class SlotAccessorForHeapObject {
     DCHECK(IsTrustedObject(*object_));
     Tagged<TrustedObject> host = TrustedCast<TrustedObject>(*object_);
     ProtectedPointerSlot dest = host->RawProtectedPointerField(offset_);
-    dest.store(value);
+    dest.Release_Store(value);
     WriteBarrier::ForProtectedPointer(host, dest, value, mode);
+    return 1;
+  }
+
+  int WriteJSDispatchHandle(JSDispatchHandle handle) {
+    // Release semantics pair with the acquire load in
+    // MarkingVisitorBase::VisitJSFunction() so the JSDispatchEntry
+    // initialization is visible before concurrent marking reads the entry.
+    object_->Release_WriteField<JSDispatchHandle::underlying_type>(
+        offset_, handle.value());
+    JS_DISPATCH_HANDLE_WRITE_BARRIER(*object_, handle);
     return 1;
   }
 
@@ -170,13 +177,15 @@ class SlotAccessorForRootSlots {
             int slot_offset, WriteBarrierMode mode) {
     return Write(*value, ref_type, slot_offset, mode);
   }
-  int WriteTrustedPointerTo(Tagged<HeapObject> value, WriteBarrierMode mode) {
+  int WriteTrustedPointerTo(Tagged<ExposedTrustedObject> value,
+                            WriteBarrierMode mode) {
     UNREACHABLE();
   }
   int WriteProtectedPointerTo(Tagged<TrustedObject> value,
                               WriteBarrierMode mode) {
     UNREACHABLE();
   }
+  int WriteJSDispatchHandle(JSDispatchHandle handle) { UNREACHABLE(); }
 
  private:
   const FullMaybeObjectSlot slot_;
@@ -214,13 +223,15 @@ class SlotAccessorForHandle {
     *handle_ = value;
     return 1;
   }
-  int WriteTrustedPointerTo(Tagged<HeapObject> value, WriteBarrierMode mode) {
+  int WriteTrustedPointerTo(Tagged<ExposedTrustedObject> value,
+                            WriteBarrierMode mode) {
     UNREACHABLE();
   }
   int WriteProtectedPointerTo(Tagged<TrustedObject> value,
                               WriteBarrierMode mode) {
     UNREACHABLE();
   }
+  int WriteJSDispatchHandle(JSDispatchHandle handle) { UNREACHABLE(); }
 
  private:
   DirectHandle<HeapObject>* handle_;
@@ -234,7 +245,15 @@ int Deserializer<IsolateT>::WriteHeapPointer(SlotAccessor slot_accessor,
                                              ReferenceDescriptor descr,
                                              WriteBarrierMode mode) {
   if (descr.is_trusted_pointer) {
-    return slot_accessor.WriteTrustedPointerTo(heap_object, mode);
+    DCHECK(InTrustedSection());
+    DCHECK(IsExposedTrustedObject(heap_object));
+    return slot_accessor.WriteTrustedPointerTo(
+        TrustedCast<ExposedTrustedObject>(heap_object), mode);
+  } else if (descr.is_protected_pointer) {
+    DCHECK(InTrustedSection());
+    DCHECK(IsTrustedObject(heap_object));
+    return slot_accessor.WriteProtectedPointerTo(
+        TrustedCast<TrustedObject>(heap_object), mode);
   } else {
     return slot_accessor.Write(heap_object, descr.type, 0, mode);
   }
@@ -245,15 +264,10 @@ template <typename SlotAccessor>
 int Deserializer<IsolateT>::WriteHeapPointer(
     SlotAccessor slot_accessor, DirectHandle<HeapObject> heap_object,
     ReferenceDescriptor descr, WriteBarrierMode mode) {
-  if (descr.is_trusted_pointer) {
-    return slot_accessor.WriteTrustedPointerTo(*heap_object, mode);
-  } else if (descr.is_protected_pointer) {
-    DCHECK(IsTrustedObject(*heap_object));
-    return slot_accessor.WriteProtectedPointerTo(
-        TrustedCast<TrustedObject>(*heap_object), mode);
-  } else {
+  if (!descr.is_trusted_pointer && !descr.is_protected_pointer) {
     return slot_accessor.Write(heap_object, descr.type, 0, mode);
   }
+  return WriteHeapPointer(slot_accessor, *heap_object, descr, mode);
 }
 
 template <typename IsolateT>
@@ -344,6 +358,8 @@ Deserializer<IsolateT>::Deserializer(
       new_scripts_(isolate),
       new_exposed_trusted_objects_(isolate),
       trusted_payload_(trusted_payload),
+      payload_length_(untrusted_payload.size() + trusted_payload.size()),
+      untrusted_roots_(isolate),
       // Without the sandbox, trusted objects are part of the untrusted section.
       section_(V8_ENABLE_SANDBOX_BOOL && HasUntrustedSection(trust_level)
                    ? Section::kUntrusted
@@ -368,6 +384,9 @@ Deserializer<IsolateT>::Deserializer(
   num_api_references_ = GetNumApiReferences(isolate);
 #endif  // DEBUG
   CHECK_EQ(magic_number_, SerializedData::kMagicNumber);
+  if (HasUntrustedSection(trust_level)) {
+    DeserializeFixedTrustedSection();
+  }
 }
 
 template <typename IsolateT>
@@ -382,12 +401,13 @@ template <typename IsolateT>
 Deserializer<IsolateT>::~Deserializer() {
 #ifdef DEBUG
   // Do not perform checks if we aborted deserialization.
-  if (source_.position() == 0) return;
-  // Check that we only have padding bytes remaining.
-  while (source_.HasMore()) DCHECK_EQ(kNop, source_.Get());
-  // Check that there are no remaining forward refs.
-  DCHECK_EQ(num_unresolved_forward_refs_, 0);
-  DCHECK(unresolved_forward_refs_.empty());
+  if (source_.position() != 0) {
+    // Check that we only have padding bytes remaining.
+    while (source_.HasMore()) DCHECK_EQ(kNop, source_.Get());
+    // Check that there are no remaining forward refs.
+    DCHECK_EQ(num_unresolved_forward_refs_, 0);
+    DCHECK(unresolved_forward_refs_.empty());
+  }
 #endif  // DEBUG
   isolate_->RegisterDeserializerFinished();
 }
@@ -437,33 +457,65 @@ void Deserializer<IsolateT>::DeserializeDeferredObjects() {
 
 template <typename IsolateT>
 void Deserializer<IsolateT>::DeserializeFixedTrustedSection() {
+  CHECK(!trusted_payload_.empty());
   // The trusted section starts with the external references that the untrusted
   // section refers to by index.
   SnapshotByteSource table(trusted_payload_);
   uint32_t count = table.GetUint30();
+  external_references_.reserve(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    uint8_t header = table.Get();
+    switch (ExternalRefKindBits::decode(header)) {
+      case ExternalReferenceKind::kExternalPointer: {
+        bool is_api = ExternalRefIsApiBits::decode(header);
+        ExternalPointerTag tag = static_cast<ExternalPointerTag>(table.Get());
+        uint32_t index = table.GetUint30();
+        external_references_.emplace_back(EncodedExternalPointer{
+            .index = index, .tag = tag, .is_api_reference = is_api});
+        continue;
+      }
+      case ExternalReferenceKind::kCppHeapPointer: {
+        bool is_api = ExternalRefIsApiBits::decode(header);
+        CppHeapPointerTag tag = static_cast<CppHeapPointerTag>(
+            base::checked_cast<uint16_t>(table.GetUint30()));
+        uint32_t index = table.GetUint30();
+        external_references_.emplace_back(EncodedCppHeapPointer{
+            .index = index, .tag = tag, .is_api_reference = is_api});
+        continue;
+      }
+      case ExternalReferenceKind::kJSDispatch: {
+        uint16_t packed = header | (static_cast<uint16_t>(table.Get()) << 8);
+        uint16_t param_count = JSDispatchParamCountBits::decode(packed);
+        if (param_count == kJSDispatchParamEscape) {
+          param_count = base::checked_cast<uint16_t>(table.GetUint30());
+        }
+        uint16_t builtin = JSDispatchBuiltinBits::decode(packed);
+        external_references_.emplace_back(EncodedJSDispatchEntry{
+            .builtin = builtin, .parameter_count = param_count});
+        continue;
+      }
+    }
+    UNREACHABLE();
+  }
   trusted_payload_ += table.position();
-  std::span<const EncodedExternalReference> entries(
-      reinterpret_cast<const EncodedExternalReference*>(
-          trusted_payload_.begin()),
-      count);
-  trusted_payload_ += entries.size_bytes();
-  external_references_.assign(entries.begin(), entries.end());
   trusted_dispatch_handles_.resize(count, kNullJSDispatchHandle);
 }
 
 template <typename IsolateT>
 DirectHandle<HeapObject> Deserializer<IsolateT>::DeserializeUntrustedSection() {
-  DeserializeFixedTrustedSection();
   DirectHandle<HeapObject> result = ReadObject();
   DeserializeDeferredObjects();
   return result;
 }
 
 template <typename IsolateT>
-void Deserializer<IsolateT>::DeserializeTrustedSection() {
+void Deserializer<IsolateT>::SwitchToTrustedSection() {
   while (source_.Peek() != kSynchronize) {
-    ReadObject();
-    DeserializeDeferredObjects();
+    untrusted_roots_.push_back(ReadObject());
+    if (source_.Peek() == kDeferredObjects) {
+      source_.Get();
+      DeserializeDeferredObjects();
+    }
   }
 #ifdef DEBUG
   DCHECK_EQ(kSynchronize, source_.Get());
@@ -471,6 +523,12 @@ void Deserializer<IsolateT>::DeserializeTrustedSection() {
   DCHECK_EQ(num_unresolved_forward_refs_, 0);
   DCHECK(unresolved_forward_refs_.empty());
 #endif
+  // A corrupted untrusted section can leave pending reference state behind
+  // (e.g. a weak prefix without a following reference), so reset it rather
+  // than let it change how the trusted section is interpreted.
+  next_reference_is_weak_ = false;
+  unresolved_forward_refs_.clear();
+  num_unresolved_forward_refs_ = 0;
   if (v8_flags.trace_deserialization) {
     PrintF("-- Trusted section\n");
   }
@@ -478,16 +536,26 @@ void Deserializer<IsolateT>::DeserializeTrustedSection() {
   section_ = Section::kTrusted;
   untrusted_back_refs_ = std::exchange(back_refs_, {});
   num_fixed_back_refs_ = 0;
-  DirectHandleVector<HeapObject> trusted_exports(isolate());
+}
+
+template <typename IsolateT>
+void Deserializer<IsolateT>::DeserializeTrustedExports() {
+  DirectHandleVector<ExposedTrustedObject> trusted_exports(isolate());
   while (source_.Peek() != kSynchronize) {
-    trusted_exports.push_back(ReadObject());
+    trusted_exports.push_back(TrustedCast<ExposedTrustedObject>(ReadObject()));
   }
-  DCHECK_EQ(kSynchronize, source_.Get());
-  for (const auto& [index, ref] : trusted_export_refs_) {
-    WriteHeapPointer(
-        SlotAccessorForHeapObject::ForSlotOffset(ref.object, ref.offset),
-        *trusted_exports[index], ref.descr);
+  CHECK_EQ(kSynchronize, source_.Get());
+  for (const TrustedExportRef& ref : trusted_export_refs_) {
+    SlotAccessorForHeapObject::ForSlotOffset(ref.object, ref.offset)
+        .WriteTrustedPointerTo(*trusted_exports[ref.index],
+                               UPDATE_WRITE_BARRIER);
   }
+}
+
+template <typename IsolateT>
+void Deserializer<IsolateT>::DeserializeTrustedSection() {
+  SwitchToTrustedSection();
+  DeserializeTrustedExports();
 }
 
 template <typename IsolateT>
@@ -578,7 +646,6 @@ void PostProcessExternalString(Tagged<ExternalString> string,
                                Isolate* isolate) {
   DisallowGarbageCollection no_gc;
   string->InitResourceDataAfterDeserialization(isolate);
-  isolate->heap()->RegisterExternalString(string);
 }
 
 }  // namespace
@@ -638,13 +705,14 @@ void Deserializer<Isolate>::PostProcessNewJSReceiver(
                                 EmptyBackingStoreBuffer());
     } else {
       auto bs = backing_store(store_index);
-      SharedFlag shared = bs ? bs->is_shared() : SharedFlag{false};
-      DCHECK_IMPLIES(bs,
-                     buffer->is_resizable_by_js() == bs->is_resizable_by_js());
-      ResizableFlag resizable =
-          bs ? bs->is_resizable_by_js() : ResizableFlag{false};
-      buffer->Setup(shared, resizable, bs, main_thread_isolate(),
-                    buffer->views());
+      DCHECK_NOT_NULL(bs);
+      SharedFlag shared = bs->is_shared();
+      ResizableFlag resizable = bs->is_resizable_by_js();
+      DCHECK_EQ(buffer->is_shared(), shared);
+      DCHECK_EQ(buffer->is_resizable_by_js(), resizable);
+      DCHECK_EQ(buffer->is_immutable(), bs->is_immutable().value());
+      buffer->AttachBackingStore(main_thread_isolate(), std::move(bs), shared,
+                                 resizable);
     }
   } else if (InstanceTypeChecker::IsJSDate(instance_type)) {
     Cast<JSDate>(*obj)->UpdateFieldsAfterDeserialization(main_thread_isolate());
@@ -717,14 +785,10 @@ void Deserializer<IsolateT>::PostProcessNewObject(DirectHandle<Map> map,
   }
 
   if (InstanceTypeChecker::IsInstructionStream(instance_type)) {
-    // We flush all code pages after deserializing the startup snapshot.
-    // Hence we only remember each individual code object when deserializing
-    // user code.
-    if (deserializing_user_code()) {
-      new_instruction_stream_objects_.push_back(
-          TrustedCast<InstructionStream>(obj));
-    }
+    // InstructionStream objects are never serialized.
+    UNREACHABLE();
   } else if (InstanceTypeChecker::IsCode(instance_type)) {
+    SBXCHECK(InTrustedSection());
     Tagged<Code> code = TrustedCast<Code>(raw_obj);
     if (!code->has_instruction_stream()) {
       code->SetInstructionStartForOffHeapBuiltin(
@@ -783,11 +847,6 @@ Deserializer<IsolateT>::GetAndResetNextReferenceDescriptor() {
   desc.is_protected_pointer = next_reference_is_protected_pointer;
   next_reference_is_protected_pointer = false;
   return desc;
-}
-
-template <typename IsolateT>
-Handle<HeapObject> Deserializer<IsolateT>::GetBackReferencedObject() {
-  return GetBackReferencedObject(source_.GetUint30());
 }
 
 template <typename IsolateT>
@@ -883,13 +942,16 @@ Handle<HeapObject> Deserializer<IsolateT>::ReadObject(SnapshotSpace space) {
 
   const InSharedSpace in_shared_space =
       InSharedSpace{IsSharedAllocationType(allocation)};
-  Tagged<HeapObject> raw_obj =
-      Allocate(allocation, size_in_bytes,
-               HeapObject::RequiredAlignment(in_shared_space, *map));
+  const InTrustedSpace in_trusted_space =
+      InTrustedSpace{space == SnapshotSpace::kTrusted};
+  Tagged<HeapObject> raw_obj = Allocate(
+      allocation, size_in_bytes,
+      HeapObject::RequiredAlignment(in_shared_space, in_trusted_space, *map));
   raw_obj->set_map_after_allocation(isolate_, *map);
   MemsetTagged(raw_obj->RawField(kTaggedSize),
                Smi::uninitialized_deserialization_value(), size_in_tagged - 1);
-  DCHECK(raw_obj->CheckRequiredAlignment());
+  DCHECK(
+      raw_obj->CheckRequiredAlignment(isolate_->GetMainThreadIsolateUnsafe()));
 
   // Make sure BytecodeArrays have a valid age, so that the marker doesn't
   // break when making them older.
@@ -900,9 +962,11 @@ Handle<HeapObject> Deserializer<IsolateT>::ReadObject(SnapshotSpace space) {
     // marker does not break when marking EphemeronHashTable, see
     // MarkingVisitorBase::VisitEphemeronHashTable.
     Tagged<EphemeronHashTable> table = Cast<EphemeronHashTable>(raw_obj);
-    MemsetTagged(Cast<HeapObject>(table)->RawField(table->kElementsStartOffset),
+    MemsetTagged(Cast<HeapObject>(table)->RawField(
+                     EphemeronHashTable::kElementsStartOffset),
                  ReadOnlyRoots(isolate()).undefined_value(),
-                 (size_in_bytes - table->kElementsStartOffset) / kTaggedSize);
+                 (size_in_bytes - EphemeronHashTable::kElementsStartOffset) /
+                     kTaggedSize);
   }
 
 #ifdef DEBUG
@@ -915,13 +979,12 @@ Handle<HeapObject> Deserializer<IsolateT>::ReadObject(SnapshotSpace space) {
           main_thread_isolate(), &pointer));
       CHECK_NULL(pointer);
     }
-  } else if (IsEmbedderDataArray(raw_obj)) {
-    Tagged<EmbedderDataArray> array = Cast<EmbedderDataArray>(raw_obj);
-    EmbedderDataSlot start(array, 0);
-    EmbedderDataSlot end(array, array->length());
-    for (EmbedderDataSlot slot = start; slot < end; ++slot) {
+  } else if (IsNativeContext(raw_obj)) {
+    Tagged<NativeContext> context = Cast<NativeContext>(raw_obj);
+    for (int i = 0; i < V8_EMBEDDER_DATA_ARRAY_SIZE; ++i) {
       void* pointer;
-      CHECK(slot.DeprecatedToAlignedPointer(main_thread_isolate(), &pointer));
+      CHECK(EmbedderDataSlot(context, i)
+                .DeprecatedToAlignedPointer(main_thread_isolate(), &pointer));
       CHECK_NULL(pointer);
     }
   }
@@ -966,7 +1029,8 @@ Handle<HeapObject> Deserializer<IsolateT>::ReadMetaMap(SnapshotSpace space) {
   raw_obj->set_map_after_allocation(isolate_, UncheckedCast<Map>(raw_obj));
   MemsetTagged(raw_obj->RawField(kTaggedSize),
                Smi::uninitialized_deserialization_value(), size_in_tagged - 1);
-  DCHECK(raw_obj->CheckRequiredAlignment());
+  DCHECK(
+      raw_obj->CheckRequiredAlignment(isolate_->GetMainThreadIsolateUnsafe()));
 
   Handle<HeapObject> obj = handle(raw_obj, isolate());
   back_refs_.push_back(obj);
@@ -1063,6 +1127,7 @@ void Deserializer<IsolateT>::ReadData(Handle<HeapObject> object,
 template <typename IsolateT>
 void Deserializer<IsolateT>::ReadData(FullMaybeObjectSlot start,
                                       FullMaybeObjectSlot end) {
+  SBXCHECK(InTrustedSection());
   FullMaybeObjectSlot current = start;
   while (current < end) {
     uint8_t data = source_.Get();
@@ -1110,6 +1175,7 @@ int Deserializer<IsolateT>::ReadSingleBytecodeData(uint8_t data,
     case kResolvePendingForwardRef:
       return ReadResolvePendingForwardRef(data, slot_accessor);
     case kSynchronize:
+    case kDeferredObjects:
       //  If we get here then that indicates that you have a mismatch between
       //  the number of GC roots when serializing and deserializing.
       UNREACHABLE();
@@ -1142,8 +1208,10 @@ int Deserializer<IsolateT>::ReadSingleBytecodeData(uint8_t data,
     case kTrustedExportRef:
       return ReadTrustedExportRef(data, slot_accessor);
     case kUntrustedRef:
+    case kNextUntrustedRoot:
       return ReadUntrustedRef(data, slot_accessor);
     case kTrustedExternalRef:
+    case kNextTrustedExternalRef:
       return ReadTrustedExternalRef(data, slot_accessor);
     case kRegisterFixedBackref:
       return ReadRegisterFixedBackref(data, slot_accessor);
@@ -1278,8 +1346,11 @@ int Deserializer<IsolateT>::ReadRootArray(uint8_t data,
   uint32_t id = source_.GetUint30();
   SBXCHECK_LT(id, RootsTable::kEntriesCount);
   RootIndex root_index = static_cast<RootIndex>(id);
-  DirectHandle<HeapObject> heap_object =
-      Cast<HeapObject>(isolate()->root_handle(root_index));
+  DirectHandle<Object> root = isolate()->root_handle(root_index);
+  SBXCHECK(InTrustedSection() ||
+           (IsHeapObject(*root) &&
+            !OutsideSandbox(Cast<HeapObject>(*root).address())));
+  DirectHandle<HeapObject> heap_object = Cast<HeapObject>(root);
 
   if (v8_flags.trace_deserialization) {
     PrintF("%*sRootArray [%u] : %s\n", depth_, "", id,
@@ -1302,6 +1373,7 @@ int Deserializer<IsolateT>::ReadStartupObjectCache(uint8_t data,
   // entry as a Handle backing?
   Tagged<HeapObject> heap_object = Cast<HeapObject>(
       main_thread_isolate()->startup_object_cache()->at(cache_index));
+  SBXCHECK(InTrustedSection() || !OutsideSandbox(heap_object.address()));
   if (v8_flags.trace_deserialization) {
     PrintF("%*sStartupObjectCache [%u] : ", depth_, "", cache_index);
     ShortPrint(heap_object);
@@ -1370,13 +1442,16 @@ template <typename IsolateT>
 template <typename SlotAccessor>
 int Deserializer<IsolateT>::ReadRawExternalReference(
     uint8_t data, SlotAccessor slot_accessor) {
-  SBXCHECK(InTrustedSection());
+  // Snapshots for testing, but not code caches, can have raw external
+  // references in untrusted sections.
+  SBXCHECK(InTrustedSection() || (!deserializing_user_code() &&
+                                  main_thread_isolate()->serializer_enabled()));
   DCHECK_IMPLIES(data == kSandboxedExternalReference, COMPRESS_POINTERS_BOOL);
   Address address;
   source_.CopyRaw(&address, kSystemPointerSize);
   ExternalPointerTag tag = kExternalPointerNullTag;
   if (data == kSandboxedRawExternalReference) {
-    tag = ReadExternalPointerTag();
+    tag = static_cast<ExternalPointerTag>(source_.GetUint30());
   }
   if (v8_flags.trace_deserialization) {
     PrintF("%*sRawExternalReference [%" PRIxPTR ", %i]\n", depth_, "", address,
@@ -1485,15 +1560,17 @@ template <typename SlotAccessor>
 int Deserializer<IsolateT>::ReadOffHeapBackingStore(
     uint8_t data, SlotAccessor slot_accessor) {
   uint32_t byte_length = source_.GetUint32();
+  uint8_t flags = source_.Get();
+  SharedFlag shared{OffHeapBackingStoreSharedBit::decode(flags)};
+  bool is_immutable = OffHeapBackingStoreImmutableBit::decode(flags);
   if (v8_flags.trace_deserialization) {
     PrintF("%*sOffHeapBackingStore [%u]\n", depth_, "", byte_length);
   }
 
   std::unique_ptr<BackingStore> backing_store;
   if (data == kOffHeapBackingStore) {
-    backing_store =
-        BackingStore::Allocate(main_thread_isolate(), byte_length,
-                               SharedFlag{false}, InitializedFlag{false});
+    backing_store = BackingStore::Allocate(main_thread_isolate(), byte_length,
+                                           shared, InitializedFlag{false});
   } else {
     uint32_t max_byte_length = source_.GetUint32();
     size_t page_size, initial_pages, max_pages;
@@ -1505,11 +1582,19 @@ int Deserializer<IsolateT>::ReadOffHeapBackingStore(
     USE(result);
     backing_store = BackingStore::TryAllocateAndPartiallyCommitMemory(
         main_thread_isolate(), byte_length, max_byte_length, page_size,
-        initial_pages, max_pages, WasmMemoryFlag::kNotWasm, SharedFlag{false});
+        initial_pages, max_pages, WasmMemoryFlag::kNotWasm, shared);
   }
   CHECK_NOT_NULL(backing_store);
+  if (is_immutable) {
+    backing_store->set_is_immutable(true);
+  }
   SBXCHECK_LE(source_.position() + byte_length, source_.length());
-  source_.CopyRaw(backing_store->buffer_start(), byte_length);
+  // Empty backing stores, such as those of empty typed arrays and of resizable
+  // buffers of length zero, are serialized too. Without the sandbox the buffer
+  // of an empty store is null.
+  if (byte_length > 0) {
+    source_.CopyRaw(backing_store->buffer_start(), byte_length);
+  }
   backing_stores_.push_back(std::move(backing_store));
   return 0;
 }
@@ -1576,7 +1661,7 @@ int Deserializer<IsolateT>::WriteExternalStringResource(
       ExternalStringResourceWrapper::New(main_thread_isolate());
 
   DisallowGarbageCollection no_gc;
-  wrapper->SetResource(resource);
+  wrapper->SetResource(main_thread_isolate(), resource);
   // resource_data_ is set up in PostProcessExternalString().
   CppHeapObjectWrapper(Cast<ExternalString>(*slot_accessor.object()))
       .SetCppHeapWrappable(main_thread_isolate(), wrapper,
@@ -1614,6 +1699,7 @@ template <typename IsolateT>
 template <typename SlotAccessor>
 int Deserializer<IsolateT>::ReadTrustedPointerPrefix(
     uint8_t data, SlotAccessor slot_accessor) {
+  SBXCHECK(InTrustedSection());
   if (v8_flags.trace_deserialization) {
     PrintF("%*sTrustedPointerPrefix\n", depth_, "");
   }
@@ -1670,11 +1756,7 @@ int Deserializer<IsolateT>::ReadAllocateJSDispatchEntry(
   JSDispatchHandle handle =
       isolate()->factory()->NewJSDispatchHandle(parameter_count, code, space);
   js_dispatch_entries_.push_back(handle);
-  host->Relaxed_WriteField<JSDispatchHandle::underlying_type>(
-      slot_accessor.offset(), handle.value());
-  JS_DISPATCH_HANDLE_WRITE_BARRIER(*host, handle);
-
-  return 1;
+  return slot_accessor.WriteJSDispatchHandle(handle);
 }
 
 template <typename IsolateT>
@@ -1683,7 +1765,6 @@ int Deserializer<IsolateT>::ReadJSDispatchEntry(uint8_t data,
                                                 SlotAccessor slot_accessor) {
   SBXCHECK(InTrustedSection());
   DCHECK_NE(slot_accessor.object()->address(), kNullAddress);
-  DirectHandle<HeapObject> host = slot_accessor.object();
   uint32_t entry_id = source_.GetUint30();
   DCHECK_LT(entry_id, js_dispatch_entries_.size());
 
@@ -1694,11 +1775,7 @@ int Deserializer<IsolateT>::ReadJSDispatchEntry(uint8_t data,
   JSDispatchHandle handle = js_dispatch_entries_[entry_id];
   DCHECK_NE(handle, kNullJSDispatchHandle);
 
-  host->Relaxed_WriteField<JSDispatchHandle::underlying_type>(
-      slot_accessor.offset(), handle.value());
-  JS_DISPATCH_HANDLE_WRITE_BARRIER(*host, handle);
-
-  return 1;
+  return slot_accessor.WriteJSDispatchHandle(handle);
 }
 
 template <typename IsolateT>
@@ -1719,15 +1796,14 @@ template <typename SlotAccessor>
 int Deserializer<IsolateT>::ReadTrustedExportRef(uint8_t data,
                                                  SlotAccessor slot_accessor) {
   DCHECK(InUntrustedSection());
+  DCHECK(!next_reference_is_weak_ && !next_reference_is_trusted_pointer_ &&
+         !next_reference_is_protected_pointer);
   uint32_t index = source_.GetUint30();
   if (v8_flags.trace_deserialization) {
     PrintF("%*sTrustedExportRef [%u]\n", depth_, "", index);
   }
-  ReferenceDescriptor descr = GetAndResetNextReferenceDescriptor();
-  DCHECK(descr.is_trusted_pointer);
-  trusted_export_refs_.emplace_back(
-      index, UnresolvedForwardRef(slot_accessor.object(),
-                                  slot_accessor.offset(), descr));
+  trusted_export_refs_.push_back(
+      {index, slot_accessor.object(), slot_accessor.offset()});
   return 1;
 }
 
@@ -1735,12 +1811,22 @@ template <typename IsolateT>
 template <typename SlotAccessor>
 int Deserializer<IsolateT>::ReadUntrustedRef(uint8_t data,
                                              SlotAccessor slot_accessor) {
-  DCHECK(InTrustedSection());
-  uint32_t index = source_.GetUint30();
-  if (v8_flags.trace_deserialization) {
-    PrintF("%*sUntrustedRef [%u]\n", depth_, "", index);
+  DirectHandle<HeapObject> heap_object;
+  if (data == kNextUntrustedRoot) {
+    DCHECK(InTrustedSection());
+    uint32_t index = next_untrusted_root_++;
+    if (v8_flags.trace_deserialization) {
+      PrintF("%*sNextUntrustedRoot [%u]\n", depth_, "", index);
+    }
+    heap_object = untrusted_roots_[index];
+  } else {
+    uint32_t index = source_.GetUint30();
+    if (v8_flags.trace_deserialization) {
+      PrintF("%*sUntrustedRef [%u]\n", depth_, "", index);
+    }
+    heap_object = GetUntrustedBackReferencedObject(index);
   }
-  return WriteHeapPointer(slot_accessor, *untrusted_back_refs_[index],
+  return WriteHeapPointer(slot_accessor, *heap_object,
                           GetAndResetNextReferenceDescriptor());
 }
 
@@ -1749,7 +1835,9 @@ template <typename SlotAccessor>
 int Deserializer<IsolateT>::ReadTrustedExternalRef(uint8_t data,
                                                    SlotAccessor slot_accessor) {
   DCHECK(InUntrustedSection());
-  uint32_t index = source_.GetUint30();
+  uint32_t index = data == kNextTrustedExternalRef
+                       ? next_trusted_external_ref_++
+                       : source_.GetUint30();
   EncodedExternalReference entry = external_references_[index];
   switch (entry.tag()) {
     case ExternalReferenceKind::kExternalPointer: {
@@ -1799,10 +1887,7 @@ int Deserializer<IsolateT>::ReadTrustedExternalRef(uint8_t data,
         PrintF("%*sTrustedExternalRef [%u] : JSDispatchEntry %s, %u\n", depth_,
                "", index, Builtins::name(builtin), parameter_count);
       }
-      host->Relaxed_WriteField<JSDispatchHandle::underlying_type>(
-          slot_accessor.offset(), handle.value());
-      JS_DISPATCH_HANDLE_WRITE_BARRIER(*host, handle);
-      return 1;
+      return slot_accessor.WriteJSDispatchHandle(handle);
     }
   }
   UNREACHABLE();

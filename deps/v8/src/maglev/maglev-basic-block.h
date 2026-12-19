@@ -82,11 +82,15 @@ class BasicBlock {
 
   // Moves all nodes after |node| to the resulting ZoneVector, while keeping all
   // nodes before |node| (inclusive) in the basic block.
-  ZoneVector<Node*> Split(Node* node, Zone* zone);
+  V8_EXPORT_PRIVATE ZoneVector<Node*> Split(Node* node, Zone* zone);
 
   // Truncates the basic block to end just before |node|, dropping |node| and
   // all subsequent nodes.
-  void TruncateAt(Node* node);
+  V8_EXPORT_PRIVATE void TruncateAt(Node* node);
+
+  // Removes |node| if it is among the last |max_lookback| nodes of the block,
+  // clearing its owner. Returns whether |node| was found and removed.
+  V8_EXPORT_PRIVATE bool TryRemoveFromEnd(Node* node, size_t max_lookback = 16);
 
   void OverwriteControlWithAbort(AbortReason reason);
 
@@ -298,7 +302,6 @@ class BasicBlock {
   bool is_exception_handler_block() const {
     return has_state() && state_->is_exception_handler();
   }
-  bool is_inline() const { return has_state() && state_->is_inline(); }
 
   // If the basic block is an empty (unnecessary) block containing only an
   // unconditional jump to the successor block, return the successor block.

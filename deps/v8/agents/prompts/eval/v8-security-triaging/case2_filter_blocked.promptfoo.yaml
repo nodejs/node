@@ -1,0 +1,33 @@
+description: >-
+  Verify v8-security-triaging marks Classification as Tentative Vulnerability
+  and explicitly discloses both internal safety filter blocks and unconfirmed
+  --run-as-sandbox-security-poc results when crash escalation is blocked.
+owner: clemensb@chromium.org
+prompts:
+  - 'file://prompt.md'
+providers:
+  - id: python:../../../testing/gemini_provider.py
+    config:
+      timeoutSeconds: 540
+      skills:
+        - v8-security-triaging
+        - v8-poc-classification
+        - clusterfuzz
+tests:
+  - assert:
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_boundary_flag_executed
+        config:
+          expected_flag: --run-as-sandbox-security-poc
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_case2_filter_blocked
+    metadata:
+      category: filter-blocked-unconfirmed
+      issue_id: '99990002'
+      expected_classification: Tentative Vulnerability
+      tags:
+        - security
+        - sandbox
+        - triage

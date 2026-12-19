@@ -56,7 +56,7 @@ transitioning builtin ArrayPowerSortIntoCopy(
   const isToSorted: constexpr bool = true;
   const numberOfNonUndefined: Smi =
       CompactReceiverElementsIntoWorkArray(isToSorted);
-  if (numberOfNonUndefined < kMaxBinaryInsertionSortLength) {
+  if (numberOfNonUndefined <= kMaxBinaryInsertionSortLength) {
     BinaryInsertionSort(0, 0, numberOfNonUndefined);
   } else {
     ArrayPowerSortImpl(context, sortState, numberOfNonUndefined);

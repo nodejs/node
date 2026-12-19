@@ -44,12 +44,9 @@ struct PositionTableEntry {
 class V8_EXPORT_PRIVATE SourcePositionTableBuilder {
  public:
   enum RecordingMode {
-    // Indicates that source positions are never to be generated. (Resulting in
-    // an empty table).
+    // Indicates that source positions are not to be generated (resulting in an
+    // empty table).
     OMIT_SOURCE_POSITIONS,
-    // Indicates that source positions are not currently required, but may be
-    // generated later.
-    LAZY_SOURCE_POSITIONS,
     // Indicates that source positions should be immediately generated.
     RECORD_SOURCE_POSITIONS
   };
@@ -57,18 +54,23 @@ class V8_EXPORT_PRIVATE SourcePositionTableBuilder {
   explicit SourcePositionTableBuilder(
       Zone* zone, RecordingMode mode = RECORD_SOURCE_POSITIONS);
 
-  void AddPosition(size_t code_offset, SourcePosition source_position,
-                   bool is_statement, bool is_breakable = true);
+  V8_INLINE void AddPosition(size_t code_offset, SourcePosition source_position,
+                             bool is_statement, bool is_breakable = true) {
+    if (!Omit()) {
+      AddPositionSlow(code_offset, source_position, is_statement, is_breakable);
+    }
+  }
 
   template <typename IsolateT>
   EXPORT_TEMPLATE_DECLARE(V8_EXPORT_PRIVATE)
   Handle<TrustedByteArray> ToSourcePositionTable(IsolateT* isolate);
   base::UniqueArray<uint8_t> ToSourcePositionTableVector();
 
-  inline bool Omit() const { return mode_ != RECORD_SOURCE_POSITIONS; }
-  inline bool Lazy() const { return mode_ == LAZY_SOURCE_POSITIONS; }
+  inline bool Omit() const { return mode_ == OMIT_SOURCE_POSITIONS; }
 
  private:
+  void AddPositionSlow(size_t code_offset, SourcePosition source_position,
+                       bool is_statement, bool is_breakable);
   void AddEntry(const PositionTableEntry& entry);
 
   RecordingMode mode_;

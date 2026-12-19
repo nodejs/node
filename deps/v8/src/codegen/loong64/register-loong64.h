@@ -5,6 +5,8 @@
 #ifndef V8_CODEGEN_LOONG64_REGISTER_LOONG64_H_
 #define V8_CODEGEN_LOONG64_REGISTER_LOONG64_H_
 
+#include <iterator>
+
 #include "src/codegen/loong64/constants-loong64.h"
 #include "src/codegen/register-base.h"
 
@@ -239,7 +241,7 @@ DEFINE_REGISTER_NAMES(VRegister, SIMD128_REGISTERS)
 
 // LoongArch64 calling convention.
 constexpr Register kCArgRegs[] = {a0, a1, a2, a3, a4, a5, a6, a7};
-constexpr int kRegisterPassedArguments = arraysize(kCArgRegs);
+constexpr int kRegisterPassedArguments = std::size(kCArgRegs);
 constexpr int kFPRegisterPassedArguments = 8;
 
 constexpr Register kReturnRegister0 = a0;

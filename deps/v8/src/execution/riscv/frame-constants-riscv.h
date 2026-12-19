@@ -29,8 +29,8 @@ class EntryFrameConstants : public AllStatic {
 class WasmLiftoffSetupFrameConstants : public TypedFrameConstants {
  public:
   // Number of gp parameters, without the instance.
-  // Note that {kNumberOfSavedGpParamRegs} = arraysize(wasm::kGpParamRegisters)
-  // - 1, {kNumberOfSavedFpParamRegs} = arraysize(wasm::kFpParamRegisters). Here
+  // Note that {kNumberOfSavedGpParamRegs} = std::size(wasm::kGpParamRegisters)
+  // - 1, {kNumberOfSavedFpParamRegs} = std::size(wasm::kFpParamRegisters). Here
   // we use immediate values instead to avoid circular references (introduced by
   // linkage_location.h, issue: v8:14035) and resultant compilation errors.
   static constexpr int kNumberOfSavedGpParamRegs = 6;
@@ -62,7 +62,7 @@ class WasmLiftoffSetupFrameConstants : public TypedFrameConstants {
 
   // SP-relative.
   static constexpr int kWasmInstanceDataOffset = 2 * kSystemPointerSize;
-  static constexpr int kDeclaredFunctionIndexOffset = 1 * kSystemPointerSize;
+  static constexpr int kDefinedFunctionIndexOffset = 1 * kSystemPointerSize;
   static constexpr int kNativeModuleOffset = 0;
 };
 
@@ -81,6 +81,9 @@ class WasmDebugBreakFrameConstants : public TypedFrameConstants {
 
   static constexpr DoubleRegList kPushedFpRegs =
       wasm::kLiftoffAssemblerFpCacheRegs;
+
+  static constexpr Simd128RegList kPushedSimd128Regs =
+      wasm::kLiftoffAssemblerSimd128CacheRegs;
 
   static constexpr int kNumPushedGpRegisters = kPushedGpRegs.Count();
   static constexpr int kNumPushedFpRegisters = kPushedFpRegs.Count();

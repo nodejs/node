@@ -1,0 +1,8 @@
+Regression test for crbug.com/578381963 (FrameSummary kind checks with inlined Wasm).
+Paused in: $getFieldNull
+arguments: [null,123]
+caller: [true,true]
+eval: 2
+json error: SyntaxError
+proxy error: TypeError
+Result: caught

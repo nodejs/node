@@ -374,8 +374,9 @@ WasmShuffleAnalyzer::Reduction::Search(const Simd128BinopOp& binop) {
   // Starting at the input to an I32x4AddReduce, walk backwards through a
   // reduction tree:
   //   * I32x4Add keeps the search inside the tree by visiting both inputs.
-  //   * I32x4DotI8x16S is a leaf candidate. We only record it when both inputs
-  //     are the canonical generated shuffle used before dot-product lowering.
+  //   * I32x4DotI8x16{S,U} is a leaf candidate. We only record it when both
+  //     inputs are the canonical generated shuffle used before dot-product
+  //     lowering.
   //
   // Dots already accepted by an earlier reduction search abort this search.
   //
@@ -399,7 +400,8 @@ WasmShuffleAnalyzer::Reduction::Search(const Simd128BinopOp& binop) {
   if (!visited_.insert(binop_index).second) return SearchResult::kContinue;
 
   if (binop.kind != Simd128BinopOp::Kind::kI32x4Add &&
-      binop.kind != Simd128BinopOp::Kind::kI32x4DotI8x16S) {
+      binop.kind != any_of(Simd128BinopOp::Kind::kI32x4DotI8x16S,
+                           Simd128BinopOp::Kind::kI32x4DotI8x16U)) {
     return SearchResult::kContinue;
   }
 
@@ -411,7 +413,8 @@ WasmShuffleAnalyzer::Reduction::Search(const Simd128BinopOp& binop) {
   if (binop.kind == Simd128BinopOp::Kind::kI32x4Add) {
     if (Search(left) == SearchResult::kAbort) return SearchResult::kAbort;
     if (Search(right) == SearchResult::kAbort) return SearchResult::kAbort;
-  } else if (binop.kind == Simd128BinopOp::Kind::kI32x4DotI8x16S) {
+  } else if (binop.kind == any_of(Simd128BinopOp::Kind::kI32x4DotI8x16S,
+                                  Simd128BinopOp::Kind::kI32x4DotI8x16U)) {
     if (existing_dot_candidates_.contains(binop_index)) {
       TRACE("Aborting reduction search at already discovered dot %d\n",
             binop_index.id());
@@ -422,7 +425,7 @@ WasmShuffleAnalyzer::Reduction::Search(const Simd128BinopOp& binop) {
     auto shuffle_right = right.TryCast<Simd128ShuffleOp>();
     if (IsTopBottomInterleave(shuffle_left) &&
         IsTopBottomInterleave(shuffle_right)) {
-      // When we generate kI32x4DotI8x16S, we use shuffles to reorder the
+      // When we generate kI32x4DotI8x16{S,U}, we use shuffles to reorder the
       // inputs to preserve the semantics. But now that we've discovered that
       // the result is being horizontally reduced, we know the order of the
       // summation is not important. So, we can remove those shuffles.
@@ -554,7 +557,8 @@ void WasmShuffleAnalyzer::ProcessReplaceLane(
         ElementSizeInBytes(Simd128ReplaceLaneOp::element_rep(replace_op.kind));
     if (load->saturated_use_count.Is(1) &&
         load->loaded_rep.SizeInBytes() == replace_bytes &&
-        !load->kind.tagged_base && !load->kind.is_atomic) {
+        !load->kind.tagged_base && !load->kind.is_atomic() &&
+        load->gc_reordering == GCReordering::kAllowed) {
       AddLoadLaneCandidate(load, replace_op);
     }
   }
@@ -755,7 +759,9 @@ bool WasmShuffleAnalyzer::CouldLoadPair(const LoadOp& load0,
   DCHECK_NE(load0, load1);
   // Before adding a candidate, ensure that the loads can be scheduled together
   // and that the accesses are consecutive.
-  if (load0.kind != load1.kind) {
+  if (load0.kind != load1.kind ||
+      load0.gc_reordering == GCReordering::kDisallowed ||
+      load1.gc_reordering == GCReordering::kDisallowed) {
     return false;
   }
 
@@ -933,7 +939,7 @@ void WasmShuffleAnalyzer::ProcessShuffle(const Simd128ShuffleOp& shuffle) {
     return;
   }
 
-  // Experimental flags controls the generation of deinterleaving loads.
+  // Flags controls the generation of deinterleaving loads.
   if (v8_flags.wasm_deinterleave_loads) {
     auto* load_left = left.TryCast<LoadOp>();
     auto* load_right = right.TryCast<LoadOp>();
@@ -946,9 +952,8 @@ void WasmShuffleAnalyzer::ProcessShuffle(const Simd128ShuffleOp& shuffle) {
     }
   }
 
-  // Experimental flags controls reducing shuffles depending on specific bit
-  // patterns.
-  if (v8_flags.future_wasm_simd_opt) {
+  // Flags controls reducing shuffles depending on specific bit patterns.
+  if (v8_flags.wasm_deep_shuffle_opt) {
     auto* shuffle_left = left.TryCast<Simd128ShuffleOp>();
     auto* shuffle_right = right.TryCast<Simd128ShuffleOp>();
     if (shuffle_left && shuffle_left->kind == Simd128ShuffleOp::Kind::kI8x16 &&

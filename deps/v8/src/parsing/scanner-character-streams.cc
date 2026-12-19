@@ -4,18 +4,27 @@
 
 #include "src/parsing/scanner-character-streams.h"
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
+#include "include/cppgc/cross-thread-persistent.h"
+#include "include/cppgc/custom-space.h"
 #include "include/v8-callbacks.h"
 #include "include/v8-primitive.h"
 #include "src/base/iterator.h"
+#include "src/base/logging.h"
 #include "src/base/strings.h"
+#include "src/base/thread-id.h"
+#include "src/base/unique-array.h"
 #include "src/common/globals.h"
 #include "src/execution/isolate-utils.h"
+#include "src/execution/isolate.h"
 #include "src/handles/handles.h"
 #include "src/logging/runtime-call-stats-scope.h"
 #include "src/objects/objects-inl.h"
+#include "src/objects/string-inl.h"
+#include "src/objects/tagged.h"
 #include "src/parsing/scanner.h"
 #include "src/strings/unicode-inl.h"
 
@@ -24,29 +33,46 @@ namespace internal {
 
 class V8_NODISCARD ScopedExternalStringLock {
  public:
-  explicit ScopedExternalStringLock(Tagged<ExternalString> string) {
-    DCHECK(!string.is_null());
-    if (IsExternalOneByteString(string)) {
-      resource_ = Cast<ExternalOneByteString>(string)->resource();
-    } else {
-      DCHECK(IsExternalTwoByteString(string));
-      resource_ = Cast<ExternalTwoByteString>(string)->resource();
-    }
-    DCHECK(resource_);
-    resource_->Lock();
+  ScopedExternalStringLock(Isolate* isolate, Tagged<ExternalString> string)
+      : wrapper_(string->resource_wrapper(isolate)) {
+    DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
+    resource()->Lock();
   }
 
   // Copying a lock increases the locking depth.
   ScopedExternalStringLock(const ScopedExternalStringLock& other) V8_NOEXCEPT
-      : resource_(other.resource_) {
-    resource_->Lock();
+      : wrapper_(other.wrapper_) {
+    resource()->Lock();
   }
 
-  ~ScopedExternalStringLock() { resource_->Unlock(); }
+  ScopedExternalStringLock& operator=(const ScopedExternalStringLock&) = delete;
+
+  ~ScopedExternalStringLock() { resource()->Unlock(); }
+
+  template <typename Char>
+  const Char* data() const {
+    using Resource = typename CharTraits<Char>::ExternalString::Resource;
+    // Downcast to the encoding-specific resource subclass for `data()`, then
+    // cast `const char*` to `const uint8_t*` in the one-byte case.
+    const Resource* res = static_cast<const Resource*>(resource());
+    return reinterpret_cast<const Char*>(res->data());
+  }
 
  private:
-  // Not nullptr.
-  const v8::String::ExternalStringResourceBase* resource_;
+  const v8::String::ExternalStringResourceBase* resource() const {
+    DCHECK_NOT_NULL(wrapper_.Get());
+    const v8::String::ExternalStringResourceBase* res = wrapper_->resource();
+    DCHECK_NOT_NULL(res);
+    return res;
+  }
+
+  // For off-thread access, Oilpan must not move the wrapper (asserted here)
+  // or anything it references (it has no Oilpan references).
+  static_assert(!cppgc::internal::IsAllocatedOnCompactableSpace<
+                ExternalStringResourceWrapper>::value);
+
+  const cppgc::subtle::CrossThreadPersistent<ExternalStringResourceWrapper>
+      wrapper_;
 };
 
 namespace {
@@ -101,10 +127,10 @@ class ExternalStringStream {
   using ExternalString = typename CharTraits<Char>::ExternalString;
 
  public:
-  ExternalStringStream(Tagged<ExternalString> string, size_t start_offset,
-                       size_t length)
-      : lock_(string),
-        data_(string->GetChars() + start_offset),
+  ExternalStringStream(Isolate* isolate, Tagged<ExternalString> string,
+                       size_t start_offset, size_t length)
+      : lock_(isolate, string),
+        data_(lock_.data<Char>() + start_offset),
         length_(length) {}
 
   ExternalStringStream(const ExternalStringStream& other) V8_NOEXCEPT
@@ -126,6 +152,33 @@ class ExternalStringStream {
   ScopedExternalStringLock lock_;
   const Char* const data_;
   const size_t length_;
+};
+
+// A Char stream backed by an off-heap copy of a non-flat V8 string.
+template <typename Char>
+class CopiedStringStream {
+ public:
+  CopiedStringStream(Tagged<String> string, size_t length)
+      : data_(base::UniqueArray<Char>::NewForOverwrite(length)) {
+    DCHECK_GT(length, 0);
+    String::WriteToFlat(string, data_.begin(), 0,
+                        static_cast<uint32_t>(length));
+  }
+
+  CopiedStringStream(const CopiedStringStream&) V8_NOEXCEPT { UNREACHABLE(); }
+
+  // The no_gc argument is only here because of the templated way this class
+  // is used along with other implementations that require V8 heap access.
+  Range<Char> GetDataAt(size_t pos, RuntimeCallStats* stats,
+                        DisallowGarbageCollection* no_gc = nullptr) {
+    return {data_.begin() + std::min(data_.size(), pos), data_.end()};
+  }
+
+  static const bool kCanBeCloned = false;
+  static const bool kCanAccessHeap = false;
+
+ private:
+  base::UniqueArray<Char> data_;
 };
 
 // A Char stream backed by a C array. Testing only.
@@ -984,13 +1037,11 @@ size_t Utf8ExternalStreamingStream::FillBuffer(size_t position) {
 // ----------------------------------------------------------------------------
 // ScannerStream: Create stream instances.
 
-Utf16CharacterStream* ScannerStream::For(Isolate* isolate,
-                                         Handle<String> data) {
-  return ScannerStream::For(isolate, data, 0, data->length());
-}
+namespace {
 
-Utf16CharacterStream* ScannerStream::For(Isolate* isolate, Handle<String> data,
-                                         int start_pos, int end_pos) {
+Utf16CharacterStream* CreateScannerStream(Isolate* isolate, Handle<String> data,
+                                          int start_pos, int end_pos,
+                                          AllowAllocation allow_allocation) {
   CHECK_GE(start_pos, 0);
   CHECK_LE(start_pos, end_pos);
   CHECK_LE(end_pos, data->length());
@@ -1001,17 +1052,29 @@ Utf16CharacterStream* ScannerStream::For(Isolate* isolate, Handle<String> data,
     Tagged<String> parent = string->parent();
     if (IsThinString(parent)) parent = Cast<ThinString>(parent)->actual();
     data = handle(parent, isolate);
+  } else if (!allow_allocation && !data->IsFlat()) {
+    // Copy the non-flat string into an off-heap buffer instead of flattening
+    // it on the V8 heap.
+    if (data->IsOneByteRepresentation()) {
+      return new BufferedCharacterStream<CopiedStringStream>(
+          static_cast<size_t>(start_pos), *data, static_cast<size_t>(end_pos));
+    } else {
+      return new UnbufferedCharacterStream<CopiedStringStream>(
+          static_cast<size_t>(start_pos), *data, static_cast<size_t>(end_pos));
+    }
   } else {
     data = String::Flatten(isolate, data);
   }
   if (IsExternalOneByteString(*data)) {
     return new BufferedCharacterStream<ExternalStringStream>(
-        static_cast<size_t>(start_pos), Cast<ExternalOneByteString>(*data),
-        start_offset, static_cast<size_t>(end_pos));
+        static_cast<size_t>(start_pos), isolate,
+        Cast<ExternalOneByteString>(*data), start_offset,
+        static_cast<size_t>(end_pos));
   } else if (IsExternalTwoByteString(*data)) {
     return new UnbufferedCharacterStream<ExternalStringStream>(
-        static_cast<size_t>(start_pos), Cast<ExternalTwoByteString>(*data),
-        start_offset, static_cast<size_t>(end_pos));
+        static_cast<size_t>(start_pos), isolate,
+        Cast<ExternalTwoByteString>(*data), start_offset,
+        static_cast<size_t>(end_pos));
   } else if (IsSeqOneByteString(*data)) {
     return new BufferedCharacterStream<OnHeapStream>(
         static_cast<size_t>(start_pos), Cast<SeqOneByteString>(data),
@@ -1023,6 +1086,20 @@ Utf16CharacterStream* ScannerStream::For(Isolate* isolate, Handle<String> data,
   } else {
     UNREACHABLE();
   }
+}
+
+}  // namespace
+
+Utf16CharacterStream* ScannerStream::For(Isolate* isolate, Handle<String> data,
+                                         AllowAllocation allow_allocation) {
+  return CreateScannerStream(isolate, data, 0, data->length(),
+                             allow_allocation);
+}
+
+Utf16CharacterStream* ScannerStream::For(Isolate* isolate, Handle<String> data,
+                                         int start_pos, int end_pos) {
+  return CreateScannerStream(isolate, data, start_pos, end_pos,
+                             AllowAllocation{true});
 }
 
 std::unique_ptr<Utf16CharacterStream> ScannerStream::ForTesting(

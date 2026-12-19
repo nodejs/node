@@ -21,13 +21,6 @@
 
 namespace v8::internal {
 
-#ifdef V8_ENABLE_SWISS_NAME_DICTIONARY
-class SwissNameDictionary;
-using PropertyDictionary = SwissNameDictionary;
-#else
-using PropertyDictionary = NameDictionary;
-#endif
-
 template <typename Derived, typename Shape>
 class EXPORT_TEMPLATE_DECLARE(V8_EXPORT_PRIVATE) Dictionary
     : public HashTable<Derived, Shape> {

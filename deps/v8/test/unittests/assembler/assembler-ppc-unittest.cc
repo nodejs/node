@@ -1066,6 +1066,155 @@ TEST_F(AssemblerPpcTest, WordSizedVectorInstructions) {
   CHECK_EQ(173, static_cast<int>(res));
 }
 
+TEST_F(AssemblerPpcTest, XerStickySOAndOV32) {
+  Isolate* isolate = i_isolate();
+  HandleScope scope(isolate);
+
+  Assembler assm(AssemblerOptions{});
+
+  // Clear XER.
+  __ li(r0, Operand::Zero());
+  __ mtxer(r0);
+
+  // 1) 32-bit-only overflow (0xffffffff80000000 + 0xffffffff80000000) sets OV32
+  // without setting OV or sticky SO.
+  __ mov(r4, Operand(static_cast<intptr_t>(kMinInt)));
+  __ add(r5, r4, r4, SetOE, SetRC);
+  __ mfcr(r6);
+  // CR0[SO] (bit 28) should be 0.
+  __ rlwinm(r6, r6, 4, 31, 31);
+  // Check OV32 via mcrxrx: CR0 = OV||OV32||CA||CA32, so OV32 is CR0 bit 1
+  // (bit 30 from LSB).
+  __ mcrxrx(cr0);
+  __ mfcr(r7);
+  __ rlwinm(r7, r7, 2, 31, 31);
+  // Encode bit 0 = CR0[SO] after addo., bit 1 = OV32.
+  __ rlwinm(r7, r7, 1, 30, 30);
+  __ orx(r3, r6, r7);
+
+  // 2) Full overflow via mullw. (-0x10000001 * 8) sets OV and sticky SO.
+  __ mov(r4, Operand(-0x10000001));
+  __ li(r5, Operand(8));
+  __ mullw(r6, r4, r5, SetOE, SetRC);
+  __ mfcr(r7);
+  __ rlwinm(r7, r7, 4, 31, 31);
+  __ rlwinm(r7, r7, 2, 29, 29);
+  __ orx(r3, r3, r7);
+
+  // 3) Non-overflowing mullw. (0 * 9) preserves sticky SO and copies it to CR0.
+  __ li(r4, Operand::Zero());
+  __ li(r5, Operand(9));
+  __ mullw(r6, r4, r5, SetOE, SetRC);
+  __ mfcr(r7);
+  __ rlwinm(r7, r7, 4, 31, 31);
+  __ rlwinm(r7, r7, 3, 28, 28);
+  __ orx(r3, r3, r7);
+
+  // 4) Rc=1 instruction without OE (andi.) also copies sticky SO into CR0[SO].
+  __ andi(r6, r4, Operand(1));
+  __ mfcr(r7);
+  __ rlwinm(r7, r7, 4, 31, 31);
+  __ rlwinm(r7, r7, 4, 27, 27);
+  __ orx(r3, r3, r7);
+
+  // 5) Clearing XER resets sticky SO so subsequent mullw. sees CR0[SO] == 0.
+  __ mtxer(r0);
+  __ mullw(r6, r4, r5, SetOE, SetRC);
+  __ mfcr(r7);
+  __ rlwinm(r7, r7, 4, 31, 31);
+  __ rlwinm(r7, r7, 5, 26, 26);
+  __ orx(r3, r3, r7);
+
+  __ blr();
+
+  CodeDesc desc;
+  assm.GetCode(isolate, &desc);
+  Handle<Code> code =
+      Factory::CodeBuilder(isolate, desc, CodeKind::FOR_TESTING).Build();
+  auto f = GeneratedCode<F_iiiii>::FromCode(isolate, *code);
+  intptr_t res = reinterpret_cast<intptr_t>(f.Call(0, 0, 0, 0, 0));
+  // Expected bits:
+  // bit 0: CR0[SO] after 32-bit-only addo. = 0
+  // bit 1: OV32 after 32-bit-only addo. = 1
+  // bit 2: CR0[SO] after overflowing mullwo. = 1
+  // bit 3: CR0[SO] after non-overflowing mullwo. = 1 (sticky)
+  // bit 4: CR0[SO] after andi. = 1 (sticky)
+  // bit 5: CR0[SO] after mtxer(0) + non-overflowing mullwo. = 0
+  CHECK_EQ(0b011110, static_cast<int>(res));
+}
+
+TEST_F(AssemblerPpcTest, AddzeCarry) {
+  Isolate* isolate = i_isolate();
+  HandleScope scope(isolate);
+
+  Assembler assm(AssemblerOptions{});
+
+  // Clear XER.
+  __ li(r0, Operand::Zero());
+  __ mtxer(r0);
+
+  // r8 = 0xFFFFFFFF.
+  __ li(r8, Operand(-1));
+  __ srdi(r8, r8, Operand(32));
+
+  // 1) CA=1, RA=0xFFFFFFFF: CA32=1.
+  __ li(r4, Operand(-1));
+  __ li(r5, Operand(1));
+  __ addc(r6, r4, r5);
+  __ addze(r6, r8);
+  __ mcrxrx(cr0);
+  __ mfcr(r7);
+  __ rlwinm(r7, r7, 4, 31, 31);
+  __ rlwinm(r7, r7, 1, 30, 30);
+  __ orx(r3, r7, r7);
+
+  // 2) CA=1, RA=0xFFFFFFFFFFFFFFFE: CA=0.
+  __ addc(r6, r4, r5);
+  __ li(r5, Operand(-2));
+  __ addze(r6, r5);
+  __ mcrxrx(cr0);
+  __ mfcr(r7);
+  __ rlwinm(r7, r7, 3, 31, 31);
+  __ rlwinm(r7, r7, 2, 29, 29);
+  __ orx(r3, r3, r7);
+
+  // 3) addc/addze carry chain: the high word is 1.
+  __ li(r4, Operand(-1));
+  __ li(r5, Operand(-1));
+  __ addc(r6, r4, r5);
+  __ li(r9, Operand::Zero());
+  __ addze(r7, r9);
+  __ cmpi(r7, Operand(1));
+  __ mfcr(r7);
+  __ rlwinm(r7, r7, 3, 31, 31);
+  __ rlwinm(r7, r7, 3, 28, 28);
+  __ orx(r3, r3, r7);
+
+  // 4) CA=0, CA32=1, RA=0xFFFFFFFF: CA32=0.
+  __ addic(r10, r8, Operand(1));
+  __ addze(r9, r8);
+  __ mcrxrx(cr0);
+  __ mfcr(r7);
+  __ rlwinm(r7, r7, 4, 31, 31);
+  __ rlwinm(r7, r7, 4, 27, 27);
+  __ orx(r3, r3, r7);
+
+  __ blr();
+
+  CodeDesc desc;
+  assm.GetCode(isolate, &desc);
+  Handle<Code> code =
+      Factory::CodeBuilder(isolate, desc, CodeKind::FOR_TESTING).Build();
+  auto f = GeneratedCode<F_iiiii>::FromCode(isolate, *code);
+  intptr_t res = reinterpret_cast<intptr_t>(f.Call(0, 0, 0, 0, 0));
+  // Expected bits:
+  // bit 1: CA32 after addze(CA=1, RA=0xFFFFFFFF) = 1
+  // bit 2: CA after addze(CA=1, RA=0xFFFFFFFFFFFFFFFE) = 0
+  // bit 3: EQ (high word == 1) of the addc/addze carry chain = 1
+  // bit 4: CA32 after addze(CA=0, CA32=1, RA=0xFFFFFFFF) = 0
+  CHECK_EQ(0b01010, static_cast<int>(res));
+}
+
 #undef __
 
 }  // namespace internal

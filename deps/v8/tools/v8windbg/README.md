@@ -49,6 +49,15 @@ it to an array of `TaggedValue`, like this:
 
 `dx (v8::internal::TaggedValue(*)[64])0x34f49880450`
 
+### Handle values
+
+The read-only `.Value` property supports `v8::Local<T>`, `v8::MaybeLocal<T>`,
+`v8::internal::Handle<T>`, `v8::internal::MaybeHandle<T>`,
+`v8::internal::DirectHandle<T>`, and `v8::internal::MaybeDirectHandle<T>`.
+It works with direct or indirect storage and requires full symbols. Empty
+handles display `<empty>`; Smi zero is a value. Unavailable storage or symbols
+report errors instead. The native wrapper's raw view remains available.
+
 ## Architecture
 
 V8windbg uses the [DataModel] as much as possible as opposed to the older
@@ -57,6 +66,9 @@ for [C++/WinRT COM].
 
 Where possible, v8windbg uses the cross-platform v8_debug_helper library to
 avoid depending on V8 internals.
+
+For handles, WinDbg uses debug symbols to locate storage and
+`debug_helper::GetHandleValue` to read the tagged value.
 
 The source in `./base` is a generic starting point for implementing a WinDbg
 extension. The V8-specific implementation under `./src` then implements the two
@@ -87,8 +99,8 @@ When the extension is initialized (`Extension::Initialize()`):
   meaning the debugger will call a custom method every time it wants to get a
   description string or a list of fields for any of these objects.
 - It registers a different parent model, with a single property getter named
-  "Value", for handle types such as `v8::internal::Handle<*>`. The "Value"
-  getter returns the correctly-typed tagged pointer contained by the handle.
+  "Value", for the six handle families above. The getter extracts the full tagged
+  value according to the native storage layout and returns a decoded V8 object.
 - It overrides the getter functions for "LocalVariables" and "Parameters" on the
   parent model for stack frames. When the user selects a stack frame, WinDbg
   calls these getter functions to determine what it should show in the Locals
@@ -101,6 +113,17 @@ not require WinDbg, but uses DbgEng.dll and DbgModel.dll from the Windows SDK
 function launches a separate d8 process, attaches to that process as a debugger,
 lets d8 run until it hits a breakpoint, and then checks the output of a few `dx`
 commands.
+
+The handle tests use `v8windbg_handle_fixture`, built automatically with
+`v8_unittests`. Use full symbols (`symbol_level=2` and `v8_symbol_level=2`):
+
+```text
+autoninja -C out\<config> v8_unittests
+python tools\run-tests.py --outdir=out\<config> unittests/V8windbgTest.* unittests/DebugHelper*.*
+```
+
+The handle cases are `V8windbgTest.V8windbgHandles` and, on Windows x64,
+`V8windbgTest.V8windbgHandlesOptimized`. Both are skipped on Windows ARM64.
 
 ## Debugging the extension
 

@@ -48,11 +48,7 @@ namespace internal {
   V(UNCACHED_EXTERNAL_TWO_BYTE_STRING_TYPE)              \
   V(UNCACHED_EXTERNAL_ONE_BYTE_STRING_TYPE)              \
   V(SHARED_SEQ_TWO_BYTE_STRING_TYPE)                     \
-  V(SHARED_EXTERNAL_TWO_BYTE_STRING_TYPE)                \
-  V(SHARED_SEQ_ONE_BYTE_STRING_TYPE)                     \
-  V(SHARED_EXTERNAL_ONE_BYTE_STRING_TYPE)                \
-  V(SHARED_UNCACHED_EXTERNAL_TWO_BYTE_STRING_TYPE)       \
-  V(SHARED_UNCACHED_EXTERNAL_ONE_BYTE_STRING_TYPE)
+  V(SHARED_SEQ_ONE_BYTE_STRING_TYPE)
 
 #define INSTANCE_TYPE_LIST(V) \
   INSTANCE_TYPE_LIST_BASE(V)  \
@@ -98,19 +94,7 @@ namespace internal {
     uncached_external_two_byte_string, UncachedExternalTwoByteString)          \
   V(UNCACHED_EXTERNAL_ONE_BYTE_STRING_TYPE, sizeof(UncachedExternalString),    \
     uncached_external_one_byte_string, UncachedExternalOneByteString)          \
-  /* Start shared external strings*/                                           \
-  V(SHARED_UNCACHED_EXTERNAL_TWO_BYTE_STRING_TYPE,                             \
-    sizeof(UncachedExternalString), shared_uncached_external_two_byte_string,  \
-    SharedUncachedExternalTwoByteString)                                       \
-  V(SHARED_UNCACHED_EXTERNAL_ONE_BYTE_STRING_TYPE,                             \
-    sizeof(UncachedExternalString), shared_uncached_external_one_byte_string,  \
-    SharedUncachedExternalOneByteString)                                       \
   /* End uncached external strings*/                                           \
-  V(SHARED_EXTERNAL_TWO_BYTE_STRING_TYPE, sizeof(ExternalTwoByteString),       \
-    shared_external_two_byte_string, SharedExternalTwoByteString)              \
-  V(SHARED_EXTERNAL_ONE_BYTE_STRING_TYPE, sizeof(ExternalOneByteString),       \
-    shared_external_one_byte_string, SharedExternalOneByteString)              \
-  /* End shared external strings*/                                             \
   V(EXTERNAL_TWO_BYTE_STRING_TYPE, sizeof(ExternalTwoByteString),              \
     external_two_byte_string, ExternalTwoByteString)                           \
   V(EXTERNAL_ONE_BYTE_STRING_TYPE, sizeof(ExternalOneByteString),              \

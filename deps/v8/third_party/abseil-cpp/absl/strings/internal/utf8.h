@@ -26,9 +26,10 @@ namespace absl {
 ABSL_NAMESPACE_BEGIN
 namespace strings_internal {
 
-// For Unicode code points 0 through 0x10FFFF, EncodeUTF8Char writes
-// out the UTF-8 encoding into buffer, and returns the number of chars
-// it wrote.
+// For Unicode scalar values (0 through 0xD7FF and 0xE000 through 0x10FFFF),
+// EncodeUTF8Char writes out the UTF-8 encoding into buffer, and returns the
+// number of chars it wrote. Surrogate code points (0xD800 through 0xDFFF)
+// cannot be represented in well-formed UTF-8 and must not be passed.
 //
 // As described in https://tools.ietf.org/html/rfc3629#section-3 , the encodings
 // are:

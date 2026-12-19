@@ -4,6 +4,8 @@
 
 #include "src/compiler/access-builder.h"
 
+#include <type_traits>
+
 #include "src/codegen/machine-type.h"
 #include "src/compiler/property-access-builder.h"
 #include "src/compiler/type-cache.h"
@@ -125,7 +127,7 @@ FieldAccess AccessBuilder::ForBigIntBitfield() {
 #ifdef BIGINT_NEEDS_PADDING
 // static
 FieldAccess AccessBuilder::ForBigIntOptionalPadding() {
-  static_assert(arraysize(BigInt::padding_) == sizeof(uint32_t));
+  static_assert(std::extent_v<decltype(BigInt::padding_)> == sizeof(uint32_t));
   FieldAccess access = {
       kTaggedBase,      offsetof(BigInt, padding_), MaybeHandle<Name>(),
       OptionalMapRef(), TypeCache::Get()->kInt32,   MachineType::Uint32(),
@@ -408,12 +410,12 @@ FieldAccess AccessBuilder::ForJSGeneratorObjectContinuation() {
 }
 
 // static
-FieldAccess AccessBuilder::ForJSGeneratorObjectInputOrDebugPos() {
+FieldAccess AccessBuilder::ForJSGeneratorObjectInput() {
   FieldAccess access = {
-      kTaggedBase,         offsetof(JSGeneratorObject, input_or_debug_pos_),
+      kTaggedBase,         offsetof(JSGeneratorObject, input_),
       Handle<Name>(),      OptionalMapRef(),
       Type::NonInternal(), MachineType::AnyTagged(),
-      kFullWriteBarrier,   "JSGeneratorObjectInputOrDebugPos"};
+      kFullWriteBarrier,   "JSGeneratorObjectInput"};
   return access;
 }
 
@@ -925,6 +927,10 @@ FieldAccess AccessBuilder::ForMapBitField3() {
                         MachineType::Int32(),
                         kNoWriteBarrier,
                         "MapBitField3"};
+  // GC can mutate bit_field3 in-place during allocations (e.g.
+  // TrimDescriptorArray sets owns_descriptors), so loads must not be reordered
+  // or eliminated across GC.
+  access.mutable_by_gc = true;
   return access;
 }
 
@@ -1056,7 +1062,8 @@ FieldAccess AccessBuilder::ForSlicedStringOffset() {
                         Handle<Name>(),      OptionalMapRef(),
                         Type::SignedSmall(), MachineType::TaggedSigned(),
                         kNoWriteBarrier,     "SlicedStringOffset"};
-  access.is_immutable = true;
+  // Not immutable since String::MakeThin can mutate in-place.
+  access.is_immutable = false;
   return access;
 }
 
@@ -1066,7 +1073,8 @@ FieldAccess AccessBuilder::ForSlicedStringParent() {
                         Handle<Name>(),       OptionalMapRef(),
                         Type::String(),       MachineType::TaggedPointer(),
                         kPointerWriteBarrier, "SlicedStringParent"};
-  access.is_immutable = true;
+  // Not immutable since String::MakeThin can mutate in-place.
+  access.is_immutable = false;
   return access;
 }
 

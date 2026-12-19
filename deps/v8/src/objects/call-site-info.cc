@@ -502,9 +502,6 @@ Tagged<PrimitiveHeapObject> InferMethodName(Isolate* isolate,
           isolate,
           Cast<JSGlobalObject>(object)->global_dictionary(kAcquireLoad), fun,
           name);
-    } else if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      name = InferMethodNameFromDictionary(
-          isolate, object->property_dictionary_swiss(), fun, name);
     } else {
       name = InferMethodNameFromDictionary(
           isolate, object->property_dictionary(), fun, name);

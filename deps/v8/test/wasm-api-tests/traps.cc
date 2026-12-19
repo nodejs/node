@@ -4,7 +4,7 @@
 
 #include <iostream>
 
-#include "src/execution/isolate.h"
+#include "src/execution/isolate-inl.h"
 #include "src/wasm/c-api.h"
 #include "src/wasm/module-decoder.h"
 #include "src/wasm/wasm-engine.h"
@@ -75,11 +75,13 @@ TEST_F(WasmCapiTest, Traps) {
   const uint32_t func2_offset = func2->code.offset();
   const uint32_t func3_offset = func3->code.offset();
 
+  Isolate* isolate = reinterpret_cast<::wasm::StoreImpl*>(store())->i_isolate();
   Func* cpp_trapping_func = GetExportedFunction(0);
   auto empty_rets = vec<Val>::make_uninitialized();
   own<Trap> cpp_trap =
       cpp_trapping_func->call(vec<Val>::make_uninitialized(), empty_rets);
   EXPECT_NE(nullptr, cpp_trap.get());
+  EXPECT_FALSE(isolate->has_pending_message());
   ExpectMessage("Uncaught Error: callback abort", cpp_trap->message());
   own<Frame> frame = cpp_trap->origin();
   EXPECT_TRUE(frame->instance()->same(instance()));
@@ -98,6 +100,7 @@ TEST_F(WasmCapiTest, Traps) {
   own<Trap> wasm_trap =
       wasm_trapping_func->call(vec<Val>::make_uninitialized(), empty_rets);
   EXPECT_NE(nullptr, wasm_trap.get());
+  EXPECT_FALSE(isolate->has_pending_message());
   ExpectMessage("Uncaught RuntimeError: unreachable", wasm_trap->message());
   frame = wasm_trap->origin();
   EXPECT_TRUE(frame->instance()->same(instance()));
@@ -124,6 +127,7 @@ TEST_F(WasmCapiTest, Traps) {
   vec<Val> results = vec<Val>::make(Val(3.14));  // Sentinel value.
   own<Trap> uncatchable_trap = wasm_uncatchable_func->call(args, results);
   EXPECT_NE(nullptr, uncatchable_trap.get());
+  EXPECT_FALSE(isolate->has_pending_message());
   EXPECT_EQ(::wasm::ValKind::F64, results[0].kind());
 }
 

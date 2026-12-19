@@ -23,14 +23,15 @@ V8_OBJECT class Hole : public HeapObject {
 
   class BodyDescriptor;
 
- private:
-  friend class Heap;
-  friend class ReadOnlyHeap;
-
   // TODO(leszeks): Make it smaller if able and needed.
   static constexpr int kPayloadSize = 64 * KB;
   // Payload should be a multiple of page size.
   static_assert(kPayloadSize % kMinimumOSPageSize == 0);
+
+ private:
+  friend class Heap;
+  friend class ReadOnlyHeap;
+  friend class HoleFuzzing;
 
   char payload_[kPayloadSize];
 } V8_OBJECT_END;

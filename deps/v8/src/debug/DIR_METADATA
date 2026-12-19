@@ -10,3 +10,12 @@ team_email: "devtools-dev@chromium.org"
 buganizer_public: {
   component_id: 1457055
 }
+agentic_review {
+  capability_groups {
+    path_expression: "src/debug/.*\\.(?:cc|h)"
+    rules: "knowledge_base/rules/debug/frame-and-scope-safety.md"
+    rules: "knowledge_base/rules/debug/state-and-snapshots.md"
+    rules: "knowledge_base/rules/inspector/js-execution-isolation.md"
+    rules: "knowledge_base/rules/inspector/side-effect-and-termination.md"
+  }
+}

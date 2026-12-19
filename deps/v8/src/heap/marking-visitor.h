@@ -93,8 +93,6 @@ class MarkingVisitorBase : public ConcurrentHeapVisitor<ConcreteVisitor> {
                                       MaybeObjectSize);
   V8_INLINE size_t VisitJSWeakRef(Tagged<Map> map, Tagged<JSWeakRef> object,
                                   MaybeObjectSize);
-  V8_INLINE size_t VisitMap(Tagged<Map> map, Tagged<Map> object,
-                            MaybeObjectSize);
   V8_INLINE size_t VisitSharedFunctionInfo(Tagged<Map> map,
                                            Tagged<SharedFunctionInfo> object,
                                            MaybeObjectSize);
@@ -106,7 +104,10 @@ class MarkingVisitorBase : public ConcurrentHeapVisitor<ConcreteVisitor> {
 
   // ObjectVisitor overrides.
   void VisitMapPointer(Tagged<HeapObject> host) final {
-    Tagged<Map> map = host->map();
+    VisitMapPointerWithMap(host, host->map());
+  }
+  V8_INLINE void VisitMapPointerWithMap(Tagged<HeapObject> host,
+                                        Tagged<Map> map) {
     ProcessStrongHeapObject(host, host->map_slot(), map);
   }
   V8_INLINE void VisitPointer(Tagged<HeapObject> host, ObjectSlot p) final {
@@ -132,11 +133,14 @@ class MarkingVisitorBase : public ConcurrentHeapVisitor<ConcreteVisitor> {
                                       RelocInfo* rinfo) final;
   V8_INLINE void VisitCodeTarget(Tagged<InstructionStream> host,
                                  RelocInfo* rinfo) final;
-  void VisitCustomWeakPointers(Tagged<HeapObject> host, ObjectSlot start,
-                               ObjectSlot end) final {
+  V8_INLINE void VisitCustomWeakPointers(Tagged<HeapObject> host,
+                                         ObjectSlot start,
+                                         ObjectSlot end) final {
     // Weak list pointers should be ignored during marking. The lists are
     // reconstructed after GC.
   }
+  V8_INLINE void VisitCustomWeakPointer(Tagged<HeapObject> host,
+                                        ObjectSlot p) final {}
 
   V8_INLINE void VisitExternalPointer(Tagged<HeapObject> host,
                                       ExternalPointerSlot slot) override;
@@ -186,8 +190,8 @@ class MarkingVisitorBase : public ConcurrentHeapVisitor<ConcreteVisitor> {
     return false;
   }
 
-  V8_INLINE static constexpr bool IsTrivialWeakReferenceValue(
-      Tagged<HeapObject> host, Tagged<HeapObject> heap_object);
+  V8_INLINE static bool MayHaveNonTrivialWeakReferences(
+      Tagged<HeapObject> host);
 
   void SetKeyToValues(KeyToValues* key_to_values) {
     DCHECK_NULL(key_to_values_);
@@ -198,6 +202,12 @@ class MarkingVisitorBase : public ConcurrentHeapVisitor<ConcreteVisitor> {
   using ConcurrentHeapVisitor<ConcreteVisitor>::concrete_visitor;
 
   template <typename THeapObjectSlot>
+  V8_INLINE void ProcessStrongHeapObjectImpl(Tagged<HeapObject> host,
+                                             MemoryChunk* host_chunk,
+                                             bool record_slots,
+                                             THeapObjectSlot slot,
+                                             Tagged<HeapObject> heap_object);
+  template <typename THeapObjectSlot>
   void ProcessStrongHeapObject(Tagged<HeapObject> host, THeapObjectSlot slot,
                                Tagged<HeapObject> heap_object);
   template <typename THeapObjectSlot>
@@ -205,13 +215,12 @@ class MarkingVisitorBase : public ConcurrentHeapVisitor<ConcreteVisitor> {
                              Tagged<HeapObject> heap_object);
 
   template <typename TSlot>
-  V8_INLINE void VisitPointersImpl(Tagged<HeapObject> host, TSlot start,
-                                   TSlot end);
+  void VisitPointersImpl(Tagged<HeapObject> host, TSlot start, TSlot end);
 
   template <typename TSlot>
   V8_INLINE void VisitStrongPointerImpl(Tagged<HeapObject> host, TSlot slot);
 
-  V8_INLINE size_t
+  V8_NOINLINE size_t
   VisitFixedArrayWithProgressTracker(Tagged<Map> map, Tagged<FixedArray> object,
                                      MarkingProgressTracker& progress_tracker);
 
@@ -219,7 +228,10 @@ class MarkingVisitorBase : public ConcurrentHeapVisitor<ConcreteVisitor> {
   bool ShouldFlushCode(Tagged<SharedFunctionInfo> sfi) const;
   bool ShouldFlushBaselineCode(Tagged<JSFunction> js_function) const;
 
-  bool HasBytecodeArrayForFlushing(Tagged<SharedFunctionInfo> sfi) const;
+  // Returns the SFI's flushable BytecodeArray or baseline Code, or null if it
+  // cannot be flushed.
+  Tagged<UnionOf<BytecodeArray, Code>> GetDataForFlushing(
+      Tagged<SharedFunctionInfo> sfi) const;
   bool IsOld(Tagged<SharedFunctionInfo> sfi) const;
   void MakeOlder(Tagged<SharedFunctionInfo> sfi) const;
 
@@ -267,7 +279,7 @@ class FullMarkingVisitorBase : public MarkingVisitorBase<ConcreteVisitor> {
   V8_INLINE void AddWeakReferenceForReferenceSummarizer(
       Tagged<HeapObject> host, Tagged<HeapObject> obj) {}
 
-  constexpr bool CanUpdateValuesInHeap() { return true; }
+  static constexpr bool CanUpdateValuesInHeap() { return true; }
 
   MarkingState* marking_state() const { return marking_state_; }
 

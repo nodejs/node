@@ -128,7 +128,7 @@ class FakeAtomicPauseScope {
     tracer_->StopAtomicPause();
     tracer_->StopObservablePause(GarbageCollector::MARK_COMPACTOR,
                                  base::TimeTicks::Now());
-    auto* cpp_heap = CppHeap::From(heap_->cpp_heap());
+    auto* cpp_heap = heap_->cpp_heap();
     cpp_heap->object_allocator().ResetLinearAllocationBuffers();
     cppgc::internal::StatsCollector* stats_collector =
         cpp_heap->stats_collector();

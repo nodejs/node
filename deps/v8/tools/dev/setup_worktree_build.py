@@ -61,6 +61,16 @@ def file_lock(lock_path: Path, blocking: bool = True):
           pass
 
 
+# Optional root agent config entries that may be overridden locally in a
+# worktree (e.g. via `install_for_jetski.py` or a custom `GEMINI.md`) without
+# blocking builds.
+OPTIONAL_AGENT_ENTRIES = frozenset({
+    ".agents",
+    "GEMINI.md",
+    "AGENTS.md",
+})
+
+
 def create_relative_symlinks(source_root: Path, target_dir: Path,
                              dirs: list[str]):
   for d in dirs:
@@ -78,6 +88,8 @@ def create_relative_symlinks(source_root: Path, target_dir: Path,
           pass
         link.unlink()
       elif link.exists():
+        if d in OPTIONAL_AGENT_ENTRIES:
+          continue
         print(
             f"Error: Target path {link} already exists as a regular file or directory. To enable shared dependencies symlinks, please remove this conflicting path manually.",
             file=sys.stderr)
@@ -104,6 +116,7 @@ def get_shared_dirs(root_entries_file: Path) -> list[str]:
       "test/wasm-js/tests",
       "test/wasm-spec-tests/tests",
       "GEMINI.md",
+      "AGENTS.md",
       ".agents",
   ]
   if root_entries_file.is_file():

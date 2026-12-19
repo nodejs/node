@@ -43,14 +43,17 @@ luci.project(
             groups = ["all"],
         ),
         acl.entry(
-            [acl.SCHEDULER_OWNER],
-            groups = [
-                "project-v8-sheriffs",
-            ],
-        ),
-        acl.entry(
             [acl.LOGDOG_WRITER],
             groups = ["luci-logdog-chromium-dev-writers"],
+        ),
+    ],
+    bindings = [
+        # Sheriffs can pause, resume, abort and trigger all jobs, but can't
+        # supply custom trigger payloads (e.g. properties or commits), like
+        # in the main project. Don't use role/scheduler.owner here.
+        luci.binding(
+            roles = "role/scheduler.operator",
+            groups = "project-v8-sheriffs",
         ),
     ],
 )

@@ -7,24 +7,52 @@
   # These are negative test cases that make sure that certain scenarios are
   # reported as failures.
   'fail/*': [FAIL],
+
+  # Tests for d8 CLI flags where compiler variants do not apply.
+  'd8-disallow-shell': [PASS, NO_VARIANTS],
+
+  # This PoC only reaches a hole's payload in the default variant.
+  'crash/regress-590791360': [PASS, NO_VARIANTS],
 }],
 
 ['variant == code_serializer', {
   # Code serializer output is incompatible with some filecheck tests because the
   # same test is executed twice (similar to message tests).
   'deopt-too-much-feedback': [SKIP],
+  # --cache=code is incompatible with --bundle-reprl.
+  'bundle-reprl-drain-interrupts': [SKIP],
+  'bundle-reprl-reset-optimization-finalization': [SKIP],
 }],  # variant == code_serializer
+
+['variant == stress_snapshot', {
+  # --stress-snapshot is incompatible with --bundle-reprl.
+  'bundle-reprl-drain-interrupts': [SKIP],
+  'bundle-reprl-reset-optimization-finalization': [SKIP],
+}],  # variant == stress_snapshot
 
 ['not has_webassembly or variant == jitless', {
   'wasm/*': [SKIP],
 }],  # not has_webassembly or variant == jitless
 
+['arch in (arm, riscv32, riscv64) or no_simd_hardware', {
+  'wasm/memory-fill-inline-overlapping': [SKIP],
+}],
+
 ['not has_turbofan or variant in (jitless, nooptimization)', {
+  'bundle-reprl-reset-optimization-finalization': [SKIP],
+  'crash/hole-fuzzing-payload-access': [SKIP],
+  'crash/regress-562551197': [SKIP],
+  'crash/regress-590452986': [SKIP],
+  'crash/regress-591788548': [SKIP],
   'deopt-now-fuzzing': [SKIP],
   'js-wasm-wrapper-inlining-lazy-deopt': [SKIP],
   'js-wasm-wrapper-inlining-eager-deopt': [SKIP],
   'js-wasm-wrapper-inlining-type-combos': [SKIP],
 }],  # not has_turbofan or variant in (jitless, nooptimization)
+
+['not has_maglev', {
+  'crash/regress-590791360': [SKIP],
+}],  # not has_maglev
 
 ['variant == jitless', {
   # Deopt tests are not supported in jitless mode.
@@ -35,10 +63,15 @@
 }], # variant == jitless
 
 ['single_generation', {
+  # Relies on allocation site tracking, which is disabled in single generation.
+  'crash/regress-562551197': [SKIP],
+
   # TODO(42204563): These tests rely on the shared heap which is incompatible
   # with single generation.
+  'wasm/imported-strings-opt': [SKIP],
   'wasm/pause': [SKIP],
   'wasm/turbofan-inlining-shared': [SKIP],
+  'wasm/turboshaft-inlining-shared': [SKIP],
 }], # single_generation
 
 ['official_build', {
@@ -56,12 +89,34 @@
   'wasm-in-js-inlining-turboshaft-stacktrace-api': [SKIP],
   'wasm-gc-inlining-turboshaft': [SKIP],
   'wasm-in-js-inlining-turboshaft-opt': [SKIP],
+  'wasm/turboshaft-inlining-shared': [SKIP],
   'js-wasm-wrapper-inlining-eager-deopt': [SKIP],
   'js-wasm-wrapper-inlining-type-combos': [SKIP],
 }],
 
 ['not sandbox', {
   'wasm/regress-509312806': [SKIP],
+
+  # Zero-segment crash filtering in --hole-fuzzing requires the sandbox.
+  'crash/regress-590452986': [SKIP],
+  'crash/regress-591788548': [SKIP],
+}],
+
+['system != linux', {
+  # --hole-fuzzing is only available on Linux.
+  'crash/hole-fuzzing*': [SKIP],
+  'crash/regress-562551197': [SKIP],
+  'crash/regress-590187664': [SKIP],
+  'crash/regress-590452986': [SKIP],
+  'crash/regress-590791360': [SKIP],
+  'crash/regress-591788548': [SKIP],
+}],
+
+['simulator_run', {
+  # In simulators, JIT/builtin trap instructions call C++ UNREACHABLE() ->
+  # OS::Abort() rather than raising a host SIGTRAP.
+  'crash/regress-562551197': [SKIP],
+  'crash/regress-590187664': [SKIP],
 }],
 
 ['not memory_corruption_api', {
@@ -80,6 +135,9 @@
   # printing the allocation hash required by predictable_wrapper.py.
   'd8-version': [SKIP],
   'wasm/regress-509312806': [SKIP],
+
+  # --concurrent-recompilation conflicts with --predictable.
+  'bundle-reprl-reset-optimization-finalization': [SKIP],
 }],  # 'verify_predictable'
 
 ]

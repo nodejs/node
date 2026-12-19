@@ -4,6 +4,8 @@
 
 #include "src/interpreter/interpreter-intrinsics-generator.h"
 
+#include <iterator>
+
 #include "src/builtins/builtins.h"
 #include "src/heap/factory-inl.h"
 #include "src/interpreter/interpreter-assembler.h"
@@ -80,7 +82,7 @@ TNode<Object> IntrinsicsGenerator::InvokeIntrinsic(
   int32_t cases[] = {INTRINSICS_LIST(CASE)};
 #undef CASE
 
-  __ Switch(function_id, &abort, cases, labels, arraysize(cases));
+  __ Switch(function_id, &abort, cases, labels, std::size(cases));
 #define HANDLE_CASE(name, lower_case, expected_arg_count)            \
   __ BIND(&lower_case);                                              \
   {                                                                  \

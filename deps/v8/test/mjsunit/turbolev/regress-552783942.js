@@ -75,24 +75,3 @@ function makeMax(x, flag) {
   victim.p = 84.5;
   assertEquals(84.5, readP());
 })();
-
-(function testReturnedBitsQuietedTurbolev() {
-  function foldMin(ta) {
-    const x = ta[0];
-    return Math.min(x, x);
-  }
-  %PrepareFunctionForOptimization(foldMin);
-  foldMin(new Float64Array([1.1]));
-  foldMin(new Float64Array([2.2]));
-  %OptimizeFunctionOnNextCall(foldMin);
-
-  const r = foldMin(f64);
-  const out = new Float64Array(1);
-  const outU64 = new BigUint64Array(out.buffer);
-  out[0] = r;
-
-  assertTrue(isNaN(r));
-  assertNotEquals(0xFFF7FFFF_FFF7FFFFn, outU64[0]);
-  const kQuietNanBit = 0x00080000_00000000n;
-  assertTrue((outU64[0] & kQuietNanBit) !== 0n);
-})();

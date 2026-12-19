@@ -33,7 +33,7 @@ class InnerPointerResolutionTest
   struct ObjectRequest {
     int size;  // The only required field.
     enum { REGULAR, FREE, LARGE } type = REGULAR;
-    enum { UNMARKED, MARKED, MARKED_AREA } marked = UNMARKED;
+    enum { UNMARKED, MARKED } marked = UNMARKED;
     // If index_in_cell >= 0, the object is placed at the lowest address s.t.
     // MarkingBitmap::IndexInCell(MarkingBitmap::AddressToIndex(address)) ==
     // index_in_cell. To achieve this, padding (i.e., introducing a free-space
@@ -41,7 +41,7 @@ class InnerPointerResolutionTest
     // CONSECUTIVE, no such padding is allowed and it is just checked that
     // object layout is as intended.
     int index_in_cell = -1;
-    enum { CONSECUTIVE, PAD_UNMARKED, PAD_MARKED } padding = CONSECUTIVE;
+    enum { CONSECUTIVE, PAD_UNMARKED } padding = CONSECUTIVE;
     // The id of the page on which the object was allocated and its address are
     // stored here.
     int page_id = -1;
@@ -134,9 +134,7 @@ class InnerPointerResolutionTest
         if (needed_padding_size > 0) {
           ObjectRequest pad{needed_padding_size,
                             ObjectRequest::FREE,
-                            object.padding == ObjectRequest::PAD_MARKED
-                                ? ObjectRequest::MARKED_AREA
-                                : ObjectRequest::UNMARKED,
+                            ObjectRequest::UNMARKED,
                             index_in_cell,
                             ObjectRequest::CONSECUTIVE,
                             page_id,
@@ -226,13 +224,6 @@ class InnerPointerResolutionTest
         heap()->marking_state()->TryMark(
             HeapObject::FromAddress(object.address));
         break;
-      case ObjectRequest::MARKED_AREA: {
-        MutablePage* page = LookupPage(object.page_id);
-        page->marking_bitmap()->SetRange<AccessMode::NON_ATOMIC>(
-            MarkingBitmap::AddressToIndex(object.address),
-            MarkingBitmap::LimitAddressToIndex(object.address + object.size));
-        break;
-      }
     }
   }
 
@@ -340,21 +331,6 @@ TEST_F(InnerPointerResolutionTest, SomeMarked) {
   TestAll();
 }
 
-TEST_F(InnerPointerResolutionTest, MarkedAreas) {
-  CreateObjectsInPage({
-      {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED},
-      {12 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA},
-      {13 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
-      {128 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA},
-      {1 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED},
-      {15 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
-      {2 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED},
-      {2 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED},
-      {10544 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
-  });
-  TestAll();
-}
-
 // Tests with specific object layout, to cover interesting and corner cases.
 
 TEST_F(InnerPointerResolutionTest, ThreeMarkedObjectsInSameCell) {
@@ -376,130 +352,55 @@ TEST_F(InnerPointerResolutionTest, ThreeMarkedObjectsInSameCell) {
   TestAll();
 }
 
-TEST_F(InnerPointerResolutionTest, ThreeMarkedAreasInSameCell) {
+TEST_F(InnerPointerResolutionTest, MarkedObjectAtPageStart) {
   CreateObjectsInPage({
-      // Some initial large unmarked object, followed by a small marked area
-      // towards the end of the cell.
-      {128 * kTaggedSize},
-      {5 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA, 20,
-       ObjectRequest::PAD_UNMARKED},
-      // Then three marked areas in the same cell.
-      {8 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA, 3,
-       ObjectRequest::PAD_UNMARKED},
-      {12 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA,
-       11},
-      {5 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA, 23},
-      // This marked area is in the next cell.
-      {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA, 17,
-       ObjectRequest::PAD_UNMARKED},
+      {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
+      {12 * kTaggedSize},
   });
   TestAll();
 }
 
-TEST_F(InnerPointerResolutionTest, SmallMarkedAreaAtPageStart) {
-  CreateObjectsInPage({
-      {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED, 30,
-       ObjectRequest::PAD_MARKED},
-  });
-  TestAll();
-}
-
-TEST_F(InnerPointerResolutionTest,
-       SmallMarkedAreaAtPageStartUntilCellBoundary) {
-  CreateObjectsInPage({
-      {2 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA},
-      {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED, 0,
-       ObjectRequest::PAD_MARKED},
-  });
-  TestAll();
-}
-
-TEST_F(InnerPointerResolutionTest, LargeMarkedAreaAtPageStart) {
-  CreateObjectsInPage({
-      {42 * FullCell, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA},
-      {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED, 30,
-       ObjectRequest::PAD_MARKED},
-  });
-  TestAll();
-}
-
-TEST_F(InnerPointerResolutionTest,
-       LargeMarkedAreaAtPageStartUntilCellBoundary) {
-  CreateObjectsInPage({
-      {42 * FullCell, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA},
-      {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED, 0,
-       ObjectRequest::PAD_MARKED},
-  });
-  TestAll();
-}
-
-TEST_F(InnerPointerResolutionTest, SmallMarkedAreaStartingAtCellBoundary) {
+TEST_F(InnerPointerResolutionTest, MarkedObjectsAtCellBoundaries) {
   CreateObjectsInPage({
       {128 * kTaggedSize},
-      {5 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA, 0,
+      // Marked object starting at index 0 of a cell.
+      {5 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED, 0,
        ObjectRequest::PAD_UNMARKED},
+      // Marked one-word filler at the last bit of a cell, immediately followed
+      // by a marked object at index 0 of the next cell.
+      {1 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED,
+       static_cast<int>(MarkingBitmap::kBitsPerCell) - 1,
+       ObjectRequest::PAD_UNMARKED},
+      {8 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED, 0},
+      // Marked object straddling a cell boundary.
+      {4 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED,
+       static_cast<int>(MarkingBitmap::kBitsPerCell) - 2,
+       ObjectRequest::PAD_UNMARKED},
+      {12 * kTaggedSize},
   });
   TestAll();
 }
 
-TEST_F(InnerPointerResolutionTest, LargeMarkedAreaStartingAtCellBoundary) {
+TEST_F(InnerPointerResolutionTest, ConsecutiveSingleWordMarkedObjects) {
   CreateObjectsInPage({
-      {128 * kTaggedSize},
-      {42 * FullCell + 16 * kTaggedSize, ObjectRequest::REGULAR,
-       ObjectRequest::MARKED_AREA, 0, ObjectRequest::PAD_UNMARKED},
+      // Consecutive one-word marked fillers (as produced by
+      // YoungGenerationConservativeStackVisitor) followed by a marked object.
+      {1 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED, 10,
+       ObjectRequest::PAD_UNMARKED},
+      {1 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED, 11},
+      {1 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED, 12},
+      {6 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED, 13},
   });
   TestAll();
 }
 
-TEST_F(InnerPointerResolutionTest, SmallMarkedAreaEndingAtCellBoundary) {
+TEST_F(InnerPointerResolutionTest, MarkedObjectsSeparatedByManyEmptyCells) {
   CreateObjectsInPage({
-      {128 * kTaggedSize},
-      {2 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA, 13,
+      {42 * FullCell, ObjectRequest::REGULAR, ObjectRequest::MARKED},
+      {16 * kTaggedSize},
+      {17 * FullCell, ObjectRequest::REGULAR, ObjectRequest::MARKED, 0,
        ObjectRequest::PAD_UNMARKED},
-      {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED, 0,
-       ObjectRequest::PAD_MARKED},
-  });
-  TestAll();
-}
-
-TEST_F(InnerPointerResolutionTest, LargeMarkedAreaEndingAtCellBoundary) {
-  CreateObjectsInPage({
-      {128 * kTaggedSize},
-      {42 * FullCell + 16 * kTaggedSize, ObjectRequest::REGULAR,
-       ObjectRequest::MARKED_AREA, 0, ObjectRequest::PAD_UNMARKED},
-      {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED, 0,
-       ObjectRequest::PAD_MARKED},
-  });
-  TestAll();
-}
-
-TEST_F(InnerPointerResolutionTest, TwoSmallMarkedAreasAtCellBoundaries) {
-  CreateObjectsInPage({
-      {128 * kTaggedSize},
-      {6 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA, 0,
-       ObjectRequest::PAD_UNMARKED},
-      {2 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA, 25,
-       ObjectRequest::PAD_UNMARKED},
-      {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED, 0,
-       ObjectRequest::PAD_MARKED},
-  });
-  TestAll();
-}
-
-TEST_F(InnerPointerResolutionTest, MarkedAreaOfOneCell) {
-  CreateObjectsInPage({
-      {128 * kTaggedSize},
-      {1 * FullCell, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA, 0,
-       ObjectRequest::PAD_UNMARKED},
-  });
-  TestAll();
-}
-
-TEST_F(InnerPointerResolutionTest, MarkedAreaOfManyCells) {
-  CreateObjectsInPage({
-      {128 * kTaggedSize},
-      {17 * FullCell, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA, 0,
-       ObjectRequest::PAD_UNMARKED},
+      {8 * kTaggedSize},
   });
   TestAll();
 }
@@ -515,9 +416,9 @@ TEST_F(InnerPointerResolutionTest, TwoPages) {
       {10544 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
   });
   CreateObjectsInPage({
-      {128 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA},
+      {128 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
       {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED},
-      {12 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA},
+      {12 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
       {13 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
       {1 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED},
       {2 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED},
@@ -551,9 +452,9 @@ TEST_F(InnerPointerResolutionTest, PagesOfBothKind) {
       {10544 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
   });
   CreateObjectsInPage({
-      {128 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA},
+      {128 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
       {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED},
-      {12 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA},
+      {12 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
       {13 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
       {1 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED},
       {2 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED},
@@ -576,9 +477,9 @@ TEST_F(InnerPointerResolutionTest, FreePages) {
       {10544 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
   });
   CreateObjectsInPage({
-      {128 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA},
+      {128 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
       {16 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::UNMARKED},
-      {12 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED_AREA},
+      {12 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
       {13 * kTaggedSize, ObjectRequest::REGULAR, ObjectRequest::MARKED},
       {1 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED},
       {2 * kTaggedSize, ObjectRequest::FREE, ObjectRequest::MARKED},
@@ -634,10 +535,10 @@ TEST_F(InnerPointerResolutionHeapTest, UnusedRegularYoungPages) {
     auto obj2 = *h2;
     page1 = MemoryChunk::FromHeapObject(obj1);
     EXPECT_TRUE(!page1->Metadata()->is_large());
-    EXPECT_TRUE(v8_flags.minor_ms || page1->IsToPage());
+    EXPECT_TRUE(page1->IsToPage());
     page2 = MemoryChunk::FromHeapObject(obj2);
     EXPECT_TRUE(!page2->Metadata()->is_large());
-    EXPECT_TRUE(v8_flags.minor_ms || page2->IsToPage());
+    EXPECT_TRUE(page2->IsToPage());
     EXPECT_NE(page1, page2);
 
     // Allocate one more object, small enough that it fits in either page1 or
@@ -691,8 +592,7 @@ TEST_F(InnerPointerResolutionHeapTest, UnusedRegularYoungPages) {
       heap()->tracer()->StartCycle(
           GarbageCollector::MARK_COMPACTOR, GarbageCollectionReason::kTesting,
           "unit test", GCTracer::MarkingType::kIncremental);
-      marking->Start(GarbageCollector::MARK_COMPACTOR,
-                     i::GarbageCollectionReason::kTesting, "testing");
+      marking->Start(i::GarbageCollectionReason::kTesting, "testing");
     }
     MarkingState* marking_state = heap()->marking_state();
     marking_state->TryMarkAndAccountLiveBytes(obj3);
@@ -711,8 +611,8 @@ TEST_F(InnerPointerResolutionHeapTest, UnusedRegularYoungPages) {
             SbxCast<MutablePage>(page1->Metadata())->owner_identity());
   EXPECT_EQ(AllocationSpace::NEW_SPACE,
             SbxCast<MutablePage>(page2->Metadata())->owner_identity());
-  EXPECT_TRUE(v8_flags.minor_ms || page1->IsFromPage());
-  EXPECT_TRUE(v8_flags.minor_ms || page2->IsFromPage());
+  EXPECT_TRUE(page1->IsFromPage());
+  EXPECT_TRUE(page2->IsFromPage());
 
   // Inner pointer resolution should work with pointers to unused young
   // generation pages (in case of the scavenger, the two pages are now in the
@@ -732,8 +632,8 @@ TEST_F(InnerPointerResolutionHeapTest, UnusedRegularYoungPages) {
   // The two pages should still be around, in the new space.
   EXPECT_EQ(page1, allocator->LookupChunkContainingAddress(inner_ptr1));
   EXPECT_EQ(page2, allocator->LookupChunkContainingAddress(inner_ptr2));
-  EXPECT_TRUE(v8_flags.minor_ms || page1->IsToPage());
-  EXPECT_TRUE(v8_flags.minor_ms || page2->IsToPage());
+  EXPECT_TRUE(page1->IsToPage());
+  EXPECT_TRUE(page2->IsToPage());
 
   // Inner pointer resolution should work with pointers to unused young
   // generation pages (in case of the scavenger, the two pages are now in the
@@ -770,7 +670,7 @@ TEST_F(InnerPointerResolutionHeapTest, UnusedLargeYoungPage) {
     EXPECT_TRUE(page->Metadata()->is_large());
     EXPECT_EQ(AllocationSpace::NEW_LO_SPACE,
               SbxCast<MutablePage>(page->Metadata())->owner_identity());
-    EXPECT_TRUE(v8_flags.minor_ms || page->IsToPage());
+    EXPECT_TRUE(page->IsToPage());
 
     // Keep inner pointer.
     inner_ptr = obj.address() + 17 * kTaggedSize;

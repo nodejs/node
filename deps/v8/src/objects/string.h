@@ -24,6 +24,7 @@
 #include "src/objects/name.h"
 #include "src/objects/smi.h"
 #include "src/objects/tagged.h"
+#include "src/sandbox/check.h"
 #include "src/sandbox/cppheap-pointer.h"
 #include "src/sandbox/external-pointer.h"
 #include "src/strings/unicode-decoder.h"
@@ -66,8 +67,13 @@ enum InstanceType : uint16_t;
 // concrete performance benefit at that particular point in the code.
 class StringShape {
  public:
+  // This ctor uses acquire loads, and the relaxed-tagged variant is below.
   V8_INLINE explicit StringShape(const Tagged<String> s);
   V8_INLINE explicit StringShape(Tagged<Map> s);
+  // Relaxed map load, only safe on the main thread while reading the string's
+  // representation/encoding, including shared strings, because no other thread
+  // can perform a layout-changing transition.
+  V8_INLINE explicit StringShape(const Tagged<String> s, RelaxedLoadTag);
   V8_INLINE bool IsOneByte() const;
   V8_INLINE bool IsTwoByte() const;
   V8_INLINE bool IsSequential() const;
@@ -152,20 +158,20 @@ V8_OBJECT class String : public Name {
     // Return the one byte content of the string. Only use if IsOneByte()
     // returns true.
     base::Vector<const uint8_t> ToOneByteVector() const {
-      DCHECK_EQ(ONE_BYTE, state_);
+      SBXCHECK_EQ(ONE_BYTE, state_);
       return base::Vector<const uint8_t>(onebyte_start, length_);
     }
     // Return the two-byte content of the string. Only use if IsTwoByte()
     // returns true.
     base::Vector<const base::uc16> ToUC16Vector() const {
-      DCHECK_EQ(TWO_BYTE, state_);
+      SBXCHECK_EQ(TWO_BYTE, state_);
       return base::Vector<const base::uc16>(twobyte_start, length_);
     }
 
     base::uc16 Get(uint32_t i) const {
       DCHECK(i < length_);
-      DCHECK(state_ != NON_FLAT);
       if (state_ == ONE_BYTE) return onebyte_start[i];
+      SBXCHECK_EQ(TWO_BYTE, state_);
       return twobyte_start[i];
     }
 
@@ -198,7 +204,16 @@ V8_OBJECT class String : public Name {
                            V8_LIFETIME_BOUND);
     explicit FlatContent(
         const DisallowGarbageCollection& no_gc V8_LIFETIME_BOUND)
-        : onebyte_start(nullptr), length_(0), state_(NON_FLAT), no_gc_(no_gc) {}
+        : onebyte_start(nullptr),
+          length_(0),
+          state_(NON_FLAT),
+          no_gc_(no_gc)
+#ifdef ENABLE_SLOW_DCHECKS
+          ,
+          checksum_(kChecksumVerificationDisabled)
+#endif
+    {
+    }
 
     union {
       const uint8_t* onebyte_start;
@@ -481,18 +496,14 @@ V8_OBJECT class String : public Name {
   V8_EXPORT_PRIVATE std::string ToStdString();
 
   // Externalization.
-  template <typename T>
-  bool MarkForExternalizationDuringGC(Isolate* isolate, T* resource);
-  template <typename T>
-  EXPORT_TEMPLATE_DECLARE(V8_EXPORT_PRIVATE)
-  void MakeExternalDuringGC(Isolate* isolate, T* resource);
   V8_EXPORT_PRIVATE static bool MakeExternal(
       Isolate* isolate, DirectHandle<String> string,
       v8::String::ExternalStringResource* resource);
   V8_EXPORT_PRIVATE static bool MakeExternal(
       Isolate* isolate, DirectHandle<String> string,
       v8::String::ExternalOneByteStringResource* resource);
-  V8_EXPORT_PRIVATE bool SupportsExternalization(v8::String::Encoding);
+  V8_EXPORT_PRIVATE bool SupportsExternalization(const Isolate* isolate,
+                                                 v8::String::Encoding encoding);
 
   // Conversion.
   // "array index": an index allowed by the ES spec for JSArrays.
@@ -579,6 +590,10 @@ V8_OBJECT class String : public Name {
   // string builder pattern. Unlike the more generic WriteToFlat, it supports
   // only full string serialization (and *not* substring extraction).
   //
+  // And it must be called on the main thread; the only current caller is
+  // `String::SlowFlatten`. This is what allows the relaxed map loads in the
+  // implementation.
+  //
   // TODO(jgruber): Rename this and helper functions. Change the signature to
   // remove src_index and length arguments, which are required to be 0 and
   // src->length() due to the implementation.
@@ -590,7 +605,6 @@ V8_OBJECT class String : public Name {
   EXPORT_TEMPLATE_DECLARE(V8_EXPORT_PRIVATE)
   static void WriteToFlat2(SinkCharT* dst, Tagged<ConsString> src,
                            uint32_t src_index, uint32_t length,
-                           const SharedStringAccessGuardIfNeeded& aguard,
                            const DisallowGarbageCollection& no_gc);
 
   // Computes the number of bytes required for the Utf8 encoding of the string.
@@ -736,7 +750,6 @@ V8_OBJECT class String : public Name {
   friend class CodeStubAssembler;
   friend class StringTableInsertionKey;
   friend class SharedStringTableInsertionKey;
-  friend class SandboxTesting;
   friend class InternalizedStringKey;
 
   friend struct OffsetsForDebug;
@@ -818,12 +831,10 @@ V8_OBJECT class String : public Name {
   V8_EXPORT_PRIVATE bool SlowAsIntegerIndex(size_t* index);
 
   // Compute and set the hash code.
-  // The value returned is always a computed hash, even if the value stored is
-  // a forwarding index.
   // If `out_one_byte_content` is non-null and the hasher actually scans the
   // content, it is set to whether the content fits in one byte. It is not set
   // on length > kMaxHashCalcLength or when the input forwards through a
-  // thin/forwarding-index. Used by internalization to canonicalize
+  // ThinString. Used by internalization to canonicalize
   // 2-byte-with-1-byte-content without a second scan.
   V8_EXPORT_PRIVATE uint32_t ComputeAndSetRawHash();
   V8_EXPORT_PRIVATE uint32_t
@@ -982,7 +993,6 @@ V8_OBJECT class SeqOneByteString : public SeqString {
   friend class IntlBuiltinsAssembler;
   friend class StringBuiltinsAssembler;
   friend class StringFromCharCodeAssembler;
-  friend class SandboxTesting;
   friend class maglev::MaglevAssembler;
   friend class compiler::AccessBuilder;
   friend class TorqueGeneratedSeqOneByteStringAsserts;
@@ -1130,7 +1140,6 @@ V8_OBJECT class ConsString : public String {
   friend class CodeStubAssembler;
   friend class ToDirectStringAssembler;
   friend class StringBuiltinsAssembler;
-  friend class SandboxTesting;
   friend class maglev::MaglevAssembler;
   friend class maglev::MaglevGraphBuilder;
   template <typename BaseT>
@@ -1187,7 +1196,6 @@ V8_OBJECT class ThinString : public String {
   friend class maglev::MaglevAssembler;
   friend class maglev::CheckedInternalizedString;
   friend class compiler::AccessBuilder;
-  friend class SandboxTesting;
   friend class TorqueGeneratedThinStringAsserts;
 
   friend Tagged<String> String::GetUnderlying() const;
@@ -1237,7 +1245,6 @@ V8_OBJECT class SlicedString : public String {
   friend struct OffsetsForDebug;
   friend class V8HeapExplorer;
   friend class CodeStubAssembler;
-  friend class SandboxTesting;
   friend class ToDirectStringAssembler;
   friend class maglev::MaglevAssembler;
   friend class compiler::AccessBuilder;
@@ -1264,36 +1271,19 @@ class V8_EXPORT_PRIVATE ExternalStringResourceWrapper final
   // Allocates a wrapper that doesn't own a resource yet.
   static ExternalStringResourceWrapper* New(Isolate* isolate);
 
-  // Disposes the resource, if the wrapper still owns one.
+  // Disposes the resource, if one was attached.
   ~ExternalStringResourceWrapper();
 
   v8::String::ExternalStringResourceBase* resource() const { return resource_; }
 
-  // Takes over the ownership of `resource`.
-  void SetResource(v8::String::ExternalStringResourceBase* resource) {
-    DCHECK_NOT_NULL(resource);
-    DCHECK_NULL(resource_);
-    resource_ = resource;
-  }
-
-  // Gives up the ownership of the resource without disposing it.
-  v8::String::ExternalStringResourceBase* ReleaseResource() {
-    v8::String::ExternalStringResourceBase* resource = resource_;
-    resource_ = nullptr;
-    return resource;
-  }
+  // Takes over the ownership of `resource` and accounts its payload bytes.
+  void SetResource(Isolate* isolate,
+                   v8::String::ExternalStringResourceBase* resource);
 
   void Trace(cppgc::Visitor*) const {}
 
  private:
-  // For Heap::ExternalStringTable::TearDown().
-  friend class Heap;
-
-  // Unaccounts the resource from the isolate and disposes it, if the wrapper
-  // still owns one.
-  void DisposeResource();
-
-  // The owned resource; null until attached and once detached or disposed.
+  // The owned resource; null until attached.
   v8::String::ExternalStringResourceBase* resource_ = nullptr;
 };
 
@@ -1304,8 +1294,6 @@ V8_OBJECT class UncachedExternalString : public String {
  protected:
   CppHeapPointerMember resource_;
 
-  // To get the offset of the protected resource_ field.
-  friend class SandboxTesting;
   friend class CppHeapObjectWrapper;
 } V8_OBJECT_END;
 
@@ -1328,12 +1316,11 @@ V8_OBJECT class ExternalString : public UncachedExternalString {
   DECL_VERIFIER(ExternalString)
 
   inline void InitPointerTableFields(Isolate* isolate);
-  inline void VisitExternalPointers(ObjectVisitor* visitor);
 
   // Return whether the external string data pointer is not cached.
   inline bool is_uncached() const;
   // Size in bytes of the external payload.
-  int ExternalPayloadSize() const;
+  V8_EXPORT_PRIVATE int ExternalPayloadSize() const;
 
   // Used in the serializer/deserializer.
   inline void InitResourceDataAfterDeserialization(Isolate* isolate);
@@ -1341,9 +1328,6 @@ V8_OBJECT class ExternalString : public UncachedExternalString {
   // The underlying resource, or null if there is none.
   inline v8::String::ExternalStringResourceBase* resource(
       Isolate* isolate) const;
-  // Releases the ownership of the resource, if any, to the caller.
-  inline v8::String::ExternalStringResourceBase* ReleaseResourceForTesting(
-      Isolate* isolate);
   inline ExternalStringResourceWrapper* resource_wrapper(
       Isolate* isolate) const;
   // Installs the already allocated `wrapper`.
@@ -1359,8 +1343,6 @@ V8_OBJECT class ExternalString : public UncachedExternalString {
   friend class CodeStubAssembler;
   friend class compiler::AccessBuilder;
   friend class TorqueGeneratedExternalStringAsserts;
-  // To get the offset of the protected resource_data_ field.
-  friend class SandboxTesting;
 
   // Update the pointer cache to the external character array.
   // The cached pointer is always valid, as the external character array does

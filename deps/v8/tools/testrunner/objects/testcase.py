@@ -89,6 +89,20 @@ TEST262_FRONTMATTER_PATTERN = re.compile(r"/\*---.*?---\*/", re.DOTALL)
 
 TIMEOUT_LONG = "long"
 
+# Fuzzing flags that make d8 ignore flag contradictions, wherever they are on
+# the command line: --fuzzing and the flags implying it, except for
+# --run-as-security-poc and --run-as-sandbox-security-poc, for which d8 keeps
+# flag contradictions fatal.
+# LINT.IfChange(FuzzingImplications)
+FUZZING_FLAGS_IGNORING_CONTRADICTIONS = [
+    "--fuzzing",
+    "--sandbox-fuzzing",
+    "--sandbox-trap-fuzzing",
+    "--hole-fuzzing",
+    "--allow-natives-for-differential-fuzzing",
+]
+# LINT.ThenChange(/src/flags/flag-definitions.h:FuzzingImplications)
+
 def read_file(file):
   with open(file, encoding='ISO-8859-1') as f:
     return f.read()
@@ -266,7 +280,7 @@ class TestCase(object):
     def remove_ignored_flags(flags):
       # TODO(500181840): remove if/when --fuzzing no longer influences the flag
       # processing mode.
-      if "--fuzzing" in flags:
+      if any(flag in FUZZING_FLAGS_IGNORING_CONTRADICTIONS for flag in flags):
         return []
       flags = remove_flags_after(
           flags, "--flag-processing-mode=ignore-contradictions")

@@ -14,6 +14,8 @@
 #ifndef LLVM_LIBC_SRC___SUPPORT_OSUTIL_SYSCALL_WRAPPERS_LLISTXATTR_H
 #define LLVM_LIBC_SRC___SUPPORT_OSUTIL_SYSCALL_WRAPPERS_LLISTXATTR_H
 
+#include "hdr/types/size_t.h"
+#include "hdr/types/ssize_t.h"
 #include "src/__support/OSUtil/linux/syscall.h"
 #include "src/__support/common.h"
 #include "src/__support/error_or.h"
@@ -25,7 +27,11 @@ namespace linux_syscalls {
 
 LIBC_INLINE ErrorOr<ssize_t> llistxattr(const char *path, char *list,
                                         size_t size) {
-  return syscall_checked<ssize_t>(SYS_llistxattr, path, list, size);
+  LIBC_SANITIZER_SYSCALL_PRE(llistxattr, path, list, size);
+  auto syscall_ret = syscall_checked<ssize_t>(SYS_llistxattr, path, list, size);
+  LIBC_SANITIZER_SYSCALL_POST(llistxattr, syscall_result_to_long(syscall_ret),
+                              path, list, size);
+  return syscall_ret;
 }
 
 } // namespace linux_syscalls

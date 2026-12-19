@@ -446,6 +446,3 @@ Convert<Smi, bint>(v: bint): Smi {
 Convert<PromisePromiseState, int32>(s: int32): PromisePromiseState {
   return %RawDownCast<PromisePromiseState>(s);
 }
-Convert<I8X16, Simd128>(s: Simd128): I8X16 {
-  return %RawDownCast<I8X16>(s);
-}

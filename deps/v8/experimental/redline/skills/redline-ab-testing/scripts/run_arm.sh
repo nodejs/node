@@ -155,8 +155,17 @@ rm -f "$OUT.end"
   echo "command: $(printf '%q ' "${CMD[@]}")"
 } > "$OUT.start"
 
-# Many crashing d8 processes can fill the disk with core files.
-ulimit -c 0
+# No core files from the tools of the arm. The script sets only the soft
+# limit. Redline sets the core dump limit of its d8 to 1 byte, and a hard
+# limit of 0 stops that.
+ulimit -S -c 0
+# Fuzzilli sets the limit of its d8 to 0. If core_pattern is a pipe
+# (systemd-coredump, apport), the kernel ignores 0. Then each crash of the
+# Fuzzilli d8 waits for the core dump handler, and the arms are not equal.
+if [ "$ARM" = fuzzilli ] && grep -q '^|' /proc/sys/kernel/core_pattern 2> /dev/null; then
+  echo "WARNING: core_pattern is a pipe: each crash of the Fuzzilli d8 waits for the core dump handler" |
+    tee -a "$OUT.start" >&2
+fi
 set +e
 "${CMD[@]}"
 RC=$?

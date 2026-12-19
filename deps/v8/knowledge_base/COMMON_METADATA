@@ -1,0 +1,21 @@
+# Copyright 2026 the V8 project authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+agentic_review {
+  capability_groups {
+    path_expression: "include/.*\\.h"
+    path_expression: "src/.*\\.(?:cc|h)"
+    path_expression_exclusion: "src/base/.*"
+    rules: "knowledge_base/rules/general/avoid-sandbox-toctou.md"
+    rules: "knowledge_base/rules/general/prefer-try-cast.md"
+  }
+  capability_groups {
+    path_expression: "src/.*/(?:x64|ia32|arm64|arm)/.*\\.(?:cc|h)"
+    rules: "knowledge_base/rules/general/official-architectures-only.md"
+  }
+  capability_groups {
+    path_expression: "test/mjsunit/.*\\.m?js"
+    rules: "knowledge_base/rules/general/test-rigor.md"
+  }
+}

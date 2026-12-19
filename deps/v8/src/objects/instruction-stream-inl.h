@@ -133,7 +133,7 @@ void InstructionStream::Finalize(Tagged<Code> code,
 
   // Copy the relocation info first before we unlock the Jit allocation.
   // TODO(sroettger): reloc info should live in protected memory.
-  DCHECK_EQ(reloc_info->ulength().value(),
+  DCHECK_EQ(reloc_info->length().value(),
             static_cast<uint32_t>(desc.reloc_size));
   CopyBytes(reloc_info->begin(), desc.buffer + desc.reloc_offset,
             static_cast<size_t>(desc.reloc_size));
@@ -198,8 +198,22 @@ Tagged<Union<Smi, Code>> InstructionStream::raw_code(AcquireLoadTag tag) const {
   return UncheckedCast<Union<Smi, Code>>(value);
 }
 
+Tagged<Union<Smi, Code>> InstructionStream::raw_code(const Isolate* isolate,
+                                                     AcquireLoadTag tag) const {
+  Tagged<Object> value = RawProtectedPointerField(kCodeOffset).Acquire_Load();
+  DCHECK(!HeapLayout::InYoungGeneration(value));
+  DCHECK(IsSmi(value) ||
+         TrustedHeapLayout::InTrustedSpace(isolate, Cast<HeapObject>(value)));
+  return UncheckedCast<Union<Smi, Code>>(value);
+}
+
 Tagged<Code> InstructionStream::code(AcquireLoadTag tag) const {
   return TrustedCast<Code>(raw_code(tag));
+}
+
+Tagged<Code> InstructionStream::code(const Isolate* isolate,
+                                     AcquireLoadTag tag) const {
+  return TrustedCast<Code>(raw_code(isolate, tag));
 }
 
 bool InstructionStream::TryGetCode(Tagged<Code>* code_out,
@@ -209,9 +223,26 @@ bool InstructionStream::TryGetCode(Tagged<Code>* code_out,
   return TryCast(maybe_code, code_out);
 }
 
+bool InstructionStream::TryGetCode(const Isolate* isolate,
+                                   Tagged<Code>* code_out,
+                                   AcquireLoadTag tag) const {
+  auto maybe_code = raw_code(isolate, tag);
+  if (maybe_code == Smi::zero()) return false;
+  return TryCast(maybe_code, code_out);
+}
+
 bool InstructionStream::TryGetCodeUnchecked(Tagged<Code>* code_out,
                                             AcquireLoadTag tag) const {
   Tagged<Object> maybe_code = raw_code(tag);
+  if (maybe_code == Smi::zero()) return false;
+  *code_out = UncheckedCast<Code>(maybe_code);
+  return true;
+}
+
+bool InstructionStream::TryGetCodeUnchecked(const Isolate* isolate,
+                                            Tagged<Code>* code_out,
+                                            AcquireLoadTag tag) const {
+  Tagged<Object> maybe_code = raw_code(isolate, tag);
   if (maybe_code == Smi::zero()) return false;
   *code_out = UncheckedCast<Code>(maybe_code);
   return true;
@@ -241,7 +272,7 @@ uint8_t* InstructionStream::relocation_end() const {
 
 int InstructionStream::relocation_size() const {
   // TODO(375937549): Covert to uint32_t.
-  return static_cast<int>(relocation_info()->ulength().value());
+  return static_cast<int>(relocation_info()->length().value());
 }
 
 int InstructionStream::Size() const { return SizeFor(body_size()); }

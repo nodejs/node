@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <random>
@@ -23,6 +24,7 @@
 #include "absl/random/distributions.h"
 #include "absl/random/random.h"
 #include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "benchmark/benchmark.h"
 
@@ -42,6 +44,36 @@ void BM_FastIntToBuffer(benchmark::State& state) {
 }
 BENCHMARK_TEMPLATE(BM_FastIntToBuffer, int32_t)->Range(0, 1 << 15);
 BENCHMARK_TEMPLATE(BM_FastIntToBuffer, int64_t)->Range(0, 1 << 30);
+
+struct RoundTripDoubleBenchmarkCase {
+  const char* label;
+  double value;
+};
+
+void BM_RoundTripDoubleToBuffer(benchmark::State& state) {
+  static const RoundTripDoubleBenchmarkCase kCases[] = {
+      {"common", 3.141592653589793},
+      {"small", 0.00000123456789012345},
+      {"large", 1.2345678901234568e+300},
+      {"subnormal", std::numeric_limits<double>::denorm_min()},
+      {"retry", 1.2345678901234567},
+      {"fixed_max", 1e14},
+      {"scientific_min", 1e15},
+  };
+  const RoundTripDoubleBenchmarkCase& test_case =
+      kCases[static_cast<size_t>(state.range(0))];
+  state.SetLabel(test_case.label);
+
+  char buffer[absl::numbers_internal::kFastToBufferSize];
+  for (auto _ : state) {
+    double value = test_case.value;
+    benchmark::DoNotOptimize(value);
+    benchmark::DoNotOptimize(
+        absl::numbers_internal::RoundTripDoubleToBuffer(value, buffer));
+    benchmark::DoNotOptimize(buffer);
+  }
+}
+BENCHMARK(BM_RoundTripDoubleToBuffer)->DenseRange(0, 6);
 
 // Creates an integer that would be printed as `num_digits` repeated 7s in the
 // given `base`. `base` must be greater than or equal to 8.
@@ -161,6 +193,47 @@ BENCHMARK(BM_safe_strtou64_string)
     ->ArgPair(16, 8)
     ->ArgPair(16, 10)
     ->ArgPair(16, 16);
+
+uint32_t Xorshift32(uint32_t st) {
+  st ^= st << 13;
+  st ^= st >> 17;
+  st ^= st << 5;
+  return st;
+}
+
+template <typename T>
+void BM_SimpleAtoi_MixedLen(benchmark::State& state) {
+  static_assert(std::numeric_limits<T>::digits10 > 0);
+  constexpr uint32_t kMaxDig =
+      static_cast<uint32_t>(std::numeric_limits<T>::digits10);
+  static constexpr absl::string_view kDigits = "123456789012345678";
+  static_assert(kMaxDig <= kDigits.size());
+  T value = 0;
+  uint32_t st = 1;
+  for (auto _ : state) {
+    st = Xorshift32(st);
+    absl::string_view sv = kDigits.substr(0, 1 + (st % kMaxDig));
+    // Prevent folding the contents or known length bound under LTO/FDO.
+    benchmark::DoNotOptimize(sv);
+    benchmark::DoNotOptimize(absl::SimpleAtoi(sv, &value));
+    benchmark::DoNotOptimize(value);
+  }
+}
+BENCHMARK_TEMPLATE(BM_SimpleAtoi_MixedLen, int32_t);
+BENCHMARK_TEMPLATE(BM_SimpleAtoi_MixedLen, int64_t);
+
+void BM_SimpleAtoi_Negative(benchmark::State& state) {
+  std::string str =
+      absl::StrCat("-", std::string(static_cast<size_t>(state.range(0)), '7'));
+  int64_t value = 0;
+  for (auto _ : state) {
+    absl::string_view sv = str;
+    benchmark::DoNotOptimize(sv);
+    benchmark::DoNotOptimize(absl::SimpleAtoi(sv, &value));
+    benchmark::DoNotOptimize(value);
+  }
+}
+BENCHMARK(BM_SimpleAtoi_Negative)->Arg(4)->Arg(16);
 
 // Returns a vector of `num_strings` strings. Each string represents a
 // floating point number with `num_digits` digits before the decimal point and

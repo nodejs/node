@@ -51,10 +51,15 @@ class BuildFlags : public base::ContextualClass<BuildFlags> {
 #else
     build_flags_["V8_INTL_SUPPORT"] = false;
 #endif
-    build_flags_["V8_ENABLE_SWISS_NAME_DICTIONARY"] =
-        V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL;
+    build_flags_["V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE"] =
+        V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL;
     build_flags_["V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE"] =
         V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL;
+#ifdef V8_ENABLE_PROMISE_HOOKS
+    build_flags_["V8_ENABLE_PROMISE_HOOKS"] = true;
+#else
+    build_flags_["V8_ENABLE_PROMISE_HOOKS"] = false;
+#endif
 #ifdef V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS
     build_flags_["V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS"] = true;
 #else
@@ -2143,7 +2148,6 @@ std::optional<ParseResult> MakeNameAndType(ParseResultIterator* child_results) {
 
 std::optional<ParseResult> MakeEnumEntry(ParseResultIterator* child_results) {
   AnnotationSet annotations(child_results, {}, {ANNOTATION_SAME_ENUM_VALUE_AS});
-  std::vector<ConditionalAnnotation> conditions;
   std::optional<std::string> alias_entry =
       annotations.GetStringParam(ANNOTATION_SAME_ENUM_VALUE_AS);
 

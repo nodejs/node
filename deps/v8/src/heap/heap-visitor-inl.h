@@ -9,6 +9,8 @@
 // Include the non-inl header before the rest of the headers.
 
 #include <optional>
+#include <tuple>
+#include <type_traits>
 
 #include "src/base/logging.h"
 #include "src/execution/local-isolate.h"
@@ -18,8 +20,9 @@
 #include "src/objects/arguments.h"
 #include "src/objects/data-handler-inl.h"
 #include "src/objects/free-space-inl.h"
+#include "src/objects/heap-number.h"
 #include "src/objects/js-array-buffer-inl.h"
-#include "src/objects/js-objects.h"
+#include "src/objects/js-objects-inl.h"
 #include "src/objects/js-weak-refs-inl.h"
 #include "src/objects/literal-objects-inl.h"
 #include "src/objects/map.h"
@@ -51,17 +54,17 @@ constexpr bool SupportsRightTrim() {
 }
 
 template <VisitorId visitor_id>
-inline bool ContainsReadOnlyMap(Tagged<HeapObject>) {
+inline bool ContainsReadOnlyMap(Tagged<Map>) {
   return false;
 }
 
 #define DEFINE_READ_ONLY_MAP_SPECIALIZATION(VisitorIdType)                    \
   template <>                                                                 \
   inline bool ContainsReadOnlyMap<VisitorId::kVisit##VisitorIdType>(          \
-      Tagged<HeapObject> object) {                                            \
+      Tagged<Map> map) {                                                      \
     /* If you see this DCHECK fail we encountered a Map with a VisitorId that \
      * should have only ever appeared in read-only space. */                  \
-    DCHECK(HeapLayout::InReadOnlySpace(object->map()));                       \
+    DCHECK(HeapLayout::InReadOnlySpace(map));                                 \
     return true;                                                              \
   }
 VISITOR_IDS_WITH_READ_ONLY_MAPS_LIST(DEFINE_READ_ONLY_MAP_SPECIALIZATION)
@@ -139,8 +142,38 @@ size_t HeapVisitor<ConcreteVisitor>::Visit(Tagged<Map> map,
     DCHECK(maybe_object_size.IsNone());
   }
 
+  const VisitorId visitor_id = map->visitor_id();
+#define ASSERT_TRUSTED_RANGE(TypeName)                        \
+  static_assert(kVisit##TypeName >= kFirstTrustedVisitorId && \
+                kVisit##TypeName < kVisitorIdCount);
+  TRUSTED_VISITOR_ID_LIST(ASSERT_TRUSTED_RANGE)
+#undef ASSERT_TRUSTED_RANGE
+#define ASSERT_UNTRUSTED_RANGE(TypeName) \
+  static_assert(kVisit##TypeName < kFirstTrustedVisitorId);
+  DATA_ONLY_VISITOR_ID_LIST(ASSERT_UNTRUSTED_RANGE)
+  POINTER_VISITOR_ID_LIST(ASSERT_UNTRUSTED_RANGE)
+#undef ASSERT_UNTRUSTED_RANGE
+
+  if constexpr (ConcreteVisitor::CanEncounterTrustedObjects()) {
+    if (V8_UNLIKELY(visitor_id >= kFirstTrustedVisitorId &&
+                    visitor_id < kVisitorIdCount)) {
+      DCHECK(InstanceTypeChecker::IsTrustedObject(map));
+      // Trusted objects are protected from modifications by an attacker as
+      // they are located outside of the sandbox. However, an attacker can
+      // still craft their own fake trusted objects inside the sandbox. In
+      // this case, bad things might happen if these objects are then
+      // processed by e.g. an object visitor as they will typically assume
+      // that these objects are trustworthy. The following check defends
+      // against that by ensuring that the object is outside of the sandbox.
+      // See also crbug.com/c/1505089.
+      SBXCHECK(OutsideSandboxOrInReadonlySpace(object));
+    }
+  } else if (V8_UNLIKELY(visitor_id >= kFirstTrustedVisitorId)) {
+    FatalVisitorFallthrough(object, map, visitor_id);
+  }
+
   ConcreteVisitor* visitor = static_cast<ConcreteVisitor*>(this);
-  switch (map->visitor_id()) {
+  switch (visitor_id) {
 #define CASE(TypeName)                                                        \
   case kVisit##TypeName:                                                      \
     /* If this DCHECK fails, it means that the object type wasn't added       \
@@ -149,28 +182,23 @@ size_t HeapVisitor<ConcreteVisitor>::Visit(Tagged<Map> map,
      * might see trusted objects here before they've been migrated to trusted \
      * space, hence the second condition. */                                  \
     DCHECK(!InstanceTypeChecker::IsTrustedObject(map) ||                      \
-           !TrustedHeapLayout::InTrustedSpace(object));                       \
+           !TrustedHeapLayout::InTrustedSpace(Isolate::FromHeap(heap_),       \
+                                              object));                       \
     return visitor->Visit##TypeName(                                          \
         map, ConcreteVisitor::template Cast<TypeName>(object, heap_),         \
         maybe_object_size);
     TYPED_VISITOR_ID_LIST(CASE)
     TYPED_VISITOR_WITH_SLACK_ID_LIST(CASE)
 #undef CASE
-#define CASE(TypeName)                                                     \
-  case kVisit##TypeName:                                                   \
-    DCHECK(InstanceTypeChecker::IsTrustedObject(map));                     \
-    /* Trusted objects are protected from modifications by an attacker as  \
-     * they are located outside of the sandbox. However, an attacker can   \
-     * still craft their own fake trusted objects inside the sandbox. In   \
-     * this case, bad things might happen if these objects are then        \
-     * processed by e.g. an object visitor as they will typically assume   \
-     * that these objects are trustworthy. The following check defends     \
-     * against that by ensuring that the object is outside of the sandbox. \
-     * See also crbug.com/c/1505089. */                                    \
-    SBXCHECK(OutsideSandboxOrInReadonlySpace(object));                     \
-    return visitor->Visit##TypeName(                                       \
-        map, ConcreteVisitor::template Cast<TypeName>(object, heap_),      \
-        maybe_object_size);
+#define CASE(TypeName)                                                  \
+  case kVisit##TypeName:                                                \
+    if constexpr (!ConcreteVisitor::CanEncounterTrustedObjects()) {     \
+      break;                                                            \
+    } else {                                                            \
+      return visitor->Visit##TypeName(                                  \
+          map, ConcreteVisitor::template Cast<TypeName>(object, heap_), \
+          maybe_object_size);                                           \
+    }
     TRUSTED_VISITOR_ID_LIST(CASE)
 #undef CASE
     case kVisitShortcutCandidate:
@@ -201,34 +229,22 @@ size_t HeapVisitor<ConcreteVisitor>::Visit(Tagged<Map> map,
     case kVisitorIdCount:
       UNREACHABLE();
   }
-  // TODO(chromium:327992715): Remove once we have some clarity why execution
-  // can reach this point.
-  {
-    Isolate* isolate;
-    if (GetIsolateFromHeapObject(object, &isolate)) {
-      isolate->PushParamsAndDie(
-          "unknown visitor id in heap object iteration",
-          reinterpret_cast<void*>(object.ptr()),
-          reinterpret_cast<void*>(map.ptr()),
-          reinterpret_cast<void*>(static_cast<intptr_t>(map->visitor_id())));
-    }
-  }
-  UNREACHABLE();
+  FatalVisitorFallthrough(object, map, visitor_id);
 }
 
 template <typename ConcreteVisitor>
 template <VisitorId visitor_id>
 void HeapVisitor<ConcreteVisitor>::VisitMapPointerIfNeeded(
-    Tagged<HeapObject> host) {
+    Tagged<HeapObject> host, Tagged<Map> map) {
   if constexpr (!ConcreteVisitor::ShouldVisitMapPointer()) {
     return;
   }
   if constexpr (!ConcreteVisitor::ShouldVisitReadOnlyMapPointer()) {
-    if (ContainsReadOnlyMap<visitor_id>(host)) {
+    if (ContainsReadOnlyMap<visitor_id>(map)) {
       return;
     }
   }
-  static_cast<ConcreteVisitor*>(this)->VisitMapPointer(host);
+  static_cast<ConcreteVisitor*>(this)->VisitMapPointerWithMap(host, map);
 }
 
 #define VISIT(TypeName)                                                 \
@@ -253,7 +269,8 @@ TRUSTED_VISITOR_ID_LIST(VISIT)
       Tagged<Map> map, Tagged<TypeName> object,                               \
       MaybeObjectSize maybe_object_size) {                                    \
     return static_cast<ConcreteVisitor*>(this)                                \
-        ->template VisitJSObjectSubclass<TypeName, TypeName::BodyDescriptor>( \
+        ->template VisitJSObjectSubclass<VisitorId::kVisit##TypeName,         \
+                                         TypeName, TypeName::BodyDescriptor>( \
             map, object, maybe_object_size);                                  \
   }
 
@@ -276,7 +293,8 @@ size_t HeapVisitor<ConcreteVisitor>::VisitFiller(
     UNREACHABLE();
   }
   ConcreteVisitor* visitor = static_cast<ConcreteVisitor*>(this);
-  visitor->template VisitMapPointerIfNeeded<VisitorId::kVisitFiller>(object);
+  visitor->template VisitMapPointerIfNeeded<VisitorId::kVisitFiller>(object,
+                                                                     map);
   return ConcreteVisitor::UsePrecomputedObjectSize()
              ? maybe_object_size.AssumeSize()
              : static_cast<uint32_t>(map->instance_size());
@@ -290,7 +308,8 @@ size_t HeapVisitor<ConcreteVisitor>::VisitFreeSpace(
     UNREACHABLE();
   }
   ConcreteVisitor* visitor = static_cast<ConcreteVisitor*>(this);
-  visitor->template VisitMapPointerIfNeeded<VisitorId::kVisitFreeSpace>(object);
+  visitor->template VisitMapPointerIfNeeded<VisitorId::kVisitFreeSpace>(object,
+                                                                        map);
   return static_cast<uint32_t>(object->size(kRelaxedLoad));
 }
 
@@ -299,7 +318,8 @@ size_t HeapVisitor<ConcreteVisitor>::VisitJSObjectFast(
     Tagged<Map> map, Tagged<JSObject> object,
     MaybeObjectSize maybe_object_size) {
   return static_cast<ConcreteVisitor*>(this)
-      ->template VisitJSObjectSubclass<JSObject, JSObject::FastBodyDescriptor>(
+      ->template VisitJSObjectSubclass<VisitorId::kVisitJSObjectFast, JSObject,
+                                       JSObject::FastBodyDescriptor>(
           map, object, maybe_object_size);
 }
 
@@ -309,8 +329,9 @@ size_t HeapVisitor<ConcreteVisitor>::VisitJSApiObject(
     MaybeObjectSize maybe_object_size) {
   return static_cast<ConcreteVisitor*>(this)
       ->template VisitJSObjectSubclass<
-          JSObject, JSAPIObjectWithEmbedderSlots::BodyDescriptor>(
-          map, object, maybe_object_size);
+          VisitorId::kVisitJSApiObject, JSObject,
+          JSAPIObjectWithEmbedderSlots::BodyDescriptor>(map, object,
+                                                        maybe_object_size);
 }
 
 template <typename ConcreteVisitor>
@@ -323,7 +344,7 @@ size_t HeapVisitor<ConcreteVisitor>::VisitCppHeapExternalObject(
           ? maybe_object_size.AssumeSize()
           : CppHeapExternalObject::BodyDescriptor::SizeOf(map, object);
   visitor->template VisitMapPointerIfNeeded<
-      VisitorId::kVisitCppHeapExternalObject>(object);
+      VisitorId::kVisitCppHeapExternalObject>(object, map);
   CppHeapExternalObject::BodyDescriptor::IterateBody(
       map, object, static_cast<int>(size), visitor);
   return size;
@@ -337,14 +358,15 @@ size_t HeapVisitor<ConcreteVisitor>::VisitStruct(
   const size_t size = ConcreteVisitor::UsePrecomputedObjectSize()
                           ? maybe_object_size.AssumeSize()
                           : static_cast<uint32_t>(map->instance_size());
-  visitor->template VisitMapPointerIfNeeded<VisitorId::kVisitStruct>(object);
+  visitor->template VisitMapPointerIfNeeded<VisitorId::kVisitStruct>(object,
+                                                                     map);
   StructBodyDescriptor::IterateBody(map, object, static_cast<int>(size),
                                     visitor);
   return size;
 }
 
 template <typename ConcreteVisitor>
-template <typename T, typename TBodyDescriptor>
+template <VisitorId visitor_id, typename T, typename TBodyDescriptor>
 size_t HeapVisitor<ConcreteVisitor>::VisitJSObjectSubclass(
     Tagged<Map> map, Tagged<T> object, MaybeObjectSize maybe_object_size) {
   // JSObject types are subject to slack tracking. At the end of slack tracking
@@ -354,12 +376,24 @@ size_t HeapVisitor<ConcreteVisitor>::VisitJSObjectSubclass(
   // Map.
 
   ConcreteVisitor* visitor = static_cast<ConcreteVisitor*>(this);
-  visitor->template VisitMapPointerIfNeeded<VisitorId::kVisitJSObject>(object);
 
-  const size_t size =
-      ConcreteVisitor::UsePrecomputedObjectSize()
-          ? maybe_object_size.AssumeSize()
-          : static_cast<uint32_t>(TBodyDescriptor::SizeOf(map, object));
+  size_t size;
+  if constexpr (ConcreteVisitor::UsePrecomputedObjectSize()) {
+    size = maybe_object_size.AssumeSize();
+  } else if constexpr (ConcreteVisitor::EnableConcurrentVisitation()) {
+    if (std::optional<int> raw_size =
+            JSObject::TryReadSizeFromMapConcurrently(object, map)) [[likely]] {
+      DCHECK_NE(*raw_size, kVariableSizeSentinel);
+      size = static_cast<uint32_t>(*raw_size);
+    } else {
+      std::tie(map, size) =
+          ReloadJSObjectMapAndSizeConcurrent(object, visitor_id);
+    }
+  } else {
+    size = static_cast<uint32_t>(TBodyDescriptor::SizeOf(map, object));
+  }
+
+  visitor->template VisitMapPointerIfNeeded<visitor_id>(object, map);
 
   int visitation_size = static_cast<int>(size);
 
@@ -400,7 +434,7 @@ size_t HeapVisitor<ConcreteVisitor>::VisitWithBodyDescriptor(
   DCHECK(!map->IsInobjectSlackTrackingInProgress());
 
   ConcreteVisitor* visitor = static_cast<ConcreteVisitor*>(this);
-  visitor->template VisitMapPointerIfNeeded<visitor_id>(object);
+  visitor->template VisitMapPointerIfNeeded<visitor_id>(object, map);
   const size_t size =
       ConcreteVisitor::UsePrecomputedObjectSize()
           ? maybe_object_size.AssumeSize()
@@ -450,6 +484,26 @@ SAFE_STRING_TRANSITION_SOURCES(UNCHECKED_CAST)
 UNSAFE_STRING_TRANSITION_SOURCES(UNCHECKED_CAST)
 #undef UNCHECKED_CAST
 
+template <>
+V8_INLINE Tagged<UninitializedHeapNumber>
+ConcurrentVisitorCastHelper<UninitializedHeapNumber>::Cast(
+    Tagged<HeapObject> object) {
+  // UninitializedHeapNumber can concurrently transition in-place to HeapNumber
+  // on the main thread when a double field is initialized. Both have identical
+  // fixed size and data-only body descriptors.
+  static_assert(sizeof(UninitializedHeapNumber) == sizeof(HeapNumber));
+  static_assert(std::is_base_of_v<DataOnlyBodyDescriptor,
+                                  UninitializedHeapNumber::BodyDescriptor>);
+  static_assert(
+      std::is_base_of_v<DataOnlyBodyDescriptor, HeapNumber::BodyDescriptor>);
+  DCHECK([object] {
+    Tagged<Map> map = object->map();
+    return InstanceTypeChecker::IsUninitializedHeapNumber(map) ||
+           InstanceTypeChecker::IsHeapNumber(map);
+  }());
+  return UncheckedCast<UninitializedHeapNumber>(object);
+}
+
 template <typename ConcreteVisitor>
 template <typename T>
 Tagged<T> ConcurrentHeapVisitor<ConcreteVisitor>::Cast(
@@ -495,7 +549,7 @@ size_t ConcurrentHeapVisitor<ConcreteVisitor>::VisitStringLocked(
   case kVisit##VisitorIdType:                                                 \
     visitor                                                                   \
         ->template VisitMapPointerIfNeeded<VisitorId::kVisit##VisitorIdType>( \
-            object);                                                          \
+            object, map);                                                     \
     size = static_cast<uint32_t>(                                             \
         ObjectTraits<TypeName>::BodyDescriptor::SizeOf(map, object));         \
     ObjectTraits<TypeName>::BodyDescriptor::IterateBody(                      \

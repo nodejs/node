@@ -98,6 +98,13 @@ class DumplingManager {
                Handle<BytecodeArray> bytecode_array,
                ObjectOrNonMaterializedObject accumulator);
 
+  // With --load-dump-positions, only the loaded positions are dumped. Callers
+  // can check this before costly work.
+  bool IsLoadedDumpPosition(int function_id, int bytecode_offset) const {
+    auto it = dump_positions_.find(function_id);
+    return it != dump_positions_.end() && it->second.contains(bytecode_offset);
+  }
+
   // Need to make sure that dumps were flushed to the dump file.
   void FinishCurrentREPRLCycle();
   // We need to clean files and caches.

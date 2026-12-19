@@ -390,7 +390,7 @@ DirectHandle<WeakFixedArray> TransitionArray::GrowPrototypeTransitionArray(
     DirectHandle<WeakFixedArray> array, uint32_t new_capacity,
     Isolate* isolate) {
   // Grow array by factor 2 up to MaxCachedPrototypeTransitions.
-  const uint32_t array_len = array->ulength().value();
+  const uint32_t array_len = array->length().value();
   const uint32_t capacity = array_len >= kProtoTransitionHeaderSize
                                 ? array_len - kProtoTransitionHeaderSize
                                 : 0;
@@ -437,7 +437,7 @@ bool TransitionsAccessor::PutPrototypeTransition(Isolate* isolate,
 
   DirectHandle<WeakFixedArray> cache(
       TransitionsAccessor(isolate, *map).GetPrototypeTransitions(), isolate);
-  const uint32_t cache_len = cache->ulength().value();
+  const uint32_t cache_len = cache->length().value();
   const uint32_t capacity = cache_len >= header ? cache_len - header : 0;
   const uint32_t transitions =
       TransitionArray::NumberOfPrototypeTransitions(*cache) + 1;
@@ -510,7 +510,7 @@ Tagged<WeakFixedArray> TransitionsAccessor::GetPrototypeTransitions() {
 // static
 void TransitionArray::SetNumberOfPrototypeTransitions(
     Tagged<WeakFixedArray> proto_transitions, uint32_t value) {
-  DCHECK_NE(proto_transitions->ulength().value(), 0);
+  DCHECK_NE(proto_transitions->length().value(), 0);
   proto_transitions->set(kProtoTransitionNumberOfEntriesOffset,
                          Smi::FromUInt(value));
 }

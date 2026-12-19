@@ -4,6 +4,8 @@
 
 #include "src/deoptimizer/deoptimize-reason.h"
 
+#include <iterator>
+
 namespace v8 {
 namespace internal {
 
@@ -29,7 +31,7 @@ char const* DeoptimizeReasonToString(DeoptimizeReason reason) {
 #undef DEOPTIMIZE_REASON
   };
   size_t const index = static_cast<size_t>(reason);
-  DCHECK_LT(index, arraysize(kDeoptimizeReasonStrings));
+  DCHECK_LT(index, std::size(kDeoptimizeReasonStrings));
   return kDeoptimizeReasonStrings[index];
 }
 
@@ -40,7 +42,7 @@ char const* DeoptimizeReasonToString(LazyDeoptimizeReason reason) {
 #undef LAZY_DEOPTIMIZE_REASON
   };
   size_t const index = static_cast<size_t>(reason);
-  DCHECK_LT(index, arraysize(kDeoptimizeReasonStrings));
+  DCHECK_LT(index, std::size(kDeoptimizeReasonStrings));
   return kDeoptimizeReasonStrings[index];
 }
 

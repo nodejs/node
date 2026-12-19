@@ -1185,6 +1185,11 @@ void VisitBinop(InstructionSelector* selector, OpIndex node,
   IA32OperandGenerator g(selector);
 
   auto [left, right] = selector->Inputs<2>(node);
+  if (selector->IsCommutative(node)) {
+    if (selector->Is<ConstantOp>(left) && !selector->Is<ConstantOp>(right)) {
+      std::swap(left, right);
+    }
+  }
   InstructionOperand inputs[6];
   size_t input_count = 0;
   InstructionOperand outputs[1];
@@ -1815,7 +1820,7 @@ void InstructionSelector::VisitFloat64Ieee754Binop(OpIndex node,
                                                    InstructionCode opcode) {
   IA32OperandGenerator g(this);
   auto [left, right] = Inputs<FloatBinopOp>(node);
-  Emit(opcode, g.DefineSameAsFirst(node), g.UseRegister(left),
+  Emit(opcode, g.DefineAsFixed(node, xmm0), g.UseRegister(left),
        g.UseRegister(right))
       ->MarkAsCall();
 }
@@ -1823,7 +1828,7 @@ void InstructionSelector::VisitFloat64Ieee754Binop(OpIndex node,
 void InstructionSelector::VisitFloat64Ieee754Unop(OpIndex node,
                                                   InstructionCode opcode) {
   IA32OperandGenerator g(this);
-  Emit(opcode, g.DefineSameAsFirst(node),
+  Emit(opcode, g.DefineAsFixed(node, xmm0),
        g.UseRegister(Cast<FloatUnaryOp>(node).input()))
       ->MarkAsCall();
 }
@@ -3903,8 +3908,8 @@ InstructionSelector::AlignmentRequirements() {
       FullUnalignedAccessSupport();
 }
 
-void InstructionSelector::EmitDecompressTaggedParam(
-    OpIndex node, InstructionOperand temp_op) {
+void InstructionSelector::EmitDecompressTaggedValue(OpIndex node,
+                                                    InstructionOperand src_op) {
   UNREACHABLE();
 }
 

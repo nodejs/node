@@ -141,24 +141,7 @@ void FreeListCategory::Relink(FreeList* owner) {
 
 constexpr unsigned int FreeList::categories_min[kNumberOfCategories];
 
-FreeList::FreeList(SmallBlocksMode small_blocks_mode)
-    : min_block_size_(kMinBlockSize), small_blocks_mode_(small_blocks_mode) {
-  if (small_blocks_mode_ == SmallBlocksMode::kProhibit) {
-    min_block_size_ =
-        (v8_flags.minor_ms && (v8_flags.minor_ms_min_lab_size_kb > 0))
-            ? (v8_flags.minor_ms_min_lab_size_kb * KB)
-            : kFastPathStart;
-  }
-  Reset();
-}
-
-std::unique_ptr<FreeList> FreeList::CreateFreeList() {
-  return std::make_unique<FreeList>(SmallBlocksMode::kAllow);
-}
-
-std::unique_ptr<FreeList> FreeList::CreateFreeListForNewSpace() {
-  return std::make_unique<FreeList>(SmallBlocksMode::kProhibit);
-}
+FreeList::FreeList() { ResetCache(); }
 
 Tagged<FreeSpace> FreeList::TryFindNodeIn(FreeListCategoryType type,
                                           size_t minimum_size,
@@ -205,7 +188,7 @@ size_t FreeList::Free(const Isolate* isolate,
   page->DecreaseAllocatedBytes(size_in_bytes);
 
   // Blocks have to be a minimum size to hold free list items.
-  if (size_in_bytes < min_block_size_) {
+  if (size_in_bytes < kMinBlockSize) {
     page->add_wasted_memory(size_in_bytes);
     return size_in_bytes;
   }
@@ -247,8 +230,6 @@ Tagged<FreeSpace> FreeList::Allocate(const Heap* heap, size_t size_in_bytes,
                                      size_t* node_size,
                                      AllocationOrigin origin) {
   DCHECK_GE(kMaxBlockSize, size_in_bytes);
-  DCHECK_IMPLIES(small_blocks_mode_ == SmallBlocksMode::kProhibit,
-                 origin != AllocationOrigin::kGC);
   Tagged<FreeSpace> node;
   FreeListCategoryType type;
 
@@ -277,18 +258,16 @@ Tagged<FreeSpace> FreeList::Allocate(const Heap* heap, size_t size_in_bytes,
     }
 
     // Fast path part 2: searching the medium categories for tiny objects
-    if (small_blocks_mode_ == SmallBlocksMode::kAllow) {
-      if (node.is_null()) {
-        if (size_in_bytes <= kTinyObjectMaxSize) {
-          DCHECK_EQ(kFastPathFirstCategory, first_category);
-          for (type = next_nonempty_category[kFastPathFallBackTiny];
-               type < kFastPathFirstCategory;
-               type = next_nonempty_category[type + 1]) {
-            node = TryFindNodeIn(type, size_in_bytes, node_size);
-            if (!node.is_null()) break;
-          }
-          first_category = kFastPathFallBackTiny;
+    if (node.is_null()) {
+      if (size_in_bytes <= kTinyObjectMaxSize) {
+        DCHECK_EQ(kFastPathFirstCategory, first_category);
+        for (type = next_nonempty_category[kFastPathFallBackTiny];
+             type < kFastPathFirstCategory;
+             type = next_nonempty_category[type + 1]) {
+          node = TryFindNodeIn(type, size_in_bytes, node_size);
+          if (!node.is_null()) break;
         }
+        first_category = kFastPathFallBackTiny;
       }
     }
 
@@ -326,24 +305,12 @@ Tagged<FreeSpace> FreeList::Allocate(const Heap* heap, size_t size_in_bytes,
 // ------------------------------------------------
 // Generic FreeList methods (non alloc/free related)
 
-void FreeList::Reset() {
+void FreeList::ResetForNonBlackAllocatedPages(const Isolate* isolate) {
   ResetCache();
-  ForAllFreeListCategories(
-      [this](FreeListCategory* category) { category->Reset(this); });
-  for (int i = kFirstCategory; i < kNumberOfCategories; i++) {
-    categories_[i] = nullptr;
-  }
-  wasted_bytes_ = 0;
-  available_ = 0;
-}
-
-void FreeList::ResetForNonBlackAllocatedPages() {
-  DCHECK(v8_flags.black_allocated_pages);
-  ResetCache();
-  ForAllFreeListCategories([this](FreeListCategory* category) {
+  ForAllFreeListCategories([this, isolate](FreeListCategory* category) {
     if (!category->is_empty()) {
-      auto* chunk = MemoryChunk::FromHeapObject(category->top());
-      if (chunk->IsBlackAllocated()) {
+      if (BasePage::FromHeapObject(isolate, category->top())
+              ->is_black_allocated()) {
         category->Unlink(this);
         return;
       }
@@ -468,7 +435,7 @@ int FreeListCategory::FreeListLength() {
 }
 
 #ifdef DEBUG
-bool FreeList::IsVeryLong() {
+bool FreeList::IsVeryLong() const {
   int len = 0;
   for (int i = kFirstCategory; i < kNumberOfCategories; i++) {
     FreeListCategoryIterator it(this, static_cast<FreeListCategoryType>(i));
@@ -483,7 +450,7 @@ bool FreeList::IsVeryLong() {
 // This can take a very long time because it is linear in the number of entries
 // on the free list, so it should not be called if FreeListLength returns
 // kVeryLongFreeList.
-size_t FreeList::SumFreeLists() {
+size_t FreeList::SumFreeLists() const {
   size_t sum = 0;
   ForAllFreeListCategories(
       [&sum](FreeListCategory* category) { sum += category->SumFreeList(); });

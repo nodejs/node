@@ -21,7 +21,69 @@
 #include "src/__support/common.h"
 #include "src/string/memory_utils/op_generic.h"
 
+#if defined(__riscv_vector)
+#include <riscv_vector.h>
+#endif
+
 namespace LIBC_NAMESPACE_DECL {
+
+#if defined(__riscv_vector)
+namespace riscv {
+
+struct RVV {
+  LIBC_INLINE static long block(CPtr p1, CPtr p2, size_t count, size_t &vl) {
+    const uint8_t *a = reinterpret_cast<const uint8_t *>(p1);
+    const uint8_t *b = reinterpret_cast<const uint8_t *>(p2);
+    vl = __riscv_vsetvl_e8m8(count);
+    vuint8m8_t va = __riscv_vle8_v_u8m8(a, vl);
+    vuint8m8_t vb = __riscv_vle8_v_u8m8(b, vl);
+    vbool1_t ne = __riscv_vmsne_vv_u8m8_b1(va, vb, vl);
+    return __riscv_vfirst_m_b1(ne, vl);
+  }
+};
+
+struct Bcmp {
+  // This is inspired by AArch64's loop_and_tail with the block length chosen
+  // by hardware.  But the last strip is simply shorter, so there is no
+  // overlapping tail block.  As vl is the result of vsetvl, LSR can't handle it
+  // so we advance the pointers manually.
+  LIBC_INLINE static BcmpReturnType loop_no_tail(CPtr p1, CPtr p2,
+                                                 size_t count) {
+    while (count) {
+      size_t vl;
+      if (riscv::RVV::block(p1, p2, count, vl) >= 0)
+        return BcmpReturnType::nonzero();
+      p1 += vl;
+      p2 += vl;
+      count -= vl;
+    }
+    return BcmpReturnType::zero();
+  }
+};
+
+struct Memcmp {
+  // Similar to the Bcmp function, but uses the vfirst index to compute the
+  // difference.
+  LIBC_INLINE static MemcmpReturnType loop_no_tail(CPtr p1, CPtr p2,
+                                                   size_t count) {
+    while (count) {
+      size_t vl;
+      auto index = riscv::RVV::block(p1, p2, count, vl);
+      if (index >= 0) {
+        return static_cast<int32_t>(static_cast<uint8_t>(p1[index])) -
+               static_cast<int32_t>(static_cast<uint8_t>(p2[index]));
+      }
+      p1 += vl;
+      p2 += vl;
+      count -= vl;
+    }
+    return MemcmpReturnType::zero();
+  }
+};
+
+} // namespace riscv
+#endif // __riscv_vector
+
 namespace generic {
 
 ///////////////////////////////////////////////////////////////////////////////

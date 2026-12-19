@@ -114,9 +114,6 @@ class V8_EXPORT_PRIVATE JSNativeContextSpecialization final
       Node* node, Node* value,
       HomomorphicPropertyAccessFeedback const& feedback, AccessMode access_mode,
       Node* key = nullptr);
-  Reduction ReduceMegaDOMPropertyAccess(
-      Node* node, Node* value, MegaDOMPropertyAccessFeedback const& feedback,
-      FeedbackSource const& source);
   Reduction ReduceGlobalAccess(Node* node, Node* lookup_start_object,
                                Node* receiver, Node* value, NameRef name,
                                AccessMode access_mode, Node* key,
@@ -175,7 +172,8 @@ class V8_EXPORT_PRIVATE JSNativeContextSpecialization final
   ValueEffectControl BuildPropertyTest(Node* effect, Node* control,
                                        PropertyAccessInfo const& access_info);
 
-  // Helpers for accessor inlining.
+  // Helpers for accessor inlining. Return nullptr/false if the accessor call
+  // could not be inlined.
   Node* InlinePropertyGetterCall(Node* receiver,
                                  ConvertReceiverMode receiver_mode,
                                  Node* lookup_start_object, Node* context,
@@ -183,11 +181,10 @@ class V8_EXPORT_PRIVATE JSNativeContextSpecialization final
                                  Node** control,
                                  ZoneVector<Node*>* if_exceptions,
                                  PropertyAccessInfo const& access_info);
-  void InlinePropertySetterCall(Node* receiver, Node* value, Node* context,
-                                Node* frame_state, Node** effect,
-                                Node** control,
-                                ZoneVector<Node*>* if_exceptions,
-                                PropertyAccessInfo const& access_info);
+  [[nodiscard]] bool InlinePropertySetterCall(
+      Node* receiver, Node* value, Node* context, Node* frame_state,
+      Node** effect, Node** control, ZoneVector<Node*>* if_exceptions,
+      PropertyAccessInfo const& access_info);
   Node* InlineApiCall(Node* receiver, Node* frame_state, Node* value,
                       Node** effect, Node** control,
                       FunctionTemplateInfoRef function_template_info,

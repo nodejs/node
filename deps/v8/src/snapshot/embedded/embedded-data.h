@@ -5,7 +5,10 @@
 #ifndef V8_SNAPSHOT_EMBEDDED_EMBEDDED_DATA_H_
 #define V8_SNAPSHOT_EMBEDDED_EMBEDDED_DATA_H_
 
+#include <memory>
+
 #include "src/base/macros.h"
+#include "src/base/vector.h"
 #include "src/builtins/builtins.h"
 #include "src/common/globals.h"
 #include "src/execution/isolate.h"
@@ -52,10 +55,17 @@ class OffHeapInstructionStream final : public AllStatic {
                                                   uint32_t data_size);
 };
 
-class EmbeddedData final {
+class V8_EXPORT_PRIVATE EmbeddedData final {
  public:
   // Create the embedded blob from the given Isolate's heap state.
   static EmbeddedData NewFromIsolate(Isolate* isolate);
+
+  static EmbeddedData FromBlobForTesting(const uint8_t* code,
+                                         uint32_t code_size,
+                                         const uint8_t* data,
+                                         uint32_t data_size) {
+    return EmbeddedData(code, code_size, data, data_size);
+  }
 
   // Returns the global embedded blob (usually physically located in .text and
   // .rodata).
@@ -77,9 +87,10 @@ class EmbeddedData final {
   // Returns a potentially remapped embedded blob (see also
   // MaybeRemapEmbeddedBuiltinsIntoCodeRange).
   static EmbeddedData FromBlob(CodeRange* code_range) {
-    return EmbeddedData(code_range->embedded_blob_code_copy(),
-                        Isolate::CurrentEmbeddedBlobCodeSize(),
-                        Isolate::CurrentEmbeddedBlobData(),
+    const uint8_t* code = code_range->embedded_blob_code_copy();
+    const uint8_t* data = code_range->embedded_blob_data_copy();
+    return EmbeddedData(code, Isolate::CurrentEmbeddedBlobCodeSize(),
+                        data ? data : Isolate::CurrentEmbeddedBlobData(),
                         Isolate::CurrentEmbeddedBlobDataSize());
   }
 
@@ -140,9 +151,19 @@ class EmbeddedData final {
   inline Address InstructionStartOf(Builtin builtin) const;
   inline Address InstructionEndOf(Builtin builtin) const;
   inline uint32_t InstructionSizeOf(Builtin builtin) const;
-  inline Address InstructionStartOfBytecodeHandlers() const;
-  inline Address InstructionEndOfBytecodeHandlers() const;
   inline Address MetadataStartOf(Builtin builtin) const;
+#ifdef V8_ENABLE_BUILTINS_RESHUFFLING
+  inline const uint8_t* RelocInfoStartOf(Builtin builtin) const;
+  inline const uint8_t* RelocInfoEndOf(Builtin builtin) const;
+  inline uint32_t RelocInfoSizeOf(Builtin builtin) const;
+
+  // Writes a reordered copy of this embedded blob's code into `dst_code`
+  // (which must have size `code_size()` and be writable) following
+  // `reordered_builtins` (a permutation of all Builtin IDs) and returns a newly
+  // allocated data section matching the new layout.
+  std::unique_ptr<uint8_t[]> CreateReorderedCopy(
+      uint8_t* dst_code, base::Vector<const Builtin> reordered_builtins) const;
+#endif  // V8_ENABLE_BUILTINS_RESHUFFLING
 
   uint32_t AddressForHashing(Address addr) {
     DCHECK(IsInCodeRange(addr));
@@ -179,6 +200,12 @@ class EmbeddedData final {
     // The offset of this builtin's metadata area from the start of the
     // embedded data section.
     uint32_t metadata_offset;
+#ifdef V8_ENABLE_BUILTINS_RESHUFFLING
+    // The offset and length of this builtin's relocation info area from the
+    // start of the variable-size metadata section (RawMetadata()).
+    uint32_t reloc_offset;
+    uint32_t reloc_length;
+#endif  // V8_ENABLE_BUILTINS_RESHUFFLING
   };
   static_assert(offsetof(LayoutDescription, instruction_offset) ==
                 0 * kUInt32Size);
@@ -186,6 +213,10 @@ class EmbeddedData final {
                 1 * kUInt32Size);
   static_assert(offsetof(LayoutDescription, metadata_offset) ==
                 2 * kUInt32Size);
+#ifdef V8_ENABLE_BUILTINS_RESHUFFLING
+  static_assert(offsetof(LayoutDescription, reloc_offset) == 3 * kUInt32Size);
+  static_assert(offsetof(LayoutDescription, reloc_length) == 4 * kUInt32Size);
+#endif  // V8_ENABLE_BUILTINS_RESHUFFLING
 
   // The embedded code section stores builtins in the so-called
   // 'embedded snapshot order' which is usually different from the order
@@ -221,6 +252,8 @@ class EmbeddedData final {
   //     ascending order. (embedded snapshot order)
   // [x] metadata section of builtin 0
   // ... metadata sections (builtin id order)
+  // [y] packed filtered relocation info for builtins (when
+  //     V8_ENABLE_BUILTINS_RESHUFFLING is enabled)
   //
   // code:
   // [0] instruction section of builtin 0
@@ -298,6 +331,18 @@ class EmbeddedData final {
     return RoundUp<InstructionStream::kMetadataAlignment>(size);
   }
 
+  // Lays out builtins in the order given by `reordered_builtins` (or in
+  // Builtin id order if empty), populating `instruction_offset` in
+  // `layout_descriptions` (which must already have `instruction_length` set)
+  // and `end_offset`/`builtin_id` in `offset_descriptions`. Returns the total
+  // padded size of the code section.
+  static uint32_t ComputeCodeLayout(
+      base::Vector<const Builtin> reordered_builtins,
+      base::Vector<struct LayoutDescription> layout_descriptions,
+      base::Vector<struct BuiltinLookupEntry> offset_descriptions);
+  // Computes the data and code section hashes and writes them into `blob_data`
+  // (the writable buffer backing `data_`).
+  void WriteHashes(uint8_t* blob_data) const;
   void PrintStatistics() const;
 
   // The code section contains instruction streams. It is guaranteed to have

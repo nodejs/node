@@ -13,7 +13,8 @@ function makeBigInt(nDigits) {
 }
 
 const mem = new DataView(new Sandbox.MemoryView(0, 0x100000000));
-const BITFIELD_OFFSET = 4;
+const BITFIELD_OFFSET = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('BIGINT_TYPE'), 'bitfield');
 
 const x = makeBigInt(128);
 const y = (1n << 64n) | 1n;

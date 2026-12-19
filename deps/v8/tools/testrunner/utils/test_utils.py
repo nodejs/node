@@ -4,6 +4,7 @@
 
 
 import contextlib
+import copy
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ from testrunner.local.context import DefaultOSContext
 from testrunner.local.pool import SingleThreadedExecutionPool
 from testrunner.local.variants import REQUIRED_BUILD_VARIABLES
 from testrunner.base_runner import AI_AGENT_ENV_VARS
+from testrunner.testproc import base
 
 TOOLS_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -328,3 +330,62 @@ class FakeCommand(BaseCommand):
         start_time=1,
         end_time=100,
     )
+
+
+class FakeTest(object):
+  """Simple test representation for testing test processors in a pipeline."""
+
+  def __init__(self, name, is_heavy=False):
+    self.name = name
+    self.procid = str(name)
+    self.is_heavy = is_heavy
+    self.origin = None
+    self.keep_output = False
+
+  def create_subtest(self, processor, subtest_id, keep_output=False):
+    subtest = copy.copy(self)
+    subtest.origin = self
+    subtest.procid += f'.{processor.name}-{subtest_id}'
+    subtest.keep_output |= keep_output
+    return subtest
+
+  def __str__(self):
+    return str(self.name)
+
+
+class FakeExecutionProc(base.TestProc):
+  """Simulates the pipeline sink consuming and running the tests.
+
+  Tests stay queued until their execution is simulated by calling complete().
+  Like the real execution, this refuses tests after the pipeline was stopped.
+  """
+
+  def __init__(self):
+    super(FakeExecutionProc, self).__init__()
+    self.tests = []
+
+  def next_test(self, test):
+    if self.is_stopped:
+      return False
+    self.tests.append(test)
+    return True
+
+  def complete(self, result=None, index=0):
+    """Sends `result` for the queued test at `index` back through the
+    pipeline. As in the real pipeline, this might add more tests.
+    """
+    test = self.tests.pop(index)
+    self._send_result(test, result)
+
+
+class FakeResultObserver(base.TestProcObserver):
+  """Observer to track all results sent back through the pipeline as tuples
+  (test, result).
+  """
+
+  def __init__(self):
+    super(FakeResultObserver, self).__init__()
+    self.results = []
+
+  def _on_result_for(self, test, result):
+    self.results.append((test, result))

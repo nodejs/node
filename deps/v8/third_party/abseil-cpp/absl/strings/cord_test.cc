@@ -52,6 +52,7 @@
 #include "absl/strings/cord_test_helpers.h"
 #include "absl/strings/cordz_test_helpers.h"
 #include "absl/strings/internal/cord_internal.h"
+#include "absl/strings/internal/cord_rep_btree.h"
 #include "absl/strings/internal/cord_rep_crc.h"
 #include "absl/strings/internal/cord_rep_flat.h"
 #include "absl/strings/internal/cordz_statistics.h"
@@ -499,6 +500,335 @@ TEST_P(CordTest, StartsEndsWith) {
   ASSERT_TRUE(!empty.StartsWith("xyz"));
   ASSERT_TRUE(!x.EndsWith("xyz"));
   ASSERT_TRUE(!empty.EndsWith("xyz"));
+}
+
+TEST_P(CordTest, EndsWith_SingleChunkAndInlined) {
+  // The Cord stores its 11 bytes inline, or in one flat chunk when
+  // MaybeHarden() adds a checksum.
+  absl::Cord cord("hello world");
+  MaybeHarden(cord);
+
+  // Suffixes of five bytes and of one byte
+  EXPECT_TRUE(cord.EndsWith("world"));
+  EXPECT_TRUE(cord.EndsWith("d"));
+  EXPECT_TRUE(cord.EndsWith(absl::Cord("world")));
+  EXPECT_TRUE(cord.EndsWith(absl::Cord("d")));
+
+  // One-byte mismatch
+  EXPECT_FALSE(cord.EndsWith("x"));
+  EXPECT_FALSE(cord.EndsWith(absl::Cord("x")));
+
+  // Five-byte mismatch
+  EXPECT_FALSE(cord.EndsWith("earth"));
+  EXPECT_FALSE(cord.EndsWith(absl::Cord("earth")));
+}
+
+TEST_P(CordTest, EndsWith_MultiChunkStringView) {
+  // Cord of five chunks
+  absl::Cord cord = absl::MakeFragmentedCord(
+      {"The quick ", "brown fox ", "jumps over ", "the lazy ", "dog."});
+  MaybeHarden(cord);
+
+  // Suffix within the last chunk ("dog.")
+  EXPECT_TRUE(cord.EndsWith("."));
+  EXPECT_TRUE(cord.EndsWith("g."));
+  EXPECT_TRUE(cord.EndsWith("dog."));
+
+  // Suffix spanning the last two chunks ("the lazy " and "dog.")
+  EXPECT_TRUE(cord.EndsWith("lazy dog."));
+  EXPECT_TRUE(cord.EndsWith("the lazy dog."));
+
+  // Suffixes spanning three and four chunks
+  EXPECT_TRUE(cord.EndsWith("jumps over the lazy dog."));
+  EXPECT_TRUE(cord.EndsWith("brown fox jumps over the lazy dog."));
+
+  // Suffix equal to the whole Cord
+  EXPECT_TRUE(cord.EndsWith("The quick brown fox jumps over the lazy dog."));
+
+  // Mismatch in the last chunk
+  EXPECT_FALSE(cord.EndsWith("cat."));
+  EXPECT_FALSE(cord.EndsWith("!"));
+
+  // Mismatch in the chunk before the last
+  EXPECT_FALSE(cord.EndsWith("busy dog."));
+  EXPECT_FALSE(cord.EndsWith("the hazy dog."));
+  EXPECT_FALSE(cord.EndsWith("the crazy dog."));
+}
+
+TEST_P(CordTest, EndsWith_CordOperandAsymmetricChunks) {
+  absl::Cord lhs = absl::MakeFragmentedCord(
+      {"The quick ", "brown fox ", "jumps over ", "the lazy ", "dog."});
+  MaybeHarden(lhs);
+
+  // Single-chunk suffixes
+  absl::Cord rhs_single_char(".");
+  absl::Cord rhs_single_chunk("dog.");
+  MaybeHarden(rhs_single_char);
+  MaybeHarden(rhs_single_chunk);
+  EXPECT_TRUE(lhs.EndsWith(rhs_single_char));
+  EXPECT_TRUE(lhs.EndsWith(rhs_single_chunk));
+
+  // Multi-chunk suffix whose chunk boundaries differ from those of `lhs`
+  // LHS: ["The quick ", "brown fox ", "jumps over ", "the lazy ", "dog."]
+  // RHS: ["jumps ", "over the ", "lazy dog."]
+  absl::Cord rhs_multi =
+      absl::MakeFragmentedCord({"jumps ", "over the ", "lazy dog."});
+  MaybeHarden(rhs_multi);
+  EXPECT_TRUE(lhs.EndsWith(rhs_multi));
+
+  // Mismatch in the first chunk of the suffix ("leaps " for "jumps ")
+  absl::Cord rhs_diff_head =
+      absl::MakeFragmentedCord({"leaps ", "over the ", "lazy dog."});
+  MaybeHarden(rhs_diff_head);
+  EXPECT_FALSE(lhs.EndsWith(rhs_diff_head));
+
+  // Mismatch in the middle chunk of the suffix
+  absl::Cord rhs_diff_mid =
+      absl::MakeFragmentedCord({"jumps ", "across the ", "lazy dog."});
+  MaybeHarden(rhs_diff_mid);
+  EXPECT_FALSE(lhs.EndsWith(rhs_diff_mid));
+
+  // Mismatch in the last chunk of the suffix ("lazy cat.")
+  absl::Cord rhs_diff_tail =
+      absl::MakeFragmentedCord({"jumps ", "over the ", "lazy cat."});
+  MaybeHarden(rhs_diff_tail);
+  EXPECT_FALSE(lhs.EndsWith(rhs_diff_tail));
+}
+
+TEST_P(CordTest, EndsWith_SubcordAndExternal) {
+  absl::Cord cord = absl::MakeFragmentedCord(
+      {"The quick ", "brown fox ", "jumps over ", "the lazy ", "dog."});
+  MaybeHarden(cord);
+
+  // `sub` is a B-tree whose first and last chunks are substrings of chunks of
+  // `cord`. It holds "quick brown fox jumps over the".
+  absl::Cord sub = cord.Subcord(4, 30);
+  EXPECT_TRUE(sub.EndsWith("the"));
+  EXPECT_TRUE(sub.EndsWith("over the"));
+  EXPECT_TRUE(sub.EndsWith("brown fox jumps over the"));
+  EXPECT_FALSE(sub.EndsWith("dog."));
+  EXPECT_FALSE(sub.EndsWith("lazy"));
+  EXPECT_FALSE(sub.EndsWith("fox"));
+
+  // External Cord (CordRepExternal node)
+  static const char kStaticBuffer[] = "static external buffer payload 12345";
+  absl::Cord external_cord =
+      absl::MakeCordFromExternal(kStaticBuffer, [](absl::string_view) {});
+  EXPECT_TRUE(external_cord.EndsWith("12345"));
+  EXPECT_TRUE(external_cord.EndsWith("payload 12345"));
+  EXPECT_FALSE(external_cord.EndsWith("67890"));
+  EXPECT_FALSE(external_cord.EndsWith("buffer 67890"));
+}
+
+// Returns 1000 strings of 100 bytes each. A Cord with one chunk per string is
+// a B-tree several levels deep.
+static std::vector<std::string> MakeThousandChunks() {
+  std::vector<std::string> chunks;
+  chunks.reserve(1000);
+  for (int i = 0; i < 1000; ++i) {
+    chunks.push_back(std::string(100, static_cast<char>('A' + (i % 26))));
+  }
+  return chunks;
+}
+
+TEST_P(CordTest, EndsWith_DeepMultiLevelBtree) {
+  // `deep_cord` is a B-tree several levels deep. The suffixes below cover at
+  // most its last two chunks.
+  const std::vector<std::string> deep_chunks = MakeThousandChunks();
+  absl::Cord deep_cord = absl::MakeFragmentedCord(deep_chunks);
+  MaybeHarden(deep_cord);
+
+  // Suffix that is exactly the last chunk
+  std::string deep_suffix = deep_chunks.back();
+  EXPECT_TRUE(deep_cord.EndsWith(deep_suffix));
+  EXPECT_TRUE(deep_cord.EndsWith(absl::Cord(deep_suffix)));
+
+  // Suffix spanning the last two chunks
+  std::string deep_multi_suffix =
+      absl::StrCat(deep_chunks[998], deep_chunks[999]);
+  EXPECT_TRUE(deep_cord.EndsWith(deep_multi_suffix));
+  EXPECT_TRUE(deep_cord.EndsWith(absl::Cord(deep_multi_suffix)));
+
+  // Mismatch in the last chunk
+  std::string deep_mismatch_suffix =
+      absl::StrCat(deep_chunks[998], std::string(100, 'Z'));
+  EXPECT_FALSE(deep_cord.EndsWith(deep_mismatch_suffix));
+  EXPECT_FALSE(deep_cord.EndsWith(absl::Cord(deep_mismatch_suffix)));
+}
+
+TEST_P(CordTest, EndsWith_StringViewSuffixSpanningBtreeNodes) {
+  const std::vector<std::string> chunks = MakeThousandChunks();
+  absl::Cord cord = absl::MakeFragmentedCord(chunks);
+  MaybeHarden(cord);
+  // `suffix` is the second half of chunk 499 and all of chunks 500 to 999. It
+  // covers half of the tree; EndsWith must therefore step back across leaf and
+  // internal nodes.
+  std::string suffix = chunks[499].substr(50);
+  for (size_t i = 500; i < chunks.size(); ++i) {
+    suffix += chunks[i];
+  }
+  std::string wrong_first_byte = suffix;
+  wrong_first_byte[0] = '!';
+  std::string wrong_middle_byte = suffix;
+  wrong_middle_byte[suffix.size() / 2] = '!';
+
+  EXPECT_TRUE(cord.EndsWith(suffix));
+  EXPECT_FALSE(cord.EndsWith(wrong_first_byte));
+  EXPECT_FALSE(cord.EndsWith(wrong_middle_byte));
+}
+
+TEST_P(CordTest, EndsWith_CordSuffixSpanningBtreeNodes) {
+  const std::vector<std::string> chunks = MakeThousandChunks();
+  absl::Cord cord = absl::MakeFragmentedCord(chunks);
+  MaybeHarden(cord);
+  // `suffix_cord` holds the bytes of chunks 500 to 999 in 150-byte chunks, so
+  // that the chunk boundaries of the two B-trees differ.
+  std::string suffix;
+  for (size_t i = 500; i < chunks.size(); ++i) {
+    suffix += chunks[i];
+  }
+  std::vector<std::string> suffix_chunks;
+  for (size_t pos = 0; pos < suffix.size(); pos += 150) {
+    suffix_chunks.push_back(suffix.substr(pos, 150));
+  }
+  absl::Cord suffix_cord = absl::MakeFragmentedCord(suffix_chunks);
+  MaybeHarden(suffix_cord);
+  std::vector<std::string> wrong_chunks = suffix_chunks;
+  wrong_chunks[0][0] = '!';
+  absl::Cord wrong_first_byte = absl::MakeFragmentedCord(wrong_chunks);
+  MaybeHarden(wrong_first_byte);
+
+  EXPECT_TRUE(cord.EndsWith(suffix_cord));
+  EXPECT_FALSE(cord.EndsWith(wrong_first_byte));
+}
+
+TEST_P(CordTest, EndsWith_MultiChunkCordSuffixWithinLastChunk) {
+  absl::Cord cord = absl::MakeFragmentedCord({"abc", "0123456789"});
+  MaybeHarden(cord);
+  // The suffix's two chunks together are shorter than the last chunk of `cord`.
+  absl::Cord suffix = absl::MakeFragmentedCord({"67", "89"});
+  MaybeHarden(suffix);
+  absl::Cord wrong_tail = absl::MakeFragmentedCord({"67", "8X"});
+  MaybeHarden(wrong_tail);
+  absl::Cord wrong_head = absl::MakeFragmentedCord({"X7", "89"});
+  MaybeHarden(wrong_head);
+
+  EXPECT_TRUE(cord.EndsWith(suffix));
+  EXPECT_FALSE(cord.EndsWith(wrong_tail));
+  EXPECT_FALSE(cord.EndsWith(wrong_head));
+}
+
+TEST_P(CordTest, EndsWith_MultiChunkCordSuffixOfSingleChunkCord) {
+  // `cord` is one flat chunk; the suffixes are B-trees of two chunks.
+  absl::Cord cord("The quick brown fox");
+  MaybeHarden(cord);
+  absl::Cord suffix = absl::MakeFragmentedCord({"brown ", "fox"});
+  MaybeHarden(suffix);
+  absl::Cord wrong_tail = absl::MakeFragmentedCord({"brown ", "fax"});
+  MaybeHarden(wrong_tail);
+  absl::Cord wrong_head = absl::MakeFragmentedCord({"crown ", "fox"});
+  MaybeHarden(wrong_head);
+
+  EXPECT_TRUE(cord.EndsWith(suffix));
+  EXPECT_FALSE(cord.EndsWith(wrong_tail));
+  EXPECT_FALSE(cord.EndsWith(wrong_head));
+}
+
+TEST_P(CordTest, EndsWith_StringViewSuffixStartingAtLastByteOfChunk) {
+  absl::Cord cord = absl::MakeFragmentedCord({"abc", "0123456789", "xy"});
+  MaybeHarden(cord);
+
+  // The first byte of each suffix is the last byte of a chunk of `cord`.
+  EXPECT_TRUE(cord.EndsWith("9xy"));
+  EXPECT_FALSE(cord.EndsWith("8xy"));
+  EXPECT_TRUE(cord.EndsWith("c0123456789xy"));
+  EXPECT_FALSE(cord.EndsWith("d0123456789xy"));
+}
+
+TEST_P(CordTest, EndsWith_CordSuffixStartingWithOneByteChunk) {
+  absl::Cord cord = absl::MakeFragmentedCord({"abc", "0123456789", "xy"});
+  MaybeHarden(cord);
+  // The first chunk of each suffix is one byte; that byte is therefore the
+  // last piece that EndsWith compares.
+  absl::Cord suffix = absl::MakeFragmentedCord({"9", "xy"});
+  MaybeHarden(suffix);
+  absl::Cord not_suffix = absl::MakeFragmentedCord({"8", "xy"});
+  MaybeHarden(not_suffix);
+
+  EXPECT_TRUE(cord.EndsWith(suffix));
+  EXPECT_FALSE(cord.EndsWith(not_suffix));
+}
+
+TEST_P(CordTest, EndsWith_SuffixSharingChunksWithCord) {
+  absl::Cord cord = absl::MakeFragmentedCord(
+      {std::string(20, 'a'), std::string(20, 'b'), std::string(20, 'c'),
+       std::string(20, 'd'), std::string(20, 'e')});
+  MaybeHarden(cord);
+  // A Subcord references the chunks of `cord` instead of copying them; the
+  // last 50 bytes are therefore the same memory in both Cords.
+  absl::Cord suffix = cord.Subcord(cord.size() - 50, 50);
+  MaybeHarden(suffix);
+  // This Subcord references the same chunks but stops 10 bytes before the end
+  // of `cord`.
+  absl::Cord not_suffix = cord.Subcord(cord.size() - 60, 50);
+  MaybeHarden(not_suffix);
+
+  EXPECT_TRUE(cord.EndsWith(suffix));
+  EXPECT_FALSE(cord.EndsWith(not_suffix));
+}
+
+TEST_P(CordTest, EndsWith_SubstringRoot) {
+  // The root of `cord` is a substring node that stops before the end of the
+  // flat buffer under it: the buffer goes on with "yyyy...".
+  absl::Cord flat(
+      absl::StrCat(std::string(100, 'x'), "tail", std::string(20, 'y')));
+  absl::Cord cord = absl::CordTestPeer::MakeSubstring(flat, 10, 94);
+  MaybeHarden(cord);
+
+  EXPECT_TRUE(cord.EndsWith("tail"));
+  EXPECT_FALSE(cord.EndsWith("tall"));
+  EXPECT_FALSE(cord.EndsWith("yyyy"));
+}
+
+TEST_P(CordTest, EndsWith_BoundaryAndEmptyEdgeCases) {
+  absl::Cord cord = absl::MakeFragmentedCord({"foo", "bar", "baz"});
+  MaybeHarden(cord);
+  absl::Cord empty("");
+  MaybeHarden(empty);
+
+  // The empty string is a suffix of every Cord.
+  EXPECT_TRUE(cord.EndsWith(""));
+  EXPECT_TRUE(cord.EndsWith(absl::string_view()));
+  EXPECT_TRUE(cord.EndsWith(absl::Cord("")));
+  EXPECT_TRUE(cord.EndsWith(empty));
+  EXPECT_TRUE(empty.EndsWith(""));
+  EXPECT_TRUE(empty.EndsWith(absl::string_view()));
+  EXPECT_TRUE(empty.EndsWith(absl::Cord("")));
+  EXPECT_TRUE(empty.EndsWith(empty));
+
+  // An empty Cord ends only with the empty string.
+  EXPECT_FALSE(empty.EndsWith("a"));
+  EXPECT_FALSE(empty.EndsWith(absl::Cord("a")));
+  EXPECT_FALSE(empty.EndsWith("foobarbaz"));
+
+  // No Cord ends with a longer string.
+  EXPECT_FALSE(cord.EndsWith("extra_prefix_foobarbaz"));
+  EXPECT_FALSE(cord.EndsWith(absl::Cord("extra_prefix_foobarbaz")));
+  EXPECT_FALSE(
+      cord.EndsWith(absl::MakeFragmentedCord({"extra_prefix_", "foobarbaz"})));
+
+  // A Cord ends with itself, even when one side carries an expected checksum
+  // or a distinct Cordz sample.
+  EXPECT_TRUE(cord.EndsWith(cord));
+  absl::Cord copy = cord;
+  copy.SetExpectedChecksum(1);
+  EXPECT_TRUE(cord.EndsWith(copy));
+#ifdef ABSL_INTERNAL_CORDZ_ENABLED
+  absl::CordzSamplingIntervalHelper always_sample(/*interval=*/1);
+  absl::Cord sampled = absl::MakeFragmentedCord({"foo", "bar", "baz"});
+  absl::Cord sampled_copy = sampled;
+  EXPECT_TRUE(sampled.EndsWith(sampled_copy));
+#endif
 }
 
 TEST_P(CordTest, Contains) {
@@ -1064,6 +1394,325 @@ TEST_P(CordTest, FindShortNeedleConsecutiveCandidates) {
   EXPECT_TRUE(haystack.Contains(needle_cord));
 }
 
+static absl::Cord MakeChunkedCord(absl::string_view s, size_t chunk_size) {
+  std::vector<absl::string_view> chunks;
+  for (size_t off = 0; off < s.size(); off += chunk_size) {
+    chunks.push_back(s.substr(off, std::min(chunk_size, s.size() - off)));
+  }
+  return absl::MakeFragmentedCord(chunks);
+}
+
+TEST_P(CordTest, FindAdversarialPeriodicLinearScaling) {
+  // Pure BMH degrades to O(N * M) on same-endpoint periodic needles like
+  // "a...ab...a" inside "a...a" (shift['a'] == 1). Verify flat, 2-chunk, and
+  // small-chunk fragmented Cords stay linear for both string_view and
+  // fragmented Cord needles.
+  // Choose `kSize` (a multiple of 4 so `half_m = kSize / 4` divides evenly)
+  // large enough to trigger linear-time escalation and expose O(N * M)
+  // regressions as timeouts, while scaled down on slower platforms to keep
+  // this multi-variant test well within test timeouts.
+  constexpr size_t kSize = 128 * 1024;
+  const size_t half_m = kSize / 4;
+  const std::string needle_str =
+      std::string(half_m, 'a') + "b" + std::string(half_m, 'a');
+  absl::Cord needle_cord = absl::MakeFragmentedCord(
+      {needle_str.substr(0, needle_str.size() / 3),
+       needle_str.substr(needle_str.size() / 3, needle_str.size() / 3),
+       needle_str.substr(2 * (needle_str.size() / 3))});
+  MaybeHarden(needle_cord);
+  ASSERT_FALSE(needle_cord.TryFlat().has_value());
+
+  const std::string hay_str(kSize, 'a');
+  absl::Cord flat_hay(hay_str);
+  absl::Cord two_chunk_hay = absl::MakeFragmentedCord(
+      {hay_str.substr(0, kSize / 2), hay_str.substr(kSize / 2)});
+  absl::Cord frag_hay = MakeChunkedCord(hay_str, 512);
+  MaybeHarden(flat_hay);
+  MaybeHarden(two_chunk_hay);
+  MaybeHarden(frag_hay);
+
+  for (const absl::Cord* hay : {&flat_hay, &two_chunk_hay, &frag_hay}) {
+    EXPECT_EQ(hay->Find(needle_str), hay->char_end());
+    EXPECT_FALSE(hay->Contains(needle_str));
+    EXPECT_EQ(hay->Find(needle_cord), hay->char_end());
+    EXPECT_FALSE(hay->Contains(needle_cord));
+  }
+
+  // Also verify a matching periodic needle placed at the end across chunks.
+  absl::Cord match_hay = frag_hay;
+  match_hay.Append("b");
+  match_hay.Append(std::string(half_m, 'a'));
+  const size_t expected_pos = kSize - half_m;
+  EXPECT_EQ(std::distance(match_hay.char_begin(), match_hay.Find(needle_str)),
+            static_cast<ptrdiff_t>(expected_pos));
+  EXPECT_EQ(std::distance(match_hay.char_begin(), match_hay.Find(needle_cord)),
+            static_cast<ptrdiff_t>(expected_pos));
+}
+
+TEST_P(CordTest, FindShortAndMediumAdversarialNeedles) {
+  std::vector<std::string> chunks;
+  for (int i = 0; i < 64; ++i) {
+    chunks.push_back(std::string(64, 'a'));
+  }
+  absl::Cord base_hay = absl::MakeFragmentedCord(chunks);
+  MaybeHarden(base_hay);
+
+  for (size_t m : {size_t{3}, size_t{64}, size_t{255}}) {
+    const std::string tail_mismatch = std::string(m - 1, 'a') + "b";
+    const std::string mid_mismatch =
+        std::string(m / 2, 'a') + "b" + std::string(m - m / 2 - 1, 'a');
+    for (const std::string& needle : {tail_mismatch, mid_mismatch}) {
+      SCOPED_TRACE(absl::StrCat("m=", m, ", b_offset=", needle.find('b')));
+      absl::Cord needle_cord = absl::MakeFragmentedCord(
+          {needle.substr(0, m / 2), needle.substr(m / 2)});
+      MaybeHarden(needle_cord);
+      EXPECT_EQ(base_hay.Find(needle), base_hay.char_end());
+      EXPECT_EQ(base_hay.Find(needle_cord), base_hay.char_end());
+
+      absl::Cord with_match = base_hay;
+      const size_t b_offset = needle.find('b');
+      with_match.Append(needle.substr(b_offset));
+      const ptrdiff_t expected =
+          static_cast<ptrdiff_t>(base_hay.size() - b_offset);
+      EXPECT_EQ(std::distance(with_match.char_begin(), with_match.Find(needle)),
+                expected);
+      EXPECT_EQ(
+          std::distance(with_match.char_begin(), with_match.Find(needle_cord)),
+          expected);
+    }
+  }
+}
+
+TEST_P(CordTest, FindChunkBoundaryPrefixMismatchScaling) {
+  // Regression test for chunk sizes smaller than `needle.size()` where every
+  // chunk shares a long prefix with `needle` before mismatching at its last
+  // byte.
+  constexpr size_t kChunkSize = 128;
+  constexpr size_t kNumChunks = 1024;
+  const std::string chunk_pattern = std::string(kChunkSize - 1, 'a') + "x";
+  std::vector<std::string> chunks(kNumChunks, chunk_pattern);
+  absl::Cord haystack = absl::MakeFragmentedCord(chunks);
+  MaybeHarden(haystack);
+
+  const std::string needle_str =
+      std::string(kChunkSize - 1, 'a') + "y" + std::string(200, 'a');
+  absl::Cord needle_cord = absl::MakeFragmentedCord(
+      {needle_str.substr(0, 100), needle_str.substr(100, 100),
+       needle_str.substr(200)});
+  MaybeHarden(needle_cord);
+
+  EXPECT_EQ(haystack.Find(needle_str), haystack.char_end());
+  EXPECT_EQ(haystack.Find(needle_cord), haystack.char_end());
+}
+
+TEST(CordFindTest, FindSubcordAndCrcWrappedCords) {
+  std::vector<std::string> hay_chunks;
+  hay_chunks.push_back("prefix_padding_0123456789");
+  for (int i = 0; i < 40; ++i) {
+    hay_chunks.push_back(std::string(37, 'a'));
+  }
+  hay_chunks.push_back(std::string(20, 'a') + "b" + std::string(40, 'a'));
+  hay_chunks.push_back(std::string(200, 'a') + "suffix_padding_987654321");
+  absl::Cord full_hay = absl::MakeFragmentedCord(hay_chunks);
+  absl::Cord sub_hay = full_hay.Subcord(11, full_hay.size() - 23);
+  sub_hay.SetExpectedChecksum(0x12345678u);
+
+  const std::string needle_raw =
+      std::string(150, 'a') + "b" + std::string(150, 'a');
+  absl::Cord full_needle = absl::MakeFragmentedCord(
+      {"HEAD" + needle_raw.substr(0, 90), needle_raw.substr(90, 120),
+       needle_raw.substr(210) + "TAIL"});
+  absl::Cord sub_needle = full_needle.Subcord(4, needle_raw.size());
+  sub_needle.SetExpectedChecksum(0x87654321u);
+
+  const std::string flat_sub_hay(sub_hay);
+  const size_t expected = flat_sub_hay.find(needle_raw);
+  ASSERT_NE(expected, std::string::npos);
+
+  EXPECT_EQ(std::distance(sub_hay.char_begin(), sub_hay.Find(needle_raw)),
+            static_cast<ptrdiff_t>(expected));
+  EXPECT_EQ(std::distance(sub_hay.char_begin(), sub_hay.Find(sub_needle)),
+            static_cast<ptrdiff_t>(expected));
+
+  // Verify mismatch on CRC-wrapped Subcords after Two-Way escalation.
+  const std::string missing_raw =
+      std::string(150, 'a') + "c" + std::string(150, 'a');
+  absl::Cord missing_cord = absl::MakeFragmentedCord(
+      {missing_raw.substr(0, 100), missing_raw.substr(100, 100),
+       missing_raw.substr(200)});
+  missing_cord.SetExpectedChecksum(0xabcdef01u);
+  EXPECT_EQ(sub_hay.Find(missing_raw), sub_hay.char_end());
+  EXPECT_EQ(sub_hay.Find(missing_cord), sub_hay.char_end());
+}
+
+TEST_P(CordTest, FindFlatHaystackFragmentedCordNeedle) {
+  const std::string needle_str =
+      std::string(180, 'a') + "b" + std::string(180, 'a');
+  absl::Cord needle_cord = absl::MakeFragmentedCord(
+      {needle_str.substr(0, 120), needle_str.substr(120, 120),
+       needle_str.substr(240)});
+  MaybeHarden(needle_cord);
+  ASSERT_FALSE(needle_cord.TryFlat().has_value());
+
+  const std::string hay_str =
+      std::string(2000, 'a') + "b" + std::string(500, 'a');
+  absl::Cord flat_hay(hay_str);
+  MaybeHarden(flat_hay);
+  ASSERT_TRUE(flat_hay.TryFlat().has_value());
+
+  const size_t expected = hay_str.find(needle_str);
+  ASSERT_NE(expected, std::string::npos);
+  EXPECT_EQ(std::distance(flat_hay.char_begin(), flat_hay.Find(needle_cord)),
+            static_cast<ptrdiff_t>(expected));
+
+  absl::Cord no_match_hay(std::string(2000, 'a'));
+  MaybeHarden(no_match_hay);
+  EXPECT_EQ(no_match_hay.Find(needle_cord), no_match_hay.char_end());
+}
+
+TEST_P(CordTest, FindTwoWayLongPeriodOverlap) {
+  // Long-period (`period > m / 2`) Two-Way edge cases where decoys force
+  // fallback before an overlapping tail match.
+  const std::string needle1 = "a" + std::string(300, 'z') + "a";
+  const std::string decoy1 =
+      "a" + std::string(150, 'z') + "y" + std::string(149, 'z') + "a";
+  const std::string hay1_str =
+      decoy1 + "x" + decoy1 + "x" + "b" + std::string(300, 'z') + "a" + needle1;
+  const absl::Cord hay1 = MaybeHardened(MakeChunkedCord(hay1_str, 73));
+  const absl::Cord needle1_cord = MaybeHardened(MakeChunkedCord(needle1, 89));
+  const ptrdiff_t exp1 =
+      static_cast<ptrdiff_t>(hay1_str.size() - needle1.size());
+  EXPECT_EQ(std::distance(hay1.char_begin(), hay1.Find(needle1)), exp1);
+  EXPECT_EQ(std::distance(hay1.char_begin(), hay1.Find(needle1_cord)), exp1);
+
+  const std::string needle2 =
+      std::string(200, 'a') + "z" + std::string(200, 'a');
+  const std::string decoy2 =
+      std::string(200, 'a') + "y" + std::string(200, 'a');
+  const std::string hay2_str =
+      decoy2 + "x" + decoy2 + "x" + std::string(199, 'a') + "z" + needle2;
+  const absl::Cord hay2 = MaybeHardened(MakeChunkedCord(hay2_str, 61));
+  const absl::Cord needle2_cord = MaybeHardened(MakeChunkedCord(needle2, 97));
+  const ptrdiff_t exp2 =
+      static_cast<ptrdiff_t>(hay2_str.size() - needle2.size());
+  EXPECT_EQ(std::distance(hay2.char_begin(), hay2.Find(needle2)), exp2);
+  EXPECT_EQ(std::distance(hay2.char_begin(), hay2.Find(needle2_cord)), exp2);
+}
+
+TEST_P(CordTest, FindTwoWayNonPeriodicOverlap) {
+  // Non-periodic Two-Way edge cases where shifts exceed half the needle
+  // length without reusing matched prefix memory.
+  const std::string np_needle1 = "a" + std::string(300, 'z') + "b";
+  const std::string np_decoy1 =
+      "a" + std::string(150, 'z') + "y" + std::string(149, 'z') + "b";
+  const std::string np_hay1_str =
+      np_decoy1 + np_decoy1 + "c" + std::string(300, 'z') + "b" + np_needle1;
+  const absl::Cord np_hay1 = MaybeHardened(MakeChunkedCord(np_hay1_str, 71));
+  const absl::Cord np_needle1_cord =
+      MaybeHardened(MakeChunkedCord(np_needle1, 83));
+  const ptrdiff_t np_exp1 =
+      static_cast<ptrdiff_t>(np_hay1_str.size() - np_needle1.size());
+  EXPECT_EQ(std::distance(np_hay1.char_begin(), np_hay1.Find(np_needle1)),
+            np_exp1);
+  EXPECT_EQ(std::distance(np_hay1.char_begin(), np_hay1.Find(np_needle1_cord)),
+            np_exp1);
+
+  const std::string np_needle2 =
+      "b" + std::string(199, 'a') + "z" + std::string(200, 'a');
+  const std::string np_decoy2 =
+      "b" + std::string(199, 'a') + "y" + std::string(200, 'a');
+  const std::string np_hay2_str = np_decoy2 + np_decoy2 +
+                                  std::string(200, 'a') + "z" +
+                                  std::string(200, 'a') + np_needle2;
+  const absl::Cord np_hay2 = MaybeHardened(MakeChunkedCord(np_hay2_str, 67));
+  const absl::Cord np_needle2_cord =
+      MaybeHardened(MakeChunkedCord(np_needle2, 101));
+  const ptrdiff_t np_exp2 =
+      static_cast<ptrdiff_t>(np_hay2_str.size() - np_needle2.size());
+  EXPECT_EQ(std::distance(np_hay2.char_begin(), np_hay2.Find(np_needle2)),
+            np_exp2);
+  EXPECT_EQ(std::distance(np_hay2.char_begin(), np_hay2.Find(np_needle2_cord)),
+            np_exp2);
+}
+
+TEST_P(CordTest, FindTwoWayMemoryExceedsSkip) {
+  // Periodic needle where retained Two-Way prefix memory dominates the
+  // right-to-left shift after a left-half mismatch.
+  std::string ba_rep;
+  ba_rep.reserve(300);
+  for (int i = 0; i < 150; ++i) ba_rep.append("ba");
+  const std::string mem_needle = "a" + ba_rep;
+  const std::string mem_decoy = "a" + ba_rep.substr(0, 298) + "ca";
+  std::string mem_hay_str = mem_decoy + mem_decoy + "x" + ba_rep;
+  const size_t match_at = mem_hay_str.size();
+  mem_hay_str.append(mem_needle);
+  const absl::Cord mem_hay = MaybeHardened(MakeChunkedCord(mem_hay_str, 59));
+  const absl::Cord mem_needle_cord =
+      MaybeHardened(MakeChunkedCord(mem_needle, 79));
+  EXPECT_EQ(std::distance(mem_hay.char_begin(), mem_hay.Find(mem_needle)),
+            static_cast<ptrdiff_t>(match_at));
+  EXPECT_EQ(std::distance(mem_hay.char_begin(), mem_hay.Find(mem_needle_cord)),
+            static_cast<ptrdiff_t>(match_at));
+
+  const absl::Cord mem_nomatch_hay = MaybeHardened(
+      MakeChunkedCord(mem_decoy + mem_decoy + "x" + ba_rep + "ab", 59));
+  EXPECT_EQ(mem_nomatch_hay.Find(mem_needle), mem_nomatch_hay.char_end());
+  EXPECT_EQ(mem_nomatch_hay.Find(mem_needle_cord), mem_nomatch_hay.char_end());
+}
+
+TEST_P(CordTest, FindBinaryBytesEscalated) {
+  // Binary bytes (embedded NUL and high-bit values) through escalated search.
+  const std::string bin_needle = std::string(150, '\0') +
+                                 std::string(1, '\xff') +
+                                 std::string(150, '\x80');
+  const std::string bin_decoy = std::string(150, '\0') +
+                                std::string(1, '\xfe') +
+                                std::string(150, '\x80');
+  const std::string bin_hay_str = bin_decoy + bin_decoy + bin_needle;
+  const absl::Cord bin_hay = MaybeHardened(MakeChunkedCord(bin_hay_str, 64));
+  const absl::Cord bin_needle_cord =
+      MaybeHardened(MakeChunkedCord(bin_needle, 100));
+  const ptrdiff_t bin_exp = static_cast<ptrdiff_t>(2 * bin_decoy.size());
+  EXPECT_EQ(std::distance(bin_hay.char_begin(), bin_hay.Find(bin_needle)),
+            bin_exp);
+  EXPECT_EQ(std::distance(bin_hay.char_begin(), bin_hay.Find(bin_needle_cord)),
+            bin_exp);
+}
+
+TEST_P(CordTest, FindNearEndShortNeedleProbeReset) {
+  // Short needle that exhausts the fast-path false-positive budget near the
+  // end of a fragmented Cord, triggering a near-end probe reset.
+  const std::string short_needle = "ac" + std::string(13, 'a') + "b";
+  const std::string near_end_str =
+      std::string(400, 'a') + "b" + std::string(40, 'a') + short_needle;
+  const absl::Cord near_end_hay =
+      MaybeHardened(MakeChunkedCord(near_end_str, 12));
+  const absl::Cord short_needle_cord =
+      MaybeHardened(MakeChunkedCord(short_needle, 5));
+  EXPECT_EQ(
+      std::distance(near_end_hay.char_begin(), near_end_hay.Find(short_needle)),
+      static_cast<ptrdiff_t>(near_end_str.find(short_needle)));
+  EXPECT_EQ(std::distance(near_end_hay.char_begin(),
+                          near_end_hay.Find(short_needle_cord)),
+            static_cast<ptrdiff_t>(near_end_str.find(short_needle)));
+}
+
+TEST_P(CordTest, FindAdversarialTailAfterCleanChunks) {
+  // Adversarial chunk-boundary suffix after clean multi-kilobyte chunks.
+  std::vector<std::string> late_chunks(16, std::string(4096, 'q'));
+  for (int i = 0; i < 64; ++i) {
+    late_chunks.push_back(std::string(128, 'a'));
+  }
+  const std::string late_needle =
+      std::string(200, 'a') + "b" + std::string(200, 'a');
+  const absl::Cord late_needle_cord =
+      MaybeHardened(MakeChunkedCord(late_needle, 150));
+  absl::Cord late_hay = absl::MakeFragmentedCord(late_chunks);
+  MaybeHarden(late_hay);
+  EXPECT_EQ(late_hay.Find(late_needle), late_hay.char_end());
+  EXPECT_EQ(late_hay.Find(late_needle_cord), late_hay.char_end());
+}
+
 TEST_P(CordTest, Subcord) {
   RandomEngine rng(GTEST_FLAG_GET(random_seed));
   const std::string s = RandomLowercaseString(&rng, 1024);
@@ -1564,6 +2213,77 @@ TEST_P(CordAppendBufferTest, GetAppendBufferOnSharedCord) {
   buffer = GetAppendBuffer(cord, 6);
   EXPECT_EQ(buffer.length(), 0);
   EXPECT_EQ(cord, "Abcdef");
+}
+
+TEST_P(CordAppendBufferTest, GetAppendBufferWithSharedLeftSubtree) {
+  constexpr size_t kCap = CordRepBtree::kMaxCapacity;
+  static constexpr size_t kChunkLen = 10;
+  static constexpr size_t kCapacity = 500;
+  auto make_buffer = [](char ch) {
+    absl::CordBuffer buffer =
+        absl::CordBuffer::CreateWithDefaultLimit(kCapacity);
+    buffer.SetLength(kChunkLen);
+    memset(buffer.data(), ch, kChunkLen);
+    return buffer;
+  };
+
+  for (size_t num_chunks : {kCap, kCap * kCap}) {
+    SCOPED_TRACE(num_chunks);
+
+    // Build a height-1 (kCap) or height-2 (kCap * kCap) btree whose left and
+    // right subtrees each collapse to a single-edge chain, with the rightmost
+    // flat having spare capacity.
+    absl::Cord cord;
+    for (size_t i = 0; i < num_chunks; ++i) {
+      cord.Append(make_buffer(i == 0 ? 'a' : 'b'));
+    }
+    cord.Prepend(make_buffer('0'));
+    cord.RemoveSuffix((num_chunks - 1) * kChunkLen);
+
+    // Share the left child with `other` while keeping `cord`'s root and right
+    // subtree privately owned.
+    absl::Cord other = cord;
+    absl::Cord full_subtree;
+    for (size_t i = 0; i < num_chunks; ++i) {
+      full_subtree.Append(make_buffer('x'));
+    }
+    other.Prepend(full_subtree);
+    other.RemoveSuffix(kChunkLen);
+
+    CordRep* root = absl::CordTestPeer::Tree(cord);
+    ASSERT_NE(root, nullptr);
+    ASSERT_TRUE(root->IsBtree());
+    ASSERT_EQ(root->btree()->height(), num_chunks == kCap ? 1 : 2);
+    ASSERT_TRUE(root->refcount.IsOne());
+    ASSERT_EQ(root->btree()->size(), 2u);
+    CordRep* front = root->btree()->Edge(CordRepBtree::kFront);
+    ASSERT_TRUE(front->IsBtree());
+    ASSERT_FALSE(front->refcount.IsOne());
+    ASSERT_EQ(front->btree()->size(), 1u);
+    ASSERT_TRUE(root->btree()->Edge(CordRepBtree::kBack)->refcount.IsOne());
+
+    const std::string zero(kChunkLen, '0');
+    const std::string other_expected =
+        std::string(num_chunks * kChunkLen, 'x') + zero;
+
+    absl::CordBuffer buffer = GetAppendBuffer(cord, 100);
+    ASSERT_GE(buffer.capacity(), kCapacity);
+    ASSERT_EQ(buffer.length(), kChunkLen);
+    EXPECT_EQ(absl::string_view(buffer.data(), buffer.length()),
+              std::string(kChunkLen, 'a'));
+    EXPECT_EQ(cord.TryFlat(), zero);
+    EXPECT_EQ(other, other_expected);
+
+    // The remaining flat in `cord` is still shared with `other`, so a second
+    // GetAppendBuffer must not extract it and further appends must not affect
+    // `other`.
+    EXPECT_EQ(GetAppendBuffer(cord, 100).length(), 0u);
+    memcpy(buffer.data() + buffer.length(), "1234", 4);
+    buffer.SetLength(buffer.length() + 4);
+    cord.Append(std::move(buffer));
+    EXPECT_EQ(cord, zero + std::string(kChunkLen, 'a') + "1234");
+    EXPECT_EQ(other, other_expected);
+  }
 }
 
 TEST_P(CordTest, TryFlatEmpty) {
@@ -2690,6 +3410,49 @@ TEST_P(CordTest, CordMemoryUsageTotalMorePreciseModeWithSubstring) {
             sizeof(CordRepBtree) +
             2 * sizeof(CordRepSubstring) +
             2 * flat_internal_usage);
+}
+
+TEST_P(CordTest, CordMemoryUsageSharedSubstringAllModes) {
+  constexpr size_t kChunkSize = 2000;
+  absl::Cord flat = MakeCord(kChunkSize, 'x');
+  const CordRep* flat_rep = absl::CordTestPeer::Tree(flat);
+  ASSERT_NE(flat_rep, nullptr);
+  ASSERT_TRUE(flat_rep->IsFlat());
+  const size_t flat_size = flat_rep->flat()->AllocatedSize();
+
+  absl::Cord sub = flat.Subcord(1, kChunkSize - 2);
+  const CordRep* sub_rep = absl::CordTestPeer::Tree(sub);
+  ASSERT_NE(sub_rep, nullptr);
+  ASSERT_TRUE(sub_rep->IsSubstring());
+  // Release external ref so `cord` exclusively owns `flat` for kFairShare.
+  flat.Clear();
+
+  // Reference the exact same CordRepSubstring node twice.
+  absl::Cord cord(sub);
+  cord.Append(std::move(sub));
+  const CordRep* root = absl::CordTestPeer::Tree(cord);
+  ASSERT_NE(root, nullptr);
+  ASSERT_TRUE(root->IsBtree());
+  ASSERT_EQ(root->btree()->height(), 0);
+  ASSERT_THAT(root->btree()->Edges(), ElementsAre(sub_rep, sub_rep));
+  MaybeHarden(cord);
+
+  const size_t crc_size = UseCrc() ? sizeof(CordRepCrc) : 0;
+  // cord links to the same CordRepSubstring twice. kTotalMorePrecise
+  // remembers nodes it has already counted, so the second link is ignored.
+  EXPECT_EQ(cord.EstimatedMemoryUsage(kTotalMorePrecise),
+            sizeof(absl::Cord) + crc_size + sizeof(CordRepBtree) +
+                sizeof(CordRepSubstring) + flat_size);
+  // The default mode counts every link it follows, so the substring and its
+  // flat contents are counted twice.
+  EXPECT_EQ(cord.EstimatedMemoryUsage(),
+            sizeof(absl::Cord) + crc_size + sizeof(CordRepBtree) +
+                2 * sizeof(CordRepSubstring) + 2 * flat_size);
+  // kFairShare follows both links but divides by reference count. The substring
+  // has 2 references, so each link counts half of it and its flat.
+  EXPECT_EQ(cord.EstimatedMemoryUsage(kFairShare),
+            sizeof(absl::Cord) + crc_size + sizeof(CordRepBtree) +
+                sizeof(CordRepSubstring) + flat_size);
 }
 }  // namespace
 

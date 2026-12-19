@@ -12,10 +12,10 @@
 #include "asin_utils.h"
 #include "src/__support/FPUtil/FEnvImpl.h"
 #include "src/__support/FPUtil/FPBits.h"
-#include "src/__support/FPUtil/PolyEval.h"
 #include "src/__support/FPUtil/cast.h"
 #include "src/__support/FPUtil/except_value_utils.h"
 #include "src/__support/FPUtil/multiply_add.h"
+#include "src/__support/FPUtil/polyeval.h"
 #include "src/__support/FPUtil/sqrt.h"
 #include "src/__support/macros/optimization.h"
 
@@ -27,11 +27,14 @@ LIBC_INLINE float asinpif(float x) {
 
   FPBits xbits(x);
   bool is_neg = xbits.is_neg();
+  uint32_t x_abs_u = xbits.abs().uintval();
   double x_abs = fputil::cast<double>(xbits.abs().get_val());
 
   auto signed_result = [is_neg](auto r) -> auto { return is_neg ? -r : r; };
 
-  if (LIBC_UNLIKELY(x_abs > 1.0)) {
+  // |x| > 1, or x is inf or nan.  Compare the bits: a floating-point
+  // comparison is false for nan, and it can raise FE_INVALID for a quiet nan.
+  if (LIBC_UNLIKELY(x_abs_u > 0x3f80'0000U)) {
     if (xbits.is_nan()) {
       if (xbits.is_signaling_nan()) {
         fputil::raise_except_if_required(FE_INVALID);
@@ -47,7 +50,7 @@ LIBC_INLINE float asinpif(float x) {
 
   // if |x| <= 0.5:
   //   asinpi(x) = x * (c0 + x^2 * P1(x^2))
-  if (LIBC_UNLIKELY(x_abs <= 0.5)) {
+  if (LIBC_UNLIKELY(x_abs_u <= 0x3f00'0000U)) {
     double x_d = fputil::cast<double>(x);
     double v2 = x_d * x_d;
     double result =
@@ -76,7 +79,7 @@ LIBC_INLINE float asinpif(float x) {
   constexpr double C0_MINUS_1OVERPI =
       (asin_internal::ASINPIF_COEFFS[0] - ONE_OVER_PI_HI) + ONE_OVER_PI_LO;
 
-  double u = fputil::multiply_add(-0.5, x_abs, 0.5);
+  double u = fputil::sub_multiply(0.5, 0.5, x_abs);
   double sqrt_u = fputil::sqrt<double>(u);
   double neg2_sqrt_u = -2.0 * sqrt_u;
 

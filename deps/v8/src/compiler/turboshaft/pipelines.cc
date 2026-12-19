@@ -94,9 +94,9 @@ bool Pipeline::AllocateRegisters(const RegisterConfiguration* config,
   // unchecked stack pointer jump of arbitrary size.
   // When replacing this bailout with a different strategy, consider doing the
   // same in Maglev as well.
-  constexpr int kMaxStackSlots = 4 * KB / kSystemPointerSize;
   if (data_->info()->IsOptimizing() &&
-      data_->frame()->GetTotalFrameSlotCount() > kMaxStackSlots) {
+      data_->frame()->GetTotalFrameSlotCount() >
+          Frame::kMaxOptimizedJSFrameSlots) {
     data_->info()->AbortOptimization(BailoutReason::kFunctionTooBig);
     return false;
   }
@@ -176,9 +176,9 @@ void BuiltinPipeline::OptimizeBuiltin() {
   Tracing::Scope tracing_scope(data()->info());
 
   CHECK(Run<CsaEarlyMachineOptimizationPhase>());
+  CHECK(Run<CsaBranchEliminationPhase>());
   CHECK(Run<CsaLoadEliminationPhase>());
   CHECK(Run<CsaLateEscapeAnalysisPhase>());
-  CHECK(Run<CsaBranchEliminationPhase>());
 
   if (data()->isolate()->builtins_effects_analyzer() != nullptr) {
     // Effect computations has to run before CsaMemoryOptimizationPhase, so that

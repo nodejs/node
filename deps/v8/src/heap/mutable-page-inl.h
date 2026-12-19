@@ -28,30 +28,6 @@ MutablePage* MutablePage::FromHeapObject(const Isolate* i,
   return SbxCast<MutablePage>(BasePage::FromHeapObject(i, o));
 }
 
-template <AccessMode mode>
-void MutablePage::ClearLiveness() {
-  marking_bitmap()->Clear<mode>();
-  SetLiveBytes(0);
-}
-
-void MutablePage::SetMajorGCInProgress() {
-#if V8_ENABLE_STICKY_MARK_BITS_BOOL
-  DCHECK(v8_flags.sticky_mark_bits);
-  SetFlagUnlocked(MemoryChunk::STICKY_MARK_BIT_IS_MAJOR_GC_IN_PROGRESS);
-#else
-  UNREACHABLE();
-#endif
-}
-
-void MutablePage::ResetMajorGCInProgress() {
-#if V8_ENABLE_STICKY_MARK_BITS_BOOL
-  DCHECK(v8_flags.sticky_mark_bits);
-  ClearFlagUnlocked(MemoryChunk::STICKY_MARK_BIT_IS_MAJOR_GC_IN_PROGRESS);
-#else
-  UNREACHABLE();
-#endif
-}
-
 void MutablePage::ClearFlagsNonExecutable(MemoryChunk::MainThreadFlags flags) {
   return ClearFlagsUnlocked(flags);
 }

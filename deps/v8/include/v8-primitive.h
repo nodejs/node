@@ -24,7 +24,6 @@ namespace internal {
 class ExternalString;
 class ExternalStringResourceWrapper;
 class ScopedExternalStringLock;
-class StringForwardingTable;
 }  // namespace internal
 
 /**
@@ -364,8 +363,10 @@ class V8_EXPORT String : public Name {
     friend class internal::ExternalString;
     friend class internal::ExternalStringResourceWrapper;
     friend class v8::String;
-    friend class internal::StringForwardingTable;
     friend class internal::ScopedExternalStringLock;
+
+    // Returns the payload size of the string in bytes.
+    virtual size_t ByteLength() const { return 0; }
   };
 
   /**
@@ -414,6 +415,7 @@ class V8_EXPORT String : public Name {
 
    private:
     void CheckCachedDataInvariants() const;
+    size_t ByteLength() const final { return length() * sizeof(uint16_t); }
 
     const uint16_t* cached_data_ = nullptr;
   };
@@ -467,6 +469,7 @@ class V8_EXPORT String : public Name {
 
    private:
     void CheckCachedDataInvariants() const;
+    size_t ByteLength() const final { return length() * sizeof(char); }
 
     const char* cached_data_ = nullptr;
   };

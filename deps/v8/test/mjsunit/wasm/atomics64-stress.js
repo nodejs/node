@@ -55,11 +55,10 @@ const opCodeNames = [
 let kMaxMemPages = 10;
 let gSharedMemory =
     new WebAssembly.Memory({initial: 1, maximum: kMaxMemPages, shared: true});
-let gSharedMemoryView = new Int32Array(gSharedMemory.buffer);
 
 let gPrivateMemory =
     new WebAssembly.Memory({initial: 1, maximum: kMaxMemPages, shared: true});
-let gPrivateMemoryView = new Int32Array(gPrivateMemory.buffer);
+let gPrivateMemoryView = new DataView(gPrivateMemory.buffer);
 
 const kMaxInt32 = (1 << 31) * 2;
 
@@ -225,9 +224,9 @@ class Operation {
     if (kDebug) {
       print(
           state.high + ':' + state.low + ' ' + this.toString() + ' -> ' +
-          ta[1] + ':' + ta[0]);
+          ta.getInt32(4, true) + ':' + ta.getInt32(0, true));
     }
-    return {low: ta[0], high: ta[1]};
+    return {low: ta.getInt32(0, true), high: ta.getInt32(4, true)};
   }
 
   toString() {
@@ -332,9 +331,13 @@ function generateFunctionBodyForSequence(sequence) {
 }
 
 function getSequence(start, end) {
-  return new Int32Array(
-      gSharedMemory.buffer, start,
-      (end - start) / Int32Array.BYTES_PER_ELEMENT);
+  const dv = new DataView(gSharedMemory.buffer);
+  const count = (end - start) / Int32Array.BYTES_PER_ELEMENT;
+  const sequence = new Int32Array(count);
+  for (let i = 0; i < count; i++) {
+    sequence[i] = dv.getInt32(start + i * Int32Array.BYTES_PER_ELEMENT, true);
+  }
+  return sequence;
 }
 
 function spawnWorkers() {
@@ -503,7 +506,7 @@ let instance =
 // Spawn off the workers and run the sequences.
 let workers = spawnWorkers();
 // Set spin count.
-gSharedMemoryView[4] = kNumberOfWorker;
+new DataView(gSharedMemory.buffer).setInt32(16, kNumberOfWorker, true);
 instantiateModuleInWorkers(workers);
 executeSequenceInWorkers(workers);
 

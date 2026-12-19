@@ -4,6 +4,8 @@
 
 #include "src/extensions/statistics-extension.h"
 
+#include <iterator>
+
 #include "include/v8-template.h"
 #include "src/api/api.h"
 #include "src/common/assert-scope.h"
@@ -99,7 +101,7 @@ void StatisticsExtension::GetCounters(
   };  // End counter_list array.
   // clang-format on
 
-  for (size_t i = 0; i < arraysize(counter_list); i++) {
+  for (size_t i = 0; i < std::size(counter_list); i++) {
     AddCounter(info.GetIsolate(), result, counter_list[i].counter,
                counter_list[i].name);
   }
@@ -148,7 +150,7 @@ void StatisticsExtension::GetCounters(
        "trusted_lo_space_commited_bytes"},
   };
 
-  for (size_t i = 0; i < arraysize(numbers); i++) {
+  for (size_t i = 0; i < std::size(numbers); i++) {
     AddNumber(info.GetIsolate(), result, numbers[i].number, numbers[i].name);
   }
 
@@ -165,13 +167,17 @@ void StatisticsExtension::GetCounters(
          obj = iterator.Next()) {
       Tagged<Object> maybe_source_positions;
       if (Is<Code>(obj)) {
-        SBXCHECK(TrustedHeapLayout::InTrustedSpace(obj));
+        const bool in_trusted_space =
+            TrustedHeapLayout::InTrustedSpace(isolate, obj);
+        SBXCHECK(in_trusted_space);
         Tagged<Code> code = TrustedCast<Code>(obj);
         reloc_info_total += code->relocation_size();
         if (!code->has_source_position_table()) continue;
         maybe_source_positions = code->source_position_table();
       } else if (Is<BytecodeArray>(obj)) {
-        SBXCHECK(TrustedHeapLayout::InTrustedSpace(obj));
+        const bool in_trusted_space =
+            TrustedHeapLayout::InTrustedSpace(isolate, obj);
+        SBXCHECK(in_trusted_space);
         Tagged<BytecodeArray> bytecode_array = TrustedCast<BytecodeArray>(obj);
         maybe_source_positions =
             bytecode_array->raw_source_position_table(kAcquireLoad);
@@ -181,7 +187,7 @@ void StatisticsExtension::GetCounters(
       if (!Is<TrustedByteArray>(maybe_source_positions)) continue;
       Tagged<TrustedByteArray> source_positions =
           TrustedCast<TrustedByteArray>(maybe_source_positions);
-      if (source_positions->ulength().value() == 0) continue;
+      if (source_positions->length().value() == 0) continue;
       source_position_table_total += source_positions->AllocatedSize();
     }
   }

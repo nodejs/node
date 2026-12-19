@@ -34,9 +34,17 @@ class SpaceVerificationVisitor {
 
 class HeapVerifier final {
  public:
+  enum class Mode {
+    // Verifies invariants that hold before or after any GC.
+    kDefault,
+    // Additionally verifies invariants that only hold after a full GC.
+    kAfterFullGC,
+  };
+
 #ifdef VERIFY_HEAP
   // Verify the heap is in its normal state before or after a GC.
-  V8_EXPORT_PRIVATE static void VerifyHeap(Heap* heap);
+  V8_EXPORT_PRIVATE static void VerifyHeap(Heap* heap,
+                                           Mode mode = Mode::kDefault);
 
   // Verify the read-only heap after all read-only heap objects have been
   // created.
@@ -62,7 +70,7 @@ class HeapVerifier final {
                                            Tagged<HeapObject> object);
 
 #else
-  static void VerifyHeap(Heap* heap) {}
+  static void VerifyHeap(Heap* heap, Mode mode = Mode::kDefault) {}
   static void VerifyReadOnlyHeap(Heap* heap) {}
   static void VerifySharedHeap(Heap* heap, Isolate* initiator) {}
   static void VerifyRememberedSetFor(Heap* heap, Tagged<HeapObject> object) {}
@@ -74,9 +82,10 @@ class HeapVerifier final {
                                                 Tagged<HeapObject> object) {}
 #endif
 
-  V8_INLINE static void VerifyHeapIfEnabled(Heap* heap) {
+  V8_INLINE static void VerifyHeapIfEnabled(Heap* heap,
+                                            Mode mode = Mode::kDefault) {
     if (v8_flags.verify_heap) {
-      VerifyHeap(heap);
+      VerifyHeap(heap, mode);
     }
   }
 

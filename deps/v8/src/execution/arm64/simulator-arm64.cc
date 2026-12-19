@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <cstdarg>
+#include <iterator>
 #include <type_traits>
 
 #include "src/base/overflowing-math.h"
@@ -134,12 +135,7 @@ Simulator* Simulator::current(Isolate* isolate) {
 
   Simulator* sim = isolate_data->simulator();
   if (sim == nullptr) {
-    if (v8_flags.trace_sim || v8_flags.debug_sim) {
-      sim = new Simulator(new Decoder<DispatchingDecoderVisitor>(), isolate);
-    } else {
-      sim = new Decoder<Simulator>();
-      sim->isolate_ = isolate;
-    }
+    sim = new Simulator(isolate);
     isolate_data->set_simulator(sim);
   }
   return sim;
@@ -205,7 +201,8 @@ int PopLowestIndexAsCode(CPURegList* list) {
 
 void Simulator::CheckPCSComplianceAndRun() {
   // Adjust JS-based stack limit to C-based stack limit.
-  isolate_->stack_guard()->AdjustStackLimitForSimulator();
+  StackGuard::AdjustStackLimitForSimulatorScope adjust_stack_limit(
+      isolate_->stack_guard());
 
 #ifdef DEBUG
   DCHECK_EQ(kNumberOfCalleeSavedRegisters, kCalleeSaved.Count());
@@ -381,35 +378,18 @@ void Simulator::SetRedirectInstruction(Instruction* instruction) {
       HLT | Assembler::ImmException(kImmExceptionIsRedirectedCall));
 }
 
-Simulator::Simulator(Decoder<DispatchingDecoderVisitor>* decoder,
-                     Isolate* isolate, FILE* stream)
-    : decoder_(decoder),
-      guard_pages_(ENABLE_CONTROL_FLOW_INTEGRITY_BOOL),
+Simulator::Simulator(Isolate* isolate, FILE* stream)
+    : guard_pages_(ENABLE_CONTROL_FLOW_INTEGRITY_BOOL),
       last_debugger_input_(nullptr),
       log_parameters_(NO_PARAM),
       icount_for_stop_sim_at_(0),
       isolate_(isolate),
       builtins_(isolate_) {
-  // Setup the decoder.
-  decoder_->AppendVisitor(this);
-
   Init(stream);
 
   if (v8_flags.trace_sim) {
-    decoder_->InsertVisitorBefore(print_disasm_, this);
     log_parameters_ = LOG_ALL;
   }
-}
-
-Simulator::Simulator()
-    : decoder_(nullptr),
-      guard_pages_(ENABLE_CONTROL_FLOW_INTEGRITY_BOOL),
-      last_debugger_input_(nullptr),
-      log_parameters_(NO_PARAM),
-      isolate_(nullptr),
-      builtins_(isolate_) {
-  Init(stdout);
-  CHECK(!v8_flags.trace_sim);
 }
 
 void Simulator::Init(FILE* stream) {
@@ -424,11 +404,6 @@ void Simulator::Init(FILE* stream) {
 
   stream_ = stream;
   print_disasm_ = new PrintDisassembler(stream_);
-
-  // The debugger needs to disassemble code without the simulator executing an
-  // instruction, so we create a dedicated decoder.
-  disassembler_decoder_ = new Decoder<DispatchingDecoderVisitor>();
-  disassembler_decoder_->AppendVisitor(print_disasm_);
 
   global_monitor_ = GlobalMonitor::Get();
   global_monitor_->PrependProcessor(&global_monitor_processor_);
@@ -464,9 +439,42 @@ void Simulator::ResetState() {
 Simulator::~Simulator() {
   global_monitor_->RemoveProcessor(&global_monitor_processor_);
   delete[] reinterpret_cast<uint8_t*>(stack_);
-  delete disassembler_decoder_;
   delete print_disasm_;
-  delete decoder_;
+}
+
+V8_INLINE void Simulator::ExecuteInstruction() {
+  DCHECK(IsAligned(reinterpret_cast<uintptr_t>(pc_), kInstrSize));
+#ifdef V8_USE_ADDRESS_SANITIZER
+  if (V8_ENABLE_SANDBOX_BOOL) {
+    uintptr_t current_pc = reinterpret_cast<uintptr_t>(pc_);
+    // Check if PC falls into non-canonical address range or kernel range.
+    if (current_pc >= 0x1'0000'0000'0000ULL) [[unlikely]] {
+      // Trigger SEGFAULT by accessing memory exactly at PC address.
+      // This is necessary because regular access to current instruction
+      // below would trigger SEGFAULT at corresponding ASan's shadow memory
+      // address which might produce false positive "sandbox violation"
+      // report if the shadow memory address falls into canonical address
+      // range.
+      NoSanitizeProbeMemory(current_pc);
+    }
+  }
+#endif  // V8_USE_ADDRESS_SANITIZER
+  // Only an indirect branch leaves BTYPE set.
+  if (V8_UNLIKELY(btype() != DefaultBType)) {
+    CheckBType();
+    ResetBType();
+  }
+  if (V8_UNLIKELY(break_on_next_)) CheckBreakNext();
+  if (V8_UNLIKELY(log_parameters_ & LOG_DISASM)) {
+    Decoder<PrintDisassembler>::Decode(print_disasm_, pc_);
+  }
+  // Simulator is not a DecoderVisitor, so the decoder calls its visitor
+  // functions directly.
+  V8_INLINE_STATEMENT Decoder<Simulator>::Decode(this, pc_);
+  last_instr_ = pc_;
+  increment_pc();
+  LogAllWrittenRegisters();
+  if (V8_UNLIKELY(!breakpoints_.empty())) CheckBreakpoints();
 }
 
 void Simulator::Run() {
@@ -1080,7 +1088,7 @@ const char* Simulator::vreg_names[] = {
     "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31"};
 
 const char* Simulator::WRegNameForCode(unsigned code, Reg31Mode mode) {
-  static_assert(arraysize(Simulator::wreg_names) == (kNumberOfRegisters + 1),
+  static_assert(std::size(Simulator::wreg_names) == (kNumberOfRegisters + 1),
                 "Array must be large enough to hold all register names.");
   DCHECK_LT(code, static_cast<unsigned>(kNumberOfRegisters));
   // The modulo operator has no effect here, but it silences a broken GCC
@@ -1095,7 +1103,7 @@ const char* Simulator::WRegNameForCode(unsigned code, Reg31Mode mode) {
 }
 
 const char* Simulator::XRegNameForCode(unsigned code, Reg31Mode mode) {
-  static_assert(arraysize(Simulator::xreg_names) == (kNumberOfRegisters + 1),
+  static_assert(std::size(Simulator::xreg_names) == (kNumberOfRegisters + 1),
                 "Array must be large enough to hold all register names.");
   DCHECK_LT(code, static_cast<unsigned>(kNumberOfRegisters));
   code %= kNumberOfRegisters;
@@ -1108,21 +1116,21 @@ const char* Simulator::XRegNameForCode(unsigned code, Reg31Mode mode) {
 }
 
 const char* Simulator::SRegNameForCode(unsigned code) {
-  static_assert(arraysize(Simulator::sreg_names) == kNumberOfVRegisters,
+  static_assert(std::size(Simulator::sreg_names) == kNumberOfVRegisters,
                 "Array must be large enough to hold all register names.");
   DCHECK_LT(code, static_cast<unsigned>(kNumberOfVRegisters));
   return sreg_names[code % kNumberOfVRegisters];
 }
 
 const char* Simulator::DRegNameForCode(unsigned code) {
-  static_assert(arraysize(Simulator::dreg_names) == kNumberOfVRegisters,
+  static_assert(std::size(Simulator::dreg_names) == kNumberOfVRegisters,
                 "Array must be large enough to hold all register names.");
   DCHECK_LT(code, static_cast<unsigned>(kNumberOfVRegisters));
   return dreg_names[code % kNumberOfVRegisters];
 }
 
 const char* Simulator::VRegNameForCode(unsigned code) {
-  static_assert(arraysize(Simulator::vreg_names) == kNumberOfVRegisters,
+  static_assert(std::size(Simulator::vreg_names) == kNumberOfVRegisters,
                 "Array must be large enough to hold all register names.");
   DCHECK_LT(code, static_cast<unsigned>(kNumberOfVRegisters));
   return vreg_names[code % kNumberOfVRegisters];
@@ -1624,8 +1632,9 @@ void Simulator::CheckBreakpoints() {
 }
 
 void Simulator::CheckBreakNext() {
+  DCHECK(break_on_next_);
   // If the current instruction is a BL, insert a breakpoint just after it.
-  if (break_on_next_ && pc_->IsBranchAndLinkToRegister()) {
+  if (pc_->IsBranchAndLinkToRegister()) {
     SetBreakpoint(pc_->following());
     break_on_next_ = false;
   }
@@ -1634,7 +1643,7 @@ void Simulator::CheckBreakNext() {
 void Simulator::PrintInstructionsAt(Instruction* start, uint64_t count) {
   Instruction* end = start->InstructionAtOffset(count * kInstrSize);
   for (Instruction* pc = start; pc < end; pc = pc->following()) {
-    disassembler_decoder_->Decode(pc);
+    Decoder<PrintDisassembler>::Decode(print_disasm_, pc);
   }
 }
 
@@ -1885,7 +1894,7 @@ void Simulator::PrintSystemRegister(SystemRegister id) {
       static const char* rmode[] = {
           "0b00 (Round to Nearest)", "0b01 (Round towards Plus Infinity)",
           "0b10 (Round towards Minus Infinity)", "0b11 (Round towards Zero)"};
-      DCHECK(fpcr().RMode() < arraysize(rmode));
+      DCHECK(fpcr().RMode() < std::size(rmode));
       fprintf(stream_, "# %sFPCR: %sAHP:%d DN:%d FZ:%d RMode:%s%s\n",
               clr_flag_name, clr_flag_value, fpcr().AHP(), fpcr().DN(),
               fpcr().FZ(), rmode[fpcr().RMode()], clr_normal);
@@ -1972,7 +1981,9 @@ void Simulator::VisitUnallocated(Instruction* instr) {
 void Simulator::VisitPCRelAddressing(Instruction* instr) {
   switch (instr->Mask(PCRelAddressingMask)) {
     case ADR:
-      set_reg(instr->Rd(), instr->ImmPCOffsetTarget());
+      // Unlike a branch, adr may target any byte.
+      set_reg(instr->Rd(), instr->InstructionAtOffset(instr->ImmPCOffset(),
+                                                      Instruction::NO_CHECK));
       break;
     case ADRP:  // Not implemented in the assembler.
       UNIMPLEMENTED();
@@ -2300,6 +2311,8 @@ void Simulator::LoadStoreHelper(Instruction* instr, int64_t offset,
   DCHECK_IMPLIES(acquire_release, addrmode == Offset);
   unsigned srcdst = instr->Rt();
   unsigned addr_reg = instr->Rn();
+  const bool is_load = instr->IsLoad();
+  const bool is_store = instr->IsStore();
   uintptr_t address = LoadStoreAddress(addr_reg, offset, addrmode);
   uintptr_t stack = 0;
 
@@ -2309,7 +2322,7 @@ void Simulator::LoadStoreHelper(Instruction* instr, int64_t offset,
 
   {
     GlobalMonitor::SimulatorMutex lock_guard(global_monitor_);
-    if (instr->IsLoad()) {
+    if (is_load) {
       local_monitor_.NotifyLoad();
     } else {
       local_monitor_.NotifyStore();
@@ -2324,7 +2337,7 @@ void Simulator::LoadStoreHelper(Instruction* instr, int64_t offset,
   // the "simulated" CPU in the middle of load/store with writeback. The code
   // below ensures that push operations are safe even when interrupted: the
   // stack pointer will be decremented before adding an element to the stack.
-  if (instr->IsStore()) {
+  if (is_store) {
     LoadStoreWriteBack(addr_reg, offset, addrmode);
 
     // For store the address post writeback is used to check access below the
@@ -2423,7 +2436,7 @@ void Simulator::LoadStoreHelper(Instruction* instr, int64_t offset,
 
   // Print a detailed trace (including the memory address) instead of the basic
   // register:value trace generated by set_*reg().
-  if (instr->IsLoad()) {
+  if (is_load) {
     if ((op == LDR_s) || (op == LDR_d)) {
       LogVRead(address, srcdst, GetPrintRegisterFormatForSizeFP(access_size));
     } else if ((op == LDR_b) || (op == LDR_h) || (op == LDR_q)) {
@@ -2445,7 +2458,7 @@ void Simulator::LoadStoreHelper(Instruction* instr, int64_t offset,
   // operation even when interrupted in the middle of it. The stack pointer
   // is only updated after the load so pop(fp) will never break the invariant
   // sp <= fp expected while walking the stack in the sampler.
-  if (instr->IsLoad()) {
+  if (is_load) {
     // For loads the address pre writeback is used to check access below the
     // stack.
     stack = sp();
@@ -2474,6 +2487,8 @@ void Simulator::LoadStorePairHelper(Instruction* instr, AddrMode addrmode) {
   unsigned rt = instr->Rt();
   unsigned rt2 = instr->Rt2();
   unsigned addr_reg = instr->Rn();
+  const bool is_load = instr->IsLoad();
+  const bool is_store = instr->IsStore();
   size_t access_size = 1ULL << instr->SizeLSPair();
   int64_t offset = instr->ImmLSPair() * access_size;
   uintptr_t address = LoadStoreAddress(addr_reg, offset, addrmode);
@@ -2486,7 +2501,7 @@ void Simulator::LoadStorePairHelper(Instruction* instr, AddrMode addrmode) {
 
   {
     GlobalMonitor::SimulatorMutex lock_guard(global_monitor_);
-    if (instr->IsLoad()) {
+    if (is_load) {
       local_monitor_.NotifyLoad();
     } else {
       local_monitor_.NotifyStore();
@@ -2501,7 +2516,7 @@ void Simulator::LoadStorePairHelper(Instruction* instr, AddrMode addrmode) {
   // the "simulated" CPU in the middle of load/store with writeback. The code
   // below ensures that push operations are safe even when interrupted: the
   // stack pointer will be decremented before adding an element to the stack.
-  if (instr->IsStore()) {
+  if (is_store) {
     LoadStoreWriteBack(addr_reg, offset, addrmode);
 
     // For store the address post writeback is used to check access below the
@@ -2590,7 +2605,7 @@ void Simulator::LoadStorePairHelper(Instruction* instr, AddrMode addrmode) {
 
   // Print a detailed trace (including the memory address) instead of the basic
   // register:value trace generated by set_*reg().
-  if (instr->IsLoad()) {
+  if (is_load) {
     if ((op == LDP_s) || (op == LDP_d)) {
       LogVRead(address, rt, GetPrintRegisterFormatForSizeFP(access_size));
       LogVRead(address2, rt2, GetPrintRegisterFormatForSizeFP(access_size));
@@ -2618,7 +2633,7 @@ void Simulator::LoadStorePairHelper(Instruction* instr, AddrMode addrmode) {
   // operation even when interrupted in the middle of it. The stack pointer
   // is only updated after the load so pop(fp) will never break the invariant
   // sp <= fp expected while walking the stack in the sampler.
-  if (instr->IsLoad()) {
+  if (is_load) {
     // For loads the address pre writeback is used to check access below the
     // stack.
     stack = sp();
@@ -2874,23 +2889,21 @@ void Simulator::CompareAndSwapHelper(const Instruction* instr) {
   // associated with that location, even if the compare subsequently fails.
   local_monitor_.NotifyLoad();
 
-  T data = MemoryRead<T>(address);
+  if (is_release) {
+    GlobalMonitor::SimulatorMutex lock_guard(global_monitor_);
+    local_monitor_.NotifyStore();
+    global_monitor_->NotifyStore_Locked(&global_monitor_processor_);
+    // Approximate store-release by issuing a full barrier before the store.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+  }
+
+  T data = SimMemory::RelaxedCompareAndSwap(address, comparevalue, newvalue);
   if (is_acquire) {
     // Approximate load-acquire by issuing a full barrier after the load.
     std::atomic_thread_fence(std::memory_order_seq_cst);
   }
 
   if (data == comparevalue) {
-    GlobalMonitor::SimulatorMutex lock_guard(global_monitor_);
-
-    if (is_release) {
-      local_monitor_.NotifyStore();
-      global_monitor_->NotifyStore_Locked(&global_monitor_processor_);
-      // Approximate store-release by issuing a full barrier before the store.
-      std::atomic_thread_fence(std::memory_order_seq_cst);
-    }
-
-    MemoryWrite<T>(address, newvalue);
     LogWrite(address, rt, GetPrintRegisterFormatForSize(element_size));
   }
 
@@ -2985,42 +2998,6 @@ void Simulator::AtomicMemorySimpleHelper(const Instruction* instr) {
 
   T value = reg<T>(rs);
 
-  T data = MemoryRead<T>(address);
-
-  if (is_acquire) {
-    // Approximate load-acquire by issuing a full barrier after the load.
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-  }
-
-  T result = 0;
-  switch (instr->Mask(AtomicMemorySimpleOpMask)) {
-    case LDADDOp:
-      result = data + value;
-      break;
-    case LDCLROp:
-      DCHECK(!std::numeric_limits<T>::is_signed);
-      result = data & ~value;
-      break;
-    case LDEOROp:
-      DCHECK(!std::numeric_limits<T>::is_signed);
-      result = data ^ value;
-      break;
-    case LDSETOp:
-      DCHECK(!std::numeric_limits<T>::is_signed);
-      result = data | value;
-      break;
-
-    // Signed/Unsigned difference is done via the templated type T.
-    case LDSMAXOp:
-    case LDUMAXOp:
-      result = (data > value) ? data : value;
-      break;
-    case LDSMINOp:
-    case LDUMINOp:
-      result = (data > value) ? value : data;
-      break;
-  }
-
   if (is_release) {
     GlobalMonitor::SimulatorMutex lock_guard(global_monitor_);
     local_monitor_.NotifyStore();
@@ -3029,7 +3006,36 @@ void Simulator::AtomicMemorySimpleHelper(const Instruction* instr) {
     std::atomic_thread_fence(std::memory_order_seq_cst);
   }
 
-  MemoryWrite<T>(address, result);
+  T data = SimMemory::RelaxedAtomicUpdate<T>(address, [&](T old) -> T {
+    switch (instr->Mask(AtomicMemorySimpleOpMask)) {
+      case LDADDOp:
+        return old + value;
+      case LDCLROp:
+        DCHECK(!std::numeric_limits<T>::is_signed);
+        return old & ~value;
+      case LDEOROp:
+        DCHECK(!std::numeric_limits<T>::is_signed);
+        return old ^ value;
+      case LDSETOp:
+        DCHECK(!std::numeric_limits<T>::is_signed);
+        return old | value;
+
+      // Signed/Unsigned difference is done via the templated type T.
+      case LDSMAXOp:
+      case LDUMAXOp:
+        return (old > value) ? old : value;
+      case LDSMINOp:
+      case LDUMINOp:
+        return (old > value) ? value : old;
+    }
+    UNREACHABLE();
+  });
+
+  if (is_acquire) {
+    // Approximate load-acquire by issuing a full barrier after the load.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+  }
+
   set_reg<T>(rt, data);
 
   PrintRegisterFormat format = GetPrintRegisterFormatForSize(element_size);
@@ -3054,11 +3060,7 @@ void Simulator::AtomicMemorySwapHelper(const Instruction* instr) {
 
   local_monitor_.NotifyLoad();
 
-  T data = MemoryRead<T>(address);
-  if (is_acquire) {
-    // Approximate load-acquire by issuing a full barrier after the load.
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-  }
+  T value = reg<T>(rs);
 
   if (is_release) {
     GlobalMonitor::SimulatorMutex lock_guard(global_monitor_);
@@ -3067,7 +3069,13 @@ void Simulator::AtomicMemorySwapHelper(const Instruction* instr) {
     // Approximate store-release by issuing a full barrier before the store.
     std::atomic_thread_fence(std::memory_order_seq_cst);
   }
-  MemoryWrite<T>(address, reg<T>(rs));
+
+  T data =
+      SimMemory::RelaxedAtomicUpdate<T>(address, [value](T) { return value; });
+  if (is_acquire) {
+    // Approximate load-acquire by issuing a full barrier after the load.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+  }
 
   set_reg<T>(rt, data);
 
@@ -3165,20 +3173,17 @@ void Simulator::VisitAtomicMemory(Instruction* instr) {
   }
 }
 
-void Simulator::CheckMemoryAccess(uintptr_t address, uintptr_t stack) {
-  address = SimMemory::AddressUntag(address);
-  stack = SimMemory::AddressUntag(stack);
-  if ((address >= stack_limit_) && (address < stack)) {
-    fprintf(stream_, "ACCESS BELOW STACK POINTER:\n");
-    fprintf(stream_, "  sp is here:          0x%016" PRIx64 "\n",
-            static_cast<uint64_t>(stack));
-    fprintf(stream_, "  access was here:     0x%016" PRIx64 "\n",
-            static_cast<uint64_t>(address));
-    fprintf(stream_, "  stack limit is here: 0x%016" PRIx64 "\n",
-            static_cast<uint64_t>(stack_limit_));
-    fprintf(stream_, "\n");
-    FATAL("ACCESS BELOW STACK POINTER");
-  }
+void Simulator::ReportAccessBelowStackPointer(uintptr_t address,
+                                              uintptr_t stack) {
+  fprintf(stream_, "ACCESS BELOW STACK POINTER:\n");
+  fprintf(stream_, "  sp is here:          0x%016" PRIx64 "\n",
+          static_cast<uint64_t>(stack));
+  fprintf(stream_, "  access was here:     0x%016" PRIx64 "\n",
+          static_cast<uint64_t>(address));
+  fprintf(stream_, "  stack limit is here: 0x%016" PRIx64 "\n",
+          static_cast<uint64_t>(stack_limit_));
+  fprintf(stream_, "\n");
+  FATAL("ACCESS BELOW STACK POINTER");
 }
 
 void Simulator::VisitMoveWideImmediate(Instruction* instr) {
@@ -4036,12 +4041,14 @@ void Simulator::VisitSystem(Instruction* instr) {
   if (instr->Mask(SystemPAuthFMask) == SystemPAuthFixed) {
     // The BType check for PACIBSP happens in CheckBType().
     switch (instr->Mask(SystemPAuthMask)) {
-#define DEFINE_PAUTH_FUNCS(SUFFIX, DST, MOD, KEY)                     \
-  case PACI##SUFFIX:                                                  \
-    set_xreg(DST, AddPAC(xreg(DST), MOD, KEY, kInstructionPointer));  \
-    break;                                                            \
-  case AUTI##SUFFIX:                                                  \
-    set_xreg(DST, AuthPAC(xreg(DST), MOD, KEY, kInstructionPointer)); \
+#define DEFINE_PAUTH_FUNCS(SUFFIX, DST, MOD, KEY)                             \
+  case PACI##SUFFIX:                                                          \
+    set_xreg(DST,                                                             \
+             AddPAC(xreg(DST), MOD, KEY, kInstructionPointer, &pac_cache_));  \
+    break;                                                                    \
+  case AUTI##SUFFIX:                                                          \
+    set_xreg(DST,                                                             \
+             AuthPAC(xreg(DST), MOD, KEY, kInstructionPointer, &pac_cache_)); \
     break;
 
       PAUTH_SYSTEM_MODES(DEFINE_PAUTH_FUNCS)
@@ -4706,7 +4713,7 @@ void Simulator::VisitNEON2RegMisc(Instruction* instr) {
         uadalp(vf_lp, rd, rn);
         break;
       case NEON_RBIT_NOT:
-        vf = nfd.GetVectorFormat(nfd.LogicalFormatMap());
+        vf = nfd.GetVectorFormat(NEONFormatDecoder::LogicalFormatMap());
         switch (instr->FPType()) {
           case 0:
             not_(vf, rd, rn);
@@ -4720,10 +4727,10 @@ void Simulator::VisitNEON2RegMisc(Instruction* instr) {
         break;
     }
   } else {
-    VectorFormat fpf = nfd.GetVectorFormat(instr->Mask(NEON2RegMiscHPFixed) ==
-                                                   NEON2RegMiscHPFixed
-                                               ? nfd.FPHPFormatMap()
-                                               : nfd.FPFormatMap());
+    VectorFormat fpf = nfd.GetVectorFormat(
+        instr->Mask(NEON2RegMiscHPFixed) == NEON2RegMiscHPFixed
+            ? NEONFormatDecoder::FPHPFormatMap()
+            : NEONFormatDecoder::FPFormatMap());
     FPRounding fpcr_rounding = static_cast<FPRounding>(fpcr().RMode());
     bool inexact_exception = false;
 
@@ -4865,7 +4872,8 @@ void Simulator::VisitNEON2RegMisc(Instruction* instr) {
               sqxtun(vf, rd, rn);
               return;
             case NEON_SHLL:
-              vf = nfd.GetVectorFormat(nfd.LongIntegerFormatMap());
+              vf = nfd.GetVectorFormat(
+                  NEONFormatDecoder::LongIntegerFormatMap());
               if (instr->Mask(NEON_Q)) {
                 shll2(vf, rd, rn);
               } else {
@@ -4973,7 +4981,8 @@ void Simulator::VisitNEON3Same(Instruction* instr) {
   SimVRegister& rm = vreg(instr->Rm());
 
   if (instr->Mask(NEON3SameLogicalFMask) == NEON3SameLogicalFixed) {
-    VectorFormat vf = nfd.GetVectorFormat(nfd.LogicalFormatMap());
+    VectorFormat vf =
+        nfd.GetVectorFormat(NEONFormatDecoder::LogicalFormatMap());
     switch (instr->Mask(NEON3SameLogicalMask)) {
       case NEON_AND:
         and_(vf, rd, rn, rm);
@@ -5003,7 +5012,7 @@ void Simulator::VisitNEON3Same(Instruction* instr) {
         UNIMPLEMENTED();
     }
   } else if (instr->Mask(NEON3SameFPFMask) == NEON3SameFPFixed) {
-    VectorFormat vf = nfd.GetVectorFormat(nfd.FPFormatMap());
+    VectorFormat vf = nfd.GetVectorFormat(NEONFormatDecoder::FPFormatMap());
     VisitNEON3SameFP(instr->Mask(NEON3SameFPMask), vf, rd, rn, rm);
   } else {
     VectorFormat vf = nfd.GetVectorFormat();
@@ -5154,7 +5163,7 @@ void Simulator::VisitNEON3SameHP(Instruction* instr) {
   SimVRegister& rd = vreg(instr->Rd());
   SimVRegister& rn = vreg(instr->Rn());
   SimVRegister& rm = vreg(instr->Rm());
-  VectorFormat vf = nfd.GetVectorFormat(nfd.FPHPFormatMap());
+  VectorFormat vf = nfd.GetVectorFormat(NEONFormatDecoder::FPHPFormatMap());
   VisitNEON3SameFP(instr->Mask(NEON3SameFPMask) | NEON3SameHPMask, vf, rd, rn,
                    rm);
 }
@@ -5162,7 +5171,8 @@ void Simulator::VisitNEON3SameHP(Instruction* instr) {
 void Simulator::VisitNEON3Different(Instruction* instr) {
   NEONFormatDecoder nfd(instr);
   VectorFormat vf = nfd.GetVectorFormat();
-  VectorFormat vf_l = nfd.GetVectorFormat(nfd.LongIntegerFormatMap());
+  VectorFormat vf_l =
+      nfd.GetVectorFormat(NEONFormatDecoder::LongIntegerFormatMap());
 
   SimVRegister& rd = vreg(instr->Rd());
   SimVRegister& rn = vreg(instr->Rn());
@@ -5357,6 +5367,13 @@ void Simulator::VisitNEON3Extension(Instruction* instr) {
       }
 
       break;
+    case NEON_UDOT:
+      if (vf == kFormat4S || vf == kFormat2S) {
+        udot(vf, rd, rn, rm);
+      } else {
+        VisitUnallocated(instr);
+      }
+      break;
     default:
       UNIMPLEMENTED();
   }
@@ -5370,7 +5387,7 @@ void Simulator::VisitNEONAcrossLanes(Instruction* instr) {
 
   // The input operand's VectorFormat is passed for these instructions.
   if (instr->Mask(NEONAcrossLanesFPFMask) == NEONAcrossLanesFPFixed) {
-    VectorFormat vf = nfd.GetVectorFormat(nfd.FPFormatMap());
+    VectorFormat vf = nfd.GetVectorFormat(NEONFormatDecoder::FPFormatMap());
 
     switch (instr->Mask(NEONAcrossLanesFPMask)) {
       case NEON_FMAXV:
@@ -5422,7 +5439,8 @@ void Simulator::VisitNEONAcrossLanes(Instruction* instr) {
 void Simulator::VisitNEONByIndexedElement(Instruction* instr) {
   NEONFormatDecoder nfd(instr);
   VectorFormat vf_r = nfd.GetVectorFormat();
-  VectorFormat vf = nfd.GetVectorFormat(nfd.LongIntegerFormatMap());
+  VectorFormat vf =
+      nfd.GetVectorFormat(NEONFormatDecoder::LongIntegerFormatMap());
 
   SimVRegister& rd = vreg(instr->Rd());
   SimVRegister& rn = vreg(instr->Rn());
@@ -5526,7 +5544,7 @@ void Simulator::VisitNEONByIndexedElement(Instruction* instr) {
         index = (index << 1) | instr->NEONL();
       }
 
-      vf = nfd.GetVectorFormat(nfd.FPFormatMap());
+      vf = nfd.GetVectorFormat(NEONFormatDecoder::FPFormatMap());
 
       switch (instr->Mask(NEONByIndexedElementFPMask)) {
         case NEON_FMUL_byelement:
@@ -6158,7 +6176,8 @@ void Simulator::VisitNEONScalar2RegMisc(Instruction* instr) {
         UNIMPLEMENTED();
     }
   } else {
-    VectorFormat fpf = nfd.GetVectorFormat(nfd.FPScalarFormatMap());
+    VectorFormat fpf =
+        nfd.GetVectorFormat(NEONFormatDecoder::FPScalarFormatMap());
     FPRounding fpcr_rounding = static_cast<FPRounding>(fpcr().RMode());
 
     // These instructions all use a one bit size field, except SQXTUN, SQXTN
@@ -6279,7 +6298,7 @@ void Simulator::VisitNEONScalar3Same(Instruction* instr) {
   SimVRegister& rm = vreg(instr->Rm());
 
   if (instr->Mask(NEONScalar3SameFPFMask) == NEONScalar3SameFPFixed) {
-    vf = nfd.GetVectorFormat(nfd.FPScalarFormatMap());
+    vf = nfd.GetVectorFormat(NEONFormatDecoder::FPScalarFormatMap());
     switch (instr->Mask(NEONScalar3SameFPMask)) {
       case NEON_FMULX_scalar:
         fmulx(vf, rd, rn, rm);
@@ -6388,7 +6407,7 @@ void Simulator::VisitNEONScalar3Same(Instruction* instr) {
 void Simulator::VisitNEONScalarByIndexedElement(Instruction* instr) {
   NEONFormatDecoder nfd(instr, NEONFormatDecoder::LongScalarFormatMap());
   VectorFormat vf = nfd.GetVectorFormat();
-  VectorFormat vf_r = nfd.GetVectorFormat(nfd.ScalarFormatMap());
+  VectorFormat vf_r = nfd.GetVectorFormat(NEONFormatDecoder::ScalarFormatMap());
 
   SimVRegister& rd = vreg(instr->Rd());
   SimVRegister& rn = vreg(instr->Rn());
@@ -6420,7 +6439,7 @@ void Simulator::VisitNEONScalarByIndexedElement(Instruction* instr) {
       vf = vf_r;
       break;
     default:
-      vf = nfd.GetVectorFormat(nfd.FPScalarFormatMap());
+      vf = nfd.GetVectorFormat(NEONFormatDecoder::FPScalarFormatMap());
       index = instr->NEONH();
       if ((instr->FPType() & 1) == 0) {
         index = (index << 1) | instr->NEONL();

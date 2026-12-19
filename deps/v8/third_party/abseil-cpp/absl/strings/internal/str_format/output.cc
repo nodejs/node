@@ -18,8 +18,8 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <cstring>
 
+#include "absl/algorithm/container.h"
 #include "absl/base/config.h"
 #include "absl/strings/string_view.h"
 
@@ -40,8 +40,8 @@ struct ClearErrnoGuard {
 void BufferRawSink::Write(string_view v) {
   size_t to_write = std::min(v.size(), size_);
   if (to_write > 0) {
-    std::memcpy(buffer_, v.data(), to_write);
-    buffer_ += to_write;
+    string_view prefix = v.substr(0, to_write);
+    buffer_ = absl::c_copy(prefix, buffer_);
     size_ -= to_write;
   }
   total_written_ += v.size();

@@ -37,6 +37,7 @@
 #include "src/objects/dictionary-inl.h"
 #include "src/objects/elements-kind.h"
 #include "src/objects/elements.h"
+#include "src/objects/js-objects-inl.h"
 #include "src/objects/module.h"
 #include "src/objects/object-type.h"
 #include "src/objects/objects-inl.h"
@@ -250,17 +251,6 @@ ExternalReference ExternalReference::Create(ApiFunction* fun, Type type) {
 }
 
 // static
-ExternalReference ExternalReference::Create(
-    Isolate* isolate, ApiFunction* fun, Type type, Address* c_functions,
-    const CFunctionInfo* const* c_signatures, unsigned num_functions) {
-#ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-  isolate->simulator_data()->RegisterFunctionsAndSignatures(
-      c_functions, c_signatures, num_functions);
-#endif  //  V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-  return ExternalReference(Redirect(fun->address(), type));
-}
-
-// static
 ExternalReference ExternalReference::Create(Runtime::FunctionId id) {
   return Create(Runtime::FunctionForId(id));
 }
@@ -268,7 +258,7 @@ ExternalReference ExternalReference::Create(Runtime::FunctionId id) {
 // static
 ExternalReference ExternalReference::Create(const Runtime::Function* f) {
   return ExternalReference(
-      Redirect(f->entry, BuiltinCallTypeForResultSize(f->result_size)));
+      Redirect(f->entry(), BuiltinCallTypeForResultSize(f->result_size)));
 }
 
 // static
@@ -491,19 +481,26 @@ FUNCTION_REFERENCE(delete_handle_scope_extensions,
 FUNCTION_REFERENCE(ephemeron_key_write_barrier_function,
                    WriteBarrier::EphemeronKeyWriteBarrierFromCode)
 
-ExternalPointerHandle AllocateAndInitializeYoungExternalPointerTableEntry(
-    Isolate* isolate, Address pointer) {
+namespace {
+
+void InitializeFastApiExternalObjectValue(Isolate* isolate, Address raw_host,
+                                          Address pointer) {
 #ifdef V8_COMPRESS_POINTERS
-  return isolate->external_pointer_table().AllocateAndInitializeEntry(
-      isolate->heap()->young_external_pointer_space(), pointer,
-      kFastApiExternalTypeTag);
+  DisallowGarbageCollection no_gc;
+  // A young allocation can land in old space. Let init_value select the
+  // table space from the host and publish the handle with a release store.
+  Cast<JSExternalObject>(Tagged<Object>(raw_host))
+      ->init_value(isolate, kFastApiExternalTypeTag,
+                   reinterpret_cast<void*>(pointer));
 #else
-  return 0;
+  UNREACHABLE();
 #endif  // V8_COMPRESS_POINTERS
 }
 
-FUNCTION_REFERENCE(allocate_and_initialize_young_external_pointer_table_entry,
-                   AllocateAndInitializeYoungExternalPointerTableEntry)
+}  // namespace
+
+FUNCTION_REFERENCE(initialize_fast_api_external_object_value,
+                   InitializeFastApiExternalObjectValue)
 
 FUNCTION_REFERENCE(get_date_field_function, JSDate::GetField)
 
@@ -557,7 +554,6 @@ FUNCTION_REFERENCE(wasm_switch_wasmfx_stack, wasm::switch_wasmfx_stack)
 FUNCTION_REFERENCE(wasm_return_jspi_stack, wasm::return_jspi_stack)
 FUNCTION_REFERENCE(wasm_return_wasmfx_stack, wasm::return_wasmfx_stack)
 FUNCTION_REFERENCE(wasm_retire_stack, wasm::retire_stack)
-FUNCTION_REFERENCE(wasmfx_set_wasm_code, wasm::wasmfx_set_wasm_code)
 FUNCTION_REFERENCE(wasm_cont_bind, wasm::cont_bind)
 FUNCTION_REFERENCE(wasm_switch_to_the_central_stack,
                    wasm::switch_to_the_central_stack)
@@ -660,7 +656,6 @@ FUNCTION_REFERENCE(wasm_data_drop, wasm::data_drop_wrapper)
 FUNCTION_REFERENCE(wasm_memory_init, wasm::memory_init_wrapper)
 FUNCTION_REFERENCE(wasm_memory_copy, wasm::memory_copy_wrapper)
 FUNCTION_REFERENCE(wasm_memory_fill, wasm::memory_fill_wrapper)
-FUNCTION_REFERENCE(wasm_float64_pow, wasm::float64_pow_wrapper)
 FUNCTION_REFERENCE(wasm_array_copy, wasm::array_copy_wrapper)
 FUNCTION_REFERENCE(wasm_array_fill, wasm::array_fill_wrapper)
 FUNCTION_REFERENCE_WITH_TYPE(wasm_string_to_f64, wasm::flat_string_to_f64,
@@ -689,7 +684,7 @@ class GCedBuffer final : public cppgc::GarbageCollected<GCedBuffer> {
 
 void* allocate_buffer_impl(Isolate* isolate, uint32_t size) {
   void* result = cppgc::MakeGarbageCollected<GCedBuffer>(
-      isolate->heap()->cpp_heap()->GetAllocationHandle(),
+      isolate->heap()->v8_cpp_heap()->GetAllocationHandle(),
       cppgc::AdditionalBytes(size));
   CHECK_NOT_NULL(result);
 #ifdef V8_ENABLE_SANDBOX_HARDWARE_SUPPORT
@@ -1491,10 +1486,6 @@ ExternalReference ExternalReference::binary_operation_feedback_encode_table() {
       BinaryOperationFeedback::GetFeedbackEncodeTableAddress());
 }
 
-ExternalReference ExternalReference::promise_hook_address(Isolate* isolate) {
-  return ExternalReference(isolate->promise_hook_address());
-}
-
 ExternalReference ExternalReference::async_event_delegate_address(
     Isolate* isolate) {
   return ExternalReference(isolate->async_event_delegate_address());
@@ -1512,7 +1503,7 @@ ExternalReference ExternalReference::debug_hook_on_function_call_address(
 ExternalReference ExternalReference::runtime_function_table_address(
     Isolate* isolate) {
   return ExternalReference(
-      const_cast<Runtime::Function*>(Runtime::RuntimeFunctionTable(isolate)));
+      const_cast<Address*>(Runtime::RuntimeFunctionTable(isolate)));
 }
 
 static Address InvalidatePrototypeChainsWrapper(Address raw_map) {
@@ -1893,7 +1884,7 @@ std::ostream& operator<<(std::ostream& os, ExternalReference reference) {
   } else {
     const Runtime::Function* fn =
         Runtime::FunctionForEntry(reference.address());
-    if (fn) os << " <" << fn->name << ".entry>";
+    if (fn) os << " <" << fn->name() << ".entry>";
   }
   return os;
 }

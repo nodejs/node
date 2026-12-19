@@ -1,0 +1,34 @@
+Tests Debugger.stepOut when an exception is thrown before returning.
+Running stepOutToCallerCatch():
+Paused in thrower:
+function thrower() {
+  #debugger;
+  throw new Error('boom');
+
+Paused after stepOut in stepOutToCallerCatch:
+  } catch (e) {
+    let caught = #e.message;
+    return caught;
+
+Running stepOutOverLocalCatch():
+Paused in throwCaughtLocally:
+  try {
+    #debugger;
+    throw new Error('local');
+
+Paused after stepOut in stepOutOverLocalCatch:
+  throwCaughtLocally();
+  let afterCall = #2;
+  return afterCall;
+
+Running stepOutThroughFinallyToCallerCatch():
+Paused in throwThroughFinally:
+  try {
+    #debugger;
+    throw new Error('finally');
+
+Paused after stepOut in stepOutThroughFinallyToCallerCatch:
+  } catch (e) {
+    let caughtFromFinally = #e.message;
+    return caughtFromFinally;
+

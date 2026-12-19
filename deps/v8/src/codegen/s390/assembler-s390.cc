@@ -247,8 +247,12 @@ void CpuFeatures::ProbeImpl(bool cross_compile) {
       supported_.Add(VECTOR_ENHANCE_FACILITY_3);
     }
     // Test for Miscellaneous Instruction Extension Facility 2 - Bit 58
-    if (facilities[0] & (1lu << (63 - 58))) {
+    if (facilities[0] & (one << (63 - 58))) {
       supported_.Add(MISC_INSTR_EXT2);
+    }
+    // Test for Miscellaneous Instruction Extension Facility 3 - Bit 61
+    if (facilities[0] & (one << (63 - 61))) {
+      supported_.Add(MISC_INSTR_EXT3);
     }
     // Test for Miscellaneous Instruction Extension Facility 4 - Bit 84
     if (facilities[1] & (one << (63 - (84 - 64)))) {
@@ -262,6 +266,7 @@ void CpuFeatures::ProbeImpl(bool cross_compile) {
   supported_.Add(GENERAL_INSTR_EXT);
   supported_.Add(FLOATING_POINT_EXT);
   supported_.Add(MISC_INSTR_EXT2);
+  supported_.Add(MISC_INSTR_EXT3);
   supported_.Add(MISC_INSTR_EXT4);
   USE(performSTFLE);  // To avoid assert
   USE(supportsCPUFeature);
@@ -304,6 +309,7 @@ void CpuFeatures::PrintInformation() {
   PrintF("VECTOR_ENHANCE_FACILITY_3=%d ",
          CpuFeatures::IsSupported(VECTOR_ENHANCE_FACILITY_3));
   PrintF("MISC_INSTR_EXT2=%d ", CpuFeatures::IsSupported(MISC_INSTR_EXT2));
+  PrintF("MISC_INSTR_EXT3=%d ", CpuFeatures::IsSupported(MISC_INSTR_EXT3));
   PrintF("MISC_INSTR_EXT4=%d\n", CpuFeatures::IsSupported(MISC_INSTR_EXT4));
 }
 

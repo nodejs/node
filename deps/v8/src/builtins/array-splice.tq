@@ -81,7 +81,7 @@ macro
 FastSplice<FixedArrayType : type extends FixedArrayBase, ElementType: type>(
     implicit context: Context)(args: Arguments, a: JSArray, length: Smi,
     newLength: Smi, actualStart: Smi, insertCount: Smi,
-    actualDeleteCount: Smi): void {
+    actualDeleteCount: Smi): void labels Bailout {
   // Make sure elements are writable.
   array::EnsureWriteableFastElements(a);
 
@@ -102,7 +102,9 @@ FastSplice<FixedArrayType : type extends FixedArrayBase, ElementType: type>(
             UnsafeCast<FixedArrayType>(elements), dstIndex, srcIndex, count);
       } else {
         // Grow.
-        const capacity: Smi = CalculateNewElementsCapacity(newLength);
+        if (newLength > kFixedArrayMaxLength) goto Bailout;
+        const capacity: Smi = SmiMin(
+            CalculateNewElementsCapacity(newLength), kFixedArrayMaxLength);
         const newElements: FixedArrayType = UnsafeCast<FixedArrayType>(
             Extract(elements, 0, actualStart, capacity));
         a.elements = newElements;
@@ -198,12 +200,12 @@ transitioning macro FastArraySplice(
 
   if (IsFastSmiOrTaggedElementsKind(elementsKind)) {
     FastSplice<FixedArray, JSAny>(
-        args, a, length, newLength, actualStart, insertCount,
-        actualDeleteCount);
+        args, a, length, newLength, actualStart, insertCount, actualDeleteCount)
+        otherwise Bailout;
   } else {
     FastSplice<FixedDoubleArray, Number>(
-        args, a, length, newLength, actualStart, insertCount,
-        actualDeleteCount);
+        args, a, length, newLength, actualStart, insertCount, actualDeleteCount)
+        otherwise Bailout;
   }
 
   return deletedResult;

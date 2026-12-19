@@ -83,8 +83,6 @@ class CppGCManagedWrapper final
 
   ManagedTypeId type_id() const { return type_id_; }
 
-  size_t estimated_size() const { return estimated_size_; }
-
   void* shared_ptr_ptr() const { return shared_ptr_ptr_; }
 
  private:
@@ -105,8 +103,6 @@ V8_OBJECT class CppGCManagedBase : public HeapObject {
   DECL_PRINTER(CppGCManagedBase)
 
   CppGCManagedWrapper* GetWrapper() const;
-
-  inline size_t estimated_size() const;
 
   class BodyDescriptor;
 
@@ -349,9 +345,6 @@ class Managed : public Foreign {
   // object stays alive even if our Foreign gets corrupted by an in-sandbox
   // corruption and collected by GC.
   V8_INLINE Ptr ptr() { return Ptr(*GetSharedPtrPtr(GetDestructor())); }
-
-  // Read back the memory estimate that was provided when creating this Managed.
-  size_t estimated_size() const { return GetDestructor()->estimated_size_; }
 
   // Set a new managed object, dropping the old reference.
   void SetManagedObject(std::shared_ptr<CppType> new_managed, Isolate* isolate,

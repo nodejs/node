@@ -7,11 +7,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
+#include <optional>
 #include <span>
+#include <vector>
 
 #include "include/v8-wasm.h"
 #include "src/api/api-inl.h"
+#include "src/base/memory.h"
 #include "src/base/unique-array.h"
+#include "src/codegen/external-reference.h"
+#include "src/codegen/reloc-info-inl.h"
 #include "src/objects/managed.h"
 #include "src/objects/objects-inl.h"
 #include "src/snapshot/code-serializer.h"
@@ -54,12 +60,11 @@ class WasmSerializationTester {
 
   static void BuildWireBytes(Zone* zone, ZoneBuffer* buffer) {
     WasmModuleBuilder* builder = zone->New<WasmModuleBuilder>(zone);
-    TestSignatures sigs;
 
     // Generate 3 functions, and export the last one with the name "increment".
     WasmFunctionBuilder* f;
     for (int i = 0; i < 3; ++i) {
-      f = builder->AddFunction(sigs.i_i());
+      f = builder->AddFunction(TestSignatures::i_i());
       f->EmitCode({WASM_LOCAL_GET(0), kExprI32Const, 1, kExprI32Add, kExprEnd});
     }
     builder->AddExport(kFunctionName, f);
@@ -575,10 +580,9 @@ TEST_F(WasmSerializationTest, DeserializeIndirectCallWithDifferentCanonicalId) {
   ZoneBuffer zone_buffer(&zone);
   {
     WasmModuleBuilder builder{&zone};
-    TestSignatures sigs;
 
     // Add the "call_indirect" function which calls table0[0].
-    ModuleTypeIndex sig_id = builder.AddSignature(sigs.i_i(), true);
+    ModuleTypeIndex sig_id = builder.AddSignature(TestSignatures::i_i(), true);
     WasmFunctionBuilder* f = builder.AddFunction(sig_id);
     f->EmitCode({// (i) => i != 0 ? f(i-1) : 42
                  WASM_IF_ELSE_I(
@@ -674,9 +678,8 @@ TEST_F(WasmSerializationTest, DeserializeIndirectCallWithDifferentCanonicalId) {
   {
     ZoneBuffer buffer(&zone);
     WasmModuleBuilder builder{&zone};
-    TestSignatures sigs;
 
-    ModuleTypeIndex sig_id = builder.AddSignature(sigs.v_v(), true);
+    ModuleTypeIndex sig_id = builder.AddSignature(TestSignatures::v_v(), true);
     WasmFunctionBuilder* f = builder.AddFunction(sig_id);
     f->EmitByte(kExprEnd);
     builder.WriteTo(&buffer);
@@ -880,5 +883,315 @@ TEST_F(WasmSerializationTest, SerializeDetectedFeatures) {
     CHECK_EQ(11, result);
   }
 }
+
+TEST_F(WasmSerializationTest, SerializeFunctionBodyHints) {
+  // Compile with Turbofan right away so serialization succeeds immediately.
+  FlagScope<bool> no_liftoff{&v8_flags.liftoff, false};
+  FlagScope<bool> no_lazy_compilation{&v8_flags.wasm_lazy_compilation, false};
+  FlagScope<bool> expose_gc{&v8_flags.expose_gc, true};
+
+  i::Isolate* i_isolate = WasmExecutionTestBase::InitIsolateOnce();
+  v8::Isolate* v8_isolate = WasmExecutionTestBase::current_isolate();
+  v8::internal::AccountingAllocator allocator;
+  Zone zone(&allocator, ZONE_NAME);
+  HandleScope handle_scope(i_isolate);
+
+  ZoneBuffer buffer(&zone);
+  {
+    WasmModuleBuilder builder{&zone};
+    builder.AddMemory(1, 1);
+    ModuleTypeIndex sig_i_i = builder.AddSignature(TestSignatures::i_i(), true);
+    WasmFunctionBuilder* leaf = builder.AddFunction(sig_i_i);
+    leaf->EmitCode(
+        {WASM_LOOP(WASM_LOAD_MEM(MachineType::Int32(), WASM_LOCAL_GET(0)),
+                   WASM_DROP),
+         WASM_LOCAL_GET(0), WASM_END});
+    builder.AddExport("leaf", leaf);
+
+    WasmFunctionBuilder* caller = builder.AddFunction(sig_i_i);
+    caller->EmitCode(
+        {WASM_LOOP(WASM_CALL_FUNCTION(leaf->func_index(), WASM_LOCAL_GET(0)),
+                   WASM_DROP),
+         WASM_LOCAL_GET(0), WASM_END});
+    builder.AddExport("caller", caller);
+
+    builder.WriteTo(&buffer);
+  }
+
+  FunctionBodyHints expected_leaf_hints;
+  FunctionBodyHints expected_caller_hints;
+  std::weak_ptr<NativeModule> weak_native_module;
+  v8::OwnedBuffer serialized_module;
+  {
+    ErrorThrower thrower(i_isolate, "");
+    {
+      v8::Isolate::Scope isolate_scope(v8_isolate);
+      HandleScope scope(i_isolate);
+      v8::Local<v8::Context> serialization_context =
+          v8::Context::New(v8_isolate);
+      serialization_context->Enter();
+
+      DirectHandle<WasmModuleObject> module_object =
+          GetWasmEngine()
+              ->SyncCompile(
+                  i_isolate, WasmEnabledFeatures::FromIsolate(i_isolate),
+                  CompileTimeImports{}, &thrower, base::UniqueCopyOf(buffer))
+              .ToHandleChecked();
+      CppGCManaged<NativeModule>::Ptr native_module =
+          module_object->native_module();
+      const WasmModule* mod = native_module->module();
+      expected_leaf_hints = mod->functions[0].hints();
+      expected_caller_hints = mod->functions[1].hints();
+      CHECK(expected_leaf_hints.is_valid());
+      CHECK(!expected_leaf_hints.has_calls_in_loop());
+      CHECK(expected_leaf_hints.has_mem_access_in_loop());
+      CHECK_EQ(uint32_t{1} << 0, expected_leaf_hints.loop_read_locals_mask());
+      CHECK(expected_caller_hints.is_valid());
+      CHECK(expected_caller_hints.has_calls_in_loop());
+
+      weak_native_module = native_module.as_shared_ptr();
+      v8::Local<v8::WasmModuleObject> v8_module_object =
+          v8::Utils::ToLocal(module_object);
+      serialized_module = v8_module_object->GetCompiledModule().Serialize();
+    }
+
+    CHECK(!serialized_module.empty());
+
+    const auto end_time =
+        std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (weak_native_module.lock()) {
+      DisableConservativeStackScanningScopeForTesting no_stack_scanning(
+          i_isolate->heap());
+      v8_isolate->RequestGarbageCollectionForTesting(
+          v8::Isolate::kFullGarbageCollection);
+      if (std::chrono::steady_clock::now() > end_time) {
+        FATAL("NativeModule did not die within 60 seconds");
+      }
+    }
+  }
+
+  {
+    v8::Local<v8::Context> deserialization_context =
+        v8::Context::New(WasmExecutionTestBase::current_isolate());
+    deserialization_context->Enter();
+    std::string_view kNoSourceUrl;
+    base::UniqueArray<const uint8_t> wire_bytes_copy =
+        base::UniqueCopyOf(buffer);
+    DirectHandle<WasmModuleObject> module_object =
+        DeserializeNativeModule(i_isolate,
+                                WasmEnabledFeatures::FromIsolate(i_isolate),
+                                serialized_module.as_span(), wire_bytes_copy,
+                                CompileTimeImports{}, kNoSourceUrl)
+            .ToHandleChecked();
+    CppGCManaged<NativeModule>::Ptr native_module =
+        module_object->native_module();
+    const WasmModule* mod = native_module->module();
+    CHECK_EQ(expected_leaf_hints.raw_bits(),
+             mod->functions[0].hints().raw_bits());
+    CHECK_EQ(expected_caller_hints.raw_bits(),
+             mod->functions[1].hints().raw_bits());
+  }
+}
+
+#if V8_TARGET_ARCH_X64
+namespace {
+
+// Locates `code->instructions()` inside a serialized NativeModule buffer
+// without hardcoding serialized header offsets. Marks byte ranges rewritten by
+// NativeModuleSerializer::WriteCode as wildcards and verifies a unique match
+// over all remaining instruction bytes.
+size_t FindSerializedCodeOffset(base::Vector<const uint8_t> serialized,
+                                const WasmCode* code) {
+  base::Vector<uint8_t> instrs = code->instructions();
+  std::vector<bool> relocated(instrs.size(), false);
+  constexpr int kMask =
+      RelocInfo::ModeMask(RelocInfo::WASM_CALL) |
+      RelocInfo::ModeMask(RelocInfo::WASM_STUB_CALL) |
+      RelocInfo::ModeMask(RelocInfo::WASM_CANONICAL_SIG_ID) |
+      RelocInfo::ModeMask(RelocInfo::WASM_CODE_POINTER_TABLE_ENTRY) |
+      RelocInfo::ModeMask(RelocInfo::WASM_EFFECT_HANDLER_SLICE) |
+      RelocInfo::ModeMask(RelocInfo::EXTERNAL_REFERENCE) |
+      RelocInfo::ModeMask(RelocInfo::INTERNAL_REFERENCE) |
+      RelocInfo::ModeMask(RelocInfo::INTERNAL_REFERENCE_ENCODED);
+  for (RelocIterator it(instrs, code->reloc_info(), code->constant_pool(),
+                        kMask);
+       !it.done(); it.next()) {
+    size_t offset =
+        static_cast<size_t>(it.rinfo()->pc() - code->instruction_start());
+    // Conservatively mask sizeof(Address) bytes so both 32-bit and 64-bit
+    // relocation slots are covered uniformly.
+    size_t end = std::min(instrs.size(), offset + sizeof(Address));
+    std::fill(relocated.begin() + offset, relocated.begin() + end, true);
+  }
+
+  std::optional<size_t> match;
+  for (size_t pos = 0; pos + instrs.size() <= serialized.size(); ++pos) {
+    bool equal = true;
+    for (size_t i = 0; i < instrs.size(); ++i) {
+      if (!relocated[i] && serialized[pos + i] != instrs[i]) {
+        equal = false;
+        break;
+      }
+    }
+    if (equal) {
+      CHECK(!match.has_value());
+      match = pos;
+    }
+  }
+  CHECK(match.has_value());
+  return *match;
+}
+
+}  // namespace
+
+// Verifies on x64 that:
+// 1. An i64.const matching ExternalReference::wasm_code_pointer_table() does
+//    not alias with call_indirect's EXTERNAL_REFERENCE load in either order.
+// 2. Serialized EXTERNAL_REFERENCE slots clear the upper 32 bits of the host
+//    pointer rather than only overwriting a 32-bit tag.
+// 3. Deserialization restores the EXTERNAL_REFERENCE slot cleanly.
+TEST_F(WasmSerializationTest, ExternalReferenceRedactedAndNotAliased) {
+  // Compile eagerly with TurboFan (only TurboFan code is serialized) and
+  // disable the native module cache so DeserializeNativeModule actually runs
+  // NativeModuleDeserializer::CopyAndRelocate instead of returning the cached
+  // NativeModule.
+  FlagScope<bool> no_liftoff{&v8_flags.liftoff, false};
+  FlagScope<bool> no_lazy_compilation{&v8_flags.wasm_lazy_compilation, false};
+  FlagScope<bool> partial_pool{&v8_flags.partial_constant_pool, true};
+  FlagScope<bool> no_cache{&v8_flags.wasm_native_module_cache, false};
+
+  i::Isolate* i_isolate = WasmExecutionTestBase::InitIsolateOnce();
+  v8::Isolate* v8_isolate = WasmExecutionTestBase::current_isolate();
+  v8::Isolate::Scope isolate_scope(v8_isolate);
+  HandleScope handle_scope(i_isolate);
+  v8::Local<v8::Context> context = v8::Context::New(v8_isolate);
+  v8::Context::Scope context_scope(context);
+
+  const Address cpt_base =
+      ExternalReference::wasm_code_pointer_table().address();
+
+  for (bool literal_first : {true, false}) {
+    AccountingAllocator allocator;
+    Zone zone(&allocator, ZONE_NAME);
+    ZoneBuffer wire_bytes(&zone);
+    WasmModuleBuilder builder{&zone};
+    builder.AddTable(kWasmFuncRef, 1, 1);
+    if (literal_first) {
+      // Pass i64.const cpt_base as an argument to call_indirect so the literal
+      // is emitted before CallWasmCodePointer's EXTERNAL_REFERENCE load.
+      static constexpr ValueType kSigTypes_v_l[] = {kWasmI64};
+      static constexpr FunctionSig kSig_v_l(0, 1, kSigTypes_v_l);
+      ModuleTypeIndex sig = builder.AddSignature(&kSig_v_l, true);
+      WasmFunctionBuilder* fn = builder.AddFunction(TestSignatures::v_i());
+      fn->EmitCode({WASM_I64V(cpt_base),
+                    WASM_CALL_INDIRECT(sig, WASM_LOCAL_GET(0)), WASM_END});
+      builder.AddExport("f", fn);
+    } else {
+      // Consume the call_indirect result with i64.add(..., i64.const cpt_base)
+      // so CallWasmCodePointer's EXTERNAL_REFERENCE load precedes the literal.
+      static constexpr ValueType kSigTypes_l_i[] = {kWasmI64, kWasmI32};
+      static constexpr FunctionSig kSig_l_i(1, 1, kSigTypes_l_i);
+      ModuleTypeIndex sig = builder.AddSignature(TestSignatures::l_v(), true);
+      WasmFunctionBuilder* fn = builder.AddFunction(&kSig_l_i);
+      fn->EmitCode({WASM_CALL_INDIRECT(sig, WASM_LOCAL_GET(0)),
+                    WASM_I64V(cpt_base), kExprI64Add, WASM_END});
+      builder.AddExport("f", fn);
+    }
+    builder.WriteTo(&wire_bytes);
+
+    ErrorThrower thrower(i_isolate, "");
+    DirectHandle<WasmModuleObject> module_object =
+        GetWasmEngine()
+            ->SyncCompile(
+                i_isolate, WasmEnabledFeatures::FromIsolate(i_isolate),
+                CompileTimeImports{}, &thrower, base::UniqueCopyOf(wire_bytes))
+            .ToHandleChecked();
+    CppGCManaged<NativeModule>::Ptr native_module =
+        module_object->native_module();
+    v8::OwnedBuffer serialized =
+        v8::Utils::ToLocal(module_object)->GetCompiledModule().Serialize();
+    ASSERT_FALSE(serialized.empty());
+
+    WasmCodeRefScope code_ref_scope;
+    WasmCode* code = native_module->GetCode(0);
+    ASSERT_NE(code, nullptr);
+    base::Vector<uint8_t> instrs = code->instructions();
+    std::span<const uint8_t> serialized_span = serialized.as_span();
+    base::Vector<const uint8_t> serialized_vec(serialized_span.data(),
+                                               serialized_span.size());
+    size_t serialized_code_offset =
+        FindSerializedCodeOffset(serialized_vec, code);
+
+    // Every serialized EXTERNAL_REFERENCE slot must have zeroed upper 32 bits,
+    // and call_indirect must retain its CPT EXTERNAL_REFERENCE relocation.
+    std::vector<size_t> cpt_reloc_offsets;
+    for (RelocIterator it(instrs, code->reloc_info(), code->constant_pool(),
+                          RelocInfo::ModeMask(RelocInfo::EXTERNAL_REFERENCE));
+         !it.done(); it.next()) {
+      size_t offset =
+          static_cast<size_t>(it.rinfo()->pc() - code->instruction_start());
+      if (it.rinfo()->target_external_reference() == cpt_base) {
+        cpt_reloc_offsets.push_back(offset);
+      }
+      Address serialized_slot =
+          base::ReadUnalignedValue<Address>(reinterpret_cast<Address>(
+              serialized_vec.begin() + serialized_code_offset + offset));
+      EXPECT_EQ(serialized_slot >> 32, 0u) << "literal_first=" << literal_first;
+    }
+    ASSERT_EQ(cpt_reloc_offsets.size(), 1u)
+        << "literal_first=" << literal_first;
+
+    // Both the i64.const literal and the CPT EXTERNAL_REFERENCE must appear as
+    // separate 8-byte immediates in the expected relative order.
+    std::vector<size_t> raw_cpt_offsets;
+    for (size_t i = 0; i + sizeof(Address) <= instrs.size(); ++i) {
+      Address value = base::ReadUnalignedValue<Address>(
+          reinterpret_cast<Address>(instrs.begin() + i));
+      if (value == cpt_base) {
+        raw_cpt_offsets.push_back(i);
+      }
+    }
+    ASSERT_EQ(raw_cpt_offsets.size(), 2u) << "literal_first=" << literal_first;
+    EXPECT_EQ(cpt_reloc_offsets[0], raw_cpt_offsets[literal_first ? 1 : 0])
+        << "literal_first=" << literal_first;
+
+    // Deserialize into a fresh NativeModule (cache disabled above) and confirm
+    // CopyAndRelocate restores the CPT EXTERNAL_REFERENCE while keeping both
+    // immediate slots intact.
+    base::UniqueArray<const uint8_t> wire_bytes_copy =
+        base::UniqueCopyOf(wire_bytes);
+    DirectHandle<WasmModuleObject> deserialized_module;
+    ASSERT_TRUE(DeserializeNativeModule(
+                    i_isolate, WasmEnabledFeatures::FromIsolate(i_isolate),
+                    serialized_vec, wire_bytes_copy, CompileTimeImports{}, {})
+                    .ToHandle(&deserialized_module));
+    CppGCManaged<NativeModule>::Ptr deserialized_native_module =
+        deserialized_module->native_module();
+    WasmCode* deserialized_code = deserialized_native_module->GetCode(0);
+    ASSERT_NE(deserialized_code, nullptr);
+    EXPECT_NE(deserialized_code, code);
+    base::Vector<uint8_t> deserialized_instrs =
+        deserialized_code->instructions();
+    size_t deserialized_cpt_relocs = 0;
+    for (RelocIterator it(deserialized_instrs, deserialized_code->reloc_info(),
+                          deserialized_code->constant_pool(),
+                          RelocInfo::ModeMask(RelocInfo::EXTERNAL_REFERENCE));
+         !it.done(); it.next()) {
+      if (it.rinfo()->target_external_reference() == cpt_base) {
+        ++deserialized_cpt_relocs;
+      }
+    }
+    EXPECT_EQ(deserialized_cpt_relocs, 1u) << "literal_first=" << literal_first;
+    size_t deserialized_raw_cpt = 0;
+    for (size_t i = 0; i + sizeof(Address) <= deserialized_instrs.size(); ++i) {
+      if (base::ReadUnalignedValue<Address>(reinterpret_cast<Address>(
+              deserialized_instrs.begin() + i)) == cpt_base) {
+        ++deserialized_raw_cpt;
+      }
+    }
+    EXPECT_EQ(deserialized_raw_cpt, 2u) << "literal_first=" << literal_first;
+  }
+}
+#endif  // V8_TARGET_ARCH_X64
 
 }  // namespace v8::internal::wasm

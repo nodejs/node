@@ -152,6 +152,14 @@ void AccountingAllocator::ReturnSegment(Segment* segment) {
   }
 }
 
+TracingAccountingAllocator::~TracingAccountingAllocator() {
+#ifdef V8_ENABLE_PRECISE_ZONE_STATS
+  if (v8_flags.trace_zone_type_stats && !type_stats_.empty()) {
+    type_stats_.Dump(isolate());
+  }
+#endif
+}
+
 void TracingAccountingAllocator::TraceZoneCreationImpl(const Zone* zone) {
   base::MutexGuard lock(&mutex_);
   active_zones_.insert(zone);
@@ -168,12 +176,6 @@ void TracingAccountingAllocator::TraceZoneDestructionImpl(const Zone* zone) {
   UpdateMemoryTrafficAndReportMemoryUsage(zone->segment_bytes_allocated());
   active_zones_.erase(zone);
   nesting_depth_--;
-
-#ifdef V8_ENABLE_PRECISE_ZONE_STATS
-  if (v8_flags.trace_zone_type_stats && active_zones_.empty()) {
-    type_stats_.Dump();
-  }
-#endif
 }
 
 void TracingAccountingAllocator::TraceAllocateSegmentImpl(

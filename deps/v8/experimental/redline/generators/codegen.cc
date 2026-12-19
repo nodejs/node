@@ -64,6 +64,7 @@ GenContext GenContext::Nested(bool is_function, bool is_arrow, bool is_async,
   nested.depth = depth + 1;
   nested.max_depth = max_depth;
   nested.expr_depth = expr_depth;
+  nested.natives = natives;
   nested.out = nullptr;
   if (is_function) {
     nested.syntax.in_function = true;
@@ -96,6 +97,7 @@ GenContext GenContext::Inner(bool in_loop, bool in_switch) const {
   inner.depth = depth + 1;
   inner.max_depth = max_depth;
   inner.expr_depth = expr_depth;
+  inner.natives = natives;
   inner.out = nullptr;
   inner.cannot_throw = cannot_throw;  // the inner block runs here too
   if (in_loop) {
@@ -214,21 +216,43 @@ REDLINE_TUNABLE(kLiteralRandomBigintMax, "codegen.literal.random_bigint_max",
 
 fast::Expression* CodeGen::BigInt() {
   Random& r = rng();
-  static const char* const kBig[] = {"0",
-                                     "1",
-                                     "2",
-                                     "255",
-                                     "256",
-                                     "4294967295",
-                                     "9007199254740993",
-                                     "18446744073709551615",
-                                     "18446744073709551616",
-                                     "340282366920938463463374607431768211456"};
+  static const char* const kPosBig[] = {
+      "0",
+      "1",
+      "2",
+      "255",
+      "256",
+      "4294967295",
+      "9007199254740993",
+      "9223372036854775807",
+      "18446744073709551615",
+      "18446744073709551616",
+      "340282366920938463463374607431768211456"};
+  static const char* const kNegBig[] = {"1",
+                                        "2",
+                                        "16",
+                                        "256",
+                                        "65536",
+                                        "2147483648",
+                                        "2147483649",
+                                        "9007199254740992",
+                                        "9223372036854775808"};
   if (r.Chance(kLiteralBigintTableChance())) {
-    return mk::BigInt(tree(), kBig[r.Index(sizeof(kBig) / sizeof(kBig[0]))]);
+    if (r.Coin()) {
+      return mk::BigInt(tree(),
+                        kPosBig[r.Index(sizeof(kPosBig) / sizeof(kPosBig[0]))]);
+    }
+    return mk::Unary(
+        tree(), UnaryOp::kMinus,
+        mk::BigInt(tree(),
+                   kNegBig[r.Index(sizeof(kNegBig) / sizeof(kNegBig[0]))]));
   }
-  return mk::BigInt(
-      tree(), std::to_string(r.Range(0, kLiteralRandomBigintMax.AsInt())));
+  int64_t val = r.Range(0, kLiteralRandomBigintMax.AsInt());
+  fast::Expression* lit = mk::BigInt(tree(), std::to_string(val));
+  if (val > 0 && r.Coin()) {
+    return mk::Unary(tree(), UnaryOp::kMinus, lit);
+  }
+  return lit;
 }
 
 REDLINE_TUNABLE(kRegExpGeneratedChance, "codegen.regexp.generated_chance", 0.75,
@@ -251,8 +275,15 @@ namespace {
 // (`unicode`: the u or v flag, `sets`: the v flag).
 class RegExpPatternBuilder {
  public:
-  RegExpPatternBuilder(Random& r, bool unicode, bool sets)
-      : r_(r), unicode_(unicode), sets_(sets) {}
+  RegExpPatternBuilder(Random& r, bool unicode, bool sets,
+                       bool allow_groups = true, int max_terms = -1,
+                       int max_depth = -1)
+      : r_(r),
+        unicode_(unicode),
+        sets_(sets),
+        allow_groups_(allow_groups),
+        max_terms_(max_terms > 0 ? max_terms : kRegExpMaxTerms.AsInt()),
+        max_depth_(max_depth >= 0 ? max_depth : kRegExpMaxDepth.AsInt()) {}
 
   std::string Build() {
     std::string out;
@@ -267,8 +298,8 @@ class RegExpPatternBuilder {
       if (i > 0) {
         *out += '|';
       }
-      int terms = 1 + static_cast<int>(r_.Index(
-                          static_cast<size_t>(kRegExpMaxTerms.AsInt())));
+      int terms =
+          1 + static_cast<int>(r_.Index(static_cast<size_t>(max_terms_)));
       for (int k = 0; k < terms; k++) {
         Term(depth, out);
       }
@@ -276,7 +307,7 @@ class RegExpPatternBuilder {
   }
 
   void Term(int depth, std::string* out) {
-    bool nest = depth < kRegExpMaxDepth.AsInt();
+    bool nest = depth < max_depth_;
     switch (r_.Index(nest ? 9 : 6)) {
       case 0:
       case 1:
@@ -333,8 +364,11 @@ class RegExpPatternBuilder {
         break;
       default:
         if (unicode_) {
-          *out += r_.Pick({"\\p{L}", "\\P{L}", "\\p{Lu}", "\\p{Nd}",
-                           "\\p{Script=Greek}", "\\p{ASCII}"});
+          *out += r_.Pick(
+              {"\\p{L}", "\\P{L}", "\\p{Lu}", "\\p{Nd}", "\\p{Decimal_Number}",
+               "\\P{Decimal_Number}", "\\p{Script=Greek}", "\\P{sc=Greek}",
+               "\\p{Script_Extensions=Greek}", "\\P{scx=Latin}", "\\p{ASCII}",
+               "\\P{Any}", "\\p{Changes_When_NFKC_Casefolded}"});
         } else {
           *out += r_.Pick({"ab", "foo", "\\d\\d", "xyz"});
         }
@@ -344,8 +378,11 @@ class RegExpPatternBuilder {
 
   void Class(std::string* out) {
     if (sets_ && r_.Chance(0.4)) {
-      *out += r_.Pick({"[\\p{L}--[a-z]]", "[[a-z]&&[a-f]]", "[\\q{abc|d}]",
-                       "[\\p{ASCII}--\\p{L}]", "[[0-9][a-c]]"});
+      *out +=
+          r_.Pick({"[\\p{L}--[a-z]]", "[[a-z]&&[a-f]]", "[\\q{abc|d}]",
+                   "[\\p{ASCII}--\\p{L}]", "[[0-9][a-c]]",
+                   "[\\p{Script_Extensions=Latin}--[a-z]]",
+                   "[\\p{Decimal_Number}&&[0-9]]", "[\\P{sc=Greek}&&\\p{L}]"});
       return;
     }
     *out += r_.Pick({"[a-z]", "[^a-z]", "[0-9a-f]", "[\\d]", "[\\s\\S]",
@@ -353,6 +390,12 @@ class RegExpPatternBuilder {
   }
 
   void Group(int depth, std::string* out) {
+    if (!allow_groups_) {
+      *out += "(?:";
+      Disjunction(depth + 1, out);
+      *out += ')';
+      return;
+    }
     switch (r_.Index(3)) {
       case 0:
         *out += '(';
@@ -376,9 +419,15 @@ class RegExpPatternBuilder {
       *out += "\\k<g" +
               std::to_string(1 + r_.Index(static_cast<size_t>(names_))) + ">";
     } else if (groups_ > 0) {
-      // In a group, so that a following digit does not extend the number.
-      *out += "(?:\\" +
-              std::to_string(1 + r_.Index(static_cast<size_t>(groups_))) + ")";
+      std::string id =
+          std::to_string(1 + r_.Index(static_cast<size_t>(groups_)));
+      if (r_.Chance(0.25)) {
+        // Nested backreference inside a negative lookahead.
+        *out += "(?!(?:\\" + id + ")(?:a\\" + id + "))(?:\\" + id + ")";
+      } else {
+        // In a group, so that a following digit does not extend the number.
+        *out += "(?:\\" + id + ")";
+      }
     } else {
       Atom(out);
     }
@@ -397,11 +446,54 @@ class RegExpPatternBuilder {
   Random& r_;
   bool unicode_;
   bool sets_;
+  bool allow_groups_;
+  int max_terms_;
+  int max_depth_;
   int groups_ = 0;
   int names_ = 0;
 };
 
 }  // namespace
+
+REDLINE_TUNABLE(kRegExpAnnexBChance, "codegen.regexp.annex_b_chance", 0.25, 0,
+                1,
+                "probability that a non-unicode RegExp literal uses an Annex B "
+                "pattern");
+
+// static
+std::string CodeGen::RandomRegExpFlags(Random& r) {
+  std::string flags;
+  for (char flag : {'d', 'g', 'i', 'm', 's', 'y'}) {
+    if (r.Chance(kRegExpFlagChance())) {
+      flags += flag;
+    }
+  }
+  const bool unicode = r.Chance(kRegExpFlagChance());
+  const bool sets = unicode && r.Coin();
+  if (unicode) {
+    flags += sets ? 'v' : 'u';
+  }
+  return flags;
+}
+
+// static
+std::string CodeGen::RandomRegExpPattern(Random& r, bool unicode, bool sets) {
+  if (!unicode && r.Chance(kRegExpAnnexBChance())) {
+    static const char* const kAnnexB[] = {
+        "a\\q", "a{z}",   "{12,3b", "[z-\\d]", "(x)(x)(x)\\4", "(?=a){1,10}a",
+        "\\c!", "[-123]", "\\8",    "\\9",     "\\011",        "[\\w-a]"};
+    return kAnnexB[r.Index(sizeof(kAnnexB) / sizeof(kAnnexB[0]))];
+  }
+  RegExpPatternBuilder builder(r, unicode, sets);
+  return builder.Build();
+}
+
+// static
+std::string CodeGen::RandomRegExpPiece(Random& r, bool unicode, bool sets) {
+  RegExpPatternBuilder builder(r, unicode, sets, /*allow_groups=*/false,
+                               /*max_terms=*/2, /*max_depth=*/1);
+  return builder.Build();
+}
 
 fast::Expression* CodeGen::RegExp() {
   Random& r = rng();
@@ -409,19 +501,10 @@ fast::Expression* CodeGen::RegExp() {
     const auto& re = r.Pick(env().regexps());
     return mk::RegExp(tree(), re.first, re.second);
   }
-  std::string flags;
-  for (char flag : {'d', 'g', 'i', 'm', 's', 'y'}) {
-    if (r.Chance(kRegExpFlagChance())) {
-      flags += flag;
-    }
-  }
-  bool unicode = r.Chance(kRegExpFlagChance());
-  bool sets = unicode && r.Coin();
-  if (unicode) {
-    flags += sets ? 'v' : 'u';
-  }
-  RegExpPatternBuilder builder(r, unicode, sets);
-  return mk::RegExp(tree(), builder.Build(), flags);
+  const std::string flags = RandomRegExpFlags(r);
+  const bool sets = flags.find('v') != std::string::npos;
+  const bool unicode = sets || flags.find('u') != std::string::npos;
+  return mk::RegExp(tree(), RandomRegExpPattern(r, unicode, sets), flags);
 }
 
 fast::Expression* CodeGen::Nullish() {
@@ -681,7 +764,7 @@ fast::Expression* CodeGen::Expression(int depth) {
       return BuiltinCall();
     case 4: {
       fast::Expression* object = ObjectLike();
-      return MethodCall(object, Builder::GuessType(object));
+      return MethodCall(object, ctx_.builder.GuessExpressionType(object));
     }
     case 5:
       return Property(ObjectLike());
@@ -827,9 +910,9 @@ fast::Expression* CodeGen::ObjectLiteral(int depth) {
           literal_key = BigInt();
           break;
       }
-      properties.push_back(mk::Prop(tree(), literal_key,
-                                    Value(JsType::kUnknown, depth + 1),
-                                    /*computed=*/false));
+      properties.push_back(
+          mk::Prop(tree(), literal_key, Value(JsType::kUnknown, depth + 1),
+                   /*computed=*/literal_key->Is<UnaryExpression>()));
       continue;
     }
     if (!IsIdentifierName(name) && !name.starts_with("Symbol.")) {
@@ -1183,9 +1266,10 @@ REDLINE_TUNABLE(kObjectLikeBuiltinChance, "codegen.object_like.builtin_chance",
 fast::Expression* CodeGen::ObjectLike() {
   Random& r = rng();
   static const JsType kObjectTypes[] = {
-      JsType::kObject, JsType::kArray,      JsType::kFunction, JsType::kMap,
-      JsType::kSet,    JsType::kTypedArray, JsType::kClass,    JsType::kRegExp,
-      JsType::kDate,   JsType::kError,      JsType::kPromise,  JsType::kString};
+      JsType::kObject,  JsType::kArray,      JsType::kFunction, JsType::kMap,
+      JsType::kSet,     JsType::kTypedArray, JsType::kClass,    JsType::kRegExp,
+      JsType::kDate,    JsType::kError,      JsType::kPromise,  JsType::kString,
+      JsType::kIterator};
   if (r.Chance(kObjectLikeVariableChance())) {
     JsType type =
         kObjectTypes[r.Index(sizeof(kObjectTypes) / sizeof(kObjectTypes[0]))];
@@ -1223,7 +1307,17 @@ REDLINE_TUNABLE(kPropertyNameMemberPoolChance,
                 "probability that a property name comes from the small pool "
                 "of member names that classes and object literals use");
 
-fast::Expression* CodeGen::Target() {
+REDLINE_TUNABLE(kCodeGenNamespaceMutationTailChance,
+                "codegen.namespace.mutation_tail_chance", 0.08, 0, 1,
+                "probability that a strict mutation keeps a module namespace "
+                "object under a try-catch guard instead of redirecting");
+
+// static
+double CodeGen::NamespaceMutationTailChance() {
+  return kCodeGenNamespaceMutationTailChance();
+}
+
+fast::Expression* CodeGen::Target(bool allow_namespace_tail) {
   Random& r = rng();
   if (r.Chance(kTargetVariableChance())) {
     if (fast::Identifier* id = MutableVariable()) {
@@ -1231,6 +1325,20 @@ fast::Expression* CodeGen::Target() {
     }
   }
   fast::Expression* object = ObjectLike();
+  if (ctx_.syntax.strict) {
+    if (const auto* obj_id = object->As<Identifier>()) {
+      if (const redline::Variable* v = ctx_.FindVisible(obj_id->name);
+          v != nullptr && v->is_namespace) {
+        if (!allow_namespace_tail || ctx_.cannot_throw ||
+            !r.Chance(kCodeGenNamespaceMutationTailChance())) {
+          if (fast::Identifier* id = MutableVariable()) {
+            return id;
+          }
+          object = ObjectLiteral(1);
+        }
+      }
+    }
+  }
   if (object->Is<ObjectExpression>() || object->Is<ArrayExpression>()) {
     // `[1,2].x = 3` is legal but pointless; prefer a variable if any.
     if (fast::Identifier* id = MutableVariable()) {
@@ -1302,12 +1410,22 @@ fast::Expression* CodeGen::Property(fast::Expression* object) {
     return mk::Index(tree(), object, Key());
   }
   // Type-directed property names when we know the type.
-  JsType type = Builder::GuessType(object);
+  JsType type = ctx_.builder.GuessExpressionType(object);
+  bool is_visible = false;
   if (object->Is<Identifier>()) {
     for (const redline::Variable& v : ctx_.visible) {
       if (v.name == object->Cast<Identifier>()->name) {
         type = v.type;
+        is_visible = true;
         break;
+      }
+    }
+    if (!is_visible) {
+      if (const BuiltinGlobal* g =
+              env().Global(object->Cast<Identifier>()->name);
+          g != nullptr && !g->static_properties.empty() &&
+          r.Chance(kPropertyTypedNameChance())) {
+        return Property(object, r.Pick(g->static_properties));
       }
     }
   }
@@ -1419,12 +1537,29 @@ std::vector<fast::Expression*> CodeGen::Arguments(int min_args, int max_args) {
   return args;
 }
 
+REDLINE_TUNABLE(kBuiltinCallStaticPropertyChance,
+                "codegen.builtin_call.static_property_chance", 0.08, 0, 1,
+                "probability that BuiltinCall reads a static property such as "
+                "RegExp.lastMatch");
+
 fast::Expression* CodeGen::BuiltinCall() {
   ExprDepthGuard guard(ctx_);
   if (TooDeep()) {
     return Leaf(JsType::kUnknown);
   }
   Random& r = rng();
+  if (r.Chance(kBuiltinCallStaticPropertyChance())) {
+    std::vector<const BuiltinGlobal*> prop_globals;
+    for (const BuiltinGlobal& g : env().globals()) {
+      if (!g.static_properties.empty()) {
+        prop_globals.push_back(&g);
+      }
+    }
+    if (!prop_globals.empty()) {
+      const BuiltinGlobal& g = *r.Pick(prop_globals);
+      return Property(GlobalPath(g.name), r.Pick(g.static_properties));
+    }
+  }
   std::vector<const BuiltinGlobal*> candidates;
   for (const BuiltinGlobal& g : env().globals()) {
     if (!g.static_methods.empty() ||
@@ -1476,10 +1611,18 @@ fast::CallExpression* CodeGen::CallMethod(fast::Expression* object,
   return mk::Call(tree(), callee, std::move(args));
 }
 
+REDLINE_TUNABLE(kCallMaxTypedArguments, "codegen.call.max_typed_arguments", 16,
+                0, 64,
+                "most arguments a generated call passes from recorded "
+                "parameter types or method arity");
 REDLINE_TUNABLE(kMethodCallKnownMethodChance,
                 "codegen.method_call.known_method_chance", 0.5, 0, 1,
                 "probability that a method call on a variable with known "
                 "methods (class or literal methods) calls one of them");
+REDLINE_TUNABLE(kMethodCallNamespaceKnownMethodChance,
+                "codegen.method_call.namespace_known_method_chance", 0.9, 0, 1,
+                "probability that a method call on a module namespace object "
+                "calls one of its known exported functions");
 
 fast::Expression* CodeGen::MethodCall(fast::Expression* object, JsType type) {
   ExprDepthGuard guard(ctx_);
@@ -1487,12 +1630,24 @@ fast::Expression* CodeGen::MethodCall(fast::Expression* object, JsType type) {
     return mk::CallMethod(tree(), object, "valueOf", {});
   }
   Random& r = rng();
+  // Module namespaces lack `Object.prototype`, so prefer known methods while
+  // keeping a small tail for missing and non-callable property calls.
+  bool ns_object = false;
+  if (const auto* id = object->As<Identifier>()) {
+    if (const redline::Variable* v = ctx_.FindVisible(id->name)) {
+      ns_object = v->is_namespace;
+    }
+  }
   // A method that the program gave the value, with one argument for each of
   // its parameters. Fuzzilli: MethodCallGenerator, CodeGenerators.swift:2262.
-  if (r.Chance(kMethodCallKnownMethodChance())) {
+  const double known_chance = ns_object
+                                  ? kMethodCallNamespaceKnownMethodChance()
+                                  : kMethodCallKnownMethodChance();
+  if (r.Chance(known_chance)) {
     if (std::optional<KnownKey> method = RandomKnownKey(ctx_, object, true)) {
+      const int arity = std::min(method->arity, kCallMaxTypedArguments.AsInt());
       std::vector<fast::Expression*> args;
-      for (int i = 0; i < method->arity; i++) {
+      for (int i = 0; i < arity; i++) {
         args.push_back(Value(JsType::kUnknown, 1));
       }
       return mk::Call(tree(), Property(object, method->name), std::move(args));
@@ -1568,16 +1723,50 @@ fast::Expression* CodeGen::Construct(JsType type) {
   const BuiltinGlobal& g = *r.Pick(candidates);
   BuiltinFunction f{g.name, g.min_args, g.max_args, g.instance_type};
   f.params = g.params;
-  // Typed arrays and ArrayBuffers take sizes; promises take executors.
-  if (g.instance_type == JsType::kTypedArray ||
-      g.instance_type == JsType::kArrayBuffer) {
+  // Typed arrays and ArrayBuffers use dedicated overloads. Promises take
+  // executors.
+  if (g.instance_type == JsType::kTypedArray) {
+    switch (r.Index(4)) {
+      case 0:
+        return mk::New(tree(), mk::Id(tree(), g.name), {Integer()});
+      case 1: {
+        fast::Expression* ta = Variable(JsType::kTypedArray);
+        if (ta == nullptr) {
+          ta = Instance(JsType::kTypedArray, 1);
+        }
+        if (ta == nullptr) {
+          ta = mk::New(tree(), mk::Id(tree(), "Uint8Array"),
+                       {mk::Num(tree(), 8)});
+        }
+        return mk::New(tree(), mk::Id(tree(), g.name), {ta});
+      }
+      case 2:
+        return mk::New(tree(), mk::Id(tree(), g.name), {ArrayLiteral(1)});
+      default: {
+        fast::Expression* buf = Variable(JsType::kArrayBuffer);
+        if (buf == nullptr) {
+          buf = mk::New(
+              tree(),
+              mk::Id(tree(), r.Coin() ? "SharedArrayBuffer" : "ArrayBuffer"),
+              {mk::Num(tree(), 64)});
+          if (r.Coin()) {
+            double offset = static_cast<double>(8 * r.Index(3));
+            double len = static_cast<double>(1 + r.SmallCount(3));
+            return mk::New(
+                tree(), mk::Id(tree(), g.name),
+                {buf, mk::Num(tree(), offset), mk::Num(tree(), len)});
+          }
+        }
+        return mk::New(tree(), mk::Id(tree(), g.name), {buf});
+      }
+    }
+  }
+  if (g.instance_type == JsType::kArrayBuffer) {
     if (r.Chance(kConstructTypedArraySizeChance())) {
       return mk::New(tree(), mk::Id(tree(), g.name), {Integer()});
     }
-    if (fast::Identifier* id = Variable(JsType::kArrayBuffer)) {
-      return mk::New(tree(), mk::Id(tree(), g.name), {id});
-    }
-    return mk::New(tree(), mk::Id(tree(), g.name), {ArrayLiteral(1)});
+    return mk::New(tree(), mk::Id(tree(), g.name),
+                   {mk::Num(tree(), r.Pick({0.0, 8.0, 16.0, 32.0, 64.0}))});
   }
   if (g.instance_type == JsType::kPromise) {
     std::vector<std::string_view> params = {ctx_.builder.FreshName("resolve"),
@@ -2027,10 +2216,15 @@ REDLINE_TUNABLE(kCallTypedArgumentChance, "codegen.call.typed_argument_chance",
 
 std::vector<fast::Expression*> CodeGen::ArgumentsFor(
     const std::vector<JsType>& types) {
+  ExprDepthGuard guard(ctx_);
   Random& r = rng();
+  const size_t limit = std::min(
+      types.size(),
+      static_cast<size_t>(std::max(0, kCallMaxTypedArguments.AsInt())));
   std::vector<fast::Expression*> args;
-  args.reserve(types.size());
-  for (JsType type : types) {
+  args.reserve(limit);
+  for (size_t i = 0; i < limit; i++) {
+    JsType type = types[i];
     if (type != JsType::kUnknown && r.Chance(kCallTypedArgumentChance())) {
       // A visible variable of the type first: it gives the same value (and
       // the same map) to each call.
@@ -2048,7 +2242,7 @@ fast::CallExpression* CodeGen::CallWithArguments(fast::Expression* callee,
                                                  int max_args) {
   const BindingInfo* info = nullptr;
   if (auto* id = callee->As<Identifier>()) {
-    info = ctx_.builder.InfoOf(id->name);
+    info = ctx_.InfoOf(id->name);
   }
   std::vector<fast::Expression*> args =
       info != nullptr && !info->parameters.empty()

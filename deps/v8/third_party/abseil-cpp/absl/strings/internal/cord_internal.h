@@ -15,6 +15,7 @@
 #ifndef ABSL_STRINGS_INTERNAL_CORD_INTERNAL_H_
 #define ABSL_STRINGS_INTERNAL_CORD_INTERNAL_H_
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <cstddef>
@@ -610,7 +611,10 @@ class ABSL_ATTRIBUTE_TRIVIAL_ABI InlineData {
 
   void copy_max_inline_to(char* dst) const {
     assert(!is_tree());
-    memcpy(dst, rep_.SanitizerSafeCopy().as_chars(), kMaxInline);
+    const Rep& copy = rep_.SanitizerSafeCopy();
+    const absl::string_view chars = copy.max_inline_chars();
+    // Avoid pulling absl/algorithm/container.h into this low-level header.
+    std::copy(chars.begin(), chars.end(), dst);
   }
 
   // Initialize this instance to holding the tree value `rep`,
@@ -688,6 +692,12 @@ class ABSL_ATTRIBUTE_TRIVIAL_ABI InlineData {
 
     char* as_chars() { return this->data + 1; }
     const char* as_chars() const { return this->data + 1; }
+
+    absl::string_view max_inline_chars() const {
+      absl::string_view chars(this->data, sizeof(this->data));
+      chars.remove_prefix(1);
+      return chars;
+    }
 
     bool is_tree() const { return (this->tag() & 1) != 0; }
 

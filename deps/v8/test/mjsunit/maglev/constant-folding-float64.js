@@ -89,3 +89,36 @@ assertEquals(3.5, subtract_minus_zero(3.5));
 assertEquals(0, subtract_minus_zero(-0.0));
 assertNotEquals(-0.0, subtract_minus_zero(-0.0));
 assertOptimized(subtract_minus_zero);
+
+function square(n) {
+  return n ** 2;
+}
+
+function two() {
+  return 2;
+}
+
+function square_after_inlining(n) {
+  return n ** two();
+}
+
+%DisableEagerInlining(two);
+%PrepareFunctionForOptimization(two);
+for (const fun of [square, square_after_inlining]) {
+  %PrepareFunctionForOptimization(fun);
+  assertEquals(2.25, fun(-1.5));
+
+  %OptimizeMaglevOnNextCall(fun);
+  assertEquals(6.25, fun(-2.5));
+  assertSame(0, fun(-0));
+  assertSame(NaN, fun(NaN));
+  assertEquals(Infinity, fun(-Infinity));
+  assertEquals(0, fun(Number.MIN_VALUE));
+  assertEquals(Infinity, fun(Number.MAX_VALUE));
+  assertOptimized(fun);
+
+  let conversions = 0;
+  const x = { valueOf() { ++conversions; return -2.5; } };
+  assertEquals(6.25, fun(x));
+  assertEquals(1, conversions);
+}

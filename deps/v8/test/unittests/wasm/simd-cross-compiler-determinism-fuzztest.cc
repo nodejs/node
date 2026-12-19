@@ -706,6 +706,11 @@ constexpr std::tuple<WasmOpcode, std::array<Simd128, 3>, int, bool>
          {kSimdQuietNanF64WithPayload1, kSimdQuietNanF64WithPayload2,
           Simd128::Splat(int64_t{1})},
          7 % SimdCrossCompilerDeterminismTest::kMaxPreconsumedLiftoffRegs,
+         true},
+        {kExprI32x4DotI8x16I7x16AddS,
+         {Simd128::Splat(int8_t{-128}), Simd128::Splat(int8_t{-128}),
+          Simd128::Splat(int32_t{42})},
+         0,
          true}};
 
 V8_FUZZ_TEST_F(SimdCrossCompilerDeterminismTest, TestTernOp)
@@ -909,7 +914,7 @@ void SimdCrossCompilerDeterminismTest::TestExtMulPairwiseTree(
       << PrintCollection(base::VectorOf(results));
 }
 
-constexpr FuzzExtMulPairwiseTree kDotI8x16AddReduceTree = {
+constexpr FuzzExtMulPairwiseTree kDotI8x16SAddReduceTree = {
     {kExprI16x8ExtMulLowI8x16S, kExprI32x4ExtAddPairwiseI16x8S, 0, 1},
     {kExprI16x8ExtMulHighI8x16S, kExprI32x4ExtAddPairwiseI16x8S, 0, 1},
     kExprI32x4Add,
@@ -918,9 +923,27 @@ constexpr FuzzExtMulPairwiseTree kDotI8x16AddReduceTree = {
     kExprI32x4Add,
     true};
 
-constexpr FuzzExtMulPairwiseTree kDotI8x16AddReduceTreeWithSideUser = {
+constexpr FuzzExtMulPairwiseTree kDotI8x16SAddReduceTreeWithSideUser = {
     {kExprI16x8ExtMulLowI8x16S, kExprI32x4ExtAddPairwiseI16x8S, 0, 1},
     {kExprI16x8ExtMulHighI8x16S, kExprI32x4ExtAddPairwiseI16x8S, 0, 1},
+    kExprI32x4Add,
+    2,
+    true,
+    kExprI32x4Add,
+    false};
+
+constexpr FuzzExtMulPairwiseTree kDotI8x16UAddReduceTree = {
+    {kExprI16x8ExtMulLowI8x16U, kExprI32x4ExtAddPairwiseI16x8U, 0, 1},
+    {kExprI16x8ExtMulHighI8x16U, kExprI32x4ExtAddPairwiseI16x8U, 0, 1},
+    kExprI32x4Add,
+    2,
+    false,
+    kExprI32x4Add,
+    true};
+
+constexpr FuzzExtMulPairwiseTree kDotI8x16UAddReduceTreeWithSideUser = {
+    {kExprI16x8ExtMulLowI8x16U, kExprI32x4ExtAddPairwiseI16x8U, 0, 1},
+    {kExprI16x8ExtMulHighI8x16U, kExprI32x4ExtAddPairwiseI16x8U, 0, 1},
     kExprI32x4Add,
     2,
     true,
@@ -995,8 +1018,10 @@ inline fuzztest::Domain<FuzzExtMulPairwiseTree> ExtMulPairwiseTree() {
 
   // Always include focused dot-product-shaped trees in addition to the fully
   // random tree so shrinking can land on known interesting patterns.
-  return fuzztest::OneOf(fuzztest::Just(kDotI8x16AddReduceTree),
-                         fuzztest::Just(kDotI8x16AddReduceTreeWithSideUser),
+  return fuzztest::OneOf(fuzztest::Just(kDotI8x16SAddReduceTree),
+                         fuzztest::Just(kDotI8x16SAddReduceTreeWithSideUser),
+                         fuzztest::Just(kDotI8x16UAddReduceTree),
+                         fuzztest::Just(kDotI8x16UAddReduceTreeWithSideUser),
                          random_tree);
 }
 

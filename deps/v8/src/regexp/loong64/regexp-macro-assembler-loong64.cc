@@ -283,7 +283,7 @@ void RegExpMacroAssemblerLOONG64::CheckNotBackReferenceIgnoreCase(
     __ Branch(&fail, eq, a3, Operand(247 - 224));
 
     __ bind(&loop_check);
-    __ Branch(&loop, lt, a0, Operand(a1));
+    __ Branch(&loop, Uless, a0, Operand(a1));
     __ jmp(&success);
 
     __ bind(&fail);
@@ -399,7 +399,7 @@ void RegExpMacroAssemblerLOONG64::CheckNotBackReference(int start_reg,
     __ addi_d(a2, a2, char_size());
   }
   BranchOrBacktrack(on_no_match, ne, a3, Operand(a4));
-  __ Branch(&loop, lt, a0, Operand(a1));
+  __ Branch(&loop, Uless, a0, Operand(a1));
 
   // Move current character position to position after match.
   __ Sub_d(current_input_offset(), a2, end_of_input_address());
@@ -752,11 +752,16 @@ DirectHandle<HeapObject> RegExpMacroAssemblerLOONG64::GetCode(
 
       __ li(a0, Operand(stack_limit));
       __ Ld_d(a0, MemOperand(a0, 0));
-      __ Sub_d(a0, sp, a0);
       // Handle it if the stack pointer is already below the stack limit.
-      __ Branch(&stack_limit_hit, le, a0, Operand(zero_reg));
+      // Compare unsigned: while an interrupt is pending the limit is the
+      // sentinel kInterruptLimit (-2), so (sp - limit) wraps to a large
+      // positive value and a signed check would skip the guard, letting the
+      // register file be allocated below the real stack limit.
+      __ Branch(&stack_limit_hit, ls, sp, Operand(a0));
       // Check if there is room for the variable number of registers above
-      // the stack limit.
+      // the stack limit. sp is above the limit here, so the subtraction
+      // cannot wrap.
+      __ Sub_d(a0, sp, a0);
       __ Branch(&stack_ok, hs, a0, extra_space_for_variables);
       // Exit with OutOfMemory exception. There is not enough space on the stack
       // for our working registers.
@@ -1109,12 +1114,7 @@ void RegExpMacroAssemblerLOONG64::PushBacktrack(Label* label) {
     __ nop();
     masm_->label_at_put(label, offset);
     __ bind(&after_constant);
-    if (is_int12(cp_offset)) {
-      __ Ld_wu(a0, MemOperand(code_pointer(), cp_offset));
-    } else {
-      __ Add_d(a0, code_pointer(), cp_offset);
-      __ Ld_wu(a0, MemOperand(a0, 0));
-    }
+    __ Ld_wu(a0, MemOperand(code_pointer(), cp_offset));
   }
   Push(a0);
   CheckStackLimit();

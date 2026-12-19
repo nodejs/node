@@ -161,6 +161,11 @@ static_assert(kTaggedCanConvertToRawObjects);
 StringShape::StringShape(const Tagged<String> str)
     : StringShape(str->map(kAcquireLoad)) {}
 
+StringShape::StringShape(const Tagged<String> str, RelaxedLoadTag)
+    : StringShape(str->map()) {
+  DCHECK(LocalHeap::Current()->is_main_thread());
+}
+
 #if V8_STATIC_ROOTS_BOOL
 StringShape::StringShape(Tagged<Map> map) : map_(map) {
   set_valid();
@@ -242,11 +247,8 @@ inline bool StringShape::IsValidFor(Tagged<String> string) const {
   // conversion from shared to internalized. Make sure that the two shapes are
   // compatible.
 #if V8_STATIC_ROOTS_BOOL
-  // Since the two maps are not equal, one must be a shared string and the
-  // other an internalized string, in exactly that combination. All other
-  // properties (sequential vs external, one vs two byte) should be the same.
-  // The following transitions are the only possible ones -- in particular,
-  // shared uncached external strings cannot be internalized in-place.
+  // Since the two maps are not equal, one must be a shared sequential string
+  // and the other a sequential internalized string, with the same encoding.
   Tagged_t before_map_val = V8HeapCompressionScheme::CompressObject(map_.ptr());
   Tagged_t after_map_val = V8HeapCompressionScheme::CompressObject(map.ptr());
   if (before_map_val == StaticReadOnlyRoot::kSharedSeqOneByteStringMap) {
@@ -255,20 +257,11 @@ inline bool StringShape::IsValidFor(Tagged<String> string) const {
   if (before_map_val == StaticReadOnlyRoot::kSharedSeqTwoByteStringMap) {
     return after_map_val == StaticReadOnlyRoot::kInternalizedTwoByteStringMap;
   }
-  if (before_map_val == StaticReadOnlyRoot::kSharedExternalOneByteStringMap) {
-    return after_map_val ==
-           StaticReadOnlyRoot::kExternalInternalizedOneByteStringMap;
-  }
-  if (before_map_val == StaticReadOnlyRoot::kSharedExternalTwoByteStringMap) {
-    return after_map_val ==
-           StaticReadOnlyRoot::kExternalInternalizedTwoByteStringMap;
-  }
   return false;
 #else
-  // Since the two types are not equal, one must be a shared string and the
-  // other an internalized string, in exactly that combination. All other
-  // properties (sequential vs external, one vs two byte) should be the same,
-  // so the XOR of the two instance types should be precisely
+  // Since the two types are not equal, one must be a shared sequential string
+  // and the other a sequential internalized string, with the same encoding, so
+  // the XOR of the two instance types should be precisely
   // `kSharedStringTag | kNotInternalizedTag`.
   static_assert(
       (INTERNALIZED_ONE_BYTE_STRING_TYPE ^ SHARED_SEQ_ONE_BYTE_STRING_TYPE) ==
@@ -922,19 +915,9 @@ V8_EXPORT_PRIVATE HandleType<String> String::SlowFlatten(
         isolate->factory()
             ->NewRawOneByteString(length, allocation)
             .ToHandleChecked();
-    // When the ConsString had a forwarding index, it is possible that it was
-    // transitioned to a ThinString (and eventually shortcutted to
-    // InternalizedString) during GC.
-    if constexpr (v8_flags.always_use_string_forwarding_table.value()) {
-      if (!IsConsString(*cons)) {
-        DCHECK(IsInternalizedString(*cons) || IsThinString(*cons));
-        return String::Flatten(isolate, cons, allocation);
-      }
-    }
     DisallowGarbageCollection no_gc;
     Tagged<ConsString> raw_cons = *cons;
-    WriteToFlat2(flat->GetChars(no_gc), raw_cons, 0, length,
-                 SharedStringAccessGuardIfNeeded::NotNeeded(), no_gc);
+    WriteToFlat2(flat->GetChars(no_gc), raw_cons, 0, length, no_gc);
     raw_cons->set_first(*flat);
     raw_cons->set_second(ReadOnlyRoots(isolate).empty_string());
     result = flat;
@@ -943,19 +926,9 @@ V8_EXPORT_PRIVATE HandleType<String> String::SlowFlatten(
         isolate->factory()
             ->NewRawTwoByteString(length, allocation)
             .ToHandleChecked();
-    // When the ConsString had a forwarding index, it is possible that it was
-    // transitioned to a ThinString (and eventually shortcutted to
-    // InternalizedString) during GC.
-    if constexpr (v8_flags.always_use_string_forwarding_table.value()) {
-      if (!IsConsString(*cons)) {
-        DCHECK(IsInternalizedString(*cons) || IsThinString(*cons));
-        return String::Flatten(isolate, cons, allocation);
-      }
-    }
     DisallowGarbageCollection no_gc;
     Tagged<ConsString> raw_cons = *cons;
-    WriteToFlat2(flat->GetChars(no_gc), raw_cons, 0, length,
-                 SharedStringAccessGuardIfNeeded::NotNeeded(), no_gc);
+    WriteToFlat2(flat->GetChars(no_gc), raw_cons, 0, length, no_gc);
     raw_cons->set_first(*flat);
     raw_cons->set_second(ReadOnlyRoots(isolate).empty_string());
     result = flat;
@@ -1497,11 +1470,6 @@ void ExternalString::InitPointerTableFields(Isolate* isolate) {
   resource_data_.Init(address(), isolate, kNullAddress);
 }
 
-void ExternalString::VisitExternalPointers(ObjectVisitor* visitor) {
-  if (is_uncached()) return;
-  visitor->VisitExternalPointer(this, ExternalPointerSlot(&resource_data_));
-}
-
 ExternalStringResourceWrapper* ExternalString::resource_wrapper(
     Isolate* isolate) const {
   return reinterpret_cast<ExternalStringResourceWrapper*>(
@@ -1555,12 +1523,6 @@ void ExternalString::UpdateDataCacheImpl(Isolate* isolate, Resource* resource) {
   } else {
     resource_data_.store(isolate, reinterpret_cast<Address>(resource->data()));
   }
-}
-
-v8::String::ExternalStringResourceBase*
-ExternalString::ReleaseResourceForTesting(Isolate* isolate) {
-  ExternalStringResourceWrapper* wrapper = resource_wrapper(isolate);
-  return wrapper ? wrapper->ReleaseResource() : nullptr;
 }
 
 const ExternalOneByteString::Resource* ExternalOneByteString::resource() const {
@@ -1913,8 +1875,6 @@ bool String::IsInPlaceInternalizable(InstanceType instance_type) {
     case SHARED_SEQ_ONE_BYTE_STRING_TYPE:
     case EXTERNAL_TWO_BYTE_STRING_TYPE:
     case EXTERNAL_ONE_BYTE_STRING_TYPE:
-    case SHARED_EXTERNAL_TWO_BYTE_STRING_TYPE:
-    case SHARED_EXTERNAL_ONE_BYTE_STRING_TYPE:
       return true;
     default:
       return false;

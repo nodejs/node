@@ -20,6 +20,7 @@
 #include "include/v8-isolate.h"
 #include "include/v8-local-handle.h"
 #include "include/v8-promise.h"
+#include "include/v8-regexp.h"
 #include "include/v8-script.h"
 #include "include/v8-util.h"
 #include "src/base/enum-set.h"
@@ -34,6 +35,7 @@ class V8Inspector;
 namespace v8 {
 
 class Platform;
+class TryCatch;
 
 namespace internal {
 struct CoverageBlock;
@@ -594,7 +596,7 @@ V8_EXPORT_PRIVATE v8::MaybeLocal<v8::Value> EvaluateGlobal(
     v8::Isolate* isolate, v8::Local<v8::String> source, EvaluateGlobalMode mode,
     bool repl_mode = false);
 
-int GetDebuggingId(v8::Local<v8::Function> function);
+V8_EXPORT_PRIVATE int GetDebuggingId(v8::Local<v8::Function> function);
 
 V8_EXPORT_PRIVATE bool SetFunctionBreakpoint(v8::Local<v8::Function> function,
                                              v8::Local<v8::String> condition,
@@ -635,14 +637,20 @@ class V8_NODISCARD DisableBreakScope {
 
 class V8_NODISCARD SideEffectCheckScope {
  public:
-  explicit SideEffectCheckScope(v8::Isolate* isolate);
-  ~SideEffectCheckScope();
-  static bool IsActive(v8::Isolate* isolate);
+  V8_EXPORT_PRIVATE explicit SideEffectCheckScope(v8::Isolate* isolate);
+  V8_EXPORT_PRIVATE ~SideEffectCheckScope();
+  V8_EXPORT_PRIVATE static bool IsActive(v8::Isolate* isolate);
 
  private:
   i::Isolate* isolate_;
   std::unique_ptr<i::DisableBreak> disable_break_scope_;
 };
+
+// Returns true if a termination exception caught by |try_catch| must be
+// propagated rather than consumed (because there is an enclosing v8::TryCatch,
+// active V8 call depth, or SideEffectCheckScope).
+V8_EXPORT_PRIVATE bool MustPropagateTerminationException(
+    v8::Isolate* isolate, const v8::TryCatch& try_catch);
 
 class EphemeronTable : public v8::Object {
  public:
@@ -749,6 +757,22 @@ void RecordAsyncStackTaggingCreateTaskCall(v8::Isolate* isolate);
 
 uint64_t GetIsolateId(v8::Isolate* isolate);
 void SetIsolateId(v8::Isolate* isolate, uint64_t id);
+
+// Returns whether JavaScript execution is currently allowed on `isolate`.
+V8_EXPORT_PRIVATE bool IsJavascriptExecutionAllowed(v8::Isolate* isolate);
+
+// Creates a minimal Context without installing V8 extensions so no JavaScript
+// runs during context creation (safe under DisallowJavascriptExecution).
+V8_EXPORT_PRIVATE MaybeLocal<Context> CreateBareContext(v8::Isolate* isolate);
+
+// Executes a RegExp directly via C++/Irregexp without entering JavaScript.
+// Returns the match start offset, or -1 if no match is found, or Nothing<int>()
+// if an exception (such as stack overflow or termination) occurred.
+V8_EXPORT_PRIVATE Maybe<int> ExecRegExp(v8::Isolate* isolate,
+                                        v8::Local<v8::Context> context,
+                                        v8::Local<v8::RegExp> regexp,
+                                        v8::Local<v8::String> subject,
+                                        int* match_length);
 
 }  // namespace debug
 }  // namespace v8

@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <iterator>
+
 #include "src/builtins/builtins-utils-gen.h"
 #include "src/builtins/builtins.h"
 #include "src/codegen/code-stub-assembler-inl.h"
@@ -318,7 +320,7 @@ TF_BUILTIN(AtomicsLoad, SharedArrayBufferBuiltinsAssembler) {
   };
   Label* case_labels[] = {&i8, &u8, &i16, &u16, &i32, &u32, &i64, &u64};
   Switch(elements_kind, &other, case_values, case_labels,
-         arraysize(case_labels));
+         std::size(case_labels));
 
   BIND(&i8);
   Return(SmiFromInt32(AtomicLoad<Int8T>(AtomicMemoryOrder::kSeqCst,
@@ -411,7 +413,7 @@ TF_BUILTIN(AtomicsStore, SharedArrayBufferBuiltinsAssembler) {
   };
   Label* case_labels[] = {&u8, &u8, &u16, &u16, &u32, &u32};
   Switch(elements_kind, &other, case_values, case_labels,
-         arraysize(case_labels));
+         std::size(case_labels));
 
   BIND(&u8);
   AtomicStore(MachineRepresentation::kWord8, AtomicMemoryOrder::kSeqCst,
@@ -520,7 +522,7 @@ TF_BUILTIN(AtomicsExchange, SharedArrayBufferBuiltinsAssembler) {
       &i8, &u8, &i16, &u16, &i32, &u32,
   };
   Switch(elements_kind, &other, case_values, case_labels,
-         arraysize(case_labels));
+         std::size(case_labels));
 
   BIND(&i8);
   Return(SmiFromInt32(
@@ -659,7 +661,7 @@ TF_BUILTIN(AtomicsCompareExchange, SharedArrayBufferBuiltinsAssembler) {
       &i8, &u8, &i16, &u16, &i32, &u32,
   };
   Switch(elements_kind, &other, case_values, case_labels,
-         arraysize(case_labels));
+         std::size(case_labels));
 
   BIND(&i8);
   Return(SmiFromInt32(Signed(AtomicCompareExchange(
@@ -822,7 +824,7 @@ void SharedArrayBufferBuiltinsAssembler::AtomicBinopBuiltinCommon(
       &i8, &u8, &i16, &u16, &i32, &u32,
   };
   Switch(elements_kind, &other, case_values, case_labels,
-         arraysize(case_labels));
+         std::size(case_labels));
 
   BIND(&i8);
   Return(SmiFromInt32(Signed(

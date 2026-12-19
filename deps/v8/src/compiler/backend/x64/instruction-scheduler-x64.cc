@@ -30,13 +30,9 @@ ArchInstResource InstructionScheduler::GetInstructionResource(
 int InstructionScheduler::GetTargetInstructionFlags(
     const Instruction* instr) const {
   switch (instr->arch_opcode()) {
-    case kX64TraceInstruction:
-      return kHasSideEffect;
     case kX64Add:
     case kX64Add32:
-    case kX64Add128:
     case kX64Add64_3:
-    case kX64Sub128:
     case kX64And:
     case kX64And32:
     case kX64Cmp:
@@ -359,6 +355,18 @@ int InstructionScheduler::GetTargetInstructionFlags(
       return (instr->addressing_mode() == kMode_None)
                  ? kNoOpcodeFlags
                  : kIsLoadOperation | kHasSideEffect;
+
+    case kX64Add128:
+    case kX64Sub128: {
+      // b_low's addressing mode is encoded in AddressingModeField and b_high's
+      // in MiscField.
+      AddressingMode b_high_mode =
+          static_cast<AddressingMode>(MiscField::decode(instr->opcode()));
+      return (instr->addressing_mode() == kMode_None &&
+              b_high_mode == kMode_None)
+                 ? kNoOpcodeFlags
+                 : kIsLoadOperation | kHasSideEffect;
+    }
 
     case kX64Idiv:
     case kX64Idiv32:

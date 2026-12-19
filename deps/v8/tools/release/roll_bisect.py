@@ -341,8 +341,15 @@ def main():
             'https://cr-buildbucket.appspot.com/prpc/buildbucket.v2.Builds/ScheduleBuild',
             method="POST",
             headers={
+                # Scheduling builds backed by Turbo CI requires
+                # androidbuild.internal in addition to userinfo.email
+                # (b/454194663).
                 'Authorization':
-                    'Bearer %s' % auth.Authenticator().get_access_token().token
+                    'Bearer %s' % auth.Authenticator(
+                        scopes=(
+                            f'{auth.OAUTH_SCOPE_EMAIL} '
+                            'https://www.googleapis.com/auth/'
+                            'androidbuild.internal')).get_access_token().token
             },
             body={
                 "builder": {

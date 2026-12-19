@@ -159,6 +159,13 @@ V8_OBJECT class WasmModuleObject : public JSObject {
   inline void set_script(Tagged<Script> value,
                          WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
+  using IsEsmField = base::BitField<bool, 0, 1>;
+
+  inline int flags() const;
+  inline void set_flags(int value);
+  inline bool is_esm() const;
+  inline void set_is_esm(bool value);
+
   inline CppGCManaged<wasm::NativeModule>::Ptr native_module()
       V8_LIFETIME_BOUND;
 
@@ -202,6 +209,7 @@ V8_OBJECT class WasmModuleObject : public JSObject {
 
   TaggedMember<CppGCManaged<wasm::NativeModule>> managed_native_module_;
   TaggedMember<Script> script_;
+  TaggedMember<Smi> flags_;
 } V8_OBJECT_END;
 
 inline constexpr int WasmModuleObject::kManagedNativeModuleOffsetEnd =
@@ -319,9 +327,6 @@ V8_OBJECT class WasmTableObject : public JSObject {
       int target_func_index
 #endif  // V8_ENABLE_DRUMBRAKE
   );
-  static void UpdateDispatchTable(
-      Isolate* isolate, DirectHandle<WasmDispatchTable> dispatch_table,
-      int entry_index, DirectHandle<WasmCapiFunction> capi_function);
 
   V8_EXPORT_PRIVATE static void SetFunctionTablePlaceholder(
       Isolate* isolate, DirectHandle<WasmTableObject> table, int entry_index,
@@ -596,7 +601,7 @@ V8_OBJECT class V8_EXPORT_PRIVATE WasmTrustedInstanceData
   // `tagged_globals_buffer`: Storage for ref-typed globals.
   DECL_ACCESSORS(tagged_globals_buffer, Tagged<FixedArray>)
   // tables: FixedArray of WasmTableObject.
-  DECL_OPTIONAL_ACCESSORS(tables, Tagged<FixedArray>)
+  DECL_ACCESSORS(tables, Tagged<FixedArray>)
   DECL_PROTECTED_POINTER_ACCESSORS(dispatch_table_for_imports,
                                    WasmDispatchTableForImports)
   // `imported_mutable_globals_buffers`: Stores (per imported mutable global)
@@ -620,7 +625,7 @@ V8_OBJECT class V8_EXPORT_PRIVATE WasmTrustedInstanceData
   DECL_PROTECTED_POINTER_ACCESSORS(dispatch_table0, WasmDispatchTable)
   DECL_PROTECTED_POINTER_ACCESSORS(dispatch_tables, ProtectedFixedArray)
   inline Tagged<WasmDispatchTable> dispatch_table(uint32_t i) const;
-  DECL_PROTECTED_POINTER_ACCESSORS(tags_table, TrustedFixedArray)
+  DECL_OPTIONAL_ACCESSORS(tags_table, Tagged<FixedArray>)
   DECL_ACCESSORS(func_refs, Tagged<FixedArray>)
   DECL_ACCESSORS(managed_object_maps, Tagged<FixedArray>)
   DECL_ACCESSORS(feedback_vectors, Tagged<FixedArray>)
@@ -646,7 +651,7 @@ V8_OBJECT class V8_EXPORT_PRIVATE WasmTrustedInstanceData
   DECL_PROTECTED_POINTER_ACCESSORS(data_segments,
                                    TrustedPodArray<wasm::WireBytesRef>)
   DECL_ACCESSORS(element_segments, Tagged<FixedArray>)
-  DECL_PRIMITIVE_ACCESSORS(break_on_entry, uint8_t)
+  DECL_BOOLEAN_ACCESSORS(break_on_entry)
 
   // Clear uninitialized padding space. This ensures that the snapshot content
   // is deterministic. Depending on the V8 build mode there could be no padding.
@@ -696,7 +701,7 @@ V8_OBJECT class V8_EXPORT_PRIVATE WasmTrustedInstanceData
   IF_WASM_DRUMBRAKE(V, kProtectedInterpreterHandleOffset, kTaggedSize)    \
   V(kTablesOffset, kTaggedSize)                                           \
   V(kProtectedDispatchTablesOffset, kTaggedSize)                          \
-  V(kProtectedTagsTableOffset, kTaggedSize)                               \
+  V(kTagsTableOffset, kTaggedSize)                                        \
   V(kFuncRefsOffset, kTaggedSize)                                         \
   V(kManagedObjectMapsOffset, kTaggedSize)                                \
   V(kFeedbackVectorsOffset, kTaggedSize)                                  \
@@ -710,14 +715,11 @@ V8_OBJECT class V8_EXPORT_PRIVATE WasmTrustedInstanceData
 
   DEFINE_FIELD_OFFSET_CONSTANTS(sizeof(ExposedTrustedObject), FIELD_LIST)
   static_assert(IsAligned(kHeaderSize, kTaggedSize));
-  // TODO(ishell, v8:8875): When pointer compression is enabled 8-byte size
-  // fields (external pointers, doubles and BigInt data) are only kTaggedSize
-  // aligned so checking for alignments of fields bigger than kTaggedSize
-  // doesn't make sense until v8:8875 is fixed.
-#define ASSERT_FIELD_ALIGNED(offset, size)                                 \
-  static_assert(size == 0 || IsAligned(offset, size) ||                    \
-                (COMPRESS_POINTERS_BOOL && (size == kSystemPointerSize) && \
-                 IsAligned(offset, kTaggedSize)));
+  // System-pointer-sized fields must remain aligned to kSystemPointerSize
+  // relative to the object start so kDoubleAligned allocation keeps them from
+  // straddling a cache-line boundary.
+#define ASSERT_FIELD_ALIGNED(offset, size) \
+  static_assert(size == 0 || IsAligned(offset, size));
   FIELD_LIST(ASSERT_FIELD_ALIGNED)
 #undef ASSERT_FIELD_ALIGNED
 #undef FIELD_LIST
@@ -733,6 +735,7 @@ V8_OBJECT class V8_EXPORT_PRIVATE WasmTrustedInstanceData
   V(kImportedMutableGlobalsBuffersOffset, "imported_mutable_globals_buffers") \
   V(kImportedMutableGlobalsOffsetsOffset, "imported_mutable_globals_offsets") \
   V(kTablesOffset, "tables")                                                  \
+  V(kTagsTableOffset, "tags_table")                                           \
   V(kFuncRefsOffset, "func_refs")                                             \
   V(kManagedObjectMapsOffset, "managed_object_maps")                          \
   V(kFeedbackVectorsOffset, "feedback_vectors")                               \
@@ -747,7 +750,6 @@ V8_OBJECT class V8_EXPORT_PRIVATE WasmTrustedInstanceData
   V(kProtectedDispatchTable0Offset, "dispatch_table0")                         \
   V(kProtectedDispatchTablesOffset, "dispatch_tables")                         \
   V(kProtectedDispatchTableForImportsOffset, "dispatch_table_for_imports")     \
-  V(kProtectedTagsTableOffset, "tags_table")                                   \
   IF_WASM_DRUMBRAKE(V, kProtectedInterpreterHandleOffset,                      \
                     "interpreter_handle")                                      \
   V(kProtectedManagedNativeModuleOffset, "managed_native_module")
@@ -1284,8 +1286,10 @@ class WasmCapiFunction : public JSFunction {
  public:
   static bool IsWasmCapiFunction(Tagged<Object> object);
 
+  // Creates a new C-API function wrapping the C++ host {callback}. {sig} must
+  // be a canonical, non-shared function signature with no supertypes.
   static DirectHandle<WasmCapiFunction> New(
-      Isolate* isolate, Address call_target,
+      Isolate* isolate, Address callback,
       DirectHandle<CppGCManagedBase> embedder_data,
       const wasm::CanonicalSig* sig);
 
@@ -1349,7 +1353,9 @@ inline constexpr int WasmFunctionData::kSize = sizeof(WasmFunctionData);
 // see the {SharedFunctionInfo::HasWasmExportedFunctionData} predicate.
 V8_OBJECT class WasmExportedFunctionData : public WasmFunctionData {
  public:
-  DECL_PROTECTED_POINTER_ACCESSORS(instance_data, WasmTrustedInstanceData)
+  inline Tagged<WasmTrustedInstanceData> instance_data() const;
+  inline void set_instance_data(Tagged<WasmTrustedInstanceData> value,
+                                WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
   DECL_CODE_POINTER_ACCESSORS(c_wrapper_code)
 
   inline int function_index() const;
@@ -1395,11 +1401,17 @@ V8_OBJECT class WasmImportData : public TrustedObject {
   DECL_PRINTER(WasmImportData)
   DECL_VERIFIER(WasmImportData)
 
-  // The instance data of the importing module. It is used to load memory
-  // start/size for fast API calls, and for tier-up of wasm-to-js wrappers.
-  // This field is null for C-API functions (WasmCapiFunctionData).
+  // The instance data of the importing module, or a
+  // {TrustedManaged<wasm::WasmWrapperHandle>} keeping the compiled wrapper
+  // alive in trusted space for C-API functions ({WasmCapiFunctionData}, null
+  // in wasm_jitless mode). For regular imports, the instance data is used to
+  // load memory start/size for fast API calls, and for tier-up of wasm-to-js
+  // wrappers. {importing_instance_data} and {wrapper_handle} are mutually
+  // exclusive.
   DECL_PROTECTED_POINTER_ACCESSORS(importing_instance_data,
                                    WasmTrustedInstanceData)
+  DECL_PROTECTED_POINTER_ACCESSORS(wrapper_handle,
+                                   TrustedManaged<wasm::WasmWrapperHandle>)
 
   inline Tagged<NativeContext> native_context() const;
   inline void set_native_context(Tagged<NativeContext> value,
@@ -1433,8 +1445,8 @@ V8_OBJECT class WasmImportData : public TrustedObject {
   static const int kSize;
 
  public:
-  ProtectedTaggedMember<WasmTrustedInstanceData>
-      protected_importing_instance_data_;
+  ProtectedTaggedMember<UnionOf<WasmTrustedInstanceData, TrustedForeign>>
+      protected_importing_instance_data_or_wrapper_handle_;
   TaggedMember<NativeContext> native_context_;
   TaggedMember<UnionOf<JSReceiver, Undefined>> callable_;
   TaggedMember<Cell> wrapper_budget_;
@@ -1479,6 +1491,7 @@ V8_OBJECT class WasmInternalFunction : public ExposedTrustedObject {
   // Returns the instance data associated with the implicit_arg.
   // If the implicit_arg is a WasmTrustedInstanceData, it is returned directly.
   // If it is a WasmImportData, its importing_instance_data is returned.
+  // Must only be called when function_index() >= 0 (not for WasmCapiFunctions).
   inline Tagged<WasmTrustedInstanceData> instance_data() const;
 
   inline Tagged<UnionOf<JSFunction, Undefined>> external() const;
@@ -1553,6 +1566,9 @@ V8_OBJECT class WasmCapiFunctionData : public WasmFunctionData {
   inline void set_embedder_data(Tagged<CppGCManagedBase> value,
                                 WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
+  inline Address callback() const;
+  inline void set_callback(Address value);
+
   DECL_PRINTER(WasmCapiFunctionData)
   DECL_VERIFIER(WasmCapiFunctionData)
 
@@ -1563,6 +1579,7 @@ V8_OBJECT class WasmCapiFunctionData : public WasmFunctionData {
 
  public:
   TaggedMember<CppGCManagedBase> embedder_data_;
+  UnalignedValueMember<Address> callback_;
 } V8_OBJECT_END;
 
 inline constexpr int WasmCapiFunctionData::kHeaderSize =
@@ -1660,8 +1677,8 @@ class WasmScript : public AllStatic {
   // Return an empty handle if no breakpoint is hit at that location, or a
   // FixedArray with all hit breakpoint objects.
   static MaybeDirectHandle<FixedArray> CheckBreakPoints(
-      Isolate*, DirectHandle<Script>, int position,
-      StackFrameId stack_frame_id);
+      Isolate*, DirectHandle<Script>, int position, StackFrameId stack_frame_id,
+      bool* has_break_points = nullptr);
 
  private:
   // Helper functions that update the breakpoint info list.
@@ -1698,8 +1715,8 @@ V8_OBJECT class WasmTypeInfo : public HeapObject {
   inline uint32_t canonical_type() const;
   inline void set_canonical_type(uint32_t value);
 
-  inline uint32_t canonical_element_type() const;
-  inline void set_canonical_element_type(uint32_t value);
+  inline uint32_t element_type_or_tagged_field_mask() const;
+  inline void set_element_type_or_tagged_field_mask(uint32_t value);
 
   inline int supertypes_length() const;
   inline void set_supertypes_length(int value);
@@ -1711,6 +1728,16 @@ V8_OBJECT class WasmTypeInfo : public HeapObject {
   inline wasm::CanonicalValueType type() const;
   inline wasm::CanonicalTypeIndex type_index() const;
   inline wasm::CanonicalValueType element_type() const;  // Only for WasmArrays.
+  // Only for WasmStruct / WasmCustomMap.
+  inline uint32_t struct_tagged_field_mask() const;
+
+  // For WasmStruct / WasmCustomMap maps, {element_type_or_tagged_field_mask_}
+  // encodes a 31-bit bitmask of tagged-sized payload slots (offset = slot *
+  // kTaggedSize after kHeaderSize) holding references so GC scanning avoids
+  // off-heap TypeCanonicalizer::LookupStruct. Bit 31 marks overflow (a tagged
+  // field at slot >= 31).
+  static constexpr uint32_t kMaxFastStructTaggedSlots = 31;
+  static constexpr uint32_t kStructTaggedFieldMaskOverflow = 1u << 31;
 
   DECL_PRINTER(WasmTypeInfo)
   DECL_VERIFIER(WasmTypeInfo)
@@ -1724,7 +1751,7 @@ V8_OBJECT class WasmTypeInfo : public HeapObject {
   static const int kHeaderSize;
 
   uint32_t canonical_type_;
-  uint32_t canonical_element_type_;
+  uint32_t element_type_or_tagged_field_mask_;
   V8_TQ_CONST TaggedMember<Smi> supertypes_length_;
   V8_TQ_TAIL_LENGTH(supertypes_length);
   FLEXIBLE_ARRAY_MEMBER(TaggedMember<Object>, supertypes);
@@ -1763,12 +1790,20 @@ V8_OBJECT class WasmStruct : public WasmObject {
 
  public:
   static const wasm::CanonicalStructType* GcSafeType(Tagged<Map> map);
+  static inline Tagged<WasmTypeInfo> GcSafeTypeInfo(Tagged<Map> map);
+  static inline uint32_t GcSafeTaggedFieldMask(Tagged<Map> map);
+  static uint32_t ComputeTaggedFieldMask(const wasm::CanonicalStructType* type,
+                                         InstanceType instance_type);
   static inline int Size(const wasm::StructType* type);
   static inline int Size(const wasm::CanonicalStructType* type);
   static inline int GcSafeSize(Tagged<Map> map);
   static inline void EncodeInstanceSizeInMap(int instance_size,
                                              Tagged<Map> map);
   static inline int DecodeInstanceSizeFromMap(Tagged<Map> map);
+  // Returns {instance_size} when it fits directly in
+  // {Map::instance_size_in_words_} (<= JSObject::kMaxInstanceSize, i.e., 255
+  // words), or {kVariableSizeSentinel} otherwise.
+  static inline int MapInstanceSize(int instance_size);
 
   // Useful for both WasmStruct and WasmCustomMap; {type} distinguishes.
   static inline int FieldOffset(const wasm::StructType* type, int field_index);
@@ -1789,8 +1824,6 @@ V8_OBJECT class WasmStruct : public WasmObject {
                                 WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
   V8_EXPORT_PRIVATE wasm::WasmValue GetFieldValue(uint32_t field_index);
-  inline void SetTaggedFieldValue(int raw_offset, Tagged<Object> value,
-                                  WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
   DECL_PRINTER(WasmStruct)
   DECL_VERIFIER(WasmStruct)

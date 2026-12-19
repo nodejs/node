@@ -257,6 +257,11 @@ transitioning builtin RejectPromise(
     return runtime::RejectPromise(promise, reason, debugEvent);
   }
 
+  // Match JSPromise::Reject (MoveMessageToPromise) on the slow path: when the
+  // debugger is inactive, any pending message is not attached to the promise
+  // and must still be cleared.
+  torque_internal::SetPendingMessage(TheHole);
+
   RunContextPromiseHookResolve(promise, promiseHookFlags);
 
   // 2. Let reactions be promise.[[PromiseRejectReactions]].
@@ -503,22 +508,6 @@ transitioning macro PerformPromiseThenImpl(
     EnqueueMicrotask(handlerContext, microtask);
   }
   promise.SetHasHandler();
-}
-
-transitioning javascript builtin PerformPromiseThenFunction(
-    js-implicit context: NativeContext, receiver: JSAny)(onFulfilled: JSAny,
-    onRejected: JSAny, resultCapability: JSAny): JSAny {
-  const jsPromise = Cast<JSPromise>(receiver) otherwise unreachable;
-  const callableOnFulfilled =
-      Cast<(Callable | Undefined)>(onFulfilled) otherwise unreachable;
-  const callableOnRejected =
-      Cast<(Callable | Undefined)>(onRejected) otherwise unreachable;
-  const resultPromise =
-      Cast<(JSPromise | Undefined)>(resultCapability) otherwise unreachable;
-
-  PerformPromiseThenImpl(
-      jsPromise, callableOnFulfilled, callableOnRejected, resultPromise);
-  return Undefined;
 }
 
 // https://tc39.es/ecma262/#sec-performpromisethen

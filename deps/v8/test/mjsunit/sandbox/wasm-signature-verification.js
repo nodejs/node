@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// Flags: --wasm-staging --sandbox-testing
+// Flags: --wasm-staging --sandbox-testing --allow-natives-syntax
 
 d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
 
@@ -33,10 +33,11 @@ builder.addFunction("get_func1", kSig_r_v).exportFunc().addBody([
 builder.addFunction("boom", kSig_i_l).exportFunc().addBody([
   kExprLocalGet, 0,
   kExprRefFunc, 1,
-  kExprCallRef, $sig_i_l,
+  globalThis.kUseTailCall ? kExprReturnCallRef : kExprCallRef, $sig_i_l,
 ])
 
 let instance = builder.instantiate();
+if (globalThis.kTierUp) %WasmTierUpFunction(instance.exports.boom);
 instance.exports.func0(0);
 
 const kHeapObjectTag = 1;

@@ -126,3 +126,83 @@ mul_above_int32(100, 200);
 assertEquals(((0x3ffff * 0x3ffff) & 0x3fffffff),
              mul_above_int32(0x3ffff, 0x3ffff));
 assertMaglevved(mul_above_int32);
+
+// Identity bitwise ops (| 0, ^ 0, << 0, >> 0, & -1) must be kept until the
+// truncation pass so Int32MultiplyWithOverflow still drops its overflow and
+// minus-zero checks when the product fits in the safe-integer range.
+(function testIdentityBitwiseOps() {
+  const fns = [
+    function mul_or0(x, y) { return ((x & 0x3ffff) * (y & 0x3ffff)) | 0; },
+    function mul_xor0(x, y) { return ((x & 0x3ffff) * (y & 0x3ffff)) ^ 0; },
+    function mul_shl0(x, y) { return ((x & 0x3ffff) * (y & 0x3ffff)) << 0; },
+    function mul_shr0(x, y) { return ((x & 0x3ffff) * (y & 0x3ffff)) >> 0; },
+    function mul_andm1(x, y) { return ((x & 0x3ffff) * (y & 0x3ffff)) & -1; },
+  ];
+  const expected = (0x3ffff * 0x3ffff) | 0;
+  for (const fn of fns) {
+    %PrepareFunctionForOptimization(fn);
+    fn(3, 5);
+    fn(100, 200);
+    %OptimizeMaglevOnNextCall(fn);
+    assertEquals(expected, fn(0x3ffff, 0x3ffff));
+    assertMaglevved(fn);
+  }
+
+  // Minus zero and constant-factor overflow under `| 0`.
+  function mul_or0_minus_zero(x, e) {
+    return ((x >> 14) * (e & 0x3fff)) | 0;
+  }
+  %PrepareFunctionForOptimization(mul_or0_minus_zero);
+  mul_or0_minus_zero(268435455, 12345);
+  mul_or0_minus_zero(1000, 2000);
+  %OptimizeMaglevOnNextCall(mul_or0_minus_zero);
+  assertEquals(0, mul_or0_minus_zero(-268435455, 0));
+  assertMaglevved(mul_or0_minus_zero);
+
+  function mul_const_or0(x) {
+    return ((x | 0) * 3) | 0;
+  }
+  %PrepareFunctionForOptimization(mul_const_or0);
+  mul_const_or0(1.5);
+  mul_const_or0(2.5);
+  %OptimizeMaglevOnNextCall(mul_const_or0);
+  assertEquals((0x7fffffff * 3) | 0, mul_const_or0(0x7fffffff));
+  assertMaglevved(mul_const_or0);
+
+  // Above 2^53: must keep the overflow check and return the rounded double's
+  // ToInt32.
+  function mul_or0_beyond_safe_int(x, y) {
+    return ((x & 0x0fffffff) * (y & 0x0fffffff)) | 0;
+  }
+  %PrepareFunctionForOptimization(mul_or0_beyond_safe_int);
+  mul_or0_beyond_safe_int(1234, 5678);
+  mul_or0_beyond_safe_int(4321, 8765);
+  %OptimizeMaglevOnNextCall(mul_or0_beyond_safe_int);
+  assertEquals((0x0fffffff * 0x0fffffff) | 0,
+               mul_or0_beyond_safe_int(0x0fffffff, 0x0fffffff));
+
+  // If the product also has an untruncated use, overflow and minus-zero checks
+  // must remain intact.
+  function mul_or0_and_observed(x, e) {
+    let p = (x >> 14) * (e & 0x3fff);
+    return [p | 0, 1 / p];
+  }
+  %PrepareFunctionForOptimization(mul_or0_and_observed);
+  mul_or0_and_observed(268435455, 12345);
+  mul_or0_and_observed(1000, 2000);
+  %OptimizeMaglevOnNextCall(mul_or0_and_observed);
+  assertEquals([0, -Infinity], mul_or0_and_observed(-268435455, 0));
+
+  // Inputs to Int32MultiplyWithOverflow must not be truncated underneath it
+  // when their untruncated sum would push the product past 2^53.
+  function mul_add_chain_or0(a, b, c, d, e) {
+    let s = (a | 0) + (b | 0) + (c | 0) + (d | 0) + (e | 0);
+    return (s * 1000003) | 0;
+  }
+  %PrepareFunctionForOptimization(mul_add_chain_or0);
+  mul_add_chain_or0(1.5, 1.5, 1.5, 1.5, 1.5);
+  mul_add_chain_or0(2.5, 2.5, 2.5, 2.5, 2.5);
+  %OptimizeMaglevOnNextCall(mul_add_chain_or0);
+  const v = 0x7fffffff;
+  assertEquals(((5 * v) * 1000003) | 0, mul_add_chain_or0(v, v, v, v, v));
+})();

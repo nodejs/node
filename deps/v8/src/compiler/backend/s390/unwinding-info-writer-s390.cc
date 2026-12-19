@@ -16,18 +16,23 @@ void UnwindingInfoWriter::BeginInstructionBlock(int pc_offset,
 
   DCHECK_LT(block->rpo_number().ToInt(),
             static_cast<int>(block_initial_states_.size()));
-  const BlockInitialState* initial_state =
-      block_initial_states_[block->rpo_number().ToInt()];
-  if (!initial_state) return;
-  if (initial_state->saved_lr_ != saved_lr_) {
+  RestoreState(pc_offset, block_initial_states_[block->rpo_number().ToInt()]);
+}
+
+void UnwindingInfoWriter::RestoreValidState(int pc_offset, State state) {
+  DCHECK(enabled());
+  DCHECK(state.is_valid());
+  const bool saved_lr = *state.saved_lr_;
+  if (saved_lr != saved_lr_) {
     eh_frame_writer_.AdvanceLocation(pc_offset);
-    if (initial_state->saved_lr_) {
+    if (saved_lr) {
       eh_frame_writer_.RecordRegisterSavedToStack(r14, kSystemPointerSize);
       eh_frame_writer_.RecordRegisterSavedToStack(fp, 0);
     } else {
       eh_frame_writer_.RecordRegisterFollowsInitialRule(r14);
+      eh_frame_writer_.RecordRegisterNotModified(fp);
     }
-    saved_lr_ = initial_state->saved_lr_;
+    saved_lr_ = saved_lr;
   }
 }
 
@@ -37,16 +42,14 @@ void UnwindingInfoWriter::EndInstructionBlock(const InstructionBlock* block) {
   for (const RpoNumber& successor : block->successors()) {
     int successor_index = successor.ToInt();
     DCHECK_LT(successor_index, static_cast<int>(block_initial_states_.size()));
-    const BlockInitialState* existing_state =
-        block_initial_states_[successor_index];
+    State& existing_state = block_initial_states_[successor_index];
 
     // If we already had an entry for this BB, check that the values are the
     // same we are trying to insert.
-    if (existing_state) {
-      DCHECK_EQ(existing_state->saved_lr_, saved_lr_);
+    if (existing_state.is_valid()) {
+      DCHECK_EQ(*existing_state.saved_lr_, saved_lr_);
     } else {
-      block_initial_states_[successor_index] =
-          zone_->New<BlockInitialState>(saved_lr_);
+      existing_state = CurrentState();
     }
   }
 }
@@ -76,9 +79,11 @@ void UnwindingInfoWriter::MarkFrameConstructed(int at_pc) {
 void UnwindingInfoWriter::MarkFrameDeconstructed(int at_pc) {
   if (!enabled()) return;
 
-  // The lr is restored by the last operation in LeaveFrame().
+  // The lr is restored by the last operation in LeaveFrame(), and the fp with
+  // it.
   eh_frame_writer_.AdvanceLocation(at_pc);
   eh_frame_writer_.RecordRegisterFollowsInitialRule(r14);
+  eh_frame_writer_.RecordRegisterNotModified(fp);
   saved_lr_ = false;
 }
 

@@ -159,8 +159,7 @@ macro LoadElementNoHole<T : type extends FixedArrayBase>(
 LoadElementNoHole<FixedArray>(
     implicit context: Context)(a: JSArray, index: Smi): JSAny
     labels IfHole {
-  const elements: FixedArray =
-      Cast<FixedArray>(a.elements) otherwise unreachable;
+  const elements: FixedArray = UnsafeCast<FixedArray>(a.elements);
   const e = UnsafeCast<(JSAny | TheHole)>(elements.objects[index]);
   typeswitch (e) {
     case (TheHole): {
@@ -175,8 +174,7 @@ LoadElementNoHole<FixedArray>(
 LoadElementNoHole<FixedDoubleArray>(
     implicit context: Context)(a: JSArray, index: Smi): JSAny
     labels IfHole {
-  const elements: FixedDoubleArray =
-      Cast<FixedDoubleArray>(a.elements) otherwise unreachable;
+  const elements: FixedDoubleArray = UnsafeCast<FixedDoubleArray>(a.elements);
   try {
     const e: float64 = elements.values[index].Value() otherwise IfUndefined,
              IfHole;
@@ -191,12 +189,6 @@ extern builtin ExtractFastJSArray(Context, JSArray, Smi, Smi): JSArray;
 
 extern macro MoveElements(
     constexpr ElementsKind, FixedArrayBase, intptr, intptr, intptr): void;
-macro TorqueMoveElementsSmi(
-    elements: FixedArray, dstIndex: intptr, srcIndex: intptr,
-    count: intptr): void {
-  MoveElements(
-      ElementsKind::HOLEY_SMI_ELEMENTS, elements, dstIndex, srcIndex, count);
-}
 macro TorqueMoveElements(
     elements: FixedArray, dstIndex: intptr, srcIndex: intptr,
     count: intptr): void {
@@ -258,18 +250,6 @@ struct FastJSArrayWitness {
     }
   }
 
-  macro StoreHole(k: Smi): void {
-    if (this.hasDoubles) {
-      const elements = Cast<FixedDoubleArray>(this.unstable.elements)
-          otherwise unreachable;
-      elements.values[k] = kDoubleHole;
-    } else {
-      const elements = Cast<FixedArray>(this.unstable.elements)
-          otherwise unreachable;
-      elements.objects[k] = TheHole;
-    }
-  }
-
   macro LoadElementOrUndefined(implicit context: Context)(k: Smi): JSAny {
     try {
       return this.LoadElementNoHole(k) otherwise FoundHole;
@@ -282,11 +262,6 @@ struct FastJSArrayWitness {
     EnsureArrayPushable(this.map) otherwise Failed;
     array::EnsureWriteableFastElements(this.unstable);
     this.arrayIsPushable = true;
-  }
-
-  macro ChangeLength(newLength: Smi): void {
-    dcheck(this.arrayIsPushable);
-    this.unstable.length = newLength;
   }
 
   macro Push(value: JSAny): void labels Failed {
@@ -317,24 +292,6 @@ struct FastJSArrayWitness {
           this.map.elements_kind == ElementsKind::PACKED_ELEMENTS);
       BuildAppendJSArray(ElementsKind::HOLEY_ELEMENTS, this.unstable, value)
           otherwise Failed;
-    }
-  }
-
-  macro MoveElements(dst: intptr, src: intptr, length: intptr): void {
-    dcheck(this.arrayIsPushable);
-    if (this.hasDoubles) {
-      const elements: FixedDoubleArray =
-          Cast<FixedDoubleArray>(this.unstable.elements)
-          otherwise unreachable;
-      TorqueMoveElements(elements, dst, src, length);
-    } else {
-      const elements: FixedArray = Cast<FixedArray>(this.unstable.elements)
-          otherwise unreachable;
-      if (this.hasSmis) {
-        TorqueMoveElementsSmi(elements, dst, src, length);
-      } else {
-        TorqueMoveElements(elements, dst, src, length);
-      }
     }
   }
 

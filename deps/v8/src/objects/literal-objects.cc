@@ -26,8 +26,7 @@ namespace internal {
 namespace {
 
 // The enumeration order index in the property details is unused if they are
-// stored in a SwissNameDictionary or NumberDictionary (because they handle
-// property ordering differently). We then use this dummy value instead.
+// stored in a NumberDictionary. We then use this dummy value instead.
 constexpr int kDummyEnumerationIndex = 0;
 
 inline int EncodeComputedEntry(ClassBoilerplate::ValueKind value_kind,
@@ -154,16 +153,6 @@ Handle<NameDictionary> DictionaryAddNoUpdateNextEnumerationIndex(
 }
 
 template <typename IsolateT>
-Handle<SwissNameDictionary> DictionaryAddNoUpdateNextEnumerationIndex(
-    IsolateT* isolate, Handle<SwissNameDictionary> dictionary,
-    DirectHandle<Name> name, DirectHandle<Object> value,
-    PropertyDetails details, InternalIndex* entry_out = nullptr) {
-  // SwissNameDictionary does not maintain the enumeration order in property
-  // details, so it's a normal Add().
-  return SwissNameDictionary::Add(isolate, dictionary, name, value, details);
-}
-
-template <typename IsolateT>
 DirectHandle<NumberDictionary> DictionaryAddNoUpdateNextEnumerationIndex(
     IsolateT* isolate, Handle<NumberDictionary> dictionary, uint32_t element,
     DirectHandle<Object> value, PropertyDetails details,
@@ -182,9 +171,8 @@ void DictionaryUpdateMaxNumberKey(HandleType<Dictionary> dictionary,
   requires(
       std::is_convertible_v<HandleType<Dictionary>, DirectHandle<Dictionary>>)
 {
-  static_assert((std::is_same_v<Dictionary, SwissNameDictionary> ||
-                 std::is_same_v<Dictionary, NameDictionary>));
-  // No-op for (ordered) name dictionaries.
+  static_assert(std::is_same_v<Dictionary, NameDictionary>);
+  // No-op for name dictionaries.
 }
 
 void DictionaryUpdateMaxNumberKey(DirectHandle<NumberDictionary> dictionary,
@@ -218,8 +206,7 @@ void AddToDictionaryTemplate(IsolateT* isolate, Handle<Dictionary> dictionary,
   const bool is_elements_dictionary =
       std::is_same_v<Dictionary, NumberDictionary>;
   static_assert(is_elements_dictionary !=
-                (std::is_same_v<Dictionary, NameDictionary> ||
-                 std::is_same_v<Dictionary, SwissNameDictionary>));
+                std::is_same_v<Dictionary, NameDictionary>);
 
   if (entry.is_not_found()) {
     // Entry not found, add new one.
@@ -504,25 +491,13 @@ class ObjectDescriptor {
   void CreateTemplates(IsolateT* isolate) {
     auto* factory = isolate->factory();
     descriptor_array_template_ = factory->empty_descriptor_array();
-    if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      properties_dictionary_template_ =
-          factory->empty_swiss_property_dictionary();
-    } else {
-      properties_dictionary_template_ = factory->empty_property_dictionary();
-    }
+    properties_dictionary_template_ = factory->empty_property_dictionary();
     if (property_count_ || computed_count_ || property_slack_) {
       if (HasDictionaryProperties()) {
         int need_space_for =
             property_count_ + computed_count_ + property_slack_;
-        if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-          properties_dictionary_template_ =
-              isolate->factory()->NewSwissNameDictionary(need_space_for,
-                                                         AllocationType::kOld);
-
-        } else {
-          properties_dictionary_template_ = NameDictionary::New(
-              isolate, need_space_for, AllocationType::kOld);
-        }
+        properties_dictionary_template_ =
+            NameDictionary::New(isolate, need_space_for, AllocationType::kOld);
       } else {
         descriptor_array_template_ = DescriptorArray::Allocate(
             isolate, 0, property_count_ + property_slack_,
@@ -550,22 +525,12 @@ class ObjectDescriptor {
     if (HasDictionaryProperties()) {
       PropertyKind kind =
           is_accessor ? i::PropertyKind::kAccessor : i::PropertyKind::kData;
-      int enum_order = V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL
-                           ? kDummyEnumerationIndex
-                           : next_enumeration_index_++;
+      int enum_order = next_enumeration_index_++;
       PropertyDetails details(kind, attribs, PropertyCellType::kNoCell,
                               enum_order);
-      if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-        properties_dictionary_template_ =
-            DictionaryAddNoUpdateNextEnumerationIndex(
-                isolate, properties_ordered_dictionary_template(), name, value,
-                details);
-      } else {
-        properties_dictionary_template_ =
-            DictionaryAddNoUpdateNextEnumerationIndex(
-                isolate, properties_dictionary_template(), name, value,
-                details);
-      }
+      properties_dictionary_template_ =
+          DictionaryAddNoUpdateNextEnumerationIndex(
+              isolate, properties_dictionary_template_, name, value, details);
     } else {
       Descriptor d = is_accessor
                          ? Descriptor::AccessorConstant(name, value, attribs)
@@ -586,14 +551,8 @@ class ObjectDescriptor {
     Tagged<Smi> value = Smi::FromInt(value_index);
     if (HasDictionaryProperties()) {
       UpdateNextEnumerationIndex(value_index);
-      if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-        AddToDictionaryTemplate(isolate,
-                                properties_ordered_dictionary_template(), name,
-                                value_index, value_kind, value);
-      } else {
-        AddToDictionaryTemplate(isolate, properties_dictionary_template(), name,
-                                value_index, value_kind, value);
-      }
+      AddToDictionaryTemplate(isolate, properties_dictionary_template_, name,
+                              value_index, value_kind, value);
     } else {
       temp_handle_.PatchValue(value);
       AddToDescriptorArrayTemplate(isolate, descriptor_array_template_, name,
@@ -626,11 +585,9 @@ class ObjectDescriptor {
   void Finalize(IsolateT* isolate) {
     if (HasDictionaryProperties()) {
       DCHECK_EQ(current_computed_index_,
-                computed_properties_->ulength().value());
-      if (!V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-        properties_dictionary_template()->set_next_enumeration_index(
-            next_enumeration_index_);
-      }
+                computed_properties_->length().value());
+      properties_dictionary_template_->set_next_enumeration_index(
+          next_enumeration_index_);
     } else {
 #ifdef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
       DCHECK(descriptor_array_template_->VerifyLookupTable());
@@ -641,14 +598,6 @@ class ObjectDescriptor {
   }
 
  private:
-  Handle<NameDictionary> properties_dictionary_template() const {
-    return Cast<NameDictionary>(properties_dictionary_template_);
-  }
-
-  Handle<SwissNameDictionary> properties_ordered_dictionary_template() const {
-    return Cast<SwissNameDictionary>(properties_dictionary_template_);
-  }
-
   const int property_slack_;
   int property_count_ = 0;
   int next_enumeration_index_ = PropertyDetails::kInitialIndex;
@@ -657,9 +606,7 @@ class ObjectDescriptor {
   uint32_t current_computed_index_ = 0;
 
   Handle<DescriptorArray> descriptor_array_template_;
-
-  // Is either a NameDictionary or SwissNameDictionary.
-  Handle<HeapObject> properties_dictionary_template_;
+  Handle<NameDictionary> properties_dictionary_template_;
 
   Handle<NumberDictionary> elements_dictionary_template_;
   Handle<FixedArray> computed_properties_;
@@ -667,9 +614,9 @@ class ObjectDescriptor {
   Handle<Object> temp_handle_;
 };
 
-template <typename IsolateT, typename PropertyDict>
+template <typename IsolateT>
 void ClassBoilerplate::AddToPropertiesTemplate(
-    IsolateT* isolate, Handle<PropertyDict> dictionary, Handle<Name> name,
+    IsolateT* isolate, Handle<NameDictionary> dictionary, Handle<Name> name,
     int key_index, ClassBoilerplate::ValueKind value_kind, Tagged<Smi> value) {
   AddToDictionaryTemplate(isolate, dictionary, name, key_index, value_kind,
                           value);
@@ -679,9 +626,6 @@ template void ClassBoilerplate::AddToPropertiesTemplate(
     int key_index, ClassBoilerplate::ValueKind value_kind, Tagged<Smi> value);
 template void ClassBoilerplate::AddToPropertiesTemplate(
     LocalIsolate* isolate, Handle<NameDictionary> dictionary, Handle<Name> name,
-    int key_index, ClassBoilerplate::ValueKind value_kind, Tagged<Smi> value);
-template void ClassBoilerplate::AddToPropertiesTemplate(
-    Isolate* isolate, Handle<SwissNameDictionary> dictionary, Handle<Name> name,
     int key_index, ClassBoilerplate::ValueKind value_kind, Tagged<Smi> value);
 
 template <typename IsolateT>

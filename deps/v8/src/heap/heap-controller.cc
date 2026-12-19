@@ -7,18 +7,13 @@
 #include "src/base/logging.h"
 #include "src/base/numerics/safe_conversions.h"
 #include "src/execution/isolate-inl.h"
+#include "src/heap/heap-inl.h"
 #include "src/heap/spaces.h"
 #include "src/tracing/trace-event.h"
 
 namespace v8 {
 namespace internal {
 namespace {
-
-size_t MaximumGlobalMemorySizeFromV8Size(size_t v8_limit) {
-  return base::saturated_cast<size_t>(
-      static_cast<uint64_t>(v8_limit) *
-      v8_flags.maximum_global_heap_limit_factor);
-}
 
 double SqrtAllocationLimitFactorFromGrowingMode(
     Heap::HeapGrowingMode growing_mode) {
@@ -188,8 +183,11 @@ size_t V8HeapTrait::BoundAllocationLimit(uint64_t current_size, uint64_t limit,
   limit = std::max(limit, current_size + kMinimumAllocationLimitGrowingStep) +
           new_space_capacity;
   const uint64_t halfway_to_the_max = (current_size + max_size) / 2;
+  // min_size can exceed halfway_to_the_max (e.g., after lowering
+  // max_old_generation_size_).
+  const uint64_t upper_bound = std::max<uint64_t>(min_size, halfway_to_the_max);
   return base::saturated_cast<size_t>(
-      std::clamp<uint64_t>(limit, min_size, halfway_to_the_max));
+      std::clamp<uint64_t>(limit, min_size, upper_bound));
 }
 
 size_t GlobalMemoryTrait::BoundAllocationLimit(uint64_t current_size,
@@ -200,8 +198,10 @@ size_t GlobalMemoryTrait::BoundAllocationLimit(uint64_t current_size,
   limit = std::max(limit, current_size + kMinimumAllocationLimitGrowingStep) +
           new_space_capacity;
   const uint64_t halfway_to_the_max = (current_size + max_size) / 2;
-  const uint64_t result =
-      std::clamp<uint64_t>(limit, min_size, halfway_to_the_max);
+  // min_size can exceed halfway_to_the_max (e.g., after lowering
+  // max_old_generation_size_).
+  const uint64_t upper_bound = std::max<uint64_t>(min_size, halfway_to_the_max);
+  const uint64_t result = std::clamp<uint64_t>(limit, min_size, upper_bound);
   return base::saturated_cast<size_t>(
       std::max(result, current_size + kMinimumAllocationLimitGrowingStep));
 }
@@ -227,20 +227,24 @@ HeapLimitBounds HeapLimits::AtMostCurrentLimits() const {
           .maximum_global_allocation_limit = global_allocation_limit()};
 }
 
-HeapLimits::HeapLimits(Heap* heap, const ResourceConstraints& constraints,
+HeapLimits::HeapLimits(Heap* heap, size_t min_old_generation_size,
                        size_t max_old_generation_size,
                        size_t initial_old_generation_size)
-    : heap_(heap) {
-  initial_old_generation_size_ = initial_old_generation_size;
-  initial_max_old_generation_size_ = max_old_generation_size;
-  SetMaximumSizes(max_old_generation_size,
-                  constraints.physical_memory_size_in_bytes());
-  ResetAllocationLimit();
+    : heap_(heap),
+      initial_max_old_generation_size_(max_old_generation_size),
+      min_old_generation_size_(min_old_generation_size),
+      min_global_memory_size_(
+          GlobalMemorySizeFromV8Size(min_old_generation_size)) {
+  DCHECK_LE(min_old_generation_size, initial_old_generation_size);
+  DCHECK_LE(initial_old_generation_size, max_old_generation_size);
+  SetMaximumSize(max_old_generation_size);
+  SetAllocationLimit(initial_old_generation_size,
+                     GlobalMemorySizeFromV8Size(initial_old_generation_size));
 }
 
-Heap::LimitsComputationResult HeapLimits::UpdateAllocationLimits(
-    Heap::HeapGrowingMode mode, const HeapLimitBounds& boundaries,
-    const char* caller) {
+void HeapLimits::UpdateAllocationLimits(Heap::HeapGrowingMode mode,
+                                        const HeapLimitBounds& boundaries,
+                                        const char* caller) {
   DCHECK(!using_initial_limit());
   tracer()->RecordGCSizeCounters();
   const std::optional<double> v8_gc_speed =
@@ -389,33 +393,6 @@ Heap::LimitsComputationResult HeapLimits::UpdateAllocationLimits(
 
   SetAllocationLimit(next_old_generation_allocation_limit,
                      next_global_allocation_limit);
-
-  return {next_old_generation_allocation_limit, next_global_allocation_limit};
-}
-
-// When old generation allocation limit is not configured (before the first full
-// GC), this method shrinks the initial very large old generation size. This
-// method can only shrink allocation limits but not increase it again.
-void HeapLimits::ShrinkAllocationLimitIfNotConfigured(
-    size_t old_generation_consumed, size_t global_consumed) {
-  if (!using_initial_limit()) {
-    return;
-  }
-  size_t new_old_generation_allocation_limit = std::max(
-      old_generation_consumed + V8HeapTrait::kMinimumAllocationLimitGrowingStep,
-      static_cast<size_t>(
-          static_cast<double>(old_generation_allocation_limit()) *
-          (tracer()->AverageSurvivalRatio() / 100)));
-  new_old_generation_allocation_limit = std::min(
-      new_old_generation_allocation_limit, old_generation_allocation_limit());
-  size_t new_global_allocation_limit = std::max(
-      global_consumed + GlobalMemoryTrait::kMinimumAllocationLimitGrowingStep,
-      static_cast<size_t>(static_cast<double>(global_allocation_limit()) *
-                          (tracer()->AverageSurvivalRatio() / 100)));
-  new_global_allocation_limit =
-      std::min(new_global_allocation_limit, global_allocation_limit());
-  SetAllocationLimit(new_old_generation_allocation_limit,
-                     new_global_allocation_limit);
 }
 
 void HeapLimits::SetAllocationLimit(size_t new_old_generation_allocation_limit,
@@ -437,34 +414,18 @@ void HeapLimits::SetAllocationLimit(size_t new_old_generation_allocation_limit,
                                  std::memory_order_relaxed);
 }
 
-void HeapLimits::ResetAllocationLimit() {
-  SetAllocationLimit(initial_old_generation_size_,
-                     GlobalMemorySizeFromV8Size(initial_old_generation_size_));
-  set_using_initial_limit(true);
-}
-
-void HeapLimits::SetMaximumSizes(size_t max_old_generation_size,
-                                 size_t physical_memory) {
+void HeapLimits::SetMaximumSize(size_t max_old_generation_size) {
   max_old_generation_size_.store(max_old_generation_size,
                                  std::memory_order_relaxed);
   max_global_memory_size_.store(
-      v8_flags.enforce_global_heap_limit
-          ? MaximumGlobalMemorySizeFromV8Size(max_old_generation_size)
-          : GlobalMemorySizeFromV8Size(max_old_generation_size),
+      GlobalMemorySizeFromV8Size(max_old_generation_size),
       std::memory_order_relaxed);
 }
 
-void HeapLimits::MaybeResetMaximumSizes(size_t physical_memory) {
+void HeapLimits::MaybeResetMaximumSize() {
   if (initial_max_old_generation_size_ < max_old_generation_size()) {
-    SetMaximumSizes(initial_max_old_generation_size_, physical_memory);
+    SetMaximumSize(initial_max_old_generation_size_);
   }
-}
-
-void HeapLimits::SetMinimumSizes(size_t min_old_generation_size,
-                                 size_t physical_memory) {
-  min_old_generation_size_ = min_old_generation_size;
-  min_global_memory_size_ =
-      GlobalMemorySizeFromV8Size(min_old_generation_size_);
 }
 
 void HeapLimits::UpdateConsumedAfterGC() {
@@ -477,8 +438,6 @@ void HeapLimits::UpdateConsumedAfterGC() {
   // `is_external_memory_limit_updates_suspended_` is true.
   uint64_t external_memory_total = heap_->external_memory();
   UpdateExternalMemoryLowSinceLastGC(external_memory_total);
-  // Limits can now be computed based on estimate from MARK_COMPACT.
-  set_using_initial_limit(false);
 }
 
 void HeapLimits::UpdateExternalMemoryLowSinceLastGC(uint64_t value) {
@@ -504,6 +463,11 @@ size_t HeapLimits::PromotedSinceLastGC(size_t old_generation_size) const {
   return old_generation_size > old_generation_size_at_last_gc_
              ? old_generation_size - old_generation_size_at_last_gc_
              : 0;
+}
+
+bool HeapLimits::using_initial_limit() const {
+  DCHECK(heap_->IsMainThread());
+  return heap_->ms_count() == 0;
 }
 
 Isolate* HeapLimits::isolate() const { return heap_->isolate(); }

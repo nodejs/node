@@ -29,13 +29,11 @@ class CoverageMap;
 //
 // The focus is a set of code edges (for example, all edges of src/maglev/).
 // With a focus, the focused features are the focus edges, the target edges and
-// their buckets. Optimized code features are also focused when
-// optimized_in_focus is true. Without a focus, all non-optimized and target
-// features pass InFocus(). Optimized code features then pass InFocus() only
-// when optimized_in_focus is true. focus_factor(f) is 1 for a feature in the
-// focus and `unfocused` for non-optimized features outside a code-edge focus.
-// The fuzzer keeps a new program only if it has a new feature in the focus
-// (Fuzzer::KeepFocused).
+// their buckets. Without a focus, all non-optimized and target features pass
+// InFocus(). Non-target optimized code features never pass InFocus().
+// focus_factor(f) is 1 for a feature in the focus and `unfocused` for
+// non-optimized features outside a code-edge focus. The fuzzer keeps a new
+// program only if it has a new feature in the focus (Fuzzer::KeepFocused).
 //
 // The fuzzer builds the table once, after the targets start, and publishes it
 // with SetActive(). The rarity strategy reads it with Active(). Without a
@@ -48,10 +46,6 @@ class FeatureWeights {
     double bucket = 0.5;
     double target_boost = 20.0;
     double unfocused = 0.1;
-    // Whether optimized code features pass Fuzzer::KeepFocused. When false,
-    // they only weigh in the rarity strategy, and a new program needs a new
-    // non-optimized or target feature.
-    bool optimized_in_focus = false;
     // With a focus: whether Fuzzer::KeepFocused drops a new program whose new
     // code edges are all outside the focus. When false, such a program enters
     // the corpus, and the focus only lowers the weight of its edges
@@ -80,8 +74,8 @@ class FeatureWeights {
   }
   // True if there is a code-edge focus.
   bool has_focus() const { return !focus_.empty(); }
-  // True if InFocus filters corpus admission (a focus is active or
-  // optimized_in_focus is false).
+  // True if InFocus filters corpus admission (a focus or optimized code
+  // region is active).
   bool filters_admission() const { return !in_focus_.empty(); }
   // True if feature `index` passes corpus admission.
   bool InFocus(uint32_t index) const {

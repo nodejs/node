@@ -56,7 +56,10 @@ WritableJitAllocation::WritableJitAllocation(
       // before we lookup the Jit page, since the latter will take a mutex in
       // protected memory.
       write_scope_("WritableJitAllocation"),
-      page_ref_(ThreadIsolation::LookupJitPage(addr, size)),
+      page_ref_(source == JitAllocationSource::kRegister &&
+                        size >= ThreadIsolation::kJitPageSplitThreshold
+                    ? ThreadIsolation::SplitJitPage(addr, size)
+                    : ThreadIsolation::LookupJitPage(addr, size)),
       allocation_(source == JitAllocationSource::kRegister
                       ? page_ref_->RegisterAllocation(addr, size, type)
                       : page_ref_->LookupAllocation(addr, size, type)),
@@ -138,7 +141,7 @@ WritableJumpTablePair::WritableJumpTablePair(Address jump_table_address,
 #ifdef DEBUG
   // Reset the write scope for debugging. We'll create fine-grained scopes in
   // all Write functions of this class instead.
-  write_scope_.SetExecutable();
+  RwxMemoryWriteScope::SetExecutable();
 #endif
 }
 

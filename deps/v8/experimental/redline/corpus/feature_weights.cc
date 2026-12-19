@@ -47,21 +47,21 @@ std::unique_ptr<FeatureWeights> FeatureWeights::Build(
   if (!focus.empty()) {
     edge_focus.assign(static_cast<size_t>(edges) + 1, false);
   }
+  bool has_optimized = false;
   for (const CoverageMap::Region& r : coverage.regions()) {
     double w = 1.0;
     if (r.kind == CoverageMap::RegionKind::kBuiltins) {
       w = params.builtins;
     } else if (r.kind == CoverageMap::RegionKind::kOptimized) {
       w = params.optimized;
+      if (r.count > 0) {
+        has_optimized = true;
+      }
     }
     for (uint32_t i = 0; i < r.count; i++) {
       region[r.first + i] = static_cast<float>(w);
       if (r.kind == CoverageMap::RegionKind::kOptimized) {
         region_kind[r.first + i] = kOptimizedRegion;
-      }
-      if (!edge_focus.empty() && params.optimized_in_focus &&
-          r.kind == CoverageMap::RegionKind::kOptimized) {
-        edge_focus[r.first + i] = true;
       }
     }
   }
@@ -101,7 +101,7 @@ std::unique_ptr<FeatureWeights> FeatureWeights::Build(
   result->is_target_.assign(static_cast<size_t>(features) + 1, false);
   if (!edge_focus.empty()) {
     result->in_focus_.assign(static_cast<size_t>(features) + 1, false);
-  } else if (!params.optimized_in_focus) {
+  } else if (has_optimized) {
     result->in_focus_.assign(static_cast<size_t>(features) + 1, true);
   }
   for (uint32_t f = 1; f <= features; f++) {
@@ -131,8 +131,7 @@ std::unique_ptr<FeatureWeights> FeatureWeights::Build(
           result->in_focus_[f] = true;
         }
       }
-    } else if (!params.optimized_in_focus &&
-               region_kind[edge] == kOptimizedRegion &&
+    } else if (has_optimized && region_kind[edge] == kOptimizedRegion &&
                !result->is_target_[f]) {
       result->in_focus_[f] = false;
     }

@@ -10,3 +10,15 @@ team_email: "devtools-dev@chromium.org"
 buganizer_public: {
   component_id: 1457055
 }
+agentic_review {
+  capability_groups {
+    path_expression: "src/inspector/.*\\.(?:cc|h)"
+    rules: "knowledge_base/rules/inspector/js-execution-isolation.md"
+    rules: "knowledge_base/rules/inspector/lifetime-and-reentrancy.md"
+    rules: "knowledge_base/rules/inspector/oilpan-and-gc-callbacks.md"
+    rules: "knowledge_base/rules/inspector/serialization-limits.md"
+    rules: "knowledge_base/rules/inspector/side-effect-and-termination.md"
+    rules: "knowledge_base/rules/inspector/trust-boundaries.md"
+    rules: "knowledge_base/rules/inspector/value-mirror-slot-independence.md"
+  }
+}

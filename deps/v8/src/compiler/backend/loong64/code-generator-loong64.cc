@@ -490,28 +490,37 @@ LSXSize LaneSizeToLSXSize(LaneSize size) {
 
 }  // namespace
 
+// Atomic loads carry no memory order (Turboshaft has none for loads), so they
+// always use the seq_cst barrier; the store orders are carried in
+// AtomicMemoryOrderField below.
 #define ASSEMBLE_ATOMIC_LOAD_INTEGER(asm_instr)                    \
   do {                                                             \
     __ asm_instr(i.OutputRegister(), i.MemoryOperand(), &trap_pc); \
     RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);  \
-    __ dbar(0);                                                    \
+    __ dbar(MacroAssemblerBase::kDbarFull);                        \
   } while (0)
 
-// TODO(LOONG_dev): remove second dbar?
+// A seq_cst store also has to be ordered against later loads, hence the
+// trailing barrier for kSeqCst.
 #define ASSEMBLE_ATOMIC_STORE_INTEGER(asm_instr)                         \
   do {                                                                   \
-    __ dbar(0);                                                          \
+    AtomicMemoryOrder order = AtomicMemoryOrderField::decode(opcode);    \
+    __ dbar(MacroAssemblerBase::kDbarStoreRelease);                      \
     __ asm_instr(i.InputOrZeroRegister(2), i.MemoryOperand(), &trap_pc); \
     RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);        \
-    __ dbar(0);                                                          \
+    if (order == AtomicMemoryOrder::kSeqCst) {                           \
+      __ dbar(MacroAssemblerBase::kDbarSucceeding);                      \
+    }                                                                    \
   } while (0)
 
-// TODO(LOONG_dev): remove second dbar?
+// LL and SC already carry memory-barrier semantics, so no barrier is needed
+// before the loop. A CAS can fail without executing the SC, which drops the
+// acquire part, hence the explicit acquire barrier at the end of the CAS loops.
 #define ASSEMBLE_ATOMIC_BINOP_EXT(load_linked, store_conditional, sign_extend, \
                                   size, bin_instr, representation)             \
   do {                                                                         \
     Label binop;                                                               \
-    __ add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));       \
+    __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputOperand(1));        \
     if (representation == 32) {                                                \
       __ andi(i.TempRegister(3), i.TempRegister(0), 0x3);                      \
     } else {                                                                   \
@@ -521,7 +530,6 @@ LSXSize LaneSizeToLSXSize(LaneSize size) {
     __ Sub_d(i.TempRegister(0), i.TempRegister(0),                             \
              Operand(i.TempRegister(3)));                                      \
     __ slli_w(i.TempRegister(3), i.TempRegister(3), 3);                        \
-    __ dbar(0);                                                                \
     __ bind(&binop);                                                           \
     __ load_linked(i.TempRegister(1), MemOperand(i.TempRegister(0), 0),        \
                    &trap_pc);                                                  \
@@ -534,10 +542,8 @@ LSXSize LaneSizeToLSXSize(LaneSize size) {
                   size);                                                       \
     __ store_conditional(i.TempRegister(1), MemOperand(i.TempRegister(0), 0)); \
     __ BranchShort(&binop, eq, i.TempRegister(1), Operand(zero_reg));          \
-    __ dbar(0);                                                                \
   } while (0)
 
-// TODO(LOONG_dev): remove second dbar?
 #define ASSEMBLE_ATOMIC_EXCHANGE_INTEGER_EXT(                                  \
     load_linked, store_conditional, sign_extend, size, representation)         \
   do {                                                                         \
@@ -552,7 +558,6 @@ LSXSize LaneSizeToLSXSize(LaneSize size) {
     __ Sub_d(i.TempRegister(0), i.TempRegister(0),                             \
              Operand(i.TempRegister(1)));                                      \
     __ slli_w(i.TempRegister(1), i.TempRegister(1), 3);                        \
-    __ dbar(0);                                                                \
     __ bind(&exchange);                                                        \
     __ load_linked(i.TempRegister(2), MemOperand(i.TempRegister(0), 0),        \
                    &trap_pc);                                                  \
@@ -563,16 +568,13 @@ LSXSize LaneSizeToLSXSize(LaneSize size) {
                   size);                                                       \
     __ store_conditional(i.TempRegister(2), MemOperand(i.TempRegister(0), 0)); \
     __ BranchShort(&exchange, eq, i.TempRegister(2), Operand(zero_reg));       \
-    __ dbar(0);                                                                \
   } while (0)
 
-// TODO(LOONG_dev): remove second dbar?
 #define ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER(                              \
     load_linked, store_conditional, expect_value, new_value, result_value)     \
   do {                                                                         \
     Label compareExchange;                                                     \
     Label exit;                                                                \
-    __ dbar(0);                                                                \
     __ bind(&compareExchange);                                                 \
     __ load_linked(result_value, MemOperand(i.TempRegister(0), 0), &trap_pc);  \
     RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);              \
@@ -582,10 +584,9 @@ LSXSize LaneSizeToLSXSize(LaneSize size) {
     __ BranchShort(&compareExchange, eq, i.TempRegister(1),                    \
                    Operand(zero_reg));                                         \
     __ bind(&exit);                                                            \
-    __ dbar(0);                                                                \
+    __ dbar(MacroAssemblerBase::kDbarLoadAcquire);                             \
   } while (0)
 
-// TODO(LOONG_dev): remove second dbar?
 #define ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER_EXT(                          \
     load_linked, store_conditional, sign_extend, size, representation)         \
   do {                                                                         \
@@ -601,16 +602,16 @@ LSXSize LaneSizeToLSXSize(LaneSize size) {
     __ Sub_d(i.TempRegister(0), i.TempRegister(0),                             \
              Operand(i.TempRegister(1)));                                      \
     __ slli_w(i.TempRegister(1), i.TempRegister(1), 3);                        \
-    __ dbar(0);                                                                \
+    __ ExtractBits(i.TempRegister(3), i.InputRegister(2), zero_reg, size,      \
+                   sign_extend);                                               \
+    DCHECK_NE(i.TempRegister(3), i.OutputRegister(0));                         \
     __ bind(&compareExchange);                                                 \
     __ load_linked(i.TempRegister(2), MemOperand(i.TempRegister(0), 0),        \
                    &trap_pc);                                                  \
     RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);              \
     __ ExtractBits(i.OutputRegister(0), i.TempRegister(2), i.TempRegister(1),  \
                    size, sign_extend);                                         \
-    __ ExtractBits(i.TempRegister(2), i.InputRegister(2), zero_reg, size,      \
-                   sign_extend);                                               \
-    __ BranchShort(&exit, ne, i.TempRegister(2),                               \
+    __ BranchShort(&exit, ne, i.TempRegister(3),                               \
                    Operand(i.OutputRegister(0)));                              \
     __ InsertBits(i.TempRegister(2), i.InputRegister(3), i.TempRegister(1),    \
                   size);                                                       \
@@ -618,7 +619,7 @@ LSXSize LaneSizeToLSXSize(LaneSize size) {
     __ BranchShort(&compareExchange, eq, i.TempRegister(2),                    \
                    Operand(zero_reg));                                         \
     __ bind(&exit);                                                            \
-    __ dbar(0);                                                                \
+    __ dbar(MacroAssemblerBase::kDbarLoadAcquire);                             \
   } while (0)
 
 #define ASSEMBLE_IEEE754_BINOP(name)                                        \
@@ -963,7 +964,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         pc_offset = __ CallCFunction(func, num_gp_parameters, num_fp_parameters,
                                      set_isolate_data_slots, &return_location);
       }
-      RecordSafepoint(instr->reference_map(), pc_offset);
+      RecordSafepoint(instr, pc_offset);
 
       if (instr->HasCallDescriptorFlag(CallDescriptor::kHasExceptionHandler)) {
         handlers_.push_back({nullptr, pc_offset});
@@ -1078,37 +1079,37 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           AddressingModeField::decode(instr->opcode());
       Register object = i.InputRegister(0);
       Register value = i.InputRegister(2);
-
+      Operand offset(0);
+      MemOperand store_operand(object, no_reg);
       if (addressing_mode == kMode_MRI) {
-        auto ool = zone()->New<OutOfLineRecordWrite>(
-            this, object, Operand(i.InputInt64(1)), value, mode,
-            DetermineStubCallMode());
-        __ StoreTaggedField(value, MemOperand(object, i.InputInt64(1)),
-                            &trap_pc);
-        RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
-        if (mode > RecordWriteMode::kValueIsPointer) {
-          __ JumpIfSmi(value, ool->exit());
-        }
-        __ CheckPageFlag(object,
-                         MemoryChunk::kPointersFromHereAreInterestingMask, ne,
-                         ool->entry());
-        __ bind(ool->exit());
+        offset = Operand(i.InputInt64(1));
+        store_operand = MemOperand(object, i.InputInt64(1));
       } else {
         DCHECK_EQ(addressing_mode, kMode_MRR);
-        auto ool = zone()->New<OutOfLineRecordWrite>(
-            this, object, Operand(i.InputRegister(1)), value, mode,
-            DetermineStubCallMode());
-        __ StoreTaggedField(value, MemOperand(object, i.InputRegister(1)),
-                            &trap_pc);
-        RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
-        if (mode > RecordWriteMode::kValueIsTrustedPointer) {
-          __ JumpIfSmi(value, ool->exit());
-        }
+        offset = Operand(i.InputRegister(1));
+        store_operand = MemOperand(object, i.InputRegister(1));
+      }
+
+      auto ool = zone()->New<OutOfLineRecordWrite>(
+          this, object, offset, value, mode, DetermineStubCallMode());
+      __ StoreTaggedField(value, store_operand, &trap_pc);
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
+      if (mode > RecordWriteMode::kValueIsTrustedPointer) {
+        __ JumpIfSmi(value, ool->exit());
+      }
+      if (mode == RecordWriteMode::kValueIsMap) {
+        // Maps are never allocated in the young generation, so storing a map
+        // never requires the generational barrier. The barrier is thus only
+        // needed while marking. Checking the marking flag instead of the page
+        // flags of the host object avoids jumping to the out-of-line code for
+        // each map store into an old object.
+        __ JumpIfMarking(ool->entry());
+      } else {
         __ CheckPageFlag(object,
                          MemoryChunk::kPointersFromHereAreInterestingMask, ne,
                          ool->entry());
-        __ bind(ool->exit());
       }
+      __ bind(ool->exit());
       break;
     }
     case kArchStoreSkippedWriteBarrier: {
@@ -1154,25 +1155,20 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kArchAtomicStoreWithWriteBarrier: {
       DCHECK_EQ(AddressingModeField::decode(instr->opcode()), kMode_MRR);
       MacroAssembler::BlockTrampolinePoolScope block_trampoline_pool(masm());
+      AtomicMemoryOrder order = AtomicMemoryOrderField::decode(opcode);
       RecordWriteMode mode = RecordWriteModeField::decode(instr->opcode());
       // Indirect pointer writes must use a different opcode.
       DCHECK_NE(mode, RecordWriteMode::kValueIsTrustedPointer);
       Register object = i.InputRegister(0);
-      Register offset = i.InputRegister(1);
+      Operand offset = i.InputOperand(1);
       Register value = i.InputOrZeroRegister(2);
-      Register scratch = i.TempRegister(0);
 
       auto ool = zone()->New<OutOfLineRecordWrite>(
-          this, object, Operand(offset), value, mode, DetermineStubCallMode());
-      __ Add_d(scratch, object, offset);
+          this, object, offset, value, mode, DetermineStubCallMode());
 
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      DCHECK(!AreAliased(zero_reg, value, scratch));
-      if (COMPRESS_POINTERS_BOOL) {
-        __ amswap_db_w(zero_reg, value, scratch);
-      } else {
-        __ amswap_db_d(zero_reg, value, scratch);
-      }
+      __ AtomicStoreTaggedField(value, i.MemoryOperand(), order, &trap_pc);
+
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       // Skip the write barrier if the value is a Smi. However, this is only
       // valid if the value isn't an indirect pointer. Otherwise the value will
       // be a pointer table index, which will always look like a Smi (but
@@ -1188,9 +1184,10 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kArchAtomicStoreSkippedWriteBarrier: {
       DCHECK_EQ(AddressingModeField::decode(instr->opcode()), kMode_MRR);
       MacroAssembler::BlockTrampolinePoolScope block_trampoline_pool(masm());
+      AtomicMemoryOrder order = AtomicMemoryOrderField::decode(opcode);
       Register object = i.InputRegister(0);
-      Register offset = i.InputRegister(1);
       Register value = i.InputOrZeroRegister(2);
+      MemOperand mem = i.MemoryOperand();
       Register temp = i.TempRegister(0);
 
       DCHECK(v8_flags.verify_write_barriers);
@@ -1205,14 +1202,8 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ bind(ool->exit());
       }
 
-      DCHECK(!AreAliased(zero_reg, value, temp));
-      __ Add_d(temp, object, offset);
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      if (COMPRESS_POINTERS_BOOL) {
-        __ amswap_db_w(zero_reg, value, temp);
-      } else {
-        __ amswap_db_d(zero_reg, value, temp);
-      }
+      __ AtomicStoreTaggedField(value, mem, order, &trap_pc);
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
     }
     case kArchStoreTrustedWithWriteBarrier: {
@@ -1670,7 +1661,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
       break;
     }
-    case kLoong64Mov:
+    case kLoong64Mov64:
       // TODO(LOONG_dev): Should we combine mov/li, or use separate instr?
       //    - Also see x64 ASSEMBLE_BINOP & RegisterOrOperandType
       if (HasRegisterInput(instr, 0)) {
@@ -1679,7 +1670,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ li(i.OutputRegister(), i.InputOperand(0));
       }
       break;
-
+    case kLoong64Mov32:
+      if (instr->InputAt(0)->IsRegister()) {
+        __ slli_w(i.OutputRegister(), i.InputRegister(0), 0);
+      } else {
+        __ Ld_w(i.OutputRegister(), i.ToMemOperand(instr->InputAt(0)));
+      }
+      break;
     case kLoong64Float32Cmp: {
       FPURegister left = i.InputOrZeroSingleRegister(0);
       FPURegister right = i.InputOrZeroSingleRegister(1);
@@ -2089,8 +2086,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
     case kLoong64LoadDecompressTagged:
-      __ DecompressTagged(i.OutputRegister(), i.MemoryOperand(), &trap_pc);
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
+      if (AddressingModeField::decode(instr->opcode()) != kMode_None) {
+        __ DecompressTagged(i.OutputRegister(), i.MemoryOperand(), &trap_pc);
+        RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
+      } else if (instr->InputAt(0)->IsRegister()) {
+        __ DecompressTagged(i.OutputRegister(), i.InputRegister(0));
+      } else {
+        __ DecompressTagged(i.OutputRegister(),
+                            i.ToMemOperand(instr->InputAt(0)));
+      }
       break;
     case kLoong64LoadDecompressProtected:
       __ DecompressProtected(i.OutputRegister(), i.MemoryOperand(), &trap_pc);
@@ -2169,9 +2173,10 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kLoong64AtomicStoreCompressTagged: {
+      AtomicMemoryOrder order = AtomicMemoryOrderField::decode(opcode);
       size_t index = 0;
       MemOperand mem = i.MemoryOperand(&index);
-      __ AtomicStoreTaggedField(i.InputOrZeroRegister(index), mem);
+      __ AtomicStoreTaggedField(i.InputOrZeroRegister(index), mem, order);
       break;
     }
     case kLoong64Fld_s: {
@@ -2200,7 +2205,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       break;
     }
     case kLoong64Dbar: {
-      __ dbar(0);
+      __ dbar(MacroAssemblerBase::kDbarFull);
       break;
     }
     case kLoong64Push:
@@ -2294,12 +2299,44 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     case kAtomicStoreWord16:
       ASSEMBLE_ATOMIC_STORE_INTEGER(St_h);
       break;
-    case kAtomicStoreWord32:
-      ASSEMBLE_ATOMIC_STORE_INTEGER(St_w);
+    case kAtomicStoreWord32: {
+      Register value = i.InputOrZeroRegister(2);
+      if (AtomicMemoryOrderField::decode(opcode) ==
+          AtomicMemoryOrder::kSeqCst) {
+        // A seq_cst store is a single full-barrier amswap; zero_reg discards
+        // the old value.
+        UseScratchRegisterScope temps(masm());
+        Register addr = temps.Acquire();
+        __ Add_d(addr, i.InputRegister(0), i.InputOperand(1));
+        trap_pc = __ pc_offset();
+        __ amswap_db_w(zero_reg, value, addr);
+      } else {
+        MemOperand mem = i.MemoryOperand();
+        __ dbar(MacroAssemblerBase::kDbarStoreRelease);
+        __ St_w(value, mem, &trap_pc);
+      }
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
-    case kLoong64Word64AtomicStoreWord64:
-      ASSEMBLE_ATOMIC_STORE_INTEGER(St_d);
+    }
+    case kLoong64Word64AtomicStoreWord64: {
+      Register value = i.InputOrZeroRegister(2);
+      if (AtomicMemoryOrderField::decode(opcode) ==
+          AtomicMemoryOrder::kSeqCst) {
+        // A seq_cst store is a single full-barrier amswap; zero_reg discards
+        // the old value.
+        UseScratchRegisterScope temps(masm());
+        Register addr = temps.Acquire();
+        __ Add_d(addr, i.InputRegister(0), i.InputOperand(1));
+        trap_pc = __ pc_offset();
+        __ amswap_db_d(zero_reg, value, addr);
+      } else {
+        MemOperand mem = i.MemoryOperand();
+        __ dbar(MacroAssemblerBase::kDbarStoreRelease);
+        __ St_d(value, mem, &trap_pc);
+      }
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
+    }
     case kAtomicExchangeInt8:
       DCHECK_EQ(AtomicWidthField::decode(opcode), AtomicWidth::kWord32);
       ASSEMBLE_ATOMIC_EXCHANGE_INTEGER_EXT(Ll_w, Sc_w, true, 8, 32);
@@ -2328,37 +2365,42 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
           break;
       }
       break;
-    case kAtomicExchangeWord32:
-      switch (AtomicWidthField::decode(opcode)) {
-        case AtomicWidth::kWord32:
-          __ add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
-          RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-          __ amswap_db_w(i.OutputRegister(0), i.InputRegister(2),
-                         i.TempRegister(0));
-          break;
-        case AtomicWidth::kWord64:
-          ASSEMBLE_ATOMIC_EXCHANGE_INTEGER_EXT(Ll_d, Sc_d, false, 32, 64);
-          break;
+    case kAtomicExchangeWord32: {
+      // i64.atomic.rmw32.* is a 4-byte RMW whose result is an i64, so the old
+      // 32-bit value has to be zero-extended. For i32.atomic.rmw.* the am*.w
+      // result is already sign-extended, which is what a Word32 value must be.
+      const bool rmw32_on_i64 =
+          AtomicWidthField::decode(opcode) == AtomicWidth::kWord64;
+      UseScratchRegisterScope temps(masm());
+      Register temp = temps.Acquire();
+      __ add_d(temp, i.InputRegister(0), i.InputRegister(1));
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ amswap_db_w(i.OutputRegister(0), i.InputRegister(2), temp);
+      if (rmw32_on_i64) {
+        __ Bstrpick_d(i.OutputRegister(0), i.OutputRegister(0), 31, 0);
       }
       break;
-    case kLoong64Word64AtomicExchangeUint64:
-      __ add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
+    }
+    case kLoong64Word64AtomicExchangeUint64: {
+      UseScratchRegisterScope temps(masm());
+      Register temp = temps.Acquire();
+      __ add_d(temp, i.InputRegister(0), i.InputRegister(1));
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      __ amswap_db_d(i.OutputRegister(0), i.InputRegister(2),
-                     i.TempRegister(0));
+      __ amswap_db_d(i.OutputRegister(0), i.InputRegister(2), temp);
       break;
+    }
     case kAtomicExchangeWithWriteBarrier: {
-      __ add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
+      UseScratchRegisterScope temps(masm());
+      Register temp = temps.Acquire();
+      __ add_d(temp, i.InputRegister(0), i.InputRegister(1));
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
       if constexpr (COMPRESS_POINTERS_BOOL) {
-        __ amswap_db_w(i.OutputRegister(), i.InputRegister(2),
-                       i.TempRegister(0));
+        __ amswap_db_w(i.OutputRegister(), i.InputRegister(2), temp);
         __ Bstrpick_d(i.OutputRegister(), i.OutputRegister(), 31, 0);
         __ Or(i.OutputRegister(), i.OutputRegister(),
               kPtrComprCageBaseRegister);
       } else {
-        __ amswap_db_d(i.OutputRegister(), i.InputRegister(2),
-                       i.TempRegister(0));
+        __ amswap_db_d(i.OutputRegister(), i.InputRegister(2), temp);
       }
       if (v8_flags.disable_write_barriers) break;
       // Emit the write barrier.
@@ -2472,7 +2514,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ bind(ool->exit());
       }
       __ bind(&exit);
-      __ dbar(0x14);
+      __ dbar(MacroAssemblerBase::kDbarLoadAcquire);
 
       if constexpr (COMPRESS_POINTERS_BOOL) {
         __ Bstrpick_d(out_value, out_value, 31, 0);
@@ -2480,7 +2522,128 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
       break;
     }
+#define ATOMIC_BINOP_CASE(op, inst32, inst64)                          \
+  case kAtomic##op##Int8:                                              \
+    DCHECK_EQ(AtomicWidthField::decode(opcode), AtomicWidth::kWord32); \
+    ASSEMBLE_ATOMIC_BINOP_EXT(Ll_w, Sc_w, true, 8, inst32, 32);        \
+    break;                                                             \
+  case kAtomic##op##Uint8:                                             \
+    switch (AtomicWidthField::decode(opcode)) {                        \
+      case AtomicWidth::kWord32:                                       \
+        ASSEMBLE_ATOMIC_BINOP_EXT(Ll_w, Sc_w, false, 8, inst32, 32);   \
+        break;                                                         \
+      case AtomicWidth::kWord64:                                       \
+        ASSEMBLE_ATOMIC_BINOP_EXT(Ll_d, Sc_d, false, 8, inst64, 64);   \
+        break;                                                         \
+    }                                                                  \
+    break;                                                             \
+  case kAtomic##op##Int16:                                             \
+    DCHECK_EQ(AtomicWidthField::decode(opcode), AtomicWidth::kWord32); \
+    ASSEMBLE_ATOMIC_BINOP_EXT(Ll_w, Sc_w, true, 16, inst32, 32);       \
+    break;                                                             \
+  case kAtomic##op##Uint16:                                            \
+    switch (AtomicWidthField::decode(opcode)) {                        \
+      case AtomicWidth::kWord32:                                       \
+        ASSEMBLE_ATOMIC_BINOP_EXT(Ll_w, Sc_w, false, 16, inst32, 32);  \
+        break;                                                         \
+      case AtomicWidth::kWord64:                                       \
+        ASSEMBLE_ATOMIC_BINOP_EXT(Ll_d, Sc_d, false, 16, inst64, 64);  \
+        break;                                                         \
+    }                                                                  \
+    break;
+      ATOMIC_BINOP_CASE(Add, Add_w, Add_d)
+      ATOMIC_BINOP_CASE(Sub, Sub_w, Sub_d)
+      ATOMIC_BINOP_CASE(And, And, And)
+      ATOMIC_BINOP_CASE(Or, Or, Or)
+      ATOMIC_BINOP_CASE(Xor, Xor, Xor)
 #undef ATOMIC_BINOP_CASE
+    case kAtomicAddWord32: {
+      const bool rmw32_on_i64 =
+          AtomicWidthField::decode(opcode) == AtomicWidth::kWord64;
+      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputOperand(1));
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ amadd_db_w(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
+      if (rmw32_on_i64) {
+        __ Bstrpick_d(i.OutputRegister(0), i.OutputRegister(0), 31, 0);
+      }
+      break;
+    }
+    case kAtomicSubWord32: {
+      const bool rmw32_on_i64 =
+          AtomicWidthField::decode(opcode) == AtomicWidth::kWord64;
+      UseScratchRegisterScope temps(masm());
+      Register scratch = temps.Acquire();
+      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputOperand(1));
+      __ Sub_w(scratch, zero_reg, Operand(i.InputRegister(2)));
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ amadd_db_w(i.OutputRegister(0), scratch, i.TempRegister(0));
+      if (rmw32_on_i64) {
+        __ Bstrpick_d(i.OutputRegister(0), i.OutputRegister(0), 31, 0);
+      }
+      break;
+    }
+    case kAtomicAndWord32: {
+      const bool rmw32_on_i64 =
+          AtomicWidthField::decode(opcode) == AtomicWidth::kWord64;
+      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputOperand(1));
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ amand_db_w(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
+      if (rmw32_on_i64) {
+        __ Bstrpick_d(i.OutputRegister(0), i.OutputRegister(0), 31, 0);
+      }
+      break;
+    }
+    case kAtomicOrWord32: {
+      const bool rmw32_on_i64 =
+          AtomicWidthField::decode(opcode) == AtomicWidth::kWord64;
+      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputOperand(1));
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ amor_db_w(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
+      if (rmw32_on_i64) {
+        __ Bstrpick_d(i.OutputRegister(0), i.OutputRegister(0), 31, 0);
+      }
+      break;
+    }
+    case kAtomicXorWord32: {
+      const bool rmw32_on_i64 =
+          AtomicWidthField::decode(opcode) == AtomicWidth::kWord64;
+      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputOperand(1));
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ amxor_db_w(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
+      if (rmw32_on_i64) {
+        __ Bstrpick_d(i.OutputRegister(0), i.OutputRegister(0), 31, 0);
+      }
+      break;
+    }
+    case kLoong64Word64AtomicAddUint64:
+      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputOperand(1));
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ amadd_db_d(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
+      break;
+    case kLoong64Word64AtomicSubUint64: {
+      UseScratchRegisterScope temps(masm());
+      Register scratch = temps.Acquire();
+      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputOperand(1));
+      __ Sub_d(scratch, zero_reg, Operand(i.InputRegister(2)));
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ amadd_db_d(i.OutputRegister(0), scratch, i.TempRegister(0));
+      break;
+    }
+    case kLoong64Word64AtomicAndUint64:
+      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputOperand(1));
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ amand_db_d(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
+      break;
+    case kLoong64Word64AtomicOrUint64:
+      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputOperand(1));
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ amor_db_d(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
+      break;
+    case kLoong64Word64AtomicXorUint64:
+      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputOperand(1));
+      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
+      __ amxor_db_d(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
+      break;
     /* SIMDS128 */
     case kLoong64S128St: {
       CpuFeatureScope lsx_scope(masm(), LSX);
@@ -2536,12 +2699,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       CpuFeatureScope lsx_scope(masm(), LSX);
       __ vorn_v(i.OutputSimd128Register(), i.InputSimd128Register(0),
                 i.InputSimd128Register(1));
-      break;
-    }
-    case kLoong64S128AllOnes: {
-      CpuFeatureScope lsx_scope(masm(), LSX);
-      Simd128Register dst = i.OutputSimd128Register();
-      __ vseq_d(dst, dst, dst);
       break;
     }
     case kLoong64S128Zero: {
@@ -2646,17 +2803,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
     }
     case kLoong64S128Const: {
       CpuFeatureScope lsx_scope(masm(), LSX);
-      UseScratchRegisterScope temps(masm());
-      Register TmpReg = temps.Acquire();
       Simd128Register dst = i.OutputSimd128Register();
-      uint64_t imm1 = make_uint64(i.InputUint32(1), i.InputUint32(0));
-      uint64_t imm2 = make_uint64(i.InputUint32(3), i.InputUint32(2));
-      __ li(TmpReg, imm1);
-      __ vreplgr2vr_d(dst, TmpReg);
-      if (imm1 != imm2) {
-        __ li(TmpReg, imm2);
-        __ vinsgr2vr_d(dst, TmpReg, 1);
-      }
+      const int64_t vals[2] = {
+          static_cast<int64_t>(make_uint64(i.InputUint32(1), i.InputUint32(0))),
+          static_cast<int64_t>(
+              make_uint64(i.InputUint32(3), i.InputUint32(2)))};
+      __ Vmove(dst, vals);
       break;
     }
     case kLoong64V128AnyTrue: {
@@ -4293,33 +4445,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ vsrai_d(dst, dst, 32);
       break;
     }
-    case kAtomicAddWord32:
-      switch (AtomicWidthField::decode(opcode)) {
-        case AtomicWidth::kWord32:
-          __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
-          RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-          __ amadd_db_w(i.OutputRegister(0), i.InputRegister(2),
-                        i.TempRegister(0));
-          break;
-        case AtomicWidth::kWord64:
-          ASSEMBLE_ATOMIC_BINOP_EXT(Ll_d, Sc_d, false, 32, Add_d, 64);
-          break;
-      }
-      break;
-    case kAtomicSubWord32:
-      switch (AtomicWidthField::decode(opcode)) {
-        case AtomicWidth::kWord32:
-          __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
-          __ Sub_w(i.TempRegister(1), zero_reg, Operand(i.InputRegister(2)));
-          RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-          __ amadd_db_w(i.OutputRegister(0), i.TempRegister(1),
-                        i.TempRegister(0));
-          break;
-        case AtomicWidth::kWord64:
-          ASSEMBLE_ATOMIC_BINOP_EXT(Ll_d, Sc_d, false, 32, Sub_d, 64);
-          break;
-      }
-      break;
     case kLoong64I64x2SConvertI32x4High: {
       CpuFeatureScope lsx_scope(masm(), LSX);
       Simd128Register dst = i.OutputSimd128Register();
@@ -4336,92 +4461,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                  i.InputSimd128Register(0));
       break;
     }
-    case kAtomicAndWord32:
-      switch (AtomicWidthField::decode(opcode)) {
-        case AtomicWidth::kWord32:
-          __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
-          RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-          __ amand_db_w(i.OutputRegister(0), i.InputRegister(2),
-                        i.TempRegister(0));
-          break;
-        case AtomicWidth::kWord64:
-          ASSEMBLE_ATOMIC_BINOP_EXT(Ll_d, Sc_d, false, 32, And, 64);
-          break;
-      }
-      break;
-    case kAtomicOrWord32:
-      switch (AtomicWidthField::decode(opcode)) {
-        case AtomicWidth::kWord32:
-          __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
-          RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-          __ amor_db_w(i.OutputRegister(0), i.InputRegister(2),
-                       i.TempRegister(0));
-          break;
-        case AtomicWidth::kWord64:
-          ASSEMBLE_ATOMIC_BINOP_EXT(Ll_d, Sc_d, false, 32, Or, 64);
-          break;
-      }
-      break;
-    case kAtomicXorWord32:
-      switch (AtomicWidthField::decode(opcode)) {
-        case AtomicWidth::kWord32:
-          __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
-          RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-          __ amxor_db_w(i.OutputRegister(0), i.InputRegister(2),
-                        i.TempRegister(0));
-          break;
-        case AtomicWidth::kWord64:
-          ASSEMBLE_ATOMIC_BINOP_EXT(Ll_d, Sc_d, false, 32, Xor, 64);
-          break;
-      }
-      break;
-#define ATOMIC_BINOP_CASE(op, inst32, inst64)                          \
-  case kAtomic##op##Int8:                                              \
-    DCHECK_EQ(AtomicWidthField::decode(opcode), AtomicWidth::kWord32); \
-    ASSEMBLE_ATOMIC_BINOP_EXT(Ll_w, Sc_w, true, 8, inst32, 32);        \
-    break;                                                             \
-  case kAtomic##op##Uint8:                                             \
-    switch (AtomicWidthField::decode(opcode)) {                        \
-      case AtomicWidth::kWord32:                                       \
-        ASSEMBLE_ATOMIC_BINOP_EXT(Ll_w, Sc_w, false, 8, inst32, 32);   \
-        break;                                                         \
-      case AtomicWidth::kWord64:                                       \
-        ASSEMBLE_ATOMIC_BINOP_EXT(Ll_d, Sc_d, false, 8, inst64, 64);   \
-        break;                                                         \
-    }                                                                  \
-    break;                                                             \
-  case kAtomic##op##Int16:                                             \
-    DCHECK_EQ(AtomicWidthField::decode(opcode), AtomicWidth::kWord32); \
-    ASSEMBLE_ATOMIC_BINOP_EXT(Ll_w, Sc_w, true, 16, inst32, 32);       \
-    break;                                                             \
-  case kAtomic##op##Uint16:                                            \
-    switch (AtomicWidthField::decode(opcode)) {                        \
-      case AtomicWidth::kWord32:                                       \
-        ASSEMBLE_ATOMIC_BINOP_EXT(Ll_w, Sc_w, false, 16, inst32, 32);  \
-        break;                                                         \
-      case AtomicWidth::kWord64:                                       \
-        ASSEMBLE_ATOMIC_BINOP_EXT(Ll_d, Sc_d, false, 16, inst64, 64);  \
-        break;                                                         \
-    }                                                                  \
-    break;
-      ATOMIC_BINOP_CASE(Add, Add_w, Add_d)
-      ATOMIC_BINOP_CASE(Sub, Sub_w, Sub_d)
-      ATOMIC_BINOP_CASE(And, And, And)
-      ATOMIC_BINOP_CASE(Or, Or, Or)
-      ATOMIC_BINOP_CASE(Xor, Xor, Xor)
-#undef ATOMIC_BINOP_CASE
-
-    case kLoong64Word64AtomicSubUint64:
-      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
-      __ Sub_d(i.TempRegister(1), zero_reg, Operand(i.InputRegister(2)));
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      __ amadd_db_d(i.OutputRegister(0), i.TempRegister(1), i.TempRegister(0));
-      break;
-    case kLoong64Word64AtomicAddUint64:
-      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      __ amadd_db_d(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
-      break;
     case kLoong64I64x2UConvertI32x4High: {
       CpuFeatureScope lsx_scope(masm(), LSX);
       __ vxor_v(kSimd128RegZero, kSimd128RegZero, kSimd128RegZero);
@@ -4457,22 +4496,6 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       __ vffint_d_lu(i.OutputSimd128Register(), kSimd128ScratchReg);
       break;
     }
-    case kLoong64Word64AtomicAndUint64:
-      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      __ amand_db_d(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
-      break;
-    case kLoong64Word64AtomicOrUint64:
-      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      __ amor_db_d(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
-      break;
-    case kLoong64Word64AtomicXorUint64:
-      __ Add_d(i.TempRegister(0), i.InputRegister(0), i.InputRegister(1));
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, __ pc_offset());
-      __ amxor_db_d(i.OutputRegister(0), i.InputRegister(2), i.TempRegister(0));
-      break;
-    /* SIMD */
     case kLoong64ExtAddPairwise: {
       auto dt = static_cast<LSXDataType>(MiscField::decode(instr->opcode()));
       __ ExtAddPairwise(dt, i.OutputSimd128Register(),
@@ -4610,6 +4633,13 @@ void AssembleBranchToLabels(CodeGenerator* gen, MacroAssembler* masm,
     if (gen->ShouldApplyOffsetToStackCheck(instr, &offset)) {
       lhs_register = i.TempRegister(1);
       __ Sub_d(lhs_register, sp, offset);
+      // A negative difference means the subtraction underflowed: mask the
+      // result to zero so that the unsigned comparison reports the overflow
+      // instead of the wrapped value.
+      UseScratchRegisterScope temps(masm);
+      Register borrow = temps.Acquire();
+      __ Slt(borrow, lhs_register, zero_reg);
+      __ masknez(lhs_register, lhs_register, borrow);
     }
     __ Branch(tlabel, cc, lhs_register, Operand(i.InputRegister(0)));
   } else if (instr->arch_opcode() == kLoong64Float32Cmp ||
@@ -4777,6 +4807,13 @@ void CodeGenerator::AssembleArchBoolean(Instruction* instr,
     if (ShouldApplyOffsetToStackCheck(instr, &offset)) {
       lhs_register = i.TempRegister(1);
       __ Sub_d(lhs_register, sp, offset);
+      // A negative difference means the subtraction underflowed: mask the
+      // result to zero so that the unsigned comparison reports the overflow
+      // instead of the wrapped value.
+      UseScratchRegisterScope temps(masm());
+      Register borrow = temps.Acquire();
+      __ Slt(borrow, lhs_register, zero_reg);
+      __ masknez(lhs_register, lhs_register, borrow);
     }
     __ sltu(i.OutputRegister(), i.InputRegister(0), lhs_register);
     if (cc == ls) {
@@ -4877,6 +4914,13 @@ void CodeGenerator::AssembleArchSelect(Instruction* instr,
       if (ShouldApplyOffsetToStackCheck(instr, &offset)) {
         left = i.TempRegister(1);
         __ Sub_d(left, sp, offset);
+        // A negative difference means the subtraction underflowed: mask the
+        // result to zero so that the unsigned comparison reports the overflow
+        // instead of the wrapped value.
+        UseScratchRegisterScope temps(masm());
+        Register borrow = temps.Acquire();
+        __ Slt(borrow, left, zero_reg);
+        __ masknez(left, left, borrow);
       }
     } else {
       DCHECK_GE(instr->InputCount(), 4);
@@ -5133,16 +5177,22 @@ void CodeGenerator::AssembleConstructFrame() {
     Label done;
 
     // If the frame is bigger than the stack, we throw the stack overflow
-    // exception unconditionally. Thereby we can avoid the integer overflow
-    // check in the condition code.
+    // exception unconditionally.
     if (stack_space < static_cast<size_t>(v8_flags.stack_size) * KB) {
       UseScratchRegisterScope temps(masm());
       Register stack_limit = temps.Acquire();
       __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
       if (stack_space > 0) {
         __ Add_d(stack_limit, stack_limit, Operand(stack_space));
+        // A carry means that stack_limit + stack_space wrapped: skip the
+        // comparison and fall through to the overflow handler.
+        Label carry;
+        __ Branch(&carry, ult, stack_limit, Operand(stack_space));
+        __ Branch(&done, uge, sp, Operand(stack_limit));
+        __ bind(&carry);
+      } else {
+        __ Branch(&done, uge, sp, Operand(stack_limit));
       }
-      __ Branch(&done, uge, sp, Operand(stack_limit));
     }
 
     if (is_js_to_wasm) {
@@ -5513,6 +5563,13 @@ void CodeGenerator::SetPendingMove(MoveOperands* move) {
     Register temp = temps.Acquire();
     move_cycle_.scratch_regs.set(temp);
   }
+  if (src->IsFPStackSlot() && dst->IsFPStackSlot()) {
+    // Floating-point stack-to-stack moves go through a scratch FP register in
+    // {AssembleMove}; reserve one so that it cannot be picked as the temporary
+    // location of the move cycle.
+    DoubleRegister temp = temps.AcquireFp();
+    move_cycle_.scratch_fpregs.set(temp);
+  }
   if (src->IsAnyStackSlot() || dst->IsAnyStackSlot()) {
     Loong64OperandConverter g(this, nullptr);
     bool src_need_scratch = false;
@@ -5667,49 +5724,68 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
       }
     }
   } else if (source->IsFPRegister()) {
-    MachineRepresentation rep = LocationOperand::cast(source)->representation();
-    if (rep == MachineRepresentation::kSimd128) {
-      CpuFeatureScope lsx_scope(masm(), LSX);
-      VRegister src = g.ToSimd128Register(source);
-      if (destination->IsSimd128Register()) {
-        VRegister dst = g.ToSimd128Register(destination);
-        __ Vmove(dst, src);
+    MachineRepresentation src_rep =
+        LocationOperand::cast(source)->representation();
+    if (destination->IsFPRegister()) {
+      FPURegister src = g.ToDoubleRegister(source);
+      FPURegister dst = g.ToDoubleRegister(destination);
+      if (src_rep == MachineRepresentation::kSimd128) {
+        CpuFeatureScope lsx_scope(masm(), LSX);
+        __ Vmove(dst.toV(), src.toV());
       } else {
-        DCHECK(destination->IsSimd128StackSlot());
-        __ Vst(src, g.ToMemOperand(destination));
+        __ Move(dst, src);
       }
     } else {
-      FPURegister src = g.ToDoubleRegister(source);
-      if (destination->IsFPRegister()) {
-        FPURegister dst = g.ToDoubleRegister(destination);
-        __ Move(dst, src);
+      DCHECK(destination->IsFPStackSlot());
+      MemOperand dst = g.ToMemOperand(destination);
+      MachineRepresentation dst_rep =
+          LocationOperand::cast(destination)->representation();
+      MachineRepresentation rep =
+          ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
+                                                                    : src_rep;
+      if (rep == MachineRepresentation::kSimd128) {
+        CpuFeatureScope lsx_scope(masm(), LSX);
+        __ Vst(g.ToSimd128Register(source), dst);
+      } else if (rep == MachineRepresentation::kFloat32) {
+        __ Fst_s(g.ToSingleRegister(source), dst);
       } else {
-        CHECK(destination->IsFPStackSlot());
-        __ Fst_d(src, g.ToMemOperand(destination));
+        __ Fst_d(g.ToDoubleRegister(source), dst);
       }
     }
   } else if (source->IsFPStackSlot()) {
     DCHECK(destination->IsFPRegister() || destination->IsFPStackSlot());
     MemOperand src = g.ToMemOperand(source);
-    MachineRepresentation rep = LocationOperand::cast(source)->representation();
-    if (rep == MachineRepresentation::kSimd128) {
-      CpuFeatureScope lsx_scope(masm(), LSX);
-      if (destination->IsSimd128Register()) {
-        __ Vld(g.ToSimd128Register(destination), src);
+    MachineRepresentation src_rep =
+        LocationOperand::cast(source)->representation();
+    if (destination->IsFPRegister()) {
+      if (src_rep == MachineRepresentation::kSimd128) {
+        CpuFeatureScope lsx_scope(masm(), LSX);
+        __ Vld(g.ToDoubleRegister(destination).toV(), src);
+      } else if (src_rep == MachineRepresentation::kFloat32) {
+        __ Fld_s(g.ToSingleRegister(destination), src);
       } else {
-        DCHECK(destination->IsSimd128StackSlot());
-        VRegister temp = kSimd128ScratchReg;
-        __ Vld(temp, src);
-        __ Vst(temp, g.ToMemOperand(destination));
+        __ Fld_d(g.ToDoubleRegister(destination), src);
       }
     } else {
-      if (destination->IsFPRegister()) {
-        __ Fld_d(g.ToDoubleRegister(destination), src);
+      DCHECK(destination->IsFPStackSlot());
+      MemOperand dst = g.ToMemOperand(destination);
+      MachineRepresentation dst_rep =
+          LocationOperand::cast(destination)->representation();
+      MachineRepresentation rep =
+          ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
+                                                                    : src_rep;
+      UseScratchRegisterScope temps(masm());
+      FPURegister temp = temps.AcquireFp();
+      if (rep == MachineRepresentation::kSimd128) {
+        CpuFeatureScope lsx_scope(masm(), LSX);
+        __ Vld(temp.toV(), src);
+        __ Vst(temp.toV(), dst);
+      } else if (rep == MachineRepresentation::kFloat32) {
+        __ Fld_s(temp, src);
+        __ Fst_s(temp, dst);
       } else {
-        DCHECK(destination->IsFPStackSlot());
-        FPURegister temp = kScratchDoubleReg;
         __ Fld_d(temp, src);
-        __ Fst_d(temp, g.ToMemOperand(destination));
+        __ Fst_d(temp, dst);
       }
     }
   } else {

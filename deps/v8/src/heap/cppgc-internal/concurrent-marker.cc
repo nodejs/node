@@ -80,7 +80,7 @@ ConcurrentMarkingTask::ConcurrentMarkingTask(
 void ConcurrentMarkingTask::Run(JobDelegate* job_delegate) {
   StatsCollector::EnabledConcurrentScope stats_scope(
       concurrent_marker_.heap().stats_collector(),
-      StatsCollector::kConcurrentMark);
+      StatsCollector::kConcurrentMark, concurrent_marker_.trace_id());
   if (!HasWorkForConcurrentMarking(concurrent_marker_.marking_worklists())) {
     return;
   }
@@ -186,10 +186,13 @@ ConcurrentMarkerBase::ConcurrentMarkerBase(
     : heap_(heap),
       marking_worklists_(marking_worklists),
       incremental_marking_schedule_(incremental_marking_schedule),
-      platform_(platform) {}
+      platform_(platform),
+      trace_id_(reinterpret_cast<uint64_t>(this) ^
+                heap_.stats_collector()->CurrentEpoch()) {}
 
 void ConcurrentMarkerBase::Start() {
   DCHECK(platform_);
+  StatsCollector::EnabledNote("CppGC.ConcurrentMarkingStarted", trace_id_);
   concurrent_marking_handle_ =
       platform_->PostJob(v8::TaskPriority::kUserVisible,
                          std::make_unique<ConcurrentMarkingTask>(*this));
@@ -202,6 +205,8 @@ bool ConcurrentMarkerBase::Join() {
   }
 
   concurrent_marking_handle_->Join();
+  StatsCollector::EnabledNote("CppGC.ConcurrentMarkingJoined", trace_id_,
+                              /*is_flow_termination=*/true);
   return true;
 }
 
@@ -211,6 +216,7 @@ bool ConcurrentMarkerBase::Cancel() {
   }
 
   concurrent_marking_handle_->Cancel();
+  StatsCollector::EnabledNote("CppGC.ConcurrentMarkingPaused", trace_id_);
   return true;
 }
 
@@ -234,6 +240,8 @@ void ConcurrentMarkerBase::NotifyIncrementalMutatorStepCompleted() {
     // Notifies the scheduler that max concurrency might have increased.
     // This will adjust the number of markers if necessary.
     IncreaseMarkingPriorityIfNeeded();
+    StatsCollector::EnabledNote("CppGC.ConcurrentMarkingRescheduled",
+                                trace_id_);
     concurrent_marking_handle_->NotifyConcurrencyIncrease();
   }
 }
@@ -241,6 +249,8 @@ void ConcurrentMarkerBase::NotifyIncrementalMutatorStepCompleted() {
 void ConcurrentMarkerBase::NotifyOfWorkIfNeeded(cppgc::TaskPriority priority) {
   if (HasWorkForConcurrentMarking(marking_worklists_)) {
     concurrent_marking_handle_->UpdatePriority(priority);
+    StatsCollector::EnabledNote("CppGC.ConcurrentMarkingRescheduled",
+                                trace_id_);
     concurrent_marking_handle_->NotifyConcurrencyIncrease();
   }
 }

@@ -66,9 +66,10 @@ const aSFI = ptr(mem.getUint32(aF + Sandbox.getFieldOffset(JS_FUNCTION_TYPE, 'sh
 const aScript = ptr(mem.getUint32(aSFI + Sandbox.getFieldOffset(SHARED_FUNCTION_INFO_TYPE, 'script'), true));
 
 mem.setUint32(aSFI + Sandbox.getFieldOffset(SHARED_FUNCTION_INFO_TYPE, 'trusted_function_data'), 0, true);
-mem.setUint32(aInst + Sandbox.getFieldOffset(WASM_INSTANCE_OBJECT_TYPE, 'module_object') - 4, 0, true);
+mem.setUint32(aInst + Sandbox.getFieldOffset(WASM_INSTANCE_OBJECT_TYPE, 'trusted_data'), 0, true);
 mem.setUint32(aMod + Sandbox.getFieldOffset(WASM_MODULE_OBJECT_TYPE, 'managed_native_module'), 0, true);
-mem.setUint32(aScript + Sandbox.getFieldOffset(SCRIPT_TYPE, 'wasm_managed_native_module'), 0, true);
+// Script::wasm_managed_native_module aliases the eval_from_position union slot.
+mem.setUint32(aScript + Sandbox.getFieldOffset(SCRIPT_TYPE, 'eval_from_position'), 0, true);
 
 %ClearFunctionFeedback(g);
 

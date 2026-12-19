@@ -133,8 +133,7 @@ ArrayBufferExtension* JSArrayBuffer::extension() const {
 #endif  // V8_COMPRESS_POINTERS
 }
 
-template <typename IsolateT>
-void JSArrayBuffer::set_extension(IsolateT* isolate,
+void JSArrayBuffer::set_extension(Isolate* isolate,
                                   ArrayBufferExtension* extension) {
   DCHECK_NOT_NULL(extension);
 #if V8_COMPRESS_POINTERS
@@ -503,6 +502,18 @@ void JSTypedArray::SetOffHeapDataPtr(Isolate* isolate, void* base,
   DCHECK_EQ(address, reinterpret_cast<Address>(DataPtr()));
 }
 
+void JSTypedArray::SetOnHeapDataPtr(Isolate* isolate, Tagged<ByteArray> base,
+                                    Address offset) {
+  Address compensated_offset =
+      OFFSET_OF_DATA_START(ByteArray) - kHeapObjectTag + offset +
+      ExternalPointerCompensationForOnHeapArray(isolate);
+  set_external_pointer(isolate, compensated_offset);
+  set_base_pointer(base, kReleaseStore);
+  DCHECK_EQ(base.ptr() - kHeapObjectTag + OFFSET_OF_DATA_START(ByteArray) +
+                offset,
+            reinterpret_cast<Address>(DataPtr()));
+}
+
 bool JSTypedArray::is_on_heap() const {
   // Keep synced with `is_on_heap(AcquireLoadTag)`.
   DisallowGarbageCollection no_gc;
@@ -619,28 +630,17 @@ void ArrayBufferExtension::Mark() {
 void ArrayBufferExtension::YoungMark() {
   SBXCHECK_EQ(ArrayBufferExtension::Age::kYoung, age());
   GcState old_state = set_young_gc_state(GcState::Copied);
-  if (v8_flags.minor_ms) {
-    SBXCHECK_NE(old_state, GcState::Promoted);
-  } else {
-    SBXCHECK_EQ(old_state, GcState::Dead);
-  }
+  SBXCHECK_EQ(old_state, GcState::Dead);
   // Safe since minor and major GCs are not interleaved.
   Mark();
 }
 
 void ArrayBufferExtension::YoungMarkPromoted() {
-  // When iterating promoted pages the extension object is already set as
-  // being promoted which happens before the page iteration. This may even run
-  // racefully between AB sweeping and page iteration.
   GcState old_state = set_young_gc_state(GcState::Promoted);
-  if (v8_flags.minor_ms) {
-    SBXCHECK_NE(old_state, GcState::Promoted);
-  } else {
-    SBXCHECK_EQ(ArrayBufferExtension::Age::kYoung, age());
-    SBXCHECK_EQ(old_state, GcState::Dead);
-    // Safe since minor and major GCs are not interleaved.
-    Mark();
-  }
+  SBXCHECK_EQ(ArrayBufferExtension::Age::kYoung, age());
+  SBXCHECK_EQ(old_state, GcState::Dead);
+  // Safe since minor and major GCs are not interleaved.
+  Mark();
 }
 
 }  // namespace internal

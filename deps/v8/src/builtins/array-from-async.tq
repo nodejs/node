@@ -419,6 +419,18 @@ transitioning javascript builtin ArrayFromAsyncIterableOnRejected(
     result: JSAny): JSAny {
   const context = %RawDownCast<ArrayFromAsyncIterableResolveContext>(context);
 
+  const step = SmiUntag<ArrayFromAsyncLabels>(
+      %RawDownCast<SmiTagged<ArrayFromAsyncLabels>>(*ContextSlot(
+          context,
+          ArrayFromAsyncIterableResolveContextSlots::
+              kArrayFromAsyncIterableResolveResumeStateStepSlot)));
+  if (step == ArrayFromAsyncLabels::kRejectPromise) {
+    // The promise returned by the iterator's return method was rejected
+    // while an earlier error was being handled. Per AsyncIteratorClose step
+    // 5 the original error wins, and the iterator must not be closed again.
+    return CreateArrayFromIterableAsynchronously(context);
+  }
+
   *ContextSlot(
       context,
       ArrayFromAsyncIterableResolveContextSlots::
@@ -459,10 +471,11 @@ transitioning macro ArrayFromAsyncAsyncIteratorCloseOnException(
     const step = ArrayFromAsyncLabels::kRejectPromise;
     ArrayFromAsyncIterableAwaitPoint(context, step, innerResult);
   } catch (_e, _message) {
-    // Swallow the exception.
+    // 5. If completion is a throw completion, return ? completion.
+    // The exception from the return method is swallowed; the original error
+    // already stored in the error slot rejects the promise.
+    goto RejectPromise;
   }
-
-  // (5. If completion.[[Type]] is throw) return Completion(completion).
 }
 
 extern macro ArrayFromAsyncIterableOnFulfilledSharedFunConstant():

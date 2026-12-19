@@ -19,7 +19,7 @@ DirectHandle<FixedArray> MaterializedObjectStore::Get(Address fp) {
     return Handle<FixedArray>::null();
   }
   DirectHandle<FixedArray> array = GetStackEntries();
-  CHECK_GT(array->ulength().value(), *index);
+  CHECK_GT(array->length().value(), *index);
   return Cast<FixedArray>(Handle<Object>(array->get(*index), isolate()));
 }
 
@@ -43,7 +43,7 @@ bool MaterializedObjectStore::Remove(Address fp) {
   frame_fps_.erase(it);
   Tagged<FixedArray> array = isolate()->heap()->materialized_objects();
 
-  CHECK_LT(index, array->ulength().value());
+  CHECK_LT(index, array->length().value());
   uint32_t fps_size = base::checked_cast<uint32_t>(frame_fps_.size());
   for (uint32_t i = index; i < fps_size; i++) {
     array->set(i, array->get(i + 1));
@@ -67,7 +67,7 @@ DirectHandle<FixedArray> MaterializedObjectStore::GetStackEntries() {
 DirectHandle<FixedArray> MaterializedObjectStore::EnsureStackEntries(
     uint32_t length) {
   DirectHandle<FixedArray> array = GetStackEntries();
-  uint32_t array_len = array->ulength().value();
+  const uint32_t array_len = array->length().value();
   if (array_len >= length) {
     return array;
   }

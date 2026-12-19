@@ -74,6 +74,9 @@ TFJ(ArrayReduceLoopLazyDeoptContinuation, JSParameterCount(4), kReceiver, kCallb
 TFC(ArrayReduceLoopContinuation, ArrayReduceLoopContinuation) \
 TFJ(ArrayReduce, kDontAdaptArgumentsSentinel) \
 TFJ(ArrayPrototypeReverse, kDontAdaptArgumentsSentinel) \
+TFC(FastArrayShiftSmi, FastArrayShiftSmi) \
+TFC(FastArrayShiftObject, FastArrayShiftObject) \
+TFC(FastArrayShiftDouble, FastArrayShiftDouble) \
 TFJ(ArrayPrototypeShift, kDontAdaptArgumentsSentinel) \
 TFJ(ArrayPrototypeSlice, kDontAdaptArgumentsSentinel) \
 TFJ(ArraySomeLoopEagerDeoptContinuation, JSParameterCount(4), kReceiver, kCallback, kThisArg, kInitialK, kLength) \
@@ -90,6 +93,7 @@ TFJ(ArrayPrototypeUnshift, kDontAdaptArgumentsSentinel) \
 TFC(GenericArrayWith, GenericArrayWith) \
 TFJ(ArrayPrototypeWith, JSParameterCount(2), kReceiver, kIndex, kValue) \
 TFJ(ArraySortContinueFromSnapshotEagerDeoptContinuation, JSParameterCount(3), kReceiver, kComparefn, kTempArray, kOriginalLength) \
+TFJ(ArraySortContinueFromSnapshotAfterCallbackEagerDeoptContinuation, JSParameterCount(4), kReceiver, kComparefn, kTempArray, kOriginalLength, kResult) \
 TFJ(ArraySortContinueFromSnapshotLazyDeoptContinuation, JSParameterCount(4), kReceiver, kComparefn, kTempArray, kOriginalLength, kResult) \
 TFJ(ArrayBufferPrototypeGetByteLength, JSParameterCount(0), kReceiver) \
 TFJ(ArrayBufferPrototypeGetMaxByteLength, JSParameterCount(0), kReceiver) \
@@ -205,7 +209,7 @@ TFJ(FinalizationRegistryConstructor, kDontAdaptArgumentsSentinel) \
 TFJ(FinalizationRegistryRegister, kDontAdaptArgumentsSentinel) \
 TFJ(FunctionPrototypeHasInstance, JSParameterCount(1), kReceiver, kValue) \
 TFJ(FastFunctionPrototypeBind, kDontAdaptArgumentsSentinel) \
-TFJ(GeneratorPrototypeNextLazyDeoptContinuation, JSParameterCount(3), kReceiver, kGenerator, kException, kResult) \
+TFJ(GeneratorPrototypeNextLazyDeoptContinuation, JSParameterCount(2), kReceiver, kException, kResult) \
 TFC(IncBlockCounter, IncBlockCounter) \
 TFC(GetTemplateObject, GetTemplateObject) \
 TFC(ForInNext, ForInNext) \
@@ -256,6 +260,10 @@ TFC(IteratorZipHelperNext, IteratorZipHelperNext) \
 TFJ(IteratorZipKeyed, kDontAdaptArgumentsSentinel) \
 TFC(IteratorZipKeyedHelperNext, IteratorZipKeyedHelperNext) \
 TFJ(IteratorPrototypeIncludes, kDontAdaptArgumentsSentinel) \
+TFJ(IteratorPrototypeChunks, JSParameterCount(1), kReceiver, kChunkSize) \
+TFC(IteratorChunksHelperNext, IteratorChunksHelperNext) \
+TFJ(IteratorPrototypeWindows, kDontAdaptArgumentsSentinel) \
+TFC(IteratorWindowsHelperNext, IteratorWindowsHelperNext) \
 TFJ(MapGroupBy, JSParameterCount(2), kReceiver, kItems, kCallback) \
 TFJ(MathAbs, JSParameterCount(1), kReceiver, kX) \
 TFJ(MathCeil, JSParameterCount(1), kReceiver, kX) \
@@ -340,7 +348,6 @@ TFC(RejectPromise, RejectPromise) \
 TFC(NewPromiseCapability, NewPromiseCapability) \
 TFJ(PromiseCapabilityDefaultReject, JSParameterCount(1), kReceiver, kReason) \
 TFJ(PromiseCapabilityDefaultResolve, JSParameterCount(1), kReceiver, kResolution) \
-TFJ(PerformPromiseThenFunction, JSParameterCount(3), kReceiver, kOnFulfilled, kOnRejected, kResultCapability) \
 TFC(PerformPromiseThen, PerformPromiseThen) \
 TFJ(PromiseReject, JSParameterCount(1), kReceiver, kReason) \
 TFJ(PromiseGetCapabilitiesExecutor, JSParameterCount(2), kReceiver, kResolve, kReject) \
@@ -350,6 +357,11 @@ TFJ(PromiseAllSettled, JSParameterCount(1), kReceiver, kIterable) \
 TFJ(PromiseAllResolveElementClosure, JSParameterCount(1), kReceiver, kValue) \
 TFJ(PromiseAllSettledResolveElementClosure, JSParameterCount(1), kReceiver, kValue) \
 TFJ(PromiseAllSettledRejectElementClosure, JSParameterCount(1), kReceiver, kValue) \
+TFJ(PromiseAllKeyedResolveElementClosure, JSParameterCount(1), kReceiver, kValue) \
+TFJ(PromiseAllSettledKeyedResolveElementClosure, JSParameterCount(1), kReceiver, kValue) \
+TFJ(PromiseAllSettledKeyedRejectElementClosure, JSParameterCount(1), kReceiver, kValue) \
+TFJ(PromiseAllKeyed, JSParameterCount(1), kReceiver, kPromises) \
+TFJ(PromiseAllSettledKeyed, JSParameterCount(1), kReceiver, kPromises) \
 TFJ(PromiseAnyRejectElementClosure, JSParameterCount(1), kReceiver, kValue) \
 TFJ(PromiseAny, JSParameterCount(1), kReceiver, kIterable) \
 TFJ(PromiseConstructor, JSParameterCount(1), kReceiver, kExecutor) \
@@ -392,6 +404,8 @@ TFJ(ReflectDeleteProperty, JSParameterCount(2), kReceiver, kObject, kKey) \
 TFJ(ReflectHas, JSParameterCount(2), kReceiver, kObject, kKey) \
 TFJ(ReflectGetOwnPropertyDescriptor, JSParameterCount(2), kReceiver, kTarget, kPropertyKey) \
 TFC(RegExpPrototypeExecSlow, RegExpPrototypeExecSlow) \
+TFC(RegExpPrototypeExecFast, RegExpPrototypeExecFast) \
+TFC(RegExpExecDataFast, RegExpExecDataFast) \
 TFJ(RegExpPrototypeExec, JSParameterCount(1), kReceiver, kString) \
 TFJ(RegExpPrototypeMatchAll, JSParameterCount(1), kReceiver, kString) \
 TFJ(RegExpStringIteratorPrototypeNext, JSParameterCount(0), kReceiver) \
@@ -406,6 +420,7 @@ TFC(RegExpSplit, RegExpSplit) \
 TFJ(RegExpPrototypeSplit, kDontAdaptArgumentsSentinel) \
 TFJ(RegExpPrototypeTest, JSParameterCount(1), kReceiver, kString) \
 TFC(RegExpPrototypeTestFast, RegExpPrototypeTestFast) \
+TFC(RegExpTestDataFast, RegExpTestDataFast) \
 TFJ(RegExpPrototypeGlobalGetter, JSParameterCount(0), kReceiver) \
 TFJ(RegExpPrototypeIgnoreCaseGetter, JSParameterCount(0), kReceiver) \
 TFJ(RegExpPrototypeMultilineGetter, JSParameterCount(0), kReceiver) \
@@ -546,7 +561,6 @@ TFJ(WasmStressSwitch, kDontAdaptArgumentsSentinel) \
 TFC(JSToWasmHandleReturns, JSToWasmHandleReturns) \
 TFC(WasmInt32ToHeapNumber, WasmInt32ToHeapNumber) \
 TFC(WasmInt32ToSharedHeapNumber, WasmInt32ToSharedHeapNumber) \
-TFC(WasmFuncRefToJS, WasmFuncRefToJS) \
 TFC(WasmTaggedNonSmiToInt32, WasmTaggedNonSmiToInt32) \
 TFC(WasmTaggedToFloat64, WasmTaggedToFloat64) \
 TFC(WasmTaggedToFloat32, WasmTaggedToFloat32) \
@@ -626,7 +640,6 @@ TFC(WasmStringNewWtf8, WasmStringNewWtf8) \
 TFC(WasmStringNewWtf8Array, WasmStringNewWtf8Array) \
 TFC(WasmStringNewWtf16, WasmStringNewWtf16) \
 TFC(WasmStringNewWtf16Array, WasmStringNewWtf16Array) \
-TFC(WasmStringFromDataSegment, WasmStringFromDataSegment) \
 TFC(WasmStringAsWtf16, WasmStringAsWtf16) \
 TFC(WasmStringConst, WasmStringConst) \
 TFC(WasmStringMeasureUtf8, WasmStringMeasureUtf8) \

@@ -177,6 +177,7 @@ class NumFuzzer(base_runner.BaseTestRunner):
     execproc = ExecutionProc(ctx, self.options.j)
     sigproc = self._create_signal_proc()
     progress = ProgressProc(ctx, self.options, tests.test_count_estimate)
+    rerun = RerunProc.create(self.options)
     procs = [
         loader,
         NameFilterProc(args) if args else None,
@@ -193,7 +194,7 @@ class NumFuzzer(base_runner.BaseTestRunner):
         progress,
         results,
         TimeoutProc.create(self.options),
-        RerunProc.create(self.options),
+        rerun,
         execproc,
     ]
     procs = [p for p in procs if p]
@@ -209,9 +210,20 @@ class NumFuzzer(base_runner.BaseTestRunner):
     # processed.
     execproc.run()
 
+    # If the run was aborted by a signal, e.g. on an outer timeout, report the
+    # tests whose rerun didn't finish. Reaching the total timeout is different:
+    # It's the regular end of each run, which samples tests endlessly until
+    # then. Dropping the unfinished reruns loses little, while reporting them
+    # would regularly turn flaky tests into failures, as a single attempt
+    # can't tell them apart.
+    if rerun and sigproc.aborted:
+      rerun.flush()
+
     progress.finished()
 
-    print('>>> %d tests ran' % results.total)
+    # Don't count tests without results, e.g. tests that were still running
+    # when the total timeout was reached.
+    print('>>> %d tests ran' % (results.total - results.remaining))
     if results.failed:
       return utils.EXIT_CODE_FAILURES
 

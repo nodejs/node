@@ -261,6 +261,12 @@ V8_OBJECT class Script : public Struct {
   inline v8::ScriptOriginOptions origin_options();
   inline void set_origin_options(ScriptOriginOptions origin_options);
 
+  // Opaque scripts are cross-origin scripts loaded without CORS (Cross-Origin
+  // Resource Sharing) approval: the page may run them but must not read their
+  // contents. Debug-evaluate scripts are opaque but shared cross-origin and
+  // remain inspectable.
+  inline bool IsOpaqueAndNotSharedCrossOrigin();
+
   inline Tagged<UnionOf<ArrayList, Undefined>>
   compiled_lazy_function_positions() const;
   inline void set_compiled_lazy_function_positions(

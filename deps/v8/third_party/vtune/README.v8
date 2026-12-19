@@ -1,0 +1,25 @@
+Name: Intel VTune Profiler Integration
+Short Name: vtune
+URL: This is the canonical public repository
+Version: N/A
+Update Mechanism: Static (https://crbug.com/595396981)
+License: BSD-3-Clause
+License File: LICENSE
+Security Critical: no
+Shipped: no
+
+Description:
+V8 integration code for Intel VTune Profiler, providing the JIT code event
+handler (v8-vtune.h, vtune-jit.{h,cc}) and ITT domain/task trace marking
+wrapper (vtuneapi.{h,cc}).
+
+Originally contributed directly to V8 by Intel engineers. The upstream Intel
+ITT/JIT profiling library (intel/ittapi) was split out into a separate DEPS
+entry (third_party/ittapi); the remaining files here are V8-specific bridge
+code maintained in-tree with no separate upstream repository.
+
+Only compiled when opt-in profiling build flags (v8_enable_vtunejit or
+v8_enable_vtunetracemark) are enabled, and not used or shipped by Chromium.
+
+Local Modifications:
+Maintained directly in V8; no separate upstream repository.

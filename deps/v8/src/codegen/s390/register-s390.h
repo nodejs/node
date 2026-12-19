@@ -5,6 +5,8 @@
 #ifndef V8_CODEGEN_S390_REGISTER_S390_H_
 #define V8_CODEGEN_S390_REGISTER_S390_H_
 
+#include <iterator>
+
 #include "src/codegen/register-base.h"
 
 namespace v8 {
@@ -164,7 +166,7 @@ constexpr Register cp = r13;             // JavaScript context pointer.
 
 // s390x calling convention
 constexpr Register kCArgRegs[] = {r2, r3, r4, r5, r6};
-static const int kRegisterPassedArguments = arraysize(kCArgRegs);
+static const int kRegisterPassedArguments = std::size(kCArgRegs);
 
 // Returns the number of padding slots needed for stack pointer alignment.
 constexpr int ArgumentPaddingSlots(int argument_count) {

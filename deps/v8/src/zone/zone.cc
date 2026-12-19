@@ -130,6 +130,8 @@ void Zone::DeleteAll() {
   allocation_size_ = 0;
 #ifdef V8_ENABLE_PRECISE_ZONE_STATS
   allocation_size_for_tracing_ = 0;
+  freed_size_for_tracing_ = 0;
+  type_stats_.Clear();
 #endif
 }
 

@@ -186,7 +186,7 @@ class StringBuiltinsReducer : public Next {
     return {};
   }
 
-  V<String> Float64ToString(V<Float64> f64, Label<>& bailout) {
+  V<String> NonSmiFloat64ToString(V<Float64> f64, Label<>& bailout) {
     // TODO(nicohartmann): Implement.
     GOTO(bailout);
     return {};
@@ -216,7 +216,7 @@ class StringBuiltinsReducer : public Next {
     GOTO(done, SmiToString(smi_input, bailout));
 
     BIND(if_not_smi);
-    GOTO(done, Float64ToString(float64_input, bailout));
+    GOTO(done, NonSmiFloat64ToString(float64_input, bailout));
 
     BIND(done, return_value);
     return return_value;
@@ -517,8 +517,8 @@ class StringBuiltinsReducer : public Next {
         __ LoadInstanceTypeField(__ LoadMapField(heap_object)), instance_type);
   }
 
-  V<Word32> IsPropertyDictionary(V<HeapObject> heap_object) {
-    return HasInstanceType<PROPERTY_DICTIONARY_TYPE>(heap_object);
+  V<Word32> IsNameDictionary(V<HeapObject> heap_object) {
+    return HasInstanceType<NAME_DICTIONARY_TYPE>(heap_object);
   }
 
   V<JSAny> GetInterestingProperty(V<Context> context, V<JSReceiver> receiver,
@@ -552,16 +552,14 @@ class StringBuiltinsReducer : public Next {
             var_holder.Get(), AccessBuilderTS::ForJSObjectPropertiesOrHash());
 
         TSA_DCHECK(this, __ IsNotSmi(properties));
-        TSA_DCHECK(this, IsPropertyDictionary(V<HeapObject>::Cast(properties)));
-        // TODO(pthier): Support swiss dictionaries.
-        if constexpr (!V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-          V<Smi> flags =
-              GetNameDictionaryFlags(V<NameDictionary>::Cast(properties));
-          GOTO_IF(
-              __ IsSetSmi(flags, NameDictionary::Flags::
-                                     MayHaveInterestingPropertiesBit::kMask),
-              lookup);
-        }
+        TSA_DCHECK(this, IsNameDictionary(V<HeapObject>::Cast(properties)));
+        V<Smi> flags =
+            GetNameDictionaryFlags(V<NameDictionary>::Cast(properties));
+        GOTO_IF(
+            __ IsSetSmi(
+                flags,
+                NameDictionary::Flags::MayHaveInterestingPropertiesBit::kMask),
+            lookup);
       }
       var_holder = __ LoadField(var_holder_map.Get(),
                                 AccessBuilderTS::ForMapPrototype());

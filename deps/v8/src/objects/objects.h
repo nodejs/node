@@ -316,8 +316,7 @@ class Object : public AllStatic {
 
   // ES6 section 7.3.9 GetMethod
   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<Object> GetMethod(
-      Isolate* isolate, DirectHandle<JSReceiver> receiver,
-      DirectHandle<Name> name);
+      Isolate* isolate, DirectHandle<JSAny> receiver, DirectHandle<Name> name);
 
   // ES6 section 7.3.17 CreateListFromArrayLike
   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<FixedArray>
@@ -355,8 +354,6 @@ class Object : public AllStatic {
       Isolate* isolate, DirectHandle<JSAny> object,
       DirectHandle<JSAny> callable);
 
-  static MaybeHandle<Object> InstantiateIfLazyClosure(
-      LookupIterator* it, DirectHandle<Object> value);
   V8_EXPORT_PRIVATE V8_WARN_UNUSED_RESULT static MaybeHandle<Object>
   GetProperty(LookupIterator* it, bool is_global_reference = false);
 

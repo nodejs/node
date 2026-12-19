@@ -26,29 +26,37 @@ template <class T = void> struct bit_and {};
 template <class T = void> struct bit_or {};
 template <class T = void> struct bit_xor {};
 
-template <class T> LIBC_INLINE constexpr const T &max(const T &a, const T &b) {
+template <class T>
+LIBC_INLINE constexpr const T &max(const T &a LIBC_LIFETIMEBOUND,
+                                   const T &b LIBC_LIFETIMEBOUND) {
   return (a < b) ? b : a;
 }
 
-template <class T> LIBC_INLINE constexpr const T &min(const T &a, const T &b) {
+template <class T>
+LIBC_INLINE constexpr const T &min(const T &a LIBC_LIFETIMEBOUND,
+                                   const T &b LIBC_LIFETIMEBOUND) {
   return (a < b) ? a : b;
 }
 
 template <class T>
-LIBC_INLINE constexpr const T &clamp(const T &v, const T &lo, const T &hi) {
+LIBC_INLINE constexpr const T &clamp(const T &v LIBC_LIFETIMEBOUND,
+                                     const T &lo LIBC_LIFETIMEBOUND,
+                                     const T &hi LIBC_LIFETIMEBOUND) {
   return (v < lo) ? lo : (hi < v) ? hi : v;
 }
 
 template <class T, class Compare>
-LIBC_INLINE constexpr const T &clamp(const T &v, const T &lo, const T &hi,
-                                     Compare comp) {
+LIBC_INLINE constexpr const T &
+clamp(const T &v LIBC_LIFETIMEBOUND, const T &lo LIBC_LIFETIMEBOUND,
+      const T &hi LIBC_LIFETIMEBOUND, Compare comp) {
   return comp(v, lo) ? lo : comp(hi, v) ? hi : v;
 }
 
 template <class T> LIBC_INLINE constexpr T abs(T a) { return a < 0 ? -a : a; }
 
 template <class InputIt, class UnaryPred>
-LIBC_INLINE constexpr InputIt find_if_not(InputIt first, InputIt last,
+LIBC_INLINE constexpr InputIt find_if_not(InputIt first LIBC_LIFETIMEBOUND,
+                                          InputIt last LIBC_LIFETIMEBOUND,
                                           UnaryPred q) {
   for (; first != last; ++first)
     if (!q(*first))
@@ -63,8 +71,8 @@ LIBC_INLINE constexpr bool all_of(InputIt first, InputIt last, UnaryPred p) {
 }
 
 template <typename It, typename T, typename Comp>
-LIBC_INLINE constexpr It lower_bound(It first, It last, const T &value,
-                                     Comp comp) {
+LIBC_INLINE constexpr It lower_bound(It first LIBC_LIFETIMEBOUND, It last,
+                                     const T &value, Comp comp) {
   auto count = last - first;
 
   while (count > 0) {

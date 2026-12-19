@@ -21,6 +21,7 @@
 #include "src/base/bit-field.h"
 #include "src/base/logging.h"
 #include "src/base/macros.h"
+#include "src/base/small-vector.h"
 #include "src/base/unique-array.h"
 #include "src/base/vector.h"
 #include "src/builtins/builtins.h"
@@ -213,10 +214,15 @@ class V8_EXPORT_PRIVATE WasmCode final {
     return {trapping_instructions_data().end(), reloc_info_size_};
   }
   base::Vector<const uint8_t> source_positions() const V8_LIFETIME_BOUND {
+    if (V8_UNLIKELY(has_lazy_source_positions())) {
+      return GetOrGenerateLazySourcePositions();
+    }
     return {reloc_info().end(), source_positions_size_};
   }
   base::Vector<const uint8_t> inlining_positions() const V8_LIFETIME_BOUND {
-    return {source_positions().end(), inlining_positions_size_};
+    // Do not use {source_positions()}, which might regenerate lazy positions.
+    return {reloc_info().end() + source_positions_size_,
+            inlining_positions_size_};
   }
   base::Vector<const uint8_t> deopt_data() const V8_LIFETIME_BOUND {
     return {inlining_positions().end(), deopt_data_size_};
@@ -268,19 +274,26 @@ class V8_EXPORT_PRIVATE WasmCode final {
   // (otherwise debug side table positions would not match up).
   bool is_inspectable() const { return is_liftoff() && for_debugging(); }
 
+  base::Vector<const EffectHandlerEntry> effect_handlers() const
+      V8_LIFETIME_BOUND {
+    if (effect_handlers_size_ == 0) return {};
+    return base::Vector<const EffectHandlerEntry>::cast(
+        base::VectorOf(meta_data_.get(), effect_handlers_size_));
+  }
+
   base::Vector<const uint8_t> trapping_instructions_data() const
       V8_LIFETIME_BOUND {
-    return {meta_data_.get(), trapping_instructions_size_};
+    static_assert(sizeof(EffectHandlerEntry) %
+                      alignof(trap_handler::TrappingInstructionData) ==
+                  0);
+    return {meta_data_.get() + effect_handlers_size_,
+            trapping_instructions_size_};
   }
 
   base::Vector<const trap_handler::TrappingInstructionData>
   trapping_instructions() const V8_LIFETIME_BOUND {
     return base::Vector<const trap_handler::TrappingInstructionData>::cast(
         trapping_instructions_data());
-  }
-
-  base::Vector<const uint8_t> effect_handlers() const V8_LIFETIME_BOUND {
-    return {deopt_data().end(), effect_handlers_size_};
   }
 
   bool IsTrappingInstruction(Address pc);
@@ -379,7 +392,6 @@ class V8_EXPORT_PRIVATE WasmCode final {
 
   // Returns the last source position before {offset}.
   SourcePosition GetSourcePositionBefore(int code_offset);
-  int GetSourceOffsetBefore(int code_offset);
 
   std::tuple<int, bool, SourcePosition> GetInliningPosition(
       int inlining_id) const;
@@ -408,7 +420,11 @@ class V8_EXPORT_PRIVATE WasmCode final {
     return FrameHasFeedbackSlotField::decode(flags_);
   }
 
-  enum FlushICache : bool { kFlushICache = true, kNoFlushICache = false };
+  // Returns {true} for Liftoff code whose source position table was omitted
+  // during compilation and is regenerated on demand.
+  bool has_lazy_source_positions() const {
+    return HasLazySourcePositionsField::decode(flags_);
+  }
 
   size_t EstimateCurrentMemoryConsumption() const;
 
@@ -433,14 +449,17 @@ class V8_EXPORT_PRIVATE WasmCode final {
            base::Vector<const uint8_t> inlining_positions,
            base::Vector<const uint8_t> deopt_data, Kind kind,
            ExecutionTier tier, ForDebugging for_debugging,
-           uint64_t signature_hash, base::Vector<const uint8_t> effect_handlers,
-           bool frame_has_feedback_slot = false)
+           uint64_t signature_hash,
+           base::Vector<const EffectHandlerEntry> effect_handlers,
+           bool frame_has_feedback_slot = false,
+           bool has_lazy_source_positions = false)
       : native_module_(native_module),
         instructions_(instructions.begin()),
         signature_hash_(signature_hash),
-        meta_data_(ConcatenateBytes({trapping_instructions_data, reloc_info,
-                                     source_position_table, inlining_positions,
-                                     deopt_data, effect_handlers})),
+        meta_data_(ConcatenateBytes(
+            {base::Vector<const uint8_t>::cast(effect_handlers),
+             trapping_instructions_data, reloc_info, source_position_table,
+             inlining_positions, deopt_data})),
         instructions_size_(static_cast<uint32_t>(instructions.size())),
         reloc_info_size_(static_cast<uint32_t>(reloc_info.size())),
         source_positions_size_(
@@ -460,15 +479,33 @@ class V8_EXPORT_PRIVATE WasmCode final {
         code_comments_offset_(code_comments_offset),
         jump_table_info_offset_(jump_table_info_offset),
         unpadded_binary_size_(unpadded_binary_size),
-        effect_handlers_size_(static_cast<uint32_t>(effect_handlers.size())),
+        effect_handlers_size_(static_cast<uint32_t>(
+            effect_handlers.size() * sizeof(EffectHandlerEntry))),
         flags_(KindField::encode(kind) | ExecutionTierField::encode(tier) |
                ForDebuggingField::encode(for_debugging) |
-               FrameHasFeedbackSlotField::encode(frame_has_feedback_slot)) {
+               FrameHasFeedbackSlotField::encode(frame_has_feedback_slot) |
+               HasLazySourcePositionsField::encode(has_lazy_source_positions)) {
+    DCHECK_IMPLIES(has_lazy_source_positions,
+                   kind == kWasmFunction && index != kAnonymousFuncIndex &&
+                       tier == ExecutionTier::kLiftoff &&
+                       for_debugging == kNotForDebugging &&
+                       source_position_table.empty() &&
+                       native_module != nullptr);
     DCHECK_LE(safepoint_table_offset, unpadded_binary_size);
     DCHECK_LE(handler_table_offset, unpadded_binary_size);
     DCHECK_LE(code_comments_offset, unpadded_binary_size);
     DCHECK_LE(constant_pool_offset, unpadded_binary_size);
     DCHECK_LE(jump_table_info_offset, unpadded_binary_size);
+    DCHECK_IMPLIES(effect_handlers_size_ > 0,
+                   reinterpret_cast<uintptr_t>(meta_data_.get()) %
+                           alignof(EffectHandlerEntry) ==
+                       0);
+    DCHECK_EQ(effect_handlers_size_ / sizeof(EffectHandlerEntry),
+              effect_handlers.size());
+    // Ensure scanning from any valid slice start always terminates inside the
+    // table (also covers deserialized WasmCode).
+    CHECK(effect_handlers.empty() ||
+          effect_handlers.back().tag_and_kind.is_last());
   }
 
   std::unique_ptr<const uint8_t[]> ConcatenateBytes(
@@ -491,6 +528,11 @@ class V8_EXPORT_PRIVATE WasmCode final {
   // trap_handler_index.
   void RegisterTrapHandlerData();
 
+  // Slow path for {source_positions}: Look up or regenerate the source
+  // position table in the {NativeModule}.
+  V8_NOINLINE base::Vector<const uint8_t> GetOrGenerateLazySourcePositions()
+      const;
+
   // Slow path for {DecRef}: The code becomes potentially dead. Schedule it
   // for consideration in the next Code GC cycle.
   V8_NOINLINE void DecRefOnPotentiallyDeadCode();
@@ -499,11 +541,14 @@ class V8_EXPORT_PRIVATE WasmCode final {
   uint8_t* const instructions_;
   const uint64_t signature_hash_;
   // {meta_data_} contains several byte vectors concatenated into one:
+  //  - effect handlers of size {effect_handlers_size_}
   //  - trapping instructions data of size {trapping_instructions_size_}
   //  - relocation info of size {reloc_info_size_}
   //  - source positions of size {source_positions_size_}
+  //  - inlining positions of size {inlining_positions_size_}
   //  - deopt data of size {deopt_data_size_}
-  // Note that the trapping instructions come first to ensure alignment.
+  // Note that effect handlers and trapping instructions come first to ensure
+  // alignment.
   std::unique_ptr<const uint8_t[]> meta_data_;
   const uint32_t instructions_size_;
   const uint32_t reloc_info_size_;
@@ -529,12 +574,13 @@ class V8_EXPORT_PRIVATE WasmCode final {
   int trap_handler_index_ = -1;
   const uint32_t effect_handlers_size_;
 
-  const uint8_t flags_;  // Bit field, see below.
+  const uint16_t flags_;  // Bit field, see below.
   // Bits encoded in {flags_}:
-  using KindField = base::BitField8<Kind, 0, 3>;
+  using KindField = base::BitField16<Kind, 0, 3>;
   using ExecutionTierField = KindField::Next<ExecutionTier, 2>;
   using ForDebuggingField = ExecutionTierField::Next<ForDebugging, 2>;
   using FrameHasFeedbackSlotField = ForDebuggingField::Next<bool, 1>;
+  using HasLazySourcePositionsField = FrameHasFeedbackSlotField::Next<bool, 1>;
 
   // WasmCode is ref counted. Counters are held by:
   //   1) The jump table / code table.
@@ -552,8 +598,6 @@ class V8_EXPORT_PRIVATE WasmCode final {
   static constexpr uint32_t kIsDyingMask = 0x8000'0000u;
   std::atomic<uint32_t> ref_count_bitfield_{1};
 };
-
-WasmCode::Kind GetCodeKind(const WasmCompilationResult& result);
 
 // Return a textual description of the kind.
 const char* GetWasmCodeKindAsString(WasmCode::Kind);
@@ -669,8 +713,10 @@ class V8_EXPORT_PRIVATE NativeModule final {
   // {WasmCode} object in the argument. Ownership is transferred to the
   // {NativeModule}. Returns {nullptr} if the {AssumptionsJournal} in the
   // argument is non-nullptr and contains invalid assumptions.
+  // The vector overload uses inline capacity 1 to avoid heap allocation when
+  // publishing a single function (e.g. during lazy compilation).
   WasmCode* PublishCode(UnpublishedWasmCode) V8_LIFETIME_BOUND;
-  std::vector<WasmCode*> PublishCode(base::Vector<UnpublishedWasmCode>)
+  base::SmallVector<WasmCode*, 1> PublishCode(base::Vector<UnpublishedWasmCode>)
       V8_LIFETIME_BOUND;
 
   // Clears outdated code as necessary when a new instantiation's imports
@@ -705,7 +751,8 @@ class V8_EXPORT_PRIVATE NativeModule final {
       base::Vector<const uint8_t> source_position_table,
       base::Vector<const uint8_t> inlining_positions,
       base::Vector<const uint8_t> deopt_data, WasmCode::Kind kind,
-      ExecutionTier tier, base::Vector<const uint8_t> effect_handlers);
+      ExecutionTier tier,
+      base::Vector<const EffectHandlerEntry> effect_handlers);
 
   // Adds anonymous code for testing purposes. Requires an active
   // {WasmCodeRefScope} and a successful {result} without assumptions.
@@ -716,7 +763,7 @@ class V8_EXPORT_PRIVATE NativeModule final {
   // first jump table with jumps to the {lazy_compile_table_}.
   void InitializeJumpTableForLazyCompilation(uint32_t num_wasm_functions);
 
-  // Initialize/Free the code pointer table handles for declared functions.
+  // Initialize/Free the code pointer table handles for defined functions.
   void InitializeCodePointerTableHandles(uint32_t num_wasm_functions);
   void FreeCodePointerTableHandles();
 
@@ -774,13 +821,13 @@ class V8_EXPORT_PRIVATE NativeModule final {
   }
 
   uint32_t num_functions() const {
-    return module_->num_declared_functions + module_->num_imported_functions;
+    return module_->num_defined_functions + module_->num_imported_functions;
   }
   uint32_t num_imported_functions() const {
     return module_->num_imported_functions;
   }
-  uint32_t num_declared_functions() const {
-    return module_->num_declared_functions;
+  uint32_t num_defined_functions() const {
+    return module_->num_defined_functions;
   }
   void set_lazy_compile_frozen(bool frozen) { lazy_compile_frozen_ = frozen; }
   bool lazy_compile_frozen() const { return lazy_compile_frozen_; }
@@ -828,10 +875,12 @@ class V8_EXPORT_PRIVATE NativeModule final {
   // Sample the current code size of this modules to the given counters.
   void SampleCodeSize(Counters*) const;
 
+  // The vector overload uses inline capacity 1 to avoid heap allocation when
+  // compiling a single function (e.g. during lazy compilation).
   V8_WARN_UNUSED_RESULT UnpublishedWasmCode
   AddCompiledCode(WasmCompilationResult&);
-  V8_WARN_UNUSED_RESULT std::vector<UnpublishedWasmCode> AddCompiledCode(
-      base::Vector<WasmCompilationResult>);
+  V8_WARN_UNUSED_RESULT base::SmallVector<UnpublishedWasmCode, 1>
+      AddCompiledCode(base::Vector<WasmCompilationResult>);
 
   // Set a new debugging state, but don't trigger any recompilation;
   // recompilation happens lazily.
@@ -839,7 +888,7 @@ class V8_EXPORT_PRIVATE NativeModule final {
 
   // Check whether this modules is in debug state.
   DebugState IsInDebugState() const {
-    base::RecursiveMutexGuard lock(&allocation_mutex_);
+    base::MutexGuard lock(&allocation_mutex_);
     return debug_state_;
   }
 
@@ -982,15 +1031,16 @@ class V8_EXPORT_PRIVATE NativeModule final {
   void TryLoadSourceMap(Isolate* isolate);
 
   std::unique_ptr<WasmCode> AddCodeWithCodeSpace(
-      int index, const CodeDesc& desc, int stack_slots, int ool_spill_count,
-      uint32_t tagged_parameter_slots,
-      base::Vector<const uint8_t> trapping_instructions_data,
-      base::Vector<const uint8_t> source_position_table,
-      base::Vector<const uint8_t> inlining_positions,
-      base::Vector<const uint8_t> deopt_data, WasmCode::Kind kind,
-      ExecutionTier tier, ForDebugging for_debugging,
-      base::Vector<const uint8_t> effect_handlers, bool frame_has_feedback_slot,
-      base::Vector<uint8_t> code_space, const JumpTablesRef& jump_tables_ref);
+      const WasmCompilationResult& result, uint64_t signature_hash,
+      base::Vector<uint8_t> code_space, const JumpTablesRef& jump_tables_ref,
+      bool register_jit_allocation);
+
+  // Look up the cached source position table for {code} (which must have lazy
+  // source positions), or regenerate and cache it.
+  base::Vector<const uint8_t> GetOrGenerateLazySourcePositions(
+      const WasmCode* code);
+  // Called when {code} (which has lazy source positions) dies.
+  void RemoveLazySourcePositionsIfPresent(const WasmCode* code);
 
   WasmCode* CreateEmptyJumpTableLocked(int jump_table_size, JumpTableType type);
 
@@ -1005,7 +1055,7 @@ class V8_EXPORT_PRIVATE NativeModule final {
   JumpTablesRef FindJumpTablesForRegionLocked(base::AddressRegion) const;
 
   // Hold the {allocation_mutex_} when calling one of these methods.
-  // {slot_index} is the index in the declared functions, i.e. function index
+  // {slot_index} is the index in the defined functions, i.e. function index
   // minus the number of imported functions.
   // The {code_pointer_table_target} will be used to update the code pointer
   // table. It should usually be the same as target, except for jump to the lazy
@@ -1019,14 +1069,16 @@ class V8_EXPORT_PRIVATE NativeModule final {
                             Address target);
 
   // Apply relocations to newly copied code in {dst_code_bytes}.
-  // {reserved_code} is the pre-allocated memory for the {WasmCode} object,
-  // needed for self-referential WASM_CODE_POINTER relocations. Does not require
+  // {effect_handlers} is the {EffectHandlerEntry} array in
+  // {WasmCode::meta_data_}, needed to resolve and bounds-check
+  // {WASM_EFFECT_HANDLER_SLICE} relocations. Does not require
   // {allocation_mutex_}.
-  void ApplyRelocations(WritableJitAllocation& jit_allocation,
-                        base::Vector<uint8_t> dst_code_bytes,
-                        base::Vector<const uint8_t> reloc_info,
-                        const CodeDesc& desc, const JumpTablesRef& jump_tables,
-                        WasmCode* reserved_code) const;
+  void ApplyRelocations(
+      WritableJitAllocation& jit_allocation,
+      base::Vector<uint8_t> dst_code_bytes,
+      base::Vector<const uint8_t> reloc_info, const CodeDesc& desc,
+      const JumpTablesRef& jump_tables,
+      base::Vector<const EffectHandlerEntry> effect_handlers) const;
 
   // Called by the {WasmCodeAllocator} to register a new code space.
   void AddCodeSpaceLocked(base::AddressRegion);
@@ -1035,9 +1087,18 @@ class V8_EXPORT_PRIVATE NativeModule final {
   // This takes the code by value because ownership will be transferred to the
   // {NativeModule}. The {AssumptionsJournal} (if provided) will be checked
   // before publishing the code, but should only be deallocated by the caller
-  // after releasing the lock, to keep the critical section small.
+  // after releasing the lock, to keep the critical section small. Returns
+  // {nullptr} if any assumption in {AssumptionsJournal} was invalidated; the
+  // caller must then call {AllowAnotherTopTierJob} after releasing
+  // {allocation_mutex_}.
   WasmCode* PublishCodeLocked(std::unique_ptr<WasmCode>, AssumptionsJournal*,
                               bool for_deopt = false);
+
+  // Hold the {allocation_mutex_} (inside a {WasmCodeRefScope} outliving the
+  // lock). Unlike {RemoveCompiledCode}, this does not call
+  // {AllowAnotherTopTierJobForAllFunctions}; callers removing debug or TurboFan
+  // code must do so after releasing {allocation_mutex_}.
+  void RemoveCompiledCodeLocked(RemoveFilter filter);
 
   // Transfer owned code from {new_owned_code_} to {owned_code_}.
   void TransferNewOwnedCodeLocked() const;
@@ -1082,6 +1143,17 @@ class V8_EXPORT_PRIVATE NativeModule final {
   // {WasmCompileLazy} builtin, passing the function index.
   WasmCode* lazy_compile_table_ = nullptr;
 
+  // Regenerated source position tables of code with lazy source positions,
+  // protected by {lazy_source_positions_mutex_}. Declared before all owners of
+  // {WasmCode} objects ({compilation_state_}, {owned_code_},
+  // {new_owned_code_}), so that {WasmCode} destructors can remove entries.
+  // Values must own a stable out-of-line heap buffer (no inline storage) and
+  // must never be overwritten until {~WasmCode()}, so spans returned by
+  // {GetOrGenerateLazySourcePositions} remain valid across concurrent rehashes.
+  mutable base::Mutex lazy_source_positions_mutex_;
+  absl::flat_hash_map<const WasmCode*, base::UniqueArray<uint8_t>>
+      lazy_source_positions_;
+
   // The compilation state keeps track of compilation tasks for this module.
   // Note that its destructor blocks until all tasks are finished/aborted and
   // hence needs to be destructed first when this native module dies.
@@ -1098,12 +1170,7 @@ class V8_EXPORT_PRIVATE NativeModule final {
 #endif  // V8_ENABLE_SANDBOX_HARDWARE_SUPPORT
 
   // This mutex protects concurrent calls to {AddCode} and friends.
-  // TODO(dlehmann): Revert this to a regular {Mutex} again.
-  // This needs to be a {RecursiveMutex} only because of {CodeSpaceWriteScope}
-  // usages, which are (1) either at places that already hold the
-  // {allocation_mutex_} or (2) because of multiple open {CodeSpaceWriteScope}s
-  // in the call hierarchy. Both are fixable.
-  mutable base::RecursiveMutex allocation_mutex_;
+  mutable base::Mutex allocation_mutex_;
 
   //////////////////////////////////////////////////////////////////////////////
   // Protected by {allocation_mutex_}:
@@ -1120,15 +1187,15 @@ class V8_EXPORT_PRIVATE NativeModule final {
 
   // Table of the latest code object per function, updated on initial
   // compilation and tier up. The number of entries is
-  // {WasmModule::num_declared_functions}, i.e. there are no entries for
+  // {WasmModule::num_defined_functions}, i.e. there are no entries for
   // imported functions.
   std::unique_ptr<WasmCode*[]> code_table_;
 
-  // CodePointerTable handles for all declared functions. The entries are
+  // CodePointerTable handles for all defined functions. The entries are
   // initialized to point to the lazy compile table and will later be updated to
   // point to the compiled code.
   std::unique_ptr<WasmCodePointer[]> code_pointer_handles_;
-  // The size will usually be num_declared_functions, except that we sometimes
+  // The size will usually be num_defined_functions, except that we sometimes
   // allocate larger arrays for testing.
   size_t code_pointer_handles_size_ = 0;
 
@@ -1268,6 +1335,12 @@ class V8_EXPORT_PRIVATE WasmCodeManager final {
 
   void AssignRange(base::AddressRegion, NativeModule*);
 
+  // Monotonically increasing epoch bumped in `TryAllocate` whenever a new Wasm
+  // code space is reserved.
+  uint64_t code_space_epoch() const {
+    return code_space_epoch_.load(std::memory_order_relaxed);
+  }
+
   const size_t max_committed_code_space_;
 
   std::atomic<size_t> total_committed_code_space_{0};
@@ -1294,6 +1367,11 @@ class V8_EXPORT_PRIVATE WasmCodeManager final {
   // calls as the branch predictor can only predict indirect call targets within
   // a certain range around the call instruction.
   std::atomic<Address> next_code_space_hint_;
+
+  // Bumped in `TryAllocate` whenever a new Wasm code space is reserved.
+  // Keep as the last member so cache-line alignment and tail padding isolate it
+  // from adjacent fields in `WasmCodeManager` and `GlobalWasmState`.
+  alignas(PROCESSOR_CACHE_LINE_SIZE) std::atomic<uint64_t> code_space_epoch_{0};
 };
 
 // {WasmCodeRefScope}s form a perfect stack. New {WasmCode} pointers generated
@@ -1337,9 +1415,14 @@ class WasmCodeLookupCache final {
   };
 
   void Flush();
-  CacheEntry* GetCacheEntry(Address pc);
+  CacheEntry* GetCacheEntry(const WasmCodeManager* code_manager, Address pc);
 
   static const int kWasmCodeLookupCacheSize = 1024;
+  // `WasmCodeManager::code_space_epoch_` for which `cache_` is valid. Placed
+  // before `cache_` for compact offset addressing. Non-atomic: only accessed by
+  // the thread executing or stack-walking this isolate (including a shared-heap
+  // GC thread at a global safepoint); never touched by concurrent `Flush()`.
+  uint64_t code_space_epoch_ = 0;
   CacheEntry cache_[kWasmCodeLookupCacheSize];
 };
 

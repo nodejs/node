@@ -16,7 +16,7 @@ template <template <typename> typename HandleType>
 HandleType<FixedArray> FixedArray::Grow(Isolate* isolate,
                                         HandleType<FixedArray> array,
                                         uint32_t index) {
-  const uint32_t len = array->ulength().value();
+  const uint32_t len = array->length().value();
   if (index >= len) {
     const uint32_t new_capacity = FixedArray::NewCapacityForIndex(index, len);
     array = Cast<FixedArray>(FixedArray::Resize(isolate, array, new_capacity));
@@ -95,10 +95,10 @@ DirectHandle<ArrayList> ArrayList::Add(Isolate* isolate,
                                        DirectHandle<ArrayList> array,
                                        Tagged<Smi> obj,
                                        AllocationType allocation) {
-  const uint32_t length = array->ulength().value();
+  const uint32_t length = array->length().value();
   const uint32_t new_length = length + 1;
   array = EnsureSpace(isolate, array, new_length, allocation);
-  DCHECK_EQ(array->ulength().value(), length);
+  DCHECK_EQ(array->length().value(), length);
 
   DisallowGarbageCollection no_gc;
   array->set(length, obj, SKIP_WRITE_BARRIER);
@@ -111,10 +111,10 @@ DirectHandle<ArrayList> ArrayList::Add(Isolate* isolate,
                                        DirectHandle<ArrayList> array,
                                        DirectHandle<Object> obj,
                                        AllocationType allocation) {
-  const uint32_t length = array->ulength().value();
+  const uint32_t length = array->length().value();
   const uint32_t new_length = length + 1;
   array = EnsureSpace(isolate, array, new_length, allocation);
-  DCHECK_EQ(array->ulength().value(), length);
+  DCHECK_EQ(array->length().value(), length);
 
   DisallowGarbageCollection no_gc;
   array->set(length, *obj);
@@ -128,10 +128,10 @@ DirectHandle<ArrayList> ArrayList::Add(Isolate* isolate,
                                        DirectHandle<Object> obj0,
                                        DirectHandle<Object> obj1,
                                        AllocationType allocation) {
-  const uint32_t length = array->ulength().value();
+  const uint32_t length = array->length().value();
   const uint32_t new_length = length + 2;
   array = EnsureSpace(isolate, array, new_length, allocation);
-  DCHECK_EQ(array->ulength().value(), length);
+  DCHECK_EQ(array->length().value(), length);
 
   DisallowGarbageCollection no_gc;
   array->set(length + 0, *obj0);
@@ -144,7 +144,7 @@ DirectHandle<ArrayList> ArrayList::Add(Isolate* isolate,
 DirectHandle<FixedArray> ArrayList::ToFixedArray(Isolate* isolate,
                                                  DirectHandle<ArrayList> array,
                                                  AllocationType allocation) {
-  const uint32_t length = array->ulength().value();
+  const uint32_t length = array->length().value();
   if (length == 0) return isolate->factory()->empty_fixed_array();
 
   DirectHandle<FixedArray> result =
@@ -159,7 +159,7 @@ DirectHandle<FixedArray> ArrayList::ToFixedArray(Isolate* isolate,
 
 void ArrayList::RightTrim(Isolate* isolate, uint32_t new_capacity) {
   Super::RightTrim(isolate, new_capacity);
-  if (new_capacity < ulength().value()) set_length(new_capacity);
+  if (new_capacity < length().value()) set_length(new_capacity);
 }
 
 // static
@@ -171,7 +171,7 @@ DirectHandle<ArrayList> ArrayList::EnsureSpace(Isolate* isolate,
   const uint32_t old_capacity = array->capacity().value();
   if (old_capacity >= length) return array;
 
-  const uint32_t old_length = array->ulength().value();
+  const uint32_t old_length = array->length().value();
   // Ensure calculation matches CodeStubAssembler::ArrayListEnsureSpace.
   uint32_t new_capacity = length + std::max(length / 2, 2u);
   DirectHandle<ArrayList> new_array =
@@ -261,7 +261,7 @@ DirectHandle<WeakArrayList> WeakArrayList::Append(
     DisallowGarbageCollection no_gc;
     Tagged<WeakArrayList> raw = *array;
     // Reload length, allocation might have killed some weak refs.
-    uint32_t index = raw->length().value();
+    const uint32_t index = raw->length().value();
     raw->Set(index, *value);
     raw->set_length(index + 1);
   }

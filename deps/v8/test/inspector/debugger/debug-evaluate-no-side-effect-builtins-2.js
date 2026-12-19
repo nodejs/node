@@ -152,7 +152,7 @@ function f() {
   await success('a', `weak_map.get(weak_key)`);
   await success(true, `weak_map.get([]) === undefined`);
   await success(true, `weak_map.has(weak_key)`);
-  await fail(`new WeakMap([[[], {}]])`);
+  await success(undefined, `new WeakMap([[[], {}]])`);
   await fail(`weak_map.delete("a")`);
   await fail(`weak_map.set("x", "y")`);
 
@@ -160,7 +160,7 @@ function f() {
   await success(undefined, `new WeakSet()`);
   await success('[object WeakSet]', `weak_set.toString()`);
   await success(true, `weak_set.has(weak_key)`);
-  await fail(`new WeakSet([[], {}])`);
+  await success(undefined, `new WeakSet([[], {}])`);
   await fail(`weak_set.add([])`);
   await fail(`weak_set.delete("a")`);
 

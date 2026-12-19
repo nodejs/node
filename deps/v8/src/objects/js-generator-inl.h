@@ -69,13 +69,7 @@ void JSGeneratorObject::set_receiver(Tagged<JSAny> value,
   receiver_.store(this, value, mode);
 }
 
-Tagged<Object> JSGeneratorObject::input_or_debug_pos() const {
-  return input_or_debug_pos_.load();
-}
-void JSGeneratorObject::set_input_or_debug_pos(Tagged<Object> value,
-                                               WriteBarrierMode mode) {
-  input_or_debug_pos_.store(this, value, mode);
-}
+Tagged<JSAny> JSGeneratorObject::input() const { return input_.load(); }
 
 int JSGeneratorObject::resume_mode() const {
   return resume_mode_.load().value();

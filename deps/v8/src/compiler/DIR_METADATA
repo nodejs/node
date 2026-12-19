@@ -12,3 +12,9 @@ monorail {
 buganizer_public: {
   component_id: 1456566
 }
+agentic_review {
+  capability_groups {
+    path_expression: "src/compiler/turboshaft/.*\\.(?:cc|h)"
+    review_capability_skills: "agents/skills/v8-turboshaft/SKILL.md"
+  }
+}

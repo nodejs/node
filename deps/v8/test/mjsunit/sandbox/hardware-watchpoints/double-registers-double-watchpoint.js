@@ -5,8 +5,10 @@
 // Flags: --memory-corruption-via-watchpoints --sandbox-testing
 
 let n = 1.1;
-Sandbox.markForCorruptionOnAccess(n, 4);
-Sandbox.markForCorruptionOnAccess(n, 8);
+const kHeapNumberValueOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdOf(n), 'value');
+Sandbox.markForCorruptionOnAccess(n, 'value');
+Sandbox.markForCorruptionOnAccess(n, kHeapNumberValueOffset + 4);
 print(n + 1);
 
 let values = new Set();

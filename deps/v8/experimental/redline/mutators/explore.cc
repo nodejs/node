@@ -12,6 +12,7 @@
 #include "experimental/redline/base/json_parser.h"
 #include "experimental/redline/base/log.h"
 #include "experimental/redline/core/ast_builder.h"
+#include "experimental/redline/core/tunable.h"
 #include "experimental/redline/fast/printer.h"
 #include "experimental/redline/generators/codegen.h"
 
@@ -30,6 +31,7 @@ using namespace fast;  // NOLINT(build/namespaces)
 const char kExploreRuntime[] = R"js(const __redline_explore = (function() {
   const ObjectGetOwnPropertyNames = Object.getOwnPropertyNames;
   const ObjectGetPrototypeOf = Object.getPrototypeOf;
+  const ObjectIsExtensible = Object.isExtensible;
   const ObjectPrototype = Object.prototype;
   const FunctionPrototype = Function.prototype;
   const ReflectApply = Reflect.apply;
@@ -43,6 +45,7 @@ const char kExploreRuntime[] = R"js(const __redline_explore = (function() {
   const SymbolIterator = Symbol.iterator;
   const StringCharCodeAt = String.prototype.charCodeAt;
   const emit = typeof redline === 'function' ? function(s) { redline('REDLINE_PRINT', s); }
+             : typeof fuzzilli === 'function' ? function(s) { fuzzilli('FUZZILLI_PRINT', s); }
                                               : function(s) {};
   function push(a, v) { ReflectApply(ArrayPush, a, [v]); }
 
@@ -73,6 +76,12 @@ const char kExploreRuntime[] = R"js(const __redline_explore = (function() {
   let args = [];
   let canAwait = false;
   let mutable = false;
+  let strict = false;
+
+  function setPropStrict(o, k, val) {
+    'use strict';
+    o[k] = val;
+  }
 
   const INTEGERS = [0, 1, -1, 2, 3, 7, 8, 16, 31, 32, 64, 100, 127, 128, 255, 256, 1000,
                     1023, 1024, 4096, 65535, 65536, 1073741823, 2147483647, 2147483648,
@@ -199,12 +208,17 @@ const char kExploreRuntime[] = R"js(const __redline_explore = (function() {
   // --- action selection ----------------------------------------------------
   function exploreObject(o) {
     const r = random();
+    let extensible = true;
+    if (strict) {
+      try { extensible = ObjectIsExtensible(o); } catch (e) { extensible = false; }
+    }
     let length = -1;
     try { if (NumberIsInteger(o.length) && o.length >= 0) length = o.length; } catch (e) {}
     if (length > 0 && r < 0.2) {
       const index = randomIntegerInput(0, length + 1);
-      return chance(0.5) ? {op: 'getElem', index: index}
-                         : {op: 'setElem', index: index, args: [anyInput()]};
+      return chance(0.5)
+          ? {op: 'getElem', index: index}
+          : {op: 'setElem', index: index, args: [anyInput()]};
     }
     let iterable = false;
     try { iterable = isFunction(o[SymbolIterator]); } catch (e) {}
@@ -214,6 +228,9 @@ const char kExploreRuntime[] = R"js(const __redline_explore = (function() {
     if (thenable && canAwait && r < 0.5) return {op: 'await'};
     const names = propertyNames(o, length > 200);
     if (names.length === 0 || r > 0.9) {
+      if (!extensible) {
+        return {op: 'getProp', name: pick(PROPERTY_NAMES)};
+      }
       return {op: 'setProp', name: pick(PROPERTY_NAMES), args: [anyInput()]};
     }
     const name = pick(names);
@@ -226,7 +243,7 @@ const char kExploreRuntime[] = R"js(const __redline_explore = (function() {
     }
     const r2 = random();
     if (r2 < 0.55) return {op: 'getProp', name: name};
-    if (r2 < 0.85) return {op: 'setProp', name: name, args: [anyInput()]};
+    if (r2 < 0.85 || !extensible) return {op: 'setProp', name: name, args: [anyInput()]};
     return {op: 'setProp', name: pick(PROPERTY_NAMES), args: [anyInput()]};
   }
   function exploreFunction(f) {
@@ -295,9 +312,15 @@ const char kExploreRuntime[] = R"js(const __redline_explore = (function() {
       case 'callMethod': return ReflectApply(v[action.name], v, a);
       case 'constructMethod': return ReflectConstruct(v[action.name], a);
       case 'getProp': return v[action.name];
-      case 'setProp': v[action.name] = a[0]; return;
+      case 'setProp':
+        if (strict) setPropStrict(v, action.name, a[0]);
+        else v[action.name] = a[0];
+        return;
       case 'getElem': return v[valueOf(action.index)];
-      case 'setElem': v[valueOf(action.index)] = a[0]; return;
+      case 'setElem':
+        if (strict) setPropStrict(v, valueOf(action.index), a[0]);
+        else v[valueOf(action.index)] = a[0];
+        return;
       case 'call': return ReflectApply(v, undefined, a);
       case 'construct': return ReflectConstruct(v, a);
       case 'binary':
@@ -341,6 +364,7 @@ const char kExploreRuntime[] = R"js(const __redline_explore = (function() {
       args = probeArgs;
       canAwait = (flags & 1) !== 0;
       mutable = (flags & 2) !== 0;
+      strict = (flags & 4) !== 0;
       let action = results[id];
       if (action === undefined) {
         reseed(hashString(id) ^ seed);
@@ -359,7 +383,12 @@ const char kExploreRuntime[] = R"js(const __redline_explore = (function() {
           emit('EXPLORE_ACTION: ' + JSONStringify(action));
         }
       } else if (action !== null) {
-        try { perform(action, v); } catch (e) {}
+        // An action that throws on a later visit (a later loop iteration)
+        // would throw in the final program too.
+        try { perform(action, v); } catch (e) {
+          results[id] = null;
+          emit('EXPLORE_FAILURE: ' + id);
+        }
       }
     } catch (e) {
       try { emit('EXPLORE_ERROR: ' + id + ' ' + e); } catch (e2) {}
@@ -373,7 +402,34 @@ try { %NeverOptimizeFunction(__redline_explore); } catch (e) {}
 
 namespace {
 
-constexpr int kMaxProbes = 3;
+REDLINE_TUNABLE(kExploreMaxProbes, "mutators.Explore.max_probes", 10, 1, 32,
+                "most variables explored per application");
+REDLINE_TUNABLE(kExploreMaxLoopProbes, "mutators.Explore.max_loop_probes", 4, 0,
+                32, "most probes in loop bodies per application");
+REDLINE_TUNABLE(kExploreUntypedChance, "mutators.Explore.untyped_chance", 0.5,
+                0, 1,
+                "probability that a variable of unknown, object, class or "
+                "function type is explored at its definition");
+REDLINE_TUNABLE(kExploreTypedChance, "mutators.Explore.typed_chance", 0.25, 0,
+                1,
+                "probability that a variable of another type is explored at "
+                "its definition");
+REDLINE_TUNABLE(kExploreDeferNamespaceChance,
+                "mutators.Explore.defer_namespace_chance", 0.0, 0, 1,
+                "probability that an import defer namespace is explored at its "
+                "import declaration");
+
+bool IsDeferredNamespaceImport(Builder& b, const Variable& v) {
+  if (!v.is_namespace || v.binding == nullptr ||
+      v.binding->kind != BindingKind::kImport ||
+      v.binding->declaration == nullptr) {
+    return false;
+  }
+  Node* parent = b.ParentOf(v.binding->declaration);
+  const auto* decl =
+      parent != nullptr ? parent->As<ImportDeclaration>() : nullptr;
+  return decl != nullptr && decl->phase == ImportPhase::kDefer;
+}
 
 bool IsBoring(const Variable& v) {
   // Exploring `arguments`/`undefined`-like names makes little sense.
@@ -446,13 +502,15 @@ Expression* LiteralFor(Tree* t, const ExploreArg& arg) {
 // The statement `try { __redline_explore("id", v, [args], flags, seed); } catch
 // (e) {}`.
 Statement* MakeExploreProbe(Tree* t, const ExploreProbe& probe,
-                            bool mutable_variable, uint32_t seed) {
+                            bool mutable_variable, bool strict_mode,
+                            uint32_t seed) {
   std::vector<Expression*> args;
   args.reserve(probe.args.size());
   for (const ExploreArg& arg : probe.args) {
     args.push_back(LiteralFor(t, arg));
   }
-  int flags = (probe.can_await ? 1 : 0) | (mutable_variable ? 2 : 0);
+  int flags = (probe.can_await ? 1 : 0) | (mutable_variable ? 2 : 0) |
+              (strict_mode ? 4 : 0);
   return RuntimeAssistedMutator::MakeProbe(
       t, ExploreMutator::kProbeFunction, probe,
       {mk::Array(t, std::move(args)), mk::Num(t, flags),
@@ -535,10 +593,12 @@ bool OpFromText(const std::string& text, Op* out, Op first, Op last) {
 }
 
 Expression* Access(Tree* t, Expression* object, const std::string& name) {
-  if (IsIdentifierName(name)) {
-    return mk::Member(t, object, name);
+  // Property names come from Object.getOwnPropertyNames. A string key
+  // "Symbol.x" must not become the well-known symbol.
+  if (name.starts_with("Symbol.")) {
+    return mk::Index(t, object, mk::Str(t, name));
   }
-  return mk::Index(t, object, mk::Str(t, name));
+  return RuntimeAssistedMutator::MemberAccess(t, object, name);
 }
 
 // Builds the statements for `action` on `probe.variable`; empty if the
@@ -725,61 +785,282 @@ int ExploreMutator::Apply(Builder& builder,
   return ApplyExploreActions(builder, probes, fuzzout, detail);
 }
 
+namespace {
+
+// The functions that the program gives to `new Worker(...)`: function
+// arguments, and the declarations of the functions that an argument names.
+std::vector<const Node*> WorkerFunctions(Builder& b) {
+  const Node* focus = b.focus_subtree();
+  b.SetFocusSubtree(nullptr);
+  std::vector<const Node*> out;
+  for (Node* n : b.Collect([](Node* n) {
+         auto* e = n->As<NewExpression>();
+         auto* callee = e != nullptr ? e->callee->As<Identifier>() : nullptr;
+         return callee != nullptr && callee->name == "Worker";
+       })) {
+    for (Expression* argument : n->Cast<NewExpression>()->arguments) {
+      if (AsFunctionData(argument) != nullptr) {
+        out.push_back(argument);
+      } else if (auto* id = argument->As<Identifier>()) {
+        // A function declaration, or a variable with a function as its
+        // initial value. A parameter does not count: its declaration is
+        // the function that has the parameter.
+        Binding* binding = b.scopes().BindingOf(id);
+        Node* declaration =
+            binding != nullptr && binding->kind != BindingKind::kParameter
+                ? binding->declaration
+                : nullptr;
+        if (auto* declarator = declaration != nullptr
+                                   ? declaration->As<VariableDeclarator>()
+                                   : nullptr;
+            declarator != nullptr && declarator->init != nullptr) {
+          declaration = declarator->init;
+        }
+        if (declaration != nullptr && AsFunctionData(declaration) != nullptr) {
+          out.push_back(declaration);
+        }
+      }
+    }
+  }
+  b.SetFocusSubtree(focus);
+  return out;
+}
+
+bool HasAncestorIn(Builder& b, Node* node,
+                   const std::vector<const Node*>& roots) {
+  for (Node* n = node; n != nullptr; n = b.ParentOf(n)) {
+    if (std::find(roots.begin(), roots.end(), n) != roots.end()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+size_t LeadingDirectiveCount(const std::vector<Statement*>& list) {
+  size_t n = 0;
+  while (n < list.size() && list[n]->Is<ExpressionStatement>() &&
+         list[n]->Cast<ExpressionStatement>()->is_directive) {
+    n++;
+  }
+  return n;
+}
+
+// A canonical array index: "0", "1", ... up to 2^32 - 2.
+bool IsArrayIndex(const std::string& key) {
+  if (key.empty() || key.size() > 10 || (key[0] == '0' && key.size() > 1)) {
+    return false;
+  }
+  for (char c : key) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+  }
+  return strtoull(key.c_str(), nullptr, 10) <= 4294967294ull;
+}
+
+}  // namespace
+
+// static
+std::vector<RuntimeAssistedMutator::DefinitionSite>
+RuntimeAssistedMutator::DefinitionSites(Builder& b) {
+  std::vector<DefinitionSite> sites;
+  const Node* focus = b.focus_subtree();
+  const std::vector<const Node*> workers = WorkerFunctions(b);
+  // The slot of each statement (in the focus subtree).
+  std::unordered_map<const Statement*, Builder::Slot> slots;
+  for (const Builder::Slot& slot : b.StatementSlots()) {
+    slots[slot.statement()] = slot;
+  }
+  for (Binding* binding : b.scopes().bindings()) {
+    if (binding->identifier == nullptr) {
+      continue;
+    }
+    Builder::Slot slot;
+    switch (binding->kind) {
+      case BindingKind::kVar:
+      case BindingKind::kLet:
+      case BindingKind::kConst:
+      case BindingKind::kFunction:
+      case BindingKind::kClass:
+      case BindingKind::kImport: {
+        // After the declaring statement. Unwrap export declarations because
+        // `slots` indexes statements in enclosing statement lists. A
+        // declaration in a loop head has no slot.
+        Statement* stmt = b.EnclosingStatement(binding->identifier);
+        if (stmt != nullptr) {
+          Node* parent = b.ParentOf(stmt);
+          if (parent != nullptr &&
+              (parent->kind == NodeKind::kExportNamedDeclaration ||
+               parent->kind == NodeKind::kExportDefaultDeclaration)) {
+            stmt = static_cast<Statement*>(parent);
+          }
+        }
+        auto it = slots.find(stmt);
+        if (it != slots.end()) {
+          slot = it->second;
+          slot.index++;
+        }
+        break;
+      }
+      case BindingKind::kParameter: {
+        FunctionData* fn =
+            AsFunctionData(b.EnclosingFunction(binding->identifier));
+        if (fn != nullptr && fn->body != nullptr) {
+          slot = {&fn->body->body, LeadingDirectiveCount(fn->body->body),
+                  fn->body};
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    if (!slot.valid() ||
+        (focus != nullptr && !HasAncestorIn(b, slot.owner, {focus})) ||
+        (!workers.empty() && HasAncestorIn(b, slot.owner, workers))) {
+      continue;
+    }
+    DefinitionSite site;
+    site.slot = slot;
+    site.variable = b.ToVariable(binding);
+    site.in_loop = b.ContextAtSlot(slot).in_loop;
+    sites.push_back(site);
+  }
+  return sites;
+}
+
+// static
+std::vector<size_t> RuntimeAssistedMutator::PickSites(
+    Random& r, const std::vector<DefinitionSite>& sites,
+    const std::vector<double>& chances, int max_probes, int max_loop_probes) {
+  std::vector<size_t> order(sites.size());
+  for (size_t i = 0; i < order.size(); i++) {
+    order[i] = i;
+  }
+  for (size_t i = order.size(); i > 1; i--) {
+    std::swap(order[i - 1], order[r.Index(i)]);
+  }
+  std::vector<size_t> picked;
+  int in_loops = 0;
+  auto allowed = [&](size_t i) {
+    return chances[i] > 0 && (!sites[i].in_loop || in_loops < max_loop_probes);
+  };
+  for (size_t i : order) {
+    if (static_cast<int>(picked.size()) >= max_probes) {
+      break;
+    }
+    if (allowed(i) && r.Chance(chances[i])) {
+      picked.push_back(i);
+      in_loops += sites[i].in_loop ? 1 : 0;
+    }
+  }
+  for (size_t i = 0; picked.empty() && i < order.size(); i++) {
+    if (allowed(order[i])) {
+      picked.push_back(order[i]);
+    }
+  }
+  return picked;
+}
+
+// static
+void RuntimeAssistedMutator::RemoveWorkerNodes(Builder& b,
+                                               std::vector<Node*>* nodes) {
+  const std::vector<const Node*> workers = WorkerFunctions(b);
+  if (workers.empty()) {
+    return;
+  }
+  std::erase_if(*nodes,
+                [&](Node* node) { return HasAncestorIn(b, node, workers); });
+}
+
+// static
+void RuntimeAssistedMutator::InsertProbes(
+    Builder& b, std::vector<std::pair<Builder::Slot, Statement*>>* insertions) {
+  // Different lists do not interfere.
+  std::stable_sort(insertions->begin(), insertions->end(),
+                   [](const auto& x, const auto& y) {
+                     return x.first.index > y.first.index;
+                   });
+  for (auto& [slot, statement] : *insertions) {
+    b.Insert(slot, statement);
+  }
+}
+
+// static
+Expression* RuntimeAssistedMutator::KeyLiteral(Tree* t,
+                                               const std::string& key) {
+  if (key.starts_with("Symbol.")) {
+    return mk::Member(t, mk::Id(t, "Symbol"), key.substr(7));
+  }
+  if (IsArrayIndex(key)) {
+    return mk::Num(t, static_cast<double>(strtoull(key.c_str(), nullptr, 10)));
+  }
+  return mk::Str(t, key);
+}
+
+// static
+Expression* RuntimeAssistedMutator::MemberAccess(Tree* t, Expression* object,
+                                                 const std::string& key) {
+  if (!key.starts_with("Symbol.") && IsIdentifierName(key)) {
+    return mk::Member(t, object, key);
+  }
+  return mk::Index(t, object, KeyLiteral(t, key));
+}
+
 bool ExploreMutator::Mutate(Builder& b, MutationContext& ctx) {
   Random& r = b.rng();
   ctx.probes.clear();
-  std::vector<Builder::Slot> slots = b.InsertionSlots();
-  if (slots.empty()) {
+  // After Fuzzilli's ExplorationMutator: a part of the variables, at their
+  // definitions, so that each probe sees the value before its uses.
+  std::vector<DefinitionSite> sites = DefinitionSites(b);
+  std::vector<double> chances;
+  chances.reserve(sites.size());
+  for (const DefinitionSite& site : sites) {
+    if (IsBoring(site.variable)) {
+      chances.push_back(0.0);
+    } else if (IsDeferredNamespaceImport(b, site.variable)) {
+      // Avoid forcing deferred module evaluation right at the import site.
+      chances.push_back(kExploreDeferNamespaceChance());
+    } else {
+      chances.push_back(ExploreWeight(site.variable) >= 4
+                            ? kExploreUntypedChance()
+                            : kExploreTypedChance());
+    }
+  }
+  std::vector<size_t> picked =
+      PickSites(r, sites, chances, kExploreMaxProbes.AsInt(),
+                kExploreMaxLoopProbes.AsInt());
+  if (picked.empty()) {
     return false;
   }
-  int wanted = 1 + r.SmallCount(kMaxProbes - 1);
   const uint32_t seed = static_cast<uint32_t>(r.Next());
+  const unsigned first_id = static_cast<unsigned>(r.Next() % 100000);
   std::vector<std::pair<Builder::Slot, Statement*>> insertions;
-  std::vector<std::string> explored;
-  for (int attempt = 0;
-       attempt < 4 * wanted && static_cast<int>(ctx.probes.size()) < wanted;
-       attempt++) {
-    const Builder::Slot& slot = slots[r.Index(slots.size())];
-    Builder::Context syntax = b.ContextAtSlot(slot);
-    if (syntax.in_class_field) {
-      continue;
-    }
-    std::vector<Variable> visible = b.VisibleAtSlot(slot);
-    std::vector<const Variable*> candidates;
-    std::vector<double> weights;
-    for (const Variable& v : visible) {
-      if (IsBoring(v)) {
-        continue;
-      }
-      if (std::find(explored.begin(), explored.end(), std::string(v.name)) !=
-          explored.end()) {
-        continue;
-      }
-      candidates.push_back(&v);
-      weights.push_back(ExploreWeight(v));
-    }
-    if (candidates.empty()) {
-      continue;
-    }
-    const Variable& target = *candidates[r.Weighted(weights)];
+  for (size_t index : picked) {
+    const DefinitionSite& site = sites[index];
+    const Variable& target = site.variable;
+    Builder::Context syntax = b.ContextAtSlot(site.slot);
+    std::vector<Variable> visible = b.VisibleAtSlot(site.slot);
     ExploreProbe probe;
-    probe.id = StringPrintf("e%u", static_cast<unsigned>(r.Next() % 100000));
+    probe.id = StringPrintf(
+        "e%u", first_id + static_cast<unsigned>(ctx.probes.size()));
     probe.variable = std::string(target.name);
     probe.can_await = syntax.in_async && !syntax.in_static_block;
     // Up to 4 other visible variables plus a literal or two as arguments.
     std::vector<const Variable*> others;
     for (const Variable& v : visible) {
-      if (v.name != target.name && !IsBoring(v)) {
+      if (v.name != target.name && !IsBoring(v) &&
+          !(kExploreDeferNamespaceChance() == 0.0 &&
+            IsDeferredNamespaceImport(b, v))) {
         others.push_back(&v);
       }
     }
     for (int i = 0; i < 4 && !others.empty(); i++) {
-      size_t index = r.Index(others.size());
+      size_t other = r.Index(others.size());
       ExploreArg arg;
       arg.kind = ExploreArg::Kind::kVariable;
-      arg.text = std::string(others[index]->name);
+      arg.text = std::string(others[other]->name);
       probe.args.push_back(arg);
-      others.erase(others.begin() + static_cast<std::ptrdiff_t>(index));
+      others.erase(others.begin() + static_cast<std::ptrdiff_t>(other));
     }
     {
       ExploreArg arg;
@@ -800,24 +1081,12 @@ bool ExploreMutator::Mutate(Builder& b, MutationContext& ctx) {
       arg.text = std::string(strings[r.Index(strings.size())]);
       probe.args.push_back(arg);
     }
-    Statement* statement =
-        MakeExploreProbe(b.tree(), probe, !target.is_constant, seed);
-    insertions.emplace_back(slot, statement);
-    explored.push_back(probe.variable);
+    insertions.emplace_back(
+        site.slot, MakeExploreProbe(b.tree(), probe, !target.is_constant,
+                                    syntax.strict, seed));
     ctx.probes.push_back(std::move(probe));
   }
-  if (ctx.probes.empty()) {
-    return false;
-  }
-  // Insert back to front within each list so that earlier slot indices stay
-  // valid; different lists do not interfere.
-  std::stable_sort(insertions.begin(), insertions.end(),
-                   [](const auto& x, const auto& y) {
-                     return x.first.index > y.first.index;
-                   });
-  for (auto& [slot, statement] : insertions) {
-    b.Insert(slot, statement);
-  }
+  InsertProbes(b, &insertions);
   ctx.detail = "probing";
   for (const ExploreProbe& p : ctx.probes) {
     ctx.detail += " " + p.variable;
@@ -828,6 +1097,7 @@ bool ExploreMutator::Mutate(Builder& b, MutationContext& ctx) {
 int ApplyExploreActions(Builder& b, const std::vector<ExploreProbe>& probes,
                         const std::string& fuzzout, std::string* detail) {
   std::unordered_map<std::string, Action> actions;
+  std::vector<std::string> failed;
   size_t start = 0;
   while (start < fuzzout.size()) {
     size_t nl = fuzzout.find('\n', start);
@@ -837,6 +1107,11 @@ int ApplyExploreActions(Builder& b, const std::vector<ExploreProbe>& probes,
     std::string_view line(fuzzout.data() + start, nl - start);
     start = nl + 1;
     constexpr std::string_view kAction = "EXPLORE_ACTION: ";
+    constexpr std::string_view kFailure = "EXPLORE_FAILURE: ";
+    if (line.starts_with(kFailure)) {
+      failed.emplace_back(line.substr(kFailure.size()));
+      continue;
+    }
     if (!line.starts_with(kAction)) {
       continue;
     }
@@ -850,6 +1125,10 @@ int ApplyExploreActions(Builder& b, const std::vector<ExploreProbe>& probes,
     if (ParseAction(json, &action)) {
       actions[action.id] = std::move(action);
     }
+  }
+  // An action that failed on a later visit of its probe is not applied.
+  for (const std::string& id : failed) {
+    actions.erase(id);
   }
   int applied = 0;
   std::string description;

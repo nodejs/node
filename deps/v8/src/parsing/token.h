@@ -306,7 +306,8 @@ class V8_EXPORT_PRIVATE Token {
   }
 
   static bool IsUnaryOpWithEmbeddedFeedback(Value op) {
-    return op == kSub || op == kBitNot || op == kInc || op == kDec;
+    return op == kAdd || op == kSub || op == kBitNot || op == kInc ||
+           op == kDec;
   }
 
   static bool IsOrderedRelationalCompareOp(Value op) {

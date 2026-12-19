@@ -5,8 +5,8 @@
 // Flags: --allow-natives-syntax
 
 // Large frame size in the async generator forces a stack overflow inside
-// ResumeGeneratorTrampoline (or the callee prologue) after input_or_debug_pos
-// has been overwritten with the non-Smi resume value, but before
+// ResumeGeneratorTrampoline (or the callee prologue) after input has been
+// overwritten with the non-Smi resume value, but before
 // SwitchOnGeneratorState transitions continuation to kGeneratorExecuting.
 function makeLargeAsyncGenerator() {
   const vars = Array.from({length: 500}, (_, i) => `a${i} = ${i}`).join(', ');

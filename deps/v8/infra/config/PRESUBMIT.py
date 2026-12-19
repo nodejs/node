@@ -6,7 +6,7 @@
 # use Python3 instead of Python2 when running the code in this file.
 USE_PYTHON3 = True
 
-LUCICFG_ENTRY_SCRIPTS = ['main.star']
+LUCICFG_ENTRY_SCRIPTS = ['main.star', 'dev.star']
 
 
 def CheckChangeOnUpload(input_api, output_api):

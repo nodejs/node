@@ -2,9 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <iterator>
+
+#include "src/base/strong-alias.h"
 #include "src/builtins/builtins-utils-gen.h"
 #include "src/codegen/code-stub-assembler-inl.h"
-#include "src/execution/messages.h"
 #include "src/execution/microtask-queue.h"
 #include "src/handles/handle-scope-implementer.h"
 #include "src/objects/js-generator-inl.h"
@@ -41,10 +43,14 @@ class MicrotaskQueueBuiltinsAssembler : public CodeStubAssembler {
   TNode<IntPtrT> CalculateRingBufferStartOffsetWithoutCapacityMask(
       TNode<IntPtrT> start);
 
-  void PrepareForContext(TNode<Context> microtask_context,
+  using CheckQueueMatches = base::StrongAlias<class CheckQueueMatchesTag, bool>;
+
+  void PrepareForContext(TNode<RawPtrT> running_microtask_queue,
+                         TNode<Context> microtask_context,
                          TNode<IntPtrT> baseline_entered_context_count,
-                         Label* bailout);
-  void RunSingleMicrotask(TNode<Context> current_context,
+                         Label* bailout, CheckQueueMatches check_queue_matches);
+  void RunSingleMicrotask(TNode<RawPtrT> running_microtask_queue,
+                          TNode<Context> current_context,
                           TNode<IntPtrT> baseline_entered_context_count,
                           TNode<Microtask> microtask);
   void IncrementFinishedMicrotaskCount(TNode<RawPtrT> microtask_queue);
@@ -122,29 +128,66 @@ TNode<IntPtrT> MicrotaskQueueBuiltinsAssembler::
 }
 
 void MicrotaskQueueBuiltinsAssembler::PrepareForContext(
-    TNode<Context> native_context,
-    TNode<IntPtrT> baseline_entered_context_count, Label* bailout) {
+    TNode<RawPtrT> running_microtask_queue, TNode<Context> native_context,
+    TNode<IntPtrT> baseline_entered_context_count, Label* bailout,
+    CheckQueueMatches check_queue_matches) {
   CSA_DCHECK(this, IsNativeContext(native_context));
 
-  // Skip the microtask execution if the associated context is shutdown.
-  GotoIf(WordEqual(GetMicrotaskQueue(native_context), IntPtrConstant(0)),
-         bailout);
+  // Fast path: if the NativeContext matches the non-empty entry cached on
+  // IsolateData, its MicrotaskQueue is known to be non-null (context is not
+  // shutdown), skipping the CppHeapPointerTable lookup on every microtask.
+  Label check_microtask_queue(this, Label::kDeferred), queue_ok(this);
+  TNode<Object> cached_context = LoadFullTagged(
+      IsolateField(IsolateFieldId::kCurrentMicrotaskNativeContext));
+  GotoIfNot(TaggedEqual(cached_context, native_context),
+            &check_microtask_queue);
+  CSA_DCHECK(this, WordNotEqual(Load<RawPtrT>(IsolateField(
+                                    IsolateFieldId::kCurrentMicrotaskQueue)),
+                                IntPtrConstant(0)));
+  Goto(&queue_ok);
 
-  Label done_context(this);
+  BIND(&check_microtask_queue);
+  {
+    TNode<RawPtrT> microtask_queue = GetMicrotaskQueue(native_context);
+    // Skip the microtask execution if the associated context is shutdown.
+    GotoIf(WordEqual(microtask_queue, IntPtrConstant(0)), bailout);
+    // Only cache non-null MicrotaskQueue pointers so a cache hit guarantees the
+    // context is not shutdown.
+    StoreFullTaggedNoWriteBarrier(
+        IsolateField(IsolateFieldId::kCurrentMicrotaskNativeContext),
+        native_context);
+    StoreNoWriteBarrier(MachineType::PointerRepresentation(),
+                        IsolateField(IsolateFieldId::kCurrentMicrotaskQueue),
+                        microtask_queue);
+    Goto(&queue_ok);
+  }
+
+  BIND(&queue_ok);
+  if (check_queue_matches.value()) {
+    // Promise and async microtasks run on their NativeContext's MicrotaskQueue.
+    CSA_DCHECK(this, WordEqual(Load<RawPtrT>(IsolateField(
+                                   IsolateFieldId::kCurrentMicrotaskQueue)),
+                               running_microtask_queue));
+  }
+  Label switch_context(this, Label::kDeferred), done_context(this);
   TNode<Object> last_entered_context =
       LoadFullTagged(IsolateField(IsolateFieldId::kLastEnteredContext));
 
   // Fast path: if the context is already active, we don't need to do anything.
   // This optimization is described in the beginning of
   // MicrotaskQueue::RunMicrotasks().
-  GotoIf(TaggedEqual(native_context, last_entered_context), &done_context);
-
-  // Slow path: context switch required.
-  // Rewind to the baseline before entering the new context.
-  RewindEnteredContext(baseline_entered_context_count);
-  EnterContext(native_context);
-  SetCurrentContext(native_context);
+  GotoIfNot(TaggedEqual(native_context, last_entered_context), &switch_context);
   Goto(&done_context);
+
+  BIND(&switch_context);
+  {
+    // Slow path: context switch required.
+    // Rewind to the baseline before entering the new context.
+    RewindEnteredContext(baseline_entered_context_count);
+    EnterContext(native_context);
+    SetCurrentContext(native_context);
+    Goto(&done_context);
+  }
 
   BIND(&done_context);
   if (DEBUG_BOOL) {
@@ -183,7 +226,7 @@ void MicrotaskQueueBuiltinsAssembler::ClearContinuationPreservedEmbedderData() {
 #endif  // V8_ENABLE_CONTINUATION_PRESERVED_EMBEDDER_DATA
 
 void MicrotaskQueueBuiltinsAssembler::RunSingleMicrotask(
-    TNode<Context> current_context,
+    TNode<RawPtrT> running_microtask_queue, TNode<Context> current_context,
     TNode<IntPtrT> baseline_entered_context_count, TNode<Microtask> microtask) {
   CSA_DCHECK(this, TaggedIsNotSmi(microtask));
   CSA_DCHECK(this, Word32BinaryNot(IsExecutionTerminating()));
@@ -215,16 +258,20 @@ void MicrotaskQueueBuiltinsAssembler::RunSingleMicrotask(
                           &is_promise_reject_reaction_job,
                           &is_promise_resolve_thenable_job,
                           &is_async_resume};
-  static_assert(arraysize(case_values) == arraysize(case_labels), "");
+  static_assert(std::size(case_values) == std::size(case_labels), "");
   Switch(microtask_type, &is_unreachable, case_values, case_labels,
-         arraysize(case_labels));
+         std::size(case_labels));
 
   BIND(&is_callable);
   {
     // Enter the context of the {microtask}.
     TNode<NativeContext> microtask_context = LoadObjectField<NativeContext>(
         microtask, offsetof(CallableTask, context_));
-    PrepareForContext(microtask_context, baseline_entered_context_count, &done);
+    // CallableTask may be enqueued on a caller/embedder queue different from
+    // the callback's creation realm (e.g. cross-realm queueMicrotask).
+    PrepareForContext(running_microtask_queue, microtask_context,
+                      baseline_entered_context_count, &done,
+                      CheckQueueMatches{false});
 
     TNode<JSReceiver> callable = LoadObjectField<JSReceiver>(
         microtask, offsetof(CallableTask, callable_));
@@ -289,7 +336,9 @@ void MicrotaskQueueBuiltinsAssembler::RunSingleMicrotask(
     TNode<NativeContext> microtask_context =
         LoadNativeContext(LoadObjectField<Context>(
             microtask, offsetof(PromiseResolveThenableJobTask, context_)));
-    PrepareForContext(microtask_context, baseline_entered_context_count, &done);
+    PrepareForContext(running_microtask_queue, microtask_context,
+                      baseline_entered_context_count, &done,
+                      CheckQueueMatches{true});
 
     const TNode<Object> promise_to_resolve = LoadObjectField(
         microtask,
@@ -346,7 +395,9 @@ void MicrotaskQueueBuiltinsAssembler::RunSingleMicrotask(
     TNode<NativeContext> microtask_context =
         LoadNativeContext(LoadObjectField<Context>(
             microtask, offsetof(PromiseReactionJobTask, context_)));
-    PrepareForContext(microtask_context, baseline_entered_context_count, &done);
+    PrepareForContext(running_microtask_queue, microtask_context,
+                      baseline_entered_context_count, &done,
+                      CheckQueueMatches{true});
 
     const TNode<Object> argument =
         LoadObjectField(microtask, offsetof(PromiseReactionJobTask, argument_));
@@ -404,7 +455,9 @@ void MicrotaskQueueBuiltinsAssembler::RunSingleMicrotask(
     TNode<NativeContext> microtask_context =
         LoadNativeContext(LoadObjectField<Context>(
             microtask, offsetof(PromiseReactionJobTask, context_)));
-    PrepareForContext(microtask_context, baseline_entered_context_count, &done);
+    PrepareForContext(running_microtask_queue, microtask_context,
+                      baseline_entered_context_count, &done,
+                      CheckQueueMatches{true});
 
     const TNode<Object> argument =
         LoadObjectField(microtask, offsetof(PromiseReactionJobTask, argument_));
@@ -469,7 +522,9 @@ void MicrotaskQueueBuiltinsAssembler::RunSingleMicrotask(
 
     TNode<NativeContext> microtask_context =
         GetCreationContextUnchecked(generator);
-    PrepareForContext(microtask_context, baseline_entered_context_count, &done);
+    PrepareForContext(running_microtask_queue, microtask_context,
+                      baseline_entered_context_count, &done,
+                      CheckQueueMatches{true});
 
     TVARIABLE(Object, var_exception);
     Label if_exception(this, Label::kDeferred);
@@ -497,54 +552,13 @@ void MicrotaskQueueBuiltinsAssembler::RunSingleMicrotask(
     // kAsyncFunctionAwait: resume the async function with kNext.
     BIND(&kind_async_function_await);
     {
-      TVARIABLE(Object, var_resume_exception);
-      Label if_resume_exception(this, Label::kDeferred);
-      StoreObjectFieldNoWriteBarrier(generator,
+      TNode<JSAsyncFunctionObject> async_function = CAST(generator);
+      StoreObjectFieldNoWriteBarrier(async_function,
                                      offsetof(JSGeneratorObject, resume_mode_),
                                      SmiConstant(JSGeneratorObject::kNext));
-      {
-        ScopedExceptionHandler resume_handler(this, &if_resume_exception,
-                                              &var_resume_exception);
-        CallBuiltin(Builtin::kResumeGeneratorTrampoline, microtask_context,
-                    value, generator);
-      }
+      CallResumeGeneratorTrampolineAndCatch(microtask_context, async_function,
+                                            value);
       Goto(&done);
-
-      BIND(&if_resume_exception);
-      {
-        // The async function body itself is wrapped in a try-catch, so only a
-        // StackOverflow thrown in ResumeGeneratorTrampoline, the callee entry
-        // prologue, or an OSR entry prologue (which precedes exception handler
-        // setup) can reach this handler.
-#ifdef DEBUG
-        CSA_DCHECK(this, SmiNotEqual(
-                             LoadObjectField<Smi>(
-                                 generator,
-                                 offsetof(JSGeneratorObject, continuation_)),
-                             SmiConstant(JSGeneratorObject::kGeneratorClosed)));
-        CSA_DCHECK(this, TaggedIsNotSmi(var_resume_exception.value()));
-        CSA_DCHECK(this, HasInstanceType(CAST(var_resume_exception.value()),
-                                         JS_ERROR_TYPE));
-        TNode<Object> message =
-            GetProperty(microtask_context, CAST(var_resume_exception.value()),
-                        isolate()->factory()->message_string());
-        TNode<String> expected = StringConstant(
-            MessageFormatter::TemplateString(MessageTemplate::kStackOverflow));
-        CSA_DCHECK(this, TaggedEqual(CallRuntime(Runtime::kStringEqual,
-                                                 NoContextConstant(), message,
-                                                 expected),
-                                     TrueConstant()));
-#endif
-        // Clear the pending message since the exception is converted into a
-        // promise rejection rather than propagating as an uncaught exception.
-        SetPendingMessage(TheHoleConstant());
-        StoreObjectFieldNoWriteBarrier(
-            generator, offsetof(JSGeneratorObject, continuation_),
-            SmiConstant(JSGeneratorObject::kGeneratorClosed));
-        CallBuiltin(Builtin::kAsyncFunctionReject, microtask_context, generator,
-                    var_resume_exception.value());
-        Goto(&done);
-      }
     }
 
     BIND(&if_exception);
@@ -756,45 +770,45 @@ TF_BUILTIN(EnqueueMicrotask, MicrotaskQueueBuiltinsAssembler) {
   auto microtask = Parameter<Microtask>(Descriptor::kMicrotask);
   auto context = Parameter<Context>(Descriptor::kContext);
 
-  // TODO(https://crbug.com/508092629): fix the issue and reenable fast path.
-#if 0
   // Fast path: if the NativeContext matches the one cached on IsolateData,
   // reuse the cached MicrotaskQueue pointer to avoid the expensive
-  // NativeContext → ExternalPointerTable → MicrotaskQueue chain.
+  // NativeContext -> CppHeapPointerTable -> MicrotaskQueue chain.
   TNode<NativeContext> native_context = LoadNativeContext(context);
   TVARIABLE(RawPtrT, var_microtask_queue);
-  Label load_from_context(this), have_queue(this);
+  Label load_from_context(this, Label::kDeferred), have_queue(this);
+  Label if_shutdown(this, Label::kDeferred);
   TNode<Object> cached_context = LoadFullTagged(
       IsolateField(IsolateFieldId::kCurrentMicrotaskNativeContext));
   GotoIfNot(TaggedEqual(cached_context, native_context), &load_from_context);
   var_microtask_queue =
       Load<RawPtrT>(IsolateField(IsolateFieldId::kCurrentMicrotaskQueue));
+  // Only non-null queues are cached. A forged native_context == Smi::zero()
+  // matching an empty cache yields nullptr, which faults on the first access
+  // below.
+  CSA_DCHECK(this,
+             WordNotEqual(var_microtask_queue.value(), IntPtrConstant(0)));
   Goto(&have_queue);
 
   BIND(&load_from_context);
   {
-    var_microtask_queue = GetMicrotaskQueue(native_context);
-    // Update the cache so subsequent calls with the same context are fast.
+    TNode<RawPtrT> mq = GetMicrotaskQueue(native_context);
+    // Do not store the microtask or populate the cache if MicrotaskQueue is
+    // not available (context is shutdown). Keeping the cache restricted to
+    // non-null MicrotaskQueue pointers allows PrepareForContext to treat a
+    // cache hit as proof that the context is not shutdown.
+    GotoIf(WordEqual(mq, IntPtrConstant(0)), &if_shutdown);
+    var_microtask_queue = mq;
     StoreFullTaggedNoWriteBarrier(
         IsolateField(IsolateFieldId::kCurrentMicrotaskNativeContext),
         native_context);
     StoreNoWriteBarrier(MachineType::PointerRepresentation(),
                         IsolateField(IsolateFieldId::kCurrentMicrotaskQueue),
-                        var_microtask_queue.value());
+                        mq);
     Goto(&have_queue);
   }
 
   BIND(&have_queue);
   TNode<RawPtrT> microtask_queue = var_microtask_queue.value();
-#else
-  TNode<NativeContext> native_context = LoadNativeContext(context);
-  TNode<RawPtrT> microtask_queue = GetMicrotaskQueue(native_context);
-#endif  // https://crbug.com/508092629
-
-  // Do not store the microtask if MicrotaskQueue is not available, that may
-  // happen when the context shutdown.
-  Label if_shutdown(this, Label::kDeferred);
-  GotoIf(WordEqual(microtask_queue, IntPtrConstant(0)), &if_shutdown);
 
   TNode<RawPtrT> ring_buffer = GetMicrotaskRingBuffer(microtask_queue);
   TNode<IntPtrT> capacity = GetMicrotaskQueueCapacity(microtask_queue);
@@ -842,17 +856,82 @@ TF_BUILTIN(GlobalQueueMicrotask, MicrotaskQueueBuiltinsAssembler) {
 
   Label callback_is_not_callable(this, Label::kDeferred);
   GotoIf(TaggedIsSmi(callback), &callback_is_not_callable);
-  GotoIfNot(IsCallable(CAST(callback)), &callback_is_not_callable);
+  TNode<Map> callback_map = LoadMap(CAST(callback));
+  GotoIfNot(IsCallableMap(callback_map), &callback_is_not_callable);
 
-  // Use the callback's context as the microtask context, per
-  // https://webidl.spec.whatwg.org/#js-invoking-callback-functions
-  // specifically, getting the "associated realm" of the callback. Per-spec,
-  // this is underspecified for non-platform objects, but for function objects
-  // we're expected to use the [[Realm]] slot (which is the creation context),
-  // and we can do the same for other incoming callbacks.
-  Label callback_has_no_context(this, Label::kDeferred);
-  TNode<NativeContext> callback_context =
-      GetCreationContext(CAST(callback), &callback_has_no_context);
+  // Use the callback's realm as the microtask context, per
+  // https://webidl.spec.whatwg.org/#js-invoking-callback-functions.
+  // Fast path for JSFunctions; defer unwrapping proxies, bound functions, and
+  // other callable receivers.
+  TVARIABLE(NativeContext, var_callback_context);
+  Label slow_realm(this, Label::kDeferred);
+  Label use_current_context(this, Label::kDeferred);
+  Label got_context(this);
+
+  TNode<Uint16T> callback_instance_type = LoadMapInstanceType(callback_map);
+  GotoIfNot(IsJSFunctionInstanceType(callback_instance_type), &slow_realm);
+  var_callback_context =
+      GetCreationContextFromMap(callback_map, &use_current_context);
+  Goto(&got_context);
+
+  BIND(&slow_realm);
+  {
+    TVARIABLE(JSReceiver, var_current, CAST(callback));
+    Label loop(this, &var_current);
+    Label if_proxy(this), if_bound_function(this);
+    Goto(&loop);
+
+    BIND(&loop);
+    {
+      TNode<Map> current_map = LoadMap(var_current.value());
+      // Bail out if unwrapping reached a non-callable object (e.g. a detached
+      // callable JSGlobalProxy or corrupted proxy target).
+      GotoIfNot(IsCallableMap(current_map), &use_current_context);
+      TNode<Uint16T> instance_type = LoadMapInstanceType(current_map);
+      GotoIf(InstanceTypeEqual(instance_type, JS_PROXY_TYPE), &if_proxy);
+      GotoIf(InstanceTypeEqual(instance_type, JS_BOUND_FUNCTION_TYPE),
+             &if_bound_function);
+      // For JSFunction, JSWrappedFunction, and callable API objects, use the
+      // object's own creation context (do not unwrap JSWrappedFunction across
+      // ShadowRealm boundaries). Contextless maps (e.g. remote/detached
+      // objects) fall back to the current context.
+      var_callback_context =
+          GetCreationContextFromMap(current_map, &use_current_context);
+      Goto(&got_context);
+    }
+
+    BIND(&if_proxy);
+    {
+      TNode<JSProxy> proxy = CAST(var_current.value());
+      TNode<HeapObject> handler =
+          CAST(LoadObjectField(proxy, offsetof(JSProxy, handler_)));
+      // Revoked proxy: fall back to the current native context; invoking it
+      // during the microtask checkpoint will throw a TypeError.
+      GotoIfNot(IsJSReceiver(handler), &use_current_context);
+      TNode<HeapObject> target =
+          CAST(LoadObjectField(proxy, offsetof(JSProxy, target_)));
+      GotoIfNot(IsJSReceiver(target), &use_current_context);
+      var_current = CAST(target);
+      Goto(&loop);
+    }
+
+    BIND(&if_bound_function);
+    {
+      TNode<JSBoundFunction> bound = CAST(var_current.value());
+      var_current = CAST(LoadObjectField(
+          bound, offsetof(JSBoundFunction, bound_target_function_)));
+      Goto(&loop);
+    }
+  }
+
+  BIND(&use_current_context);
+  {
+    var_callback_context = LoadNativeContext(context);
+    Goto(&got_context);
+  }
+
+  BIND(&got_context);
+  TNode<NativeContext> callback_context = var_callback_context.value();
 
   TNode<CallableTask> microtask = TNode<CallableTask>::UncheckedCast(
       AllocateInNewSpace(sizeof(CallableTask)));
@@ -872,10 +951,6 @@ TF_BUILTIN(GlobalQueueMicrotask, MicrotaskQueueBuiltinsAssembler) {
 
   BIND(&callback_is_not_callable);
   ThrowTypeError(context, MessageTemplate::kNotCallable, callback);
-
-  BIND(&callback_has_no_context);
-  // Callables should always have a creation context.
-  Unreachable();
 }
 
 TF_BUILTIN(RunMicrotasks, MicrotaskQueueBuiltinsAssembler) {
@@ -913,8 +988,8 @@ TF_BUILTIN(RunMicrotasks, MicrotaskQueueBuiltinsAssembler) {
   SetMicrotaskQueueSize(microtask_queue, new_size);
   SetMicrotaskQueueStart(microtask_queue, new_start);
 
-  RunSingleMicrotask(current_context, baseline_entered_context_count,
-                     microtask);
+  RunSingleMicrotask(microtask_queue, current_context,
+                     baseline_entered_context_count, microtask);
   IncrementFinishedMicrotaskCount(microtask_queue);
   Goto(&loop);
 

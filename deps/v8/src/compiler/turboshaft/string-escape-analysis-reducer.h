@@ -5,6 +5,9 @@
 #ifndef V8_COMPILER_TURBOSHAFT_STRING_ESCAPE_ANALYSIS_REDUCER_H_
 #define V8_COMPILER_TURBOSHAFT_STRING_ESCAPE_ANALYSIS_REDUCER_H_
 
+#include <optional>
+#include <utility>
+
 #include "src/base/logging.h"
 #include "src/compiler/escape-analysis-reducer.h"
 #include "src/compiler/turboshaft/assembler.h"
@@ -107,55 +110,6 @@ class StringEscapeAnalysisReducer : public Next {
  public:
   TURBOSHAFT_REDUCER_BOILERPLATE(StringEscapeAnalysis)
 
-  // ElidedStringPart is an input of a StringConcat that is getting elided. It
-  // could be either a regular String that appears in the output graph
-  // (kNotElided), or another StringConcat that got elided as well (kElided).
-  struct ElidedStringPart {
-    enum class Kind : uint8_t { kNotElided, kElided };
-    union {
-      V<String> og_index;
-      V<String> ig_index;
-    } data;
-
-    Kind kind;
-
-    static ElidedStringPart Elided(V<String> ig_index) {
-      return ElidedStringPart(Kind::kElided, ig_index);
-    }
-    static ElidedStringPart NotElided(V<String> og_index) {
-      return ElidedStringPart(Kind::kNotElided, og_index);
-    }
-
-    bool is_elided() const { return kind == Kind::kElided; }
-
-    V<String> og_index() const {
-      DCHECK_EQ(kind, Kind::kNotElided);
-      return data.og_index;
-    }
-    V<String> ig_index() const {
-      DCHECK_EQ(kind, Kind::kElided);
-      return data.ig_index;
-    }
-
-    bool operator==(const ElidedStringPart& other) const {
-      if (kind != other.kind) return false;
-      switch (kind) {
-        case Kind::kElided:
-          return ig_index() == other.ig_index();
-        case Kind::kNotElided:
-          return og_index() == other.og_index();
-      }
-      UNREACHABLE();
-    }
-
-    static ElidedStringPart Invalid() {
-      return ElidedStringPart(Kind::kNotElided, V<String>::Invalid());
-    }
-
-   private:
-    ElidedStringPart(Kind kind, V<String> index) : data(index), kind(kind) {}
-  };
-
   void Analyze() {
     if (v8_flags.turboshaft_string_concat_escape_analysis) {
       analyzer_.Run();
@@ -172,9 +126,6 @@ class StringEscapeAnalysisReducer : public Next {
     if (analyzer_.IsEscaping(ig_index)) goto no_change;
 
     // We're eliding this StringConcat.
-    ElidedStringPart left = GetElidedStringInput(op.left());
-    ElidedStringPart right = GetElidedStringInput(op.right());
-    elided_strings_.insert({ig_index, std::pair{left, right}});
     return V<String>::Invalid();
   }
 
@@ -187,9 +138,6 @@ class StringEscapeAnalysisReducer : public Next {
     if (analyzer_.IsEscaping(ig_index)) goto no_change;
 
     // We're eliding this NewConsString.
-    ElidedStringPart left = GetElidedStringInput(op.first());
-    ElidedStringPart right = GetElidedStringInput(op.second());
-    elided_strings_.insert({ig_index, std::pair{left, right}});
     return V<String>::Invalid();
   }
 
@@ -239,15 +187,15 @@ class StringEscapeAnalysisReducer : public Next {
       uint32_t id;
       bool duplicated;
     };
-    DuplicatedId GetDuplicatedIdForElidedString(ElidedStringPart index) {
+    DuplicatedId GetDuplicatedIdForElidedString(V<String> ig_index) {
       // TODO(dmercadier): do better than a linear search here.
       for (uint32_t id = 0; id < string_ids_.size(); id++) {
-        if (string_ids_[id] == index) {
+        if (string_ids_[id] == ig_index) {
           return {id, true};
         }
       }
       uint32_t new_id = static_cast<uint32_t>(string_ids_.size());
-      string_ids_.push_back(index);
+      string_ids_.push_back(ig_index);
       return {new_id, false};
     }
 
@@ -256,12 +204,12 @@ class StringEscapeAnalysisReducer : public Next {
     }
 
    private:
-    explicit Deduplicator(const ZoneVector<ElidedStringPart>& string_ids)
+    explicit Deduplicator(const ZoneVector<V<String>>& string_ids)
         : string_ids_(string_ids) {}
 
     // TODO(dmercadier): consider using a linked list for {string_ids_} so that
     // we don't ever need to clone it.
-    ZoneVector<ElidedStringPart> string_ids_;
+    ZoneVector<V<String>> string_ids_;
 
     friend class i::Zone;  // For access to private constructor.
   };
@@ -290,7 +238,7 @@ class StringEscapeAnalysisReducer : public Next {
       deduplicator = deduplicators_[parent_ig_index]->clone(__ phase_zone());
     } else {
       deduplicator =
-          __ phase_zone() -> template New<Deduplicator>(__ phase_zone());
+          __ phase_zone()->template New<Deduplicator>(__ phase_zone());
     }
     deduplicators_[ig_index] = deduplicator;
 
@@ -329,10 +277,10 @@ class StringEscapeAnalysisReducer : public Next {
         MachineType type;
         OpIndex input;
         it->ConsumeInput(&type, &input);
-        if (elided_strings_.contains(input)) {
+        if (auto inputs = GetElidedStringInputs(input)) {
           DCHECK(type.IsTagged());
-          BuildMaybeElidedString(builder, ElidedStringPart::Elided(input),
-                                 deduplicator);
+          BuildElidedString(builder, input, inputs->first, inputs->second,
+                            deduplicator);
         } else {
           builder->AddInput(type, __ MapToNewGraph(input));
         }
@@ -379,42 +327,48 @@ class StringEscapeAnalysisReducer : public Next {
     }
   }
 
+  void BuildElidedString(FrameStateData::Builder* builder, V<String> ig_index,
+                         V<String> left, V<String> right,
+                         Deduplicator* deduplicator) {
+    typename Deduplicator::DuplicatedId dup_id =
+        deduplicator->GetDuplicatedIdForElidedString(ig_index);
+    if (dup_id.duplicated) {
+      // For performance reasons, we de-duplicate repeated StringConcat inputs
+      // in the FrameState. Unlike for elided objects, deduplication has no
+      // impact on correctness.
+      builder->AddDematerializedStringConcatReference(dup_id.id);
+      return;
+    }
+    builder->AddDematerializedStringConcat(dup_id.id);
+    BuildMaybeElidedString(builder, left, deduplicator);
+    BuildMaybeElidedString(builder, right, deduplicator);
+  }
+
   void BuildMaybeElidedString(FrameStateData::Builder* builder,
-                              ElidedStringPart maybe_elided,
-                              Deduplicator* deduplicator) {
-    if (maybe_elided.is_elided()) {
-      typename Deduplicator::DuplicatedId dup_id =
-          deduplicator->GetDuplicatedIdForElidedString(maybe_elided);
-      if (dup_id.duplicated) {
-        // For performance reasons, we de-duplicate repeated StringConcat inputs
-        // in the FrameState. Unlike for elided objects, deduplication has no
-        // impact on correctness.
-        builder->AddDematerializedStringConcatReference(dup_id.id);
-        return;
-      }
-      builder->AddDematerializedStringConcat(dup_id.id);
-      std::pair<ElidedStringPart, ElidedStringPart> inputs =
-          elided_strings_.at(maybe_elided.ig_index());
-      BuildMaybeElidedString(builder, inputs.first, deduplicator);
-      BuildMaybeElidedString(builder, inputs.second, deduplicator);
+                              V<String> ig_index, Deduplicator* deduplicator) {
+    if (auto inputs = GetElidedStringInputs(ig_index)) {
+      BuildElidedString(builder, ig_index, inputs->first, inputs->second,
+                        deduplicator);
     } else {
-      builder->AddInput(MachineType::AnyTagged(), maybe_elided.og_index());
+      builder->AddInput(MachineType::AnyTagged(), __ MapToNewGraph(ig_index));
     }
   }
 
-  ElidedStringPart GetElidedStringInput(V<String> ig_index) {
-    if (elided_strings_.contains(ig_index)) {
-      return ElidedStringPart::Elided(ig_index);
-    } else {
-      return ElidedStringPart::NotElided(__ MapToNewGraph(ig_index));
+  std::optional<std::pair<V<String>, V<String>>> GetElidedStringInputs(
+      OpIndex ig_index) {
+    const Operation& op = __ input_graph().Get(ig_index);
+    if (const StringConcatOp* concat = op.template TryCast<StringConcatOp>();
+        concat && !analyzer_.IsEscaping(ig_index)) {
+      return std::pair{concat->left(), concat->right()};
     }
+    if (const NewConsStringOp* cons = op.template TryCast<NewConsStringOp>();
+        cons && !analyzer_.IsEscaping(ig_index)) {
+      return std::pair{cons->first(), cons->second()};
+    }
+    return std::nullopt;
   }
 
   StringEscapeAnalyzer analyzer_{Asm().input_graph(), Asm().phase_zone()};
-  // Map from input OpIndex of elided strings to the pair of output OpIndex
-  // that are their left and right sides of the concatenation.
-  ZoneAbslFlatHashMap<V<String>, std::pair<ElidedStringPart, ElidedStringPart>>
-      elided_strings_{Asm().phase_zone()};
 
   // Mapping from input-graph FrameState to the corresponding deduplicator.
   SparseOpIndexSideTable<Deduplicator*> deduplicators_{Asm().phase_zone(),

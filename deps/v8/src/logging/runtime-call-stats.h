@@ -21,8 +21,14 @@
 #include "src/base/platform/time.h"
 #include "src/base/thread-id.h"
 #include "src/logging/tracing-flags.h"
-#include "src/tracing/traced-value.h"
 #include "src/tracing/tracing-category-observer.h"
+
+namespace v8::tracing {
+// Forward-declare TracedValue to avoid pulling in src/tracing/traced-value.h
+// (and transitively the Perfetto SDK headers) into every translation unit that
+// includes runtime-call-stats.h.
+class TracedValue;
+}  // namespace v8::tracing
 
 #endif  // V8_RUNTIME_CALL_STATS
 
@@ -226,120 +232,121 @@ namespace v8::internal {
   V(Prefix##Suffix)                                    \
   V(Prefix##Background##Suffix)
 
-#define FOR_EACH_THREAD_SPECIFIC_COUNTER(V)                                   \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, Analyse)                            \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, Eval)                               \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, Function)                           \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, Ignition)                           \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, IgnitionFinalization)               \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, RewriteReturnResult)                \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, ScopeAnalysis)                      \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, Script)                             \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, CompileTask)                        \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, AllocateFPRegisters)               \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, AllocateSimd128Registers)          \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, AllocateGeneralRegisters)          \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, AssembleCode)                      \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, AssignSpillSlots)                  \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, BitcastElision)                    \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, BuildLiveRangeBundles)             \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, BuildLiveRanges)                   \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, BytecodeGraphBuilder)              \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, CommitAssignment)                  \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, ConnectRanges)                     \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, EarlyGraphTrimming)                \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, EarlyOptimization)                 \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, EscapeAnalysis)                    \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, FinalizeCode)                      \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, FrameElision)                      \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, BlockPositioning)                  \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, GenericLowering)                   \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, Inlining)                          \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, JSWasmInlining)                    \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, JSWasmLowering)                    \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, JumpThreading)                     \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, LoadElimination)                   \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, LocateSpillSlots)                  \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, LoopExitElimination)               \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, LoopPeeling)                       \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, PairingOptimization)               \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, MeetRegisterConstraints)           \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, OptimizeMoves)                     \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, PopulateReferenceMaps)             \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, PrintGraph)                        \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, PrintTurboshaftGraph)              \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, ResolveControlFlow)                \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, ResolvePhis)                       \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, ScheduledMachineLowering)          \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, Scheduling)                        \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, SelectInstructions)                \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, SimplifiedLowering)                \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TraceScheduleAndVerify)            \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevMaglevGraphBuilding)       \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevInlining)                  \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevTruncation)                \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevPrePhiUntagging)           \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevPhiUntagging)              \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevLoopPeeling)               \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevEscapeAnalysis)            \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevRangeAnalysis)             \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevPostOptimizer)             \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevAnyUseMarking)             \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevDeadNodeSweeping)          \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftBlockInstrumentation)    \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftBuildGraph)              \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize,                                    \
-                              TurboshaftCodeEliminationAndSimplification)     \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftCsaBranchElimination)    \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmInJSInlining)        \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize,                                    \
-                              TurboshaftCsaEarlyMachineOptimization)          \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftCsaEffectsComputation)   \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftCsaLateEscapeAnalysis)   \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftCsaLoadElimination)      \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftCsaMemoryOptimization)   \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftDebugFeatureLowering)    \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize,                                    \
-                              TurboshaftDecompressionOptimization)            \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftGrowableStacks)          \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftInstructionSelection)    \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftInt64Lowering)           \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftLateOptimization)        \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftLoopOptimization)        \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftLoopPeeling)             \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftLoopUnrolling)           \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftMachineLowering)         \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftRandomRescheduling)      \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftTurbolevGraphBuilding)   \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize,                                    \
-                              TurboshaftSimplificationAndNormalization)       \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftMemoryOptimization)      \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftProfileApplication)      \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftSpecialRPOScheduling)    \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftLoadElimination)         \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftTagUntagLowering)        \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftTypeAssertions)          \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftTypedOptimizations)      \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmDeadCodeElimination) \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmGCOptimize)          \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmOptimize)            \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmDebugMemoryLowering) \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmLowering)            \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmRevec)               \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmSimd)                \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TypeAssertions)                    \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TypedLowering)                     \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, Typer)                             \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, Untyper)                           \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, VerifyGraph)                       \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, WasmGCOptimization)                \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, WasmOptimization)                  \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, WasmTyping)                        \
-                                                                              \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Parse, ArrowFunctionLiteral)                 \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Parse, FunctionLiteral)                      \
-  ADD_THREAD_SPECIFIC_COUNTER(V, Parse, Program)                              \
-  ADD_THREAD_SPECIFIC_COUNTER(V, PreParse, ArrowFunctionLiteral)              \
+#define FOR_EACH_THREAD_SPECIFIC_COUNTER(V)                                    \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, Analyse)                             \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, Eval)                                \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, Function)                            \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, Ignition)                            \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, IgnitionFinalization)                \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, RewriteReturnResult)                 \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, ScopeAnalysis)                       \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, Script)                              \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Compile, CompileTask)                         \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, AllocateFPRegisters)                \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, AllocateSimd128Registers)           \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, AllocateGeneralRegisters)           \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, AssembleCode)                       \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, AssignSpillSlots)                   \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, BitcastElision)                     \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, BuildLiveRangeBundles)              \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, BuildLiveRanges)                    \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, BytecodeGraphBuilder)               \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, CommitAssignment)                   \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, ConnectRanges)                      \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, EarlyGraphTrimming)                 \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, EarlyOptimization)                  \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, EscapeAnalysis)                     \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, FinalizeCode)                       \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, FrameElision)                       \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, BlockPositioning)                   \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, GenericLowering)                    \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, Inlining)                           \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, JSWasmInlining)                     \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, JSWasmLowering)                     \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, JumpThreading)                      \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, LoadElimination)                    \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, LocateSpillSlots)                   \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, LoopExitElimination)                \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, LoopPeeling)                        \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, PairingOptimization)                \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, MeetRegisterConstraints)            \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, OptimizeMoves)                      \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, PopulateReferenceMaps)              \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, PrintGraph)                         \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, PrintTurboshaftGraph)               \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, ResolveControlFlow)                 \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, ResolvePhis)                        \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, ScheduledMachineLowering)           \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, Scheduling)                         \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, SelectInstructions)                 \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, SimplifiedLowering)                 \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TraceScheduleAndVerify)             \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevMaglevGraphBuilding)        \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevInlining)                   \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevTruncation)                 \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevPrePhiUntagging)            \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevPhiUntagging)               \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevLoopPeeling)                \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevEscapeAnalysis)             \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevRangeAnalysis)              \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevPostOptimizer)              \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevAnyUseMarking)              \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevDeadNodeSweeping)           \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurbolevRepresentationVerification) \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftBlockInstrumentation)     \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftBuildGraph)               \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize,                                     \
+                              TurboshaftCodeEliminationAndSimplification)      \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftCsaBranchElimination)     \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmInJSInlining)         \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize,                                     \
+                              TurboshaftCsaEarlyMachineOptimization)           \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftCsaEffectsComputation)    \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftCsaLateEscapeAnalysis)    \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftCsaLoadElimination)       \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftCsaMemoryOptimization)    \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftDebugFeatureLowering)     \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize,                                     \
+                              TurboshaftDecompressionOptimization)             \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftGrowableStacks)           \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftInstructionSelection)     \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftInt64Lowering)            \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftLateOptimization)         \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftLoopOptimization)         \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftLoopPeeling)              \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftLoopUnrolling)            \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftMachineLowering)          \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftRandomRescheduling)       \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftTurbolevGraphBuilding)    \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize,                                     \
+                              TurboshaftSimplificationAndNormalization)        \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftMemoryOptimization)       \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftProfileApplication)       \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftSpecialRPOScheduling)     \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftLoadElimination)          \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftTagUntagLowering)         \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftTypeAssertions)           \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftTypedOptimizations)       \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmDeadCodeElimination)  \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmGCOptimize)           \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmOptimize)             \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmDebugMemoryLowering)  \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmLowering)             \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmRevec)                \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TurboshaftWasmSimd)                 \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TypeAssertions)                     \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, TypedLowering)                      \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, Typer)                              \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, Untyper)                            \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, VerifyGraph)                        \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, WasmGCOptimization)                 \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, WasmOptimization)                   \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Optimize, WasmTyping)                         \
+                                                                               \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Parse, ArrowFunctionLiteral)                  \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Parse, FunctionLiteral)                       \
+  ADD_THREAD_SPECIFIC_COUNTER(V, Parse, Program)                               \
+  ADD_THREAD_SPECIFIC_COUNTER(V, PreParse, ArrowFunctionLiteral)               \
   ADD_THREAD_SPECIFIC_COUNTER(V, PreParse, WithVariableResolution)
 
 #define FOR_EACH_MANUAL_COUNTER(V)             \
@@ -353,11 +360,13 @@ namespace v8::internal {
   V(CompileBackgroundBaseline)                 \
   V(CompileBackgroundBaselineBuild)            \
   V(CompileBackgroundBaselinePreVisit)         \
+  V(CompileBackgroundBaselineSelectRegCache)   \
   V(CompileBackgroundBaselineVisit)            \
   V(CompileBaseline)                           \
   V(CompileBaselineBuild)                      \
   V(CompileBaselineFinalization)               \
   V(CompileBaselinePreVisit)                   \
+  V(CompileBaselineSelectRegCache)             \
   V(CompileBaselineVisit)                      \
   V(CompileCollectSourcePositions)             \
   V(CompileDeserialize)                        \
@@ -458,6 +467,7 @@ namespace v8::internal {
   V(KeyedStoreIC_StoreFastElementStub)            \
   V(LoadGlobalIC_LoadScriptContextField)          \
   V(LoadGlobalIC_SlowStub)                        \
+  V(LoadIC_FunctionNameStub)                      \
   V(LoadIC_FunctionPrototypeStub)                 \
   V(LoadIC_HandlerCacheHit_Accessor)              \
   V(LoadIC_LoadAccessorDH)                        \

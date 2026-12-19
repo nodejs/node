@@ -160,7 +160,7 @@ bool CompactibleExternalEntityTable<Entry, size>::
   DCHECK_GE(old_index, start_of_evacuation_area);
   DCHECK_LT(new_index, start_of_evacuation_area);
   auto& new_entry = Base::at(new_index);
-  Base::at(old_index).Evacuate(new_entry, EvacuateMarkMode::kLeaveUnmarked);
+  Base::at(old_index).Evacuate(new_entry);
   SYNCHRONIZATION_POINT_TEST_ONLY(
       "ResolveEvacuationEntryDuringSweeping_Evacuated");
   *handle_location = new_handle;

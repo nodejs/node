@@ -79,6 +79,17 @@ void DumplingManager::DoPrint(DumplingJSFrame* frame,
                               ObjectOrNonMaterializedObject accumulator) {
   DCHECK(IsDumpingEnabled());
 
+  int function_id = function->shared()->StartPosition();
+  if (v8_flags.generate_dump_positions) {
+    RecordDumpPosition(function_id, bytecode_offset);
+  }
+  // Check the position before anything is written: a skipped frame must not
+  // leave its header in the dump.
+  if (v8_flags.load_dump_positions &&
+      !IsLoadedDumpPosition(function_id, bytecode_offset)) {
+    return;
+  }
+
   switch (frame_dump_type) {
     case DumpFrameType::kInterpreterFrame:
       *dumpling_stream_ << "---I" << '\n';
@@ -94,18 +105,6 @@ void DumplingManager::DoPrint(DumplingJSFrame* frame,
       break;
     default:
       UNREACHABLE();
-  }
-
-  int function_id = function->shared()->StartPosition();
-  if (v8_flags.generate_dump_positions) {
-    RecordDumpPosition(function_id, bytecode_offset);
-  }
-  if (v8_flags.load_dump_positions) {
-    auto per_function_positions = dump_positions_.find(function_id);
-    if (per_function_positions == dump_positions_.end() ||
-        !per_function_positions->second.contains(bytecode_offset)) {
-      return;
-    }
   }
 
   MaybePrint("b:", DumpBytecodeOffset(bytecode_offset), *dumpling_stream_);
@@ -275,7 +274,8 @@ void DumplingManager::FinishCurrentREPRLCycle() { dumpling_stream_.reset(); }
 
 void DumplingManager::PrepareForNextREPRLCycle() {
   ResetLastFrame();
-  dump_positions_.clear();
+  // Loaded positions apply to every cycle.
+  if (!v8_flags.load_dump_positions) dump_positions_.clear();
 
   if (print_into_string_) {
     dumpling_stream_ = std::make_unique<std::ostringstream>();

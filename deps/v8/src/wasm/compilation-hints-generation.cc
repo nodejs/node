@@ -18,6 +18,9 @@ void EmitCompilationHintsToBuffer(ZoneBuffer& buffer,
                                   NativeModule* native_module) {
   const WasmModule* module = native_module->module();
 
+  // The {WasmCodeRefScope} must outlive {type_feedback.mutex} to avoid
+  // lock-order inversion with {WasmEngine::mutex_} in {~WasmCodeRefScope}.
+  WasmCodeRefScope code_ref_scope;
   base::MutexGuard compilation_hints_mutex_guard(
       &module->compilation_hints_mutex);
   base::MutexGuard type_feedback_mutex_guard(&module->type_feedback.mutex);
@@ -36,7 +39,6 @@ void EmitCompilationHintsToBuffer(ZoneBuffer& buffer,
     size_t num_functions_offset = buffer.reserve_u32v();
     for (uint32_t func_index = module->num_imported_functions;
          func_index < module->functions.size(); func_index++) {
-      wasm::WasmCodeRefScope code_ref_scope;
       wasm::WasmCode* code = native_module->GetCode(func_index);
       if (code) {
         if (!code->is_liftoff()) {

@@ -660,6 +660,16 @@ inline void MaglevAssembler::StoreInt32(MemOperand dst, Register src) {
   str(src, dst);
 }
 
+inline void MaglevAssembler::LoadFloat16(DoubleRegister dst, MemOperand src) {
+  UNREACHABLE();
+}
+inline uint8_t MaglevAssembler::StoreFloat16GeneralTemporaryCount() {
+  return 0;
+}
+inline uint8_t MaglevAssembler::StoreFloat16DoubleTemporaryCount() { return 0; }
+inline void MaglevAssembler::StoreFloat16(MemOperand dst, DoubleRegister src) {
+  UNREACHABLE();
+}
 inline void MaglevAssembler::LoadFloat32(DoubleRegister dst, MemOperand src) {
   UseScratchRegisterScope temps(this);
   SwVfpRegister temp_vfps = SwVfpRegister::no_reg();
@@ -684,6 +694,24 @@ inline void MaglevAssembler::StoreFloat64(MemOperand dst, DoubleRegister src) {
   vstr(src, dst);
 }
 
+inline void MaglevAssembler::LoadUnalignedFloat16(DoubleRegister dst,
+                                                  Register base,
+                                                  Register index) {
+  UNREACHABLE();
+}
+inline void MaglevAssembler::LoadUnalignedFloat16AndReverseByteOrder(
+    DoubleRegister dst, Register base, Register index) {
+  UNREACHABLE();
+}
+inline void MaglevAssembler::StoreUnalignedFloat16(Register base,
+                                                   Register index,
+                                                   DoubleRegister src) {
+  UNREACHABLE();
+}
+inline void MaglevAssembler::ReverseByteOrderAndStoreUnalignedFloat16(
+    Register base, Register index, DoubleRegister src) {
+  UNREACHABLE();
+}
 inline void MaglevAssembler::LoadUnalignedFloat32(DoubleRegister dst,
                                                   Register base,
                                                   Register index) {
@@ -1013,12 +1041,14 @@ inline void MaglevAssembler::Jump(Label* target, Label::Distance) {
   // Any eager deopts should go through JumpIf to enable us to support the
   // `--deopt-every-n-times` stress mode. See EmitEagerDeoptStress.
   DCHECK(!IsDeoptLabel(target));
-  b(target);
+  MacroAssembler::b(target);
+  set_reachable(false);
 }
 
 inline void MaglevAssembler::JumpToDeopt(Label* target) {
   DCHECK(IsDeoptLabel(target));
-  b(target);
+  MacroAssembler::b(target);
+  set_reachable(false);
 }
 
 inline void MaglevAssembler::EmitEagerDeoptStress(Label* target) {
@@ -1030,7 +1060,7 @@ inline void MaglevAssembler::EmitEagerDeoptStress(Label* target) {
 
 inline void MaglevAssembler::JumpIf(Condition cond, Label* target,
                                     Label::Distance) {
-  b(target, cond);
+  b(cond, target);
 }
 
 inline void MaglevAssembler::JumpIfRoot(Register with, RootIndex index,
@@ -1445,13 +1475,15 @@ inline Condition MaglevAssembler::FunctionEntryStackCheck(
     int stack_check_offset) {
   TemporaryRegisterScope temps(this);
   Register stack_cmp_reg = sp;
-  if (stack_check_offset > kStackLimitSlackForDeoptimizationInBytes) {
+  const bool has_offset =
+      stack_check_offset > kStackLimitSlackForDeoptimizationInBytes;
+  if (has_offset) {
     stack_cmp_reg = temps.AcquireScratch();
-    sub(stack_cmp_reg, sp, Operand(stack_check_offset));
+    sub(stack_cmp_reg, sp, Operand(stack_check_offset), SetCC);
   }
   Register interrupt_stack_limit = temps.AcquireScratch();
   LoadStackLimit(interrupt_stack_limit, StackLimitKind::kInterruptStackLimit);
-  cmp(stack_cmp_reg, interrupt_stack_limit);
+  cmp(stack_cmp_reg, interrupt_stack_limit, has_offset ? hs : al);
   return kUnsignedGreaterThanEqual;
 }
 

@@ -180,6 +180,9 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   BytecodeArrayBuilder& LoadAsyncIteratorProperty(Register object,
                                                   int feedback_slot);
 
+  // Named load property of the @@dispose symbol.
+  BytecodeArrayBuilder& LoadDisposeProperty(Register object, int feedback_slot);
+
   // Store properties. Flag for NeedsSetFunctionName() should
   // be in the accumulator.
   BytecodeArrayBuilder& DefineKeyedOwnPropertyInLiteral(
@@ -410,8 +413,8 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
                                                   int feedback_slot);
 
   // Unary and Count Operators (value stored in accumulator).
-  // Type feedback will be recorded in the |feedback_slot|
-  BytecodeArrayBuilder& UnaryOperation(Token::Value op, int feedback_slot);
+  // Type feedback will be recorded in the embedded feedback.
+  BytecodeArrayBuilder& UnaryOperation(Token::Value op);
 
   enum class ToBooleanMode {
     kConvertToBoolean,  // Perform ToBoolean conversion on accumulator.
@@ -428,7 +431,7 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   BytecodeArrayBuilder& GetSuperConstructor(Register out);
 
   BytecodeArrayBuilder& FindNonDefaultConstructorOrConstruct(
-      Register this_function, Register new_target, RegisterList output);
+      Register super_constructor, Register new_target, RegisterList output);
 
   // Deletes property from an object. This expects that accumulator contains
   // the key to be deleted and the register contains a reference to the object.
@@ -455,8 +458,8 @@ class V8_EXPORT_PRIVATE BytecodeArrayBuilder final {
   BytecodeArrayBuilder& ToName();
   BytecodeArrayBuilder& ToString();
   BytecodeArrayBuilder& ToBoolean(ToBooleanMode mode);
-  BytecodeArrayBuilder& ToNumber(int feedback_slot);
-  BytecodeArrayBuilder& ToNumeric(int feedback_slot);
+  BytecodeArrayBuilder& ToNumber();
+  BytecodeArrayBuilder& ToNumeric();
 
   // Exception handling.
   BytecodeArrayBuilder& MarkHandler(int handler_id,

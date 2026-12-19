@@ -22,7 +22,12 @@ To install them for your agent environment, run the appropriate installation
 script from the `agents/` directory:
 
 - **For Jetski**: Run `vpython3 scripts/install_for_jetski.py` to create
-  symlinks in `.agents/`.
+  symlinks in `.agents/` and generate `GEMINI.md`. When run in a main Git
+  checkout, it also backfills relative symlinks to `.agents`, `GEMINI.md`, and
+  `AGENTS.md` into existing linked Git worktrees and (on Git 2.54+) registers a
+  local config-based `post-checkout` hook (`hook.v8-worktree-agents`; disable
+  with `git config hook.v8-worktree-agents.enabled false`) so newly created
+  worktrees receive them automatically.
 - **For GitHub Copilot CLI**: Run `vpython3 scripts/install_for_copilot_cli.py`
   to generate repository instructions in `.github/copilot-instructions.md`,
   install compatible V8 rules as instruction files in `.github/instructions/`,

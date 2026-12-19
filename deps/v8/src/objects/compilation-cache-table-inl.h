@@ -63,12 +63,14 @@ class ScriptCacheKey : public HashTableKey {
 
   ScriptCacheKey(Handle<String> source, const ScriptDetails* script_details,
                  Isolate* isolate);
+  // |context_extension_count| is the number of outer WITH_SCOPE extensions
+  // passed to ScriptCompiler::CompileFunction (0 for regular scripts).
   ScriptCacheKey(Handle<String> source, MaybeHandle<Object> name,
                  int line_offset, int column_offset,
                  v8::ScriptOriginOptions origin_options,
                  MaybeHandle<Object> host_defined_options,
                  MaybeHandle<FixedArray> maybe_wrapped_arguments,
-                 Isolate* isolate);
+                 uint32_t context_extension_count, Isolate* isolate);
 
   bool IsMatch(Tagged<Object> other) override;
   bool MatchesScript(Tagged<Script> script);
@@ -80,7 +82,7 @@ class ScriptCacheKey : public HashTableKey {
     DisallowGarbageCollection no_gc;
     DCHECK(IsWeakFixedArray(obj));
     Tagged<WeakFixedArray> array = Cast<WeakFixedArray>(obj);
-    DCHECK_EQ(array->ulength().value(), static_cast<uint32_t>(kEnd));
+    DCHECK_EQ(array->length().value(), static_cast<uint32_t>(kEnd));
 
     Tagged<MaybeObject> maybe_script = array->get(kWeakScript);
     if (Tagged<HeapObject> script; maybe_script.GetHeapObjectIfWeak(&script)) {
@@ -102,6 +104,7 @@ class ScriptCacheKey : public HashTableKey {
   v8::ScriptOriginOptions origin_options_;
   MaybeHandle<Object> host_defined_options_;
   MaybeHandle<FixedArray> wrapped_arguments_;
+  uint32_t context_extension_count_;
   Isolate* isolate_;
 };
 
@@ -160,7 +163,7 @@ uint32_t CompilationCacheShape::HashForObject(ReadOnlyRoots roots,
   // Eval: See EvalCacheKey::ToHandle for the encoding.
   Tagged<FixedArray> val = Cast<FixedArray>(object);
   DCHECK_EQ(val->map(), roots.fixed_cow_array_map());
-  DCHECK_EQ(4u, val->ulength().value());
+  DCHECK_EQ(4u, val->length().value());
   Tagged<String> source = Cast<String>(val->get(1));
   int language_unchecked = Smi::ToInt(val->get(2));
   DCHECK(is_valid_language_mode(language_unchecked));

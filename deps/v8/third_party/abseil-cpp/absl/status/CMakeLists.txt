@@ -176,10 +176,12 @@ absl_cc_library(
     ${ABSL_DEFAULT_COPTS}
   DEPS
     absl::core_headers
+    absl::preprocessor
     absl::source_location
     absl::status
     absl::status_builder
     absl::statusor
+    absl::type_traits
   PUBLIC
 )
 

@@ -14,9 +14,10 @@
 #include "src/base/unique-array.h"
 #include "src/codegen/assembler.h"
 #include "src/codegen/code-desc.h"
-#include "src/codegen/compiler.h"
+#include "src/handles/handles.h"
 #include "src/wasm/baseline/liftoff-bailout-reasons.h"
 #include "src/wasm/compilation-environment.h"
+#include "src/wasm/effect-handler.h"
 #include "src/wasm/function-body-decoder.h"
 #include "src/wasm/wasm-code-manager.h"
 #include "src/wasm/wasm-deopt-data.h"
@@ -26,6 +27,7 @@
 
 namespace v8::internal::wasm {
 
+class LiftoffCompilationContext;
 class NativeModule;
 struct WasmFunction;
 
@@ -60,8 +62,6 @@ class AssumptionsJournal {
 
 struct WasmCompilationResult {
  public:
-  MOVE_ONLY_WITH_DEFAULT_CONSTRUCTORS(WasmCompilationResult);
-
   enum Kind : int8_t {
     kFunction,
     kWasmToJsWrapper,
@@ -75,23 +75,28 @@ struct WasmCompilationResult {
   bool failed() const { return !succeeded(); }
   explicit operator bool() const { return succeeded(); }
 
-  CodeDesc code_desc;
-  std::unique_ptr<AssemblerBuffer> instr_buffer;
+  CodeDesc code_desc = {};
+  // Owns the memory {code_desc.buffer} points to. Is nullptr for Liftoff code
+  // compiled with a {LiftoffCompilationContext}; that code lives in the context
+  // until {LiftoffCompilationContext::ReleaseCode}.
+  std::unique_ptr<AssemblerBuffer> instr_buffer = nullptr;
   uint32_t frame_slot_count = 0;
   uint32_t ool_spill_count = 0;
   uint32_t tagged_parameter_slots = 0;
-  base::UniqueArray<uint8_t> source_positions;
-  base::UniqueArray<uint8_t> inlining_positions;
-  base::UniqueArray<uint8_t> trapping_instructions_data;
-  base::UniqueArray<uint8_t> deopt_data;
-  base::UniqueArray<uint8_t> effect_handlers;
-  std::unique_ptr<AssumptionsJournal> assumptions;
-  std::unique_ptr<LiftoffFrameDescriptionForDeopt> liftoff_frame_descriptions;
+  base::UniqueArray<uint8_t> source_positions = {};
+  base::UniqueArray<uint8_t> inlining_positions = {};
+  base::UniqueArray<uint8_t> trapping_instructions_data = {};
+  base::UniqueArray<uint8_t> deopt_data = {};
+  base::UniqueArray<EffectHandlerEntry> effect_handlers = {};
+  std::unique_ptr<AssumptionsJournal> assumptions = nullptr;
+  std::unique_ptr<LiftoffFrameDescriptionForDeopt> liftoff_frame_descriptions =
+      nullptr;
   int func_index = kAnonymousFuncIndex;
   ExecutionTier result_tier = ExecutionTier::kNone;
   Kind kind = kFunction;
   ForDebugging for_debugging = kNotForDebugging;
   bool frame_has_feedback_slot = false;
+  bool lazy_source_positions = false;
   LiftoffBailoutReason bailout_reason = kNoReason;
 };
 
@@ -102,15 +107,14 @@ class V8_EXPORT_PRIVATE WasmCompilationUnit final {
       : func_index_(index),
         tier_(tier),
         for_debugging_(for_debugging),
-        validation_(validation) {
-    DCHECK_IMPLIES(for_debugging != ForDebugging::kNotForDebugging,
-                   tier_ == ExecutionTier::kLiftoff);
-  }
+        validation_(validation) {}
 
-  WasmCompilationResult ExecuteCompilation(CompilationEnv*,
-                                           const WireBytesStorage*,
-                                           DelayedCounterUpdates*,
-                                           WasmDetectedFeatures*);
+  // {liftoff_context} is optional. If passed, Liftoff reuses memory across
+  // functions, and the code of the returned result lives in that context.
+  WasmCompilationResult ExecuteCompilation(
+      CompilationEnv*, const WireBytesStorage*, DelayedCounterUpdates*,
+      WasmDetectedFeatures*,
+      LiftoffCompilationContext* liftoff_context = nullptr);
 
   ExecutionTier tier() const { return tier_; }
   ForDebugging for_debugging() const { return for_debugging_; }
@@ -132,34 +136,10 @@ class V8_EXPORT_PRIVATE WasmCompilationUnit final {
 ASSERT_TRIVIALLY_COPYABLE(WasmCompilationUnit);
 static_assert(sizeof(WasmCompilationUnit) <= 2 * kSystemPointerSize);
 
-// TODO(jkummerow): Most of this could move into the .cc file.
-class V8_EXPORT_PRIVATE JSToWasmWrapperCompilationUnit final {
- public:
-  JSToWasmWrapperCompilationUnit(Isolate* isolate, const CanonicalSig* sig);
-  ~JSToWasmWrapperCompilationUnit();
-
-  // Allow move construction and assignment, for putting units in a std::vector.
-  JSToWasmWrapperCompilationUnit(JSToWasmWrapperCompilationUnit&&)
-      V8_NOEXCEPT = default;
-  JSToWasmWrapperCompilationUnit& operator=(JSToWasmWrapperCompilationUnit&&)
-      V8_NOEXCEPT = default;
-
-  void Execute();
-  DirectHandle<Code> Finalize();
-
-  // Run a compilation unit synchronously.
-  static DirectHandle<Code> CompileJSToWasmWrapper(Isolate* isolate,
-                                                   const CanonicalSig* sig);
-
- private:
-  // Wrapper compilation is bound to an isolate. Concurrent accesses to the
-  // isolate (during the "Execute" phase) must be audited carefully, i.e. we
-  // should only access immutable information (like the root table). The isolate
-  // is guaranteed to be alive when this unit executes.
-  Isolate* isolate_;
-  const CanonicalSig* sig_;
-  std::unique_ptr<OptimizedCompilationJob> job_;
-};
+// Compiles a JS-to-Wasm wrapper synchronously and installs it in the isolate's
+// {WasmExportWrapperCache}.
+DirectHandle<Code> CompileJSToWasmWrapper(Isolate* isolate,
+                                          const CanonicalSig* sig);
 
 inline bool CanUseGenericJsToWasmWrapper(const CanonicalSig* sig) {
 #if (V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64 || V8_TARGET_ARCH_IA32 ||  \

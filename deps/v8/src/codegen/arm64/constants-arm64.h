@@ -1930,6 +1930,7 @@ constexpr NEON3ExtensionOp NEON3ExtensionFixed = 0x0E008400;
 constexpr NEON3ExtensionOp NEON3ExtensionFMask = 0x9F208400;
 constexpr NEON3ExtensionOp NEON3ExtensionMask = 0xBF20FC00;
 constexpr NEON3ExtensionOp NEON_SDOT = NEON3ExtensionFixed | 0x00001000;
+constexpr NEON3ExtensionOp NEON_UDOT = NEON_SDOT | NEON3SameUBit;
 
 // NEON instructions operating across vectors.
 using NEONAcrossLanesOp = uint32_t;

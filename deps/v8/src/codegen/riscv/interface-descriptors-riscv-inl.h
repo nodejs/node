@@ -153,8 +153,6 @@ constexpr Register GrowArrayElementsDescriptor::KeyRegister() { return a3; }
 constexpr Register BaselineLeaveFrameDescriptor::ParamsSizeRegister() {
   return a2;
 }
-// static
-constexpr Register BaselineLeaveFrameDescriptor::WeightRegister() { return a3; }
 
 // static
 // static
@@ -319,6 +317,34 @@ constexpr auto Compare_WithEmbeddedFeedbackOffsetDescriptor::registers() {
   // a2: feedback offset
   return RegisterArray(a1, a0, a2);
 }
+
+#ifdef V8_ENABLE_SPARKPLUG_PLUS
+// static
+constexpr auto CompareAndTryPatchCodeDescriptor::registers() {
+  // a1: left operand
+  // a0: right operand
+  // a2: current feedback value
+  // a3: feedback offset
+  return RegisterArray(a1, a0, a2, a3);
+}
+
+// static
+constexpr auto BinaryOpAndTryPatchCodeDescriptor::registers() {
+  // a1: left operand
+  // a0: right operand
+  // a2: current feedback value
+  // a3: feedback offset
+  return RegisterArray(a1, a0, a2, a3);
+}
+
+// static
+constexpr auto UnaryOpAndTryPatchCodeDescriptor::registers() {
+  // a0: value
+  // a2: current feedback value
+  // a3: feedback offset
+  return RegisterArray(a0, a2, a3);
+}
+#endif  // V8_ENABLE_SPARKPLUG_PLUS
 
 // static
 constexpr auto BinaryOpDescriptor::registers() {

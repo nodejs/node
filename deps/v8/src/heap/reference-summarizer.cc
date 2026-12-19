@@ -6,7 +6,6 @@
 
 #include "src/heap/mark-compact-inl.h"
 #include "src/heap/marking-visitor-inl.h"
-#include "src/objects/embedder-data-array-inl.h"
 #include "src/objects/js-array-buffer-inl.h"
 
 namespace v8 {
@@ -103,6 +102,10 @@ class ReferenceSummarizerMarkingVisitor
   void RecordSlot(Tagged<HeapObject> object, TSlot slot,
                   Tagged<HeapObject> target) {}
 
+  template <typename TSlot, RecordYoungSlot kRecordYoung = RecordYoungSlot::kNo>
+  void RecordSlot(MemoryChunk* host_chunk, TSlot slot,
+                  Tagged<HeapObject> target) {}
+
   void RecordRelocSlot(Tagged<InstructionStream> host, RelocInfo* rinfo,
                        Tagged<HeapObject> target) {}
 
@@ -116,7 +119,7 @@ class ReferenceSummarizerMarkingVisitor
     marking_state_->AddWeakReferenceForReferenceSummarizer(host, obj);
   }
 
-  constexpr bool CanUpdateValuesInHeap() { return false; }
+  static constexpr bool CanUpdateValuesInHeap() { return false; }
 
   ReferenceSummarizerMarkingState* marking_state() const {
     return marking_state_;
@@ -130,6 +133,8 @@ class ReferenceSummarizerMarkingVisitor
   void VisitCppHeapPointer(Tagged<HeapObject> host,
                            CppHeapPointerSlot slot) override {}
   void VisitJSDispatchTableEntry(Tagged<HeapObject> host,
+                                 JSDispatchHandle handle) override {}
+  void VisitJSDispatchTableEntry(Tagged<InstructionStream> host,
                                  JSDispatchHandle handle) override {}
 
  private:

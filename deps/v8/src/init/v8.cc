@@ -16,14 +16,17 @@
 #include "src/base/synchronization-point-support.h"
 #include "src/codegen/cpu-features.h"
 #include "src/codegen/interface-descriptors.h"
+#include "src/common/assert-scope.h"
 #include "src/common/code-memory-access.h"
 #include "src/debug/debug.h"
 #include "src/deoptimizer/deoptimizer.h"
 #include "src/execution/frames.h"
+#include "src/execution/hole-fuzzing.h"
 #include "src/execution/isolate.h"
 #include "src/execution/simulator.h"
 #include "src/flags/flags.h"
 #include "src/heap/cppgc-js/cpp-heap.h"
+#include "src/heap/local-heap-inl.h"
 #include "src/init/bootstrapper.h"
 #include "src/libsampler/sampler.h"
 #include "src/objects/elements.h"
@@ -150,7 +153,7 @@ void V8::InitializePlatformForTesting(v8::Platform* platform) {
 
 namespace {
 base::AbortMode ChooseAbortMode() {
-  if (v8_flags.sandbox_fuzzing || v8_flags.hole_fuzzing) {
+  if (v8_flags.sandbox_fuzzing) {
     // In this mode, controlled crashes are harmless. Furthermore, DCHECK
     // failures should be ignored (and execution should continue past them) as
     // they may otherwise hide issues.
@@ -163,6 +166,11 @@ base::AbortMode ChooseAbortMode() {
     // controlled fashion (e.g. in a SBXCHECK).
     return base::AbortMode::kExitWithSuccessAndIgnoreDcheckFailures;
   }
+  if (v8_flags.hole_fuzzing) {
+    // Same as --sandbox-fuzzing, but checked after --sandbox-testing so that
+    // combining --sandbox-testing --hole-fuzzing preserves exit-0 semantics.
+    return base::AbortMode::kExitWithFailureAndIgnoreDcheckFailures;
+  }
   if (v8_flags.fuzzing || v8_flags.allow_natives_for_differential_fuzzing ||
       v8_flags.run_as_security_poc || v8_flags.run_as_sandbox_security_poc) {
     // For fuzzing, we want to ignore certain types of crashes that are known
@@ -174,6 +182,20 @@ base::AbortMode ChooseAbortMode() {
   }
   return base::AbortMode::kDefault;
 }
+void ParkLocalHeapDuringSyncPointWait(void (*callback)(void*), void* data) {
+  LocalHeap* local_heap = LocalHeap::TryGetCurrent();
+  if (local_heap && local_heap->IsRunning()) {
+    DCHECK(AllowSafepoints::IsAllowed());
+    local_heap->ExecuteWhileParked([callback, data]() { callback(data); });
+  } else {
+    callback(data);
+  }
+}
+#ifdef V8_ENABLE_TEST_ONLY_SYNC_POINTS
+void DeferSyncPointToNextSafepoint(std::string_view sync_point) {
+  LocalHeap::Current()->DeferSynchronizationPointToNextSafepoint(sync_point);
+}
+#endif  // V8_ENABLE_TEST_ONLY_SYNC_POINTS
 }  // namespace
 
 void V8::Initialize() {
@@ -181,6 +203,12 @@ void V8::Initialize() {
   CHECK(platform_);
 
   base::SynchronizationPointSupport::Initialize();
+  base::SynchronizationPointSupport::Get()->SetWaitWrapper(
+      ParkLocalHeapDuringSyncPointWait);
+#ifdef V8_ENABLE_TEST_ONLY_SYNC_POINTS
+  base::SynchronizationPointSupport::Get()->SetDeferToSafepointCallback(
+      DeferSyncPointToNextSafepoint);
+#endif  // V8_ENABLE_TEST_ONLY_SYNC_POINTS
 
   // Setting `g_abort_mode` needs to happen before `EnforceFlagImplications` so
   // it can apply to flag contradictions.
@@ -250,6 +278,8 @@ void V8::Initialize() {
   }
 #endif  // V8_ENABLE_SANDBOX
 
+  if (v8_flags.hole_fuzzing) HoleFuzzing::InstallCrashFilter();
+
 #if defined(V8_USE_PERFETTO)
   if (perfetto::Tracing::IsInitialized() && v8_flags.perfetto_code_logger) {
     v8::internal::CodeDataSource::Register();
@@ -262,6 +292,8 @@ void V8::Initialize() {
   Simulator::InitializeOncePerProcess();
 #endif
   CpuFeatures::Probe(false);
+  CHECK_IMPLIES(v8_flags.force_cet_shadow_stack,
+                CpuFeatures::SupportsCetSS() && v8_flags.cet_compatible);
   ElementsAccessor::InitializeOncePerProcess();
   Bootstrapper::InitializeOncePerProcess();
   CallDescriptors::InitializeOncePerProcess();

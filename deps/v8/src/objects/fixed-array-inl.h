@@ -124,9 +124,9 @@ void TaggedArrayBase<D, ElementT_, P>::MoveElements(
 
   DCHECK_GE(len, 0);
   DCHECK(dst->IsInBounds(dst_index));
-  DCHECK_LE(dst_index + len, dst->ulength().value());
+  DCHECK_LE(dst_index + len, dst->length().value());
   DCHECK(src->IsInBounds(src_index));
-  DCHECK_LE(src_index + len, src->ulength().value());
+  DCHECK_LE(src_index + len, src->length().value());
 
   DisallowGarbageCollection no_gc;
   SlotType dst_slot(&dst->objects()[dst_index]);
@@ -329,8 +329,6 @@ inline SafeHeapObjectSize WeakArrayList::length() const {
   return SafeHeapObjectSize(length_);
 }
 
-inline SafeHeapObjectSize WeakArrayList::ulength() const { return length(); }
-
 inline void WeakArrayList::set_length(uint32_t value) { length_ = value; }
 
 bool FixedArray::is_the_hole(Isolate* isolate, uint32_t index) {
@@ -485,13 +483,8 @@ Tagged<HeapObject> WeakArrayList::Iterator::Next() {
   return Tagged<HeapObject>();
 }
 
-int ArrayList::length() const {
-  DCHECK_LE(length_, kMaxInt);
-  return static_cast<int>(length_);
-}
-
-SafeHeapObjectSize ArrayList::ulength() const {
-  return SafeHeapObjectSize(static_cast<uint32_t>(length()));
+SafeHeapObjectSize ArrayList::length() const {
+  return SafeHeapObjectSize(length_);
 }
 
 void ArrayList::set_length(uint32_t value) { length_ = value; }

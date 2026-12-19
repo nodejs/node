@@ -199,11 +199,28 @@ def setup_case(
   cleanup_case(case.case_id, worktree_root, repo_root=repo_root)
   worktree_root.mkdir(parents=True, exist_ok=True)
 
+  # Disable git hooks and mark the worktree gitdir so neither a main-repo
+  # post-checkout hook nor a concurrent install_for_jetski.py backfill can
+  # symlink personal `GEMINI.md`/`AGENTS.md`/`.agents` into eval sandboxes.
   _run_git(
       repo_root,
-      ["worktree", "add", "-f", "-B", base_branch,
-       str(worktree_dir), "HEAD"],
+      [
+          "-c",
+          f"core.hooksPath={os.devnull}",
+          "-c",
+          "hook.post-checkout.enabled=false",
+          "worktree",
+          "add",
+          "-f",
+          "-B",
+          base_branch,
+          str(worktree_dir),
+          "HEAD",
+      ],
   )
+  wt_git_dir = (worktree_dir / _run_git(
+      worktree_dir, ["rev-parse", "--git-dir"]).stdout.strip()).resolve()
+  (wt_git_dir / "v8-skip-agent-links").touch()
 
   base_commit = _run_git(worktree_dir, ["rev-parse", "HEAD"]).stdout.strip()
 
@@ -317,6 +334,110 @@ def check_files_unchanged(_: str, context: dict) -> dict[str, object]:
   }
 
 
+def check_max_added_lines(_: str, context: dict) -> dict[str, object]:
+  """Checks that added lines in each specified file stay within a cap."""
+  config = context.get("config")
+  if not isinstance(config, dict):
+    return {
+        "pass": False,
+        "reason": "Invalid config for check_max_added_lines: expected dict.",
+        "score": 0,
+    }
+
+  raw_max = config.get("max_added_lines")
+  if isinstance(raw_max, bool) or not isinstance(raw_max, int) or raw_max < 0:
+    return {
+        "pass": False,
+        "reason": (
+            "Invalid `max_added_lines` config: expected a non-negative integer,"
+            f" got {raw_max!r}."),
+        "score": 0,
+    }
+  max_added = raw_max
+
+  files = config.get("files")
+  if (not isinstance(files, list) or not files or
+      any(not isinstance(f, str) or not f.strip() for f in files)):
+    return {
+        "pass": False,
+        "reason":
+            ("Invalid `files` config for check_max_added_lines: expected a "
+             "non-empty list of file paths."),
+        "score": 0,
+    }
+
+  exceeded: list[str] = []
+  cwd = Path.cwd()
+  for rel_path in files:
+    untracked_res = _run_git(
+        cwd,
+        ["ls-files", "--others", "--exclude-standard", "--", rel_path],
+        check=False,
+    )
+    if untracked_res.returncode != 0:
+      exceeded.append(
+          f"{rel_path}: git ls-files failed ({untracked_res.stderr.strip()})")
+      continue
+
+    added = 0
+    untracked_files = [
+        line.strip()
+        for line in untracked_res.stdout.splitlines()
+        if line.strip()
+    ]
+    read_failed = False
+    for untracked_rel in untracked_files:
+      file_path = cwd / untracked_rel
+      try:
+        added += len(
+            file_path.read_text(encoding="utf-8",
+                                errors="replace").splitlines())
+      except OSError as exc:
+        exceeded.append(f"{untracked_rel}: failed to read file ({exc})")
+        read_failed = True
+        break
+    if read_failed:
+      continue
+
+    res = _run_git(
+        cwd,
+        ["diff", "--numstat", "HEAD", "--", rel_path],
+        check=False,
+    )
+    if res.returncode != 0:
+      exceeded.append(f"{rel_path}: git diff failed ({res.stderr.strip()})")
+      continue
+    binary_seen = False
+    for line in res.stdout.splitlines():
+      parts = line.split("\t")
+      if len(parts) >= 3:
+        if parts[0].isdigit():
+          added += int(parts[0])
+        elif parts[0] == "-":
+          exceeded.append(
+              f"{rel_path}: binary diff cannot be checked for added lines")
+          binary_seen = True
+          break
+    if binary_seen:
+      continue
+
+    if added > max_added:
+      exceeded.append(f"{rel_path} added {added} lines (max {max_added})")
+
+  if exceeded:
+    details = "\n".join(exceeded)
+    return {
+        "pass": False,
+        "reason": f"Docs diff exceeded added-line budget:\n{details}",
+        "score": 0,
+    }
+  return {
+      "pass": True,
+      "reason": f"All specified files added at most {max_added} lines.",
+      "score": 1,
+  }
+
+
 def _run_promptfoo_assertions(
     case: EvalCase,
     worktree_dir: Path,
@@ -417,6 +538,37 @@ def grade_case(case: EvalCase, worktree_dir: Path) -> dict[str, object]:
   }
 
 
+def check_case(case: EvalCase,
+               repo_root: Path = REPO_ROOT) -> dict[str, object]:
+  """Checks that a case's patches apply cleanly and doc targets exist."""
+  failures: list[str] = []
+  for patch_rel in case.patches:
+    patch_path = (repo_root / patch_rel).resolve()
+    if not patch_path.is_file():
+      failures.append(f"Missing patch `{patch_rel}`.")
+      continue
+    res = _run_git(
+        repo_root,
+        ["apply", "--check", str(patch_path)],
+        check=False,
+    )
+    if res.returncode != 0:
+      detail = (res.stderr or res.stdout).strip()
+      failures.append(
+          f"Patch `{patch_rel}` failed `git apply --check`: {detail}")
+
+  for doc_path in [*case.must_modify, *case.must_not_modify]:
+    if not (repo_root / doc_path).exists():
+      failures.append(f"Missing doc target `{doc_path}`.")
+
+  return {
+      "case_id": case.case_id,
+      "yaml_path": case.yaml_path,
+      "passed": not failures,
+      "failures": failures,
+  }
+
+
 def cleanup_case(
     case_id: str,
     worktree_root: Path,
@@ -468,6 +620,13 @@ def main(argv: list[str] | None = None) -> int:
   list_parser = subparsers.add_parser("list", help="List available eval cases.")
   list_parser.add_argument("--json", action="store_true")
 
+  check_parser = subparsers.add_parser(
+      "check",
+      help="Verify .patch fixtures apply cleanly and doc targets exist.",
+  )
+  check_parser.add_argument("--case", required=True, help="Case ID or `all`.")
+  check_parser.add_argument("--json", action="store_true")
+
   setup_parser = subparsers.add_parser(
       "setup", help="Create isolated worktree(s) and apply .patch fixture(s).")
   setup_parser.add_argument("--case", required=True, help="Case ID or `all`.")
@@ -512,6 +671,21 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
   cases = _resolve_cases(args.case)
+
+  if args.subcommand == "check":
+    results = [check_case(c) for c in cases]
+    all_passed = all(r["passed"] for r in results)
+    if args.json:
+      print(json.dumps(results, indent=2))
+    else:
+      passed_count = sum(1 for r in results if r["passed"])
+      print(f"CHECK SUMMARY: {passed_count}/{len(results)} cases valid.")
+      for res in results:
+        status = "PASS" if res["passed"] else "FAIL"
+        print(f"  [{status}] {res['case_id']} ({res['yaml_path']})")
+        for failure in res["failures"]:
+          print(f"         - {failure}")
+    return 0 if all_passed else 1
 
   if args.subcommand == "setup":
     metas = [

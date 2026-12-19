@@ -6,6 +6,7 @@
 #define V8_WASM_BASELINE_LIFTOFF_ASSEMBLER_H_
 
 #include <iosfwd>
+#include <iterator>
 #include <memory>
 
 #include "src/base/bits.h"
@@ -146,14 +147,13 @@ class LiftoffAssembler : public MacroAssembler {
                                   /*out*/ LiftoffRegList* spills,
                                   SpillLocation spill_location);
 
-    void DefineSafepoint(SafepointTableBuilder::Safepoint& safepoint);
-
     void DefineSafepointWithCalleeSavedRegisters(
         SafepointTableBuilder::Safepoint& safepoint);
 
     // TODO(jkummerow): Wrap all accesses to {stack_state} in accessors that
     // check {frozen}.
-    SmallZoneVector<VarState, 16> stack_state;
+    // 24 * 8B = 192B inline; avoids Zone allocations for most functions.
+    SmallZoneVector<VarState, 24> stack_state;
     LiftoffRegList used_registers;
     uint32_t register_use_count[kAfterMaxLiftoffRegCode] = {0};
     LiftoffRegList last_spilled_regs;
@@ -348,7 +348,7 @@ class LiftoffAssembler : public MacroAssembler {
                   register_use_count[reg.high().liftoff_code()]);
         reg = reg.low();
       }
-      DCHECK_GT(arraysize(register_use_count), reg.liftoff_code());
+      DCHECK_GT(std::size(register_use_count), reg.liftoff_code());
       return register_use_count[reg.liftoff_code()];
     }
 
@@ -364,12 +364,6 @@ class LiftoffAssembler : public MacroAssembler {
     }
 
     bool is_free(LiftoffRegister reg) const { return !is_used(reg); }
-
-    void reset_used_registers() {
-      DCHECK(!frozen);
-      used_registers = {};
-      memset(register_use_count, 0, sizeof(register_use_count));
-    }
 
     LiftoffRegister GetNextSpillReg(LiftoffRegList candidates) {
       DCHECK(!frozen);
@@ -520,10 +514,6 @@ class LiftoffAssembler : public MacroAssembler {
 
   V8_NOINLINE V8_PRESERVE_MOST void SpillRegister(LiftoffRegister);
 
-  uint32_t GetNumUses(LiftoffRegister reg) const {
-    return cache_state_.get_use_count(reg);
-  }
-
   // Get an unused register for class {rc}, reusing one of {try_first} if
   // possible. May return a register from {pinned}.
   LiftoffRegister GetUnusedRegister(
@@ -593,6 +583,12 @@ class LiftoffAssembler : public MacroAssembler {
 
   void Spill(VarState* slot);
   void SpillLocals();
+  // Spill all locals except loop-read register locals (bits == 1 in
+  // {keep_locals_mask}), ensuring unique register ownership and preserving at
+  // least {min_free_gp}/{min_free_fp}/{min_free_simd} free registers for the
+  // loop body.
+  void SpillLocalsForLoop(uint32_t keep_locals_mask, int min_free_gp,
+                          int min_free_fp, int min_free_simd);
   void SpillAllRegisters();
   inline void LoadSpillAddress(Register dst, int offset, ValueKind kind);
 
@@ -696,7 +692,7 @@ class LiftoffAssembler : public MacroAssembler {
   // which can later be patched (via {PatchPrepareStackFrame)} when the size of
   // the frame is known.
   inline int PrepareStackFrame();
-  inline void CallFrameSetupStub(int declared_function_index);
+  inline void CallFrameSetupStub(int defined_function_index);
   inline void PrepareTailCall(int num_callee_stack_params,
                               int stack_param_delta);
   inline void AlignFrameSize();
@@ -710,7 +706,7 @@ class LiftoffAssembler : public MacroAssembler {
   inline static int SlotSizeForType(ValueKind kind);
   inline static bool NeedsAlignment(ValueKind kind);
 
-  inline void CheckTierUp(int declared_func_index, int budget_used,
+  inline void CheckTierUp(int defined_func_index, int budget_used,
                           Label* ool_label, const FreezeCacheState& frozen);
   inline void LoadConstant(LiftoffRegister, WasmValue);
 
@@ -892,8 +888,6 @@ class LiftoffAssembler : public MacroAssembler {
   inline void SpillDivRegisters() {}
 #endif
 
-  inline void emit_trace_instruction(uint32_t markid);
-
   // i32 binops.
   inline void emit_i32_add(Register dst, Register lhs, Register rhs);
   inline void emit_i32_addi(Register dst, Register lhs, int32_t imm);
@@ -982,7 +976,7 @@ class LiftoffAssembler : public MacroAssembler {
                             int32_t amount);
 
 #if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64 || V8_TARGET_ARCH_LOONG64 || \
-    V8_TARGET_ARCH_MIPS64
+    V8_TARGET_ARCH_MIPS64 || V8_TARGET_ARCH_S390X
   inline void emit_i64_rol(LiftoffRegister dst, LiftoffRegister src,
                            Register amount);
   inline void emit_i64_roli(LiftoffRegister dst, LiftoffRegister src,
@@ -1003,12 +997,18 @@ class LiftoffAssembler : public MacroAssembler {
   inline void emit_i64_mul_wide_u();
 
   inline void emit_u32_to_uintptr(Register dst, Register src);
+  // Jumps to {label} if the 32-bit {index}, zero-extended, is greater than or
+  // equal to {size}. On arm64, memory accesses zero-extend a 32-bit index
+  // themselves, so {index} is left as is; elsewhere it is zero-extended in
+  // place.
+  inline void emit_u32_index_bounds_check(Register index, Register size,
+                                          Label* label,
+                                          const FreezeCacheState& frozen);
   // For security hardening: unconditionally clear {dst}'s high word.
   inline void clear_i32_upper_half(Register dst);
 
   inline void emit_ptrsize_add(Register dst, Register lhs, Register rhs);
   inline void emit_ptrsize_sub(Register dst, Register lhs, Register rhs);
-  inline void emit_ptrsize_and(Register dst, Register lhs, Register rhs);
   inline void emit_ptrsize_shri(Register dst, Register src, int amount);
   inline void emit_ptrsize_addi(Register dst, Register lhs, intptr_t imm);
   inline void emit_ptrsize_muli(Register dst, Register lhs, int32_t imm);
@@ -1686,11 +1686,25 @@ class LiftoffAssembler : public MacroAssembler {
 
   uint32_t num_locals() const { return num_locals_; }
   void set_num_locals(uint32_t num_locals);
+  void RecordTaggedLocalSlots();
+  void DropLocals();
+  bool has_ref_values() const {
+#ifdef ENABLE_SLOW_DCHECKS
+    if (!has_ref_values_) {
+      for (const VarState& slot : cache_state_.stack_state) {
+        DCHECK(!is_reference(slot.kind()));
+      }
+    }
+#endif
+    return has_ref_values_;
+  }
+  void DefineSafepoint(SafepointTableBuilder::Safepoint& safepoint);
 
   int GetTotalFrameSlotCountForGC() const;
   V8_EXPORT_PRIVATE int OolSpillCount() const;
 
   int GetTotalFrameSize() const { return max_used_spill_offset_; }
+  int max_pushed_argument_slots() const { return max_pushed_argument_slots_; }
 
   ValueKind local_kind(uint32_t index) {
     DCHECK_GT(num_locals_, index);
@@ -1714,6 +1728,41 @@ class LiftoffAssembler : public MacroAssembler {
 
   inline void bailout(LiftoffBailoutReason reason, const char* detail);
 
+#ifdef DEBUG
+  // Guards against emitting an unexpected `SpillAllRegisters` inside a loop
+  // that `FunctionBodyHints` marked as call-free.
+  void set_disallow_spill_all_registers(bool disallow) {
+    disallow_spill_all_registers_ = disallow;
+  }
+#endif
+
+  // Temporarily allows `SpillAllRegisters` inside a call-free loop for rare
+  // paths intentionally not tracked by `FunctionBodyHints` (tracing helpers and
+  // architecture/CPU-feature-dependent C-call fallbacks).
+  class V8_NODISCARD AllowSpillAllRegistersScope final {
+   public:
+#ifdef DEBUG
+    explicit AllowSpillAllRegistersScope(LiftoffAssembler& assm)
+        : assm_(assm), prev_(assm.disallow_spill_all_registers_) {
+      assm_.disallow_spill_all_registers_ = false;
+    }
+    ~AllowSpillAllRegistersScope() {
+      assm_.disallow_spill_all_registers_ = prev_;
+    }
+#else
+    explicit AllowSpillAllRegistersScope(LiftoffAssembler&) {}
+#endif
+    AllowSpillAllRegistersScope(const AllowSpillAllRegistersScope&) = delete;
+    AllowSpillAllRegistersScope& operator=(const AllowSpillAllRegistersScope&) =
+        delete;
+
+#ifdef DEBUG
+   private:
+    LiftoffAssembler& assm_;
+    bool prev_;
+#endif
+  };
+
  private:
   LiftoffRegister LoadI64HalfIntoRegister(VarState slot, RegPairHalf half,
                                           LiftoffRegList pinned);
@@ -1733,6 +1782,17 @@ class LiftoffAssembler : public MacroAssembler {
   static_assert(sizeof(ValueKind) == 1,
                 "Reconsider this inlining if ValueKind gets bigger");
   CacheState cache_state_;
+  // Precomputed safepoint bitvector for reference-typed locals (indices
+  // [0, num_locals_)). All registers are spilled before {DefineSafepoint}, so
+  // these stack slots are always tagged during the function body.
+  GrowableBitVector tagged_locals_slots_;
+  // Monotonically set to true if any reference-typed local or operand has ever
+  // been pushed onto {cache_state_.stack_state} in this function. When false,
+  // all safepoints are guaranteed to have zero tagged stack slots. Every push
+  // introducing a new {ValueKind} must go through {PushRegister}, {PushStack},
+  // or {PushException}; copies of existing slots ({LocalGet}, merges) are
+  // exempt because their kind was already recorded on the source slot.
+  bool has_ref_values_ = false;
   // The maximum spill offset for slots in the value stack.
   int max_used_spill_offset_ = StaticStackFrameSize();
   // The amount of memory needed for register spills in OOL code.
@@ -1741,6 +1801,9 @@ class LiftoffAssembler : public MacroAssembler {
   int max_pushed_argument_slots_ = 0;
   LiftoffBailoutReason bailout_reason_ = kNoReason;
   const char* bailout_detail_ = nullptr;
+#ifdef DEBUG
+  bool disallow_spill_all_registers_ = false;
+#endif
 };
 
 #if DEBUG

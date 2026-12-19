@@ -144,7 +144,7 @@ void BasicBlockProfiler::ResetCounts(Isolate* isolate) {
   HandleScope scope(isolate);
   DirectHandle<ArrayList> list(isolate->heap()->basic_block_profiling_data(),
                                isolate);
-  const uint32_t list_length = list->ulength().value();
+  const uint32_t list_length = list->length().value();
   for (uint32_t i = 0; i < list_length; ++i) {
     DirectHandle<FixedUInt32Array> counts(
         Cast<FixedUInt32Array>(
@@ -159,7 +159,7 @@ void BasicBlockProfiler::ResetCounts(Isolate* isolate) {
 
 bool BasicBlockProfiler::HasData(Isolate* isolate) {
   return !data_list_.empty() ||
-         isolate->heap()->basic_block_profiling_data()->ulength().value() > 0;
+         isolate->heap()->basic_block_profiling_data()->length().value() > 0;
 }
 
 void BasicBlockProfiler::Print(Isolate* isolate, std::ostream& os) {
@@ -170,7 +170,7 @@ void BasicBlockProfiler::Print(Isolate* isolate, std::ostream& os) {
   HandleScope scope(isolate);
   DirectHandle<ArrayList> list(isolate->heap()->basic_block_profiling_data(),
                                isolate);
-  const uint32_t list_length = list->ulength().value();
+  const uint32_t list_length = list->length().value();
   std::unordered_set<std::string> builtin_names;
   for (uint32_t i = 0; i < list_length; ++i) {
     BasicBlockProfilerData data(
@@ -189,7 +189,7 @@ void BasicBlockProfiler::Log(Isolate* isolate, std::ostream& os) {
   HandleScope scope(isolate);
   DirectHandle<ArrayList> list(isolate->heap()->basic_block_profiling_data(),
                                isolate);
-  const uint32_t list_length = list->ulength().value();
+  const uint32_t list_length = list->length().value();
   std::unordered_set<std::string> builtin_names;
   for (uint32_t i = 0; i < list_length; ++i) {
     BasicBlockProfilerData data(
@@ -206,7 +206,7 @@ void BasicBlockProfiler::Log(Isolate* isolate, std::ostream& os) {
 uint32_t BasicBlockProfiler::GetBuiltinsBlockCount(Isolate* isolate) {
   DisallowGarbageCollection no_gc;
   Tagged<ArrayList> list(isolate->heap()->basic_block_profiling_data());
-  const uint32_t list_length = list->ulength().value();
+  const uint32_t list_length = list->length().value();
   uint32_t total = 0;
   for (uint32_t i = 0; i < list_length; ++i) {
     Tagged<OnHeapBasicBlockProfilerData> profiler_data =
@@ -222,7 +222,7 @@ void BasicBlockProfiler::ForEachExecutedBlockAndReset(
     Isolate* isolate, base::FunctionRef<void(uint32_t)> callback) {
   DisallowGarbageCollection no_gc;
   Tagged<ArrayList> list(isolate->heap()->basic_block_profiling_data());
-  const uint32_t list_length = list->ulength().value();
+  const uint32_t list_length = list->length().value();
   uint32_t block_index = 0;
   for (uint32_t i = 0; i < list_length; ++i) {
     Tagged<OnHeapBasicBlockProfilerData> profiler_data =
@@ -244,7 +244,7 @@ std::vector<bool> BasicBlockProfiler::GetCoverageBitmap(Isolate* isolate) {
   DisallowGarbageCollection no_gc;
   Tagged<ArrayList> list(isolate->heap()->basic_block_profiling_data());
   std::vector<bool> out;
-  const uint32_t list_length = list->ulength().value();
+  const uint32_t list_length = list->length().value();
   for (uint32_t i = 0; i < list_length; ++i) {
     Tagged<OnHeapBasicBlockProfilerData> profiler_data =
         Cast<OnHeapBasicBlockProfilerData>(list->get(i));

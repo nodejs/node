@@ -65,7 +65,7 @@ int LookupNamedCapture(Matcher name_matches,
   // internalized strings.
 
   int maybe_capture_index = -1;
-  const uint32_t named_capture_count = capture_name_map->ulength().value() >> 1;
+  const uint32_t named_capture_count = capture_name_map->length().value() >> 1;
   DCHECK_LE(static_cast<uint32_t>(index_in_val), named_capture_count);
   for (uint32_t j = static_cast<uint32_t>(index_in_val);
        j < named_capture_count; j++) {
@@ -87,31 +87,185 @@ int LookupNamedCapture(Matcher name_matches,
 
 }  // namespace
 
+class ReplaceSpan {
+ public:
+  enum class Type { kSubject, kReplacement };
+
+  static ReplaceSpan Subject(int32_t from, int32_t length) {
+    DCHECK_GE(from, 0);
+    return ReplaceSpan(from, length);
+  }
+  static ReplaceSpan Replacement(int32_t from, int32_t length) {
+    DCHECK_GE(from, 0);
+    return ReplaceSpan(~from, length);
+  }
+
+  Type type() const {
+    return encoded_from_ >= 0 ? Type::kSubject : Type::kReplacement;
+  }
+  int32_t from() const {
+    return encoded_from_ >= 0 ? encoded_from_ : ~encoded_from_;
+  }
+  uint32_t length() const { return static_cast<uint32_t>(length_); }
+
+ private:
+  ReplaceSpan(int32_t encoded_from, int32_t length)
+      : encoded_from_(encoded_from), length_(length) {
+    DCHECK_GT(length, 0);
+  }
+
+  // >= 0: subject[encoded_from_ .. encoded_from_ + length_)
+  // <  0: replacement[(~encoded_from_) .. (~encoded_from_) + length_)
+  int32_t encoded_from_;
+  int32_t length_;
+};
+
+// Accumulates non-empty slices from the flat `subject` and `replacement`
+// strings in StringReplaceGlobalRegExpWithString (covering literal replacement
+// segments, unmatched gaps, and $$, $&, $`, $', and capture substitutions),
+// then allocates and populates the output SeqString in a single copy pass.
+class ReplaceSpanBuilder {
+ public:
+  V8_INLINE void AppendSubjectSlice(int32_t from, int32_t len) {
+    AppendSpan(ReplaceSpan::Subject(from, len), &max_subject_end_);
+  }
+
+  V8_INLINE void AppendReplacementSlice(int32_t from, int32_t len) {
+    AppendSpan(ReplaceSpan::Replacement(from, len), &max_replacement_end_);
+  }
+
+  MaybeDirectHandle<String> ToString(Isolate* isolate,
+                                     DirectHandle<String> subject,
+                                     DirectHandle<String> replacement) const {
+    if (total_len_ == 0) {
+      return isolate->factory()->empty_string();
+    }
+    if (V8_UNLIKELY(total_len_ > String::kMaxLength)) {
+      THROW_NEW_ERROR(isolate, NewInvalidStringLengthError());
+    }
+    const uint32_t out_len = static_cast<uint32_t>(total_len_);
+    const bool is_one_byte =
+        (max_subject_end_ == 0 ||
+         String::IsOneByteRepresentationUnderneath(*subject)) &&
+        (max_replacement_end_ == 0 ||
+         String::IsOneByteRepresentationUnderneath(*replacement));
+    if (V8_LIKELY(is_one_byte)) {
+      DirectHandle<SeqOneByteString> answer;
+      ASSIGN_RETURN_ON_EXCEPTION(
+          isolate, answer, isolate->factory()->NewRawOneByteString(out_len));
+      DisallowGarbageCollection no_gc;
+      CopyTo(answer->GetChars(no_gc), subject->GetFlatContent(no_gc),
+             replacement->GetFlatContent(no_gc));
+      return answer;
+    }
+    DirectHandle<SeqTwoByteString> answer;
+    ASSIGN_RETURN_ON_EXCEPTION(
+        isolate, answer, isolate->factory()->NewRawTwoByteString(out_len));
+    DisallowGarbageCollection no_gc;
+    CopyTo(answer->GetChars(no_gc), subject->GetFlatContent(no_gc),
+           replacement->GetFlatContent(no_gc));
+    return answer;
+  }
+
+ private:
+  V8_INLINE void AppendSpan(ReplaceSpan span, uint64_t* max_end) {
+    const uint64_t end = static_cast<uint64_t>(span.from()) + span.length();
+    DCHECK_LE(end, String::kMaxLength);
+    if (V8_LIKELY(total_len_ <= String::kMaxLength)) {
+      total_len_ += span.length();
+      if (end > *max_end) *max_end = end;
+      spans_.push_back(span);
+    }
+  }
+
+  // Copies spans when subject, replacement, and destination share the same
+  // character width. Either source pointer may be null if no spans read it.
+  template <typename Char>
+  void CopyUniformSpans(Char* dst, const Char* subj_chars,
+                        const Char* rep_chars) const {
+    Char* out = dst;
+    for (const ReplaceSpan& span : spans_) {
+      const Char* src =
+          span.type() == ReplaceSpan::Type::kSubject ? subj_chars : rep_chars;
+      CopyChars(out, src + span.from(), span.length());
+      out += span.length();
+    }
+    DCHECK_EQ(static_cast<uint64_t>(out - dst), total_len_);
+  }
+
+  // Copies spans into a two-byte destination when subject and replacement have
+  // differing character widths.
+  template <typename SubjChar, typename RepChar>
+  void CopyMixedSpans(base::uc16* dst, const SubjChar* subj_chars,
+                      const RepChar* rep_chars) const {
+    static_assert(!std::is_same_v<SubjChar, RepChar>);
+    base::uc16* out = dst;
+    for (const ReplaceSpan& span : spans_) {
+      if (span.type() == ReplaceSpan::Type::kSubject) {
+        CopyChars(out, subj_chars + span.from(), span.length());
+      } else {
+        CopyChars(out, rep_chars + span.from(), span.length());
+      }
+      out += span.length();
+    }
+    DCHECK_EQ(static_cast<uint64_t>(out - dst), total_len_);
+  }
+
+  void CopyTo(uint8_t* dst, const String::FlatContent& subj_flat,
+              const String::FlatContent& rep_flat) const {
+    DCHECK(subj_flat.IsFlat());
+    DCHECK(rep_flat.IsFlat());
+    DCHECK_LE(max_subject_end_, static_cast<uint64_t>(subj_flat.length()));
+    DCHECK_LE(max_replacement_end_, static_cast<uint64_t>(rep_flat.length()));
+    const uint8_t* subj_chars =
+        max_subject_end_ > 0 ? subj_flat.ToOneByteVector().begin() : nullptr;
+    const uint8_t* rep_chars =
+        max_replacement_end_ > 0 ? rep_flat.ToOneByteVector().begin() : nullptr;
+    CopyUniformSpans(dst, subj_chars, rep_chars);
+  }
+
+  void CopyTo(base::uc16* dst, const String::FlatContent& subj_flat,
+              const String::FlatContent& rep_flat) const {
+    DCHECK(subj_flat.IsFlat());
+    DCHECK(rep_flat.IsFlat());
+    DCHECK_LE(max_subject_end_, static_cast<uint64_t>(subj_flat.length()));
+    DCHECK_LE(max_replacement_end_, static_cast<uint64_t>(rep_flat.length()));
+    if (subj_flat.IsOneByte()) {
+      CopyMixedSpans(dst, subj_flat.ToOneByteVector().begin(),
+                     rep_flat.ToUC16Vector().begin());
+    } else if (rep_flat.IsOneByte()) {
+      CopyMixedSpans(dst, subj_flat.ToUC16Vector().begin(),
+                     rep_flat.ToOneByteVector().begin());
+    } else {
+      CopyUniformSpans(dst, subj_flat.ToUC16Vector().begin(),
+                       rep_flat.ToUC16Vector().begin());
+    }
+  }
+
+  base::SmallVector<ReplaceSpan, 32> spans_;
+  uint64_t total_len_ = 0;
+  uint64_t max_subject_end_ = 0;
+  uint64_t max_replacement_end_ = 0;
+};
+
 class CompiledReplacement {
  public:
-  explicit CompiledReplacement(Isolate* isolate)
-      : replacement_substrings_(isolate) {}
+  CompiledReplacement() = default;
 
   // Return whether the replacement is simple.
-  bool Compile(Isolate* isolate, DirectHandle<JSRegExp> regexp,
-               DirectHandle<RegExpData> regexp_data,
+  bool Compile(DirectHandle<RegExpData> regexp_data,
                DirectHandle<String> replacement, int capture_count,
                int subject_length);
 
   // Use Apply only if Compile returned false.
-  void Apply(ReplacementStringBuilder* builder, int match_from, int match_to,
-             int32_t* match);
-
-  // Number of distinct parts of the replacement pattern.
-  uint32_t parts() { return static_cast<uint32_t>(parts_.size()); }
+  void Apply(ReplaceSpanBuilder* builder, int match_from, int match_to,
+             int32_t* match) const;
 
  private:
   enum PartType {
     SUBJECT_PREFIX = 1,
     SUBJECT_SUFFIX,
     SUBJECT_CAPTURE,
-    REPLACEMENT_SUBSTRING,
-    REPLACEMENT_STRING,
     EMPTY_REPLACEMENT,
     NUMBER_OF_PART_TYPES
   };
@@ -128,9 +282,6 @@ class CompiledReplacement {
     }
     static inline ReplacementPart SubjectSuffix(int subject_length) {
       return ReplacementPart(SUBJECT_SUFFIX, subject_length);
-    }
-    static inline ReplacementPart ReplacementString() {
-      return ReplacementPart(REPLACEMENT_STRING, 0);
     }
     static inline ReplacementPart EmptyReplacement() {
       return ReplacementPart(EMPTY_REPLACEMENT, 0);
@@ -151,17 +302,11 @@ class CompiledReplacement {
     // the negation of an index into the replacement string.
     int tag;
     // The data value's interpretation depends on the value of tag:
-    // tag == SUBJECT_PREFIX ||
-    // tag == SUBJECT_SUFFIX:  data is unused.
+    // tag == SUBJECT_PREFIX:  data is unused.
+    // tag == SUBJECT_SUFFIX:  data is subject_length.
     // tag == SUBJECT_CAPTURE: data is the number of the capture.
-    // tag == REPLACEMENT_SUBSTRING ||
-    // tag == REPLACEMENT_STRING:    data is index into array of substrings
-    //                               of the replacement string.
     // tag == EMPTY_REPLACEMENT: data is unused.
-    // tag <= 0: Temporary representation of the substring of the replacement
-    //           string ranging over -tag .. data.
-    //           Is replaced by REPLACEMENT_{SUB,}STRING when we create the
-    //           substring objects.
+    // tag <= 0: Replacement substring slice spanning [-tag, data).
     int data;
   };
 
@@ -343,92 +488,67 @@ class CompiledReplacement {
   }
 
   base::SmallVector<ReplacementPart, kStaticVectorSlots> parts_;
-  DirectHandleSmallVector<String, kStaticVectorSlots> replacement_substrings_;
 };
 
-bool CompiledReplacement::Compile(Isolate* isolate,
-                                  DirectHandle<JSRegExp> regexp,
-                                  DirectHandle<RegExpData> regexp_data,
+bool CompiledReplacement::Compile(DirectHandle<RegExpData> regexp_data,
                                   DirectHandle<String> replacement,
                                   int capture_count, int subject_length) {
-  {
-    DisallowGarbageCollection no_gc;
-    String::FlatContent content = replacement->GetFlatContent(no_gc);
-    DCHECK(content.IsFlat());
+  DisallowGarbageCollection no_gc;
+  String::FlatContent content = replacement->GetFlatContent(no_gc);
+  DCHECK(content.IsFlat());
 
-    Tagged<TrustedFixedArray> capture_name_map;
-    if (capture_count > 0) {
-      // capture_count > 0 implies IrRegExpData. Since capture_count is in
-      // trusted space, this is not a SBXCHECK.
-      Tagged<IrRegExpData> re_data = TrustedCast<IrRegExpData>(*regexp_data);
-      if (re_data->has_capture_name_map()) {
-        capture_name_map = re_data->capture_name_map();
-      }
-    }
-
-    bool simple;
-    if (content.IsOneByte()) {
-      simple =
-          ParseReplacementPattern(content.ToOneByteVector(), capture_name_map,
-                                  capture_count, subject_length);
-    } else {
-      DCHECK(content.IsTwoByte());
-      simple = ParseReplacementPattern(content.ToUC16Vector(), capture_name_map,
-                                       capture_count, subject_length);
-    }
-    if (simple) return true;
-  }
-
-  // Find substrings of replacement string and create them as String objects.
-  replacement_substrings_.reserve(parts());
-  int substring_index = 0;
-  for (ReplacementPart& part : parts_) {
-    int tag = part.tag;
-    if (tag <= 0) {  // A replacement string slice.
-      int from = -tag;
-      int to = part.data;
-      replacement_substrings_.emplace_back(
-          isolate->factory()->NewSubString(replacement, from, to));
-      part.tag = REPLACEMENT_SUBSTRING;
-      part.data = substring_index;
-      substring_index++;
-    } else if (tag == REPLACEMENT_STRING) {
-      replacement_substrings_.emplace_back(replacement);
-      part.data = substring_index;
-      substring_index++;
+  Tagged<TrustedFixedArray> capture_name_map;
+  if (capture_count > 0) {
+    // capture_count > 0 implies IrRegExpData. Since capture_count is in
+    // trusted space, this is not a SBXCHECK.
+    Tagged<IrRegExpData> re_data = TrustedCast<IrRegExpData>(*regexp_data);
+    if (re_data->has_capture_name_map()) {
+      capture_name_map = re_data->capture_name_map();
     }
   }
-  return false;
+
+  if (content.IsOneByte()) {
+    return ParseReplacementPattern(content.ToOneByteVector(), capture_name_map,
+                                   capture_count, subject_length);
+  } else {
+    DCHECK(content.IsTwoByte());
+    return ParseReplacementPattern(content.ToUC16Vector(), capture_name_map,
+                                   capture_count, subject_length);
+  }
 }
 
-void CompiledReplacement::Apply(ReplacementStringBuilder* builder,
-                                int match_from, int match_to, int32_t* match) {
+void CompiledReplacement::Apply(ReplaceSpanBuilder* builder, int match_from,
+                                int match_to, int32_t* match) const {
   DCHECK_LT(0, parts_.size());
-  for (ReplacementPart& part : parts_) {
+  for (const ReplacementPart& part : parts_) {
+    if (part.tag <= 0) {
+      const int32_t from = -part.tag;
+      const int32_t to = part.data;
+      builder->AppendReplacementSlice(from, to - from);
+      continue;
+    }
     switch (part.tag) {
       case SUBJECT_PREFIX:
-        if (match_from > 0) builder->AddSubjectSlice(0, match_from);
+        if (match_from > 0) {
+          builder->AppendSubjectSlice(0, match_from);
+        }
         break;
       case SUBJECT_SUFFIX: {
-        int subject_length = part.data;
+        const int32_t subject_length = part.data;
         if (match_to < subject_length) {
-          builder->AddSubjectSlice(match_to, subject_length);
+          builder->AppendSubjectSlice(match_to, subject_length - match_to);
         }
         break;
       }
       case SUBJECT_CAPTURE: {
-        int capture = part.data;
-        int from = match[capture * 2];
-        int to = match[capture * 2 + 1];
+        const int capture = part.data;
+        const int32_t from = match[capture * 2];
+        const int32_t to = match[capture * 2 + 1];
         if (from >= 0 && to > from) {
-          builder->AddSubjectSlice(from, to);
+          builder->AppendSubjectSlice(from, to - from);
         }
         break;
       }
-      case REPLACEMENT_SUBSTRING:
-      case REPLACEMENT_STRING:
-        builder->AddString(replacement_substrings_[part.data]);
-        break;
       case EMPTY_REPLACEMENT:
         break;
       default:
@@ -677,9 +797,9 @@ StringReplaceGlobalRegExpWithString(
     return ReadOnlyRoots(isolate).exception();
   }
 
-  CompiledReplacement compiled_replacement(isolate);
+  CompiledReplacement compiled_replacement;
   const bool simple_replace = compiled_replacement.Compile(
-      isolate, regexp, regexp_data, replacement, capture_count, subject_length);
+      regexp_data, replacement, capture_count, subject_length);
 
   // Shortcut for simple non-regexp global replacements.
   if (regexp_data->type_tag() == RegExpData::Type::ATOM && simple_replace) {
@@ -705,26 +825,23 @@ StringReplaceGlobalRegExpWithString(
     return *subject;
   }
 
-  // Guessing the number of parts that the final result string is built
-  // from. Global regexps can match any number of times, so we guess
-  // conservatively.
-  uint32_t expected_parts = (compiled_replacement.parts() + 1) * 4 + 1;
-  // TODO(v8:12843): improve the situation where the expected_parts exceeds
-  // the maximum size of the backing store.
-  ReplacementStringBuilder builder(isolate->heap(), subject, expected_parts);
-
-  int prev = 0;
+  ReplaceSpanBuilder builder;
+  const int32_t replacement_length =
+      static_cast<int32_t>(replacement->length());
+  int32_t prev = 0;
 
   do {
-    int start = current_match[0];
-    int end = current_match[1];
+    const int32_t start = current_match[0];
+    const int32_t end = current_match[1];
 
     if (prev < start) {
-      builder.AddSubjectSlice(prev, start);
+      builder.AppendSubjectSlice(prev, start - prev);
     }
 
     if (simple_replace) {
-      builder.AddString(replacement);
+      if (replacement_length > 0) {
+        builder.AppendReplacementSlice(0, replacement_length);
+      }
     } else {
       compiled_replacement.Apply(&builder, start, end, current_match);
     }
@@ -736,13 +853,14 @@ StringReplaceGlobalRegExpWithString(
   if (runner.HasException()) return ReadOnlyRoots(isolate).exception();
 
   if (prev < subject_length) {
-    builder.AddSubjectSlice(prev, subject_length);
+    builder.AppendSubjectSlice(prev, subject_length - prev);
   }
 
   RegExp::SetLastMatchInfo(isolate, last_match_info, subject, capture_count,
                            runner.LastSuccessfulMatch());
 
-  RETURN_RESULT_OR_FAILURE(isolate, builder.ToString());
+  RETURN_RESULT_OR_FAILURE(isolate,
+                           builder.ToString(isolate, subject, replacement));
 }
 
 template <typename ResultSeqString>
@@ -1018,14 +1136,12 @@ RUNTIME_FUNCTION(Runtime_RegExpExperimentalOneshotExec) {
 RUNTIME_FUNCTION(Runtime_RegExpBuildIndices) {
   HandleScope scope(isolate);
   DCHECK_EQ(2, args.length());
-  DirectHandle<JSRegExp> regexp = args.at<JSRegExp>(0);
+  DirectHandle<RegExpData> data =
+      SbxCast<RegExpData>(TrustedCast<TrustedObject>(args.at<Object>(0)));
   DirectHandle<RegExpMatchInfo> match_info = args.at<RegExpMatchInfo>(1);
-#ifdef DEBUG
-  DCHECK(regexp->flags() & JSRegExp::kHasIndices);
-#endif
+  DCHECK(data->flags() & JSRegExp::kHasIndices);
 
-  return *JSRegExpResultIndices::BuildIndices(
-      isolate, match_info, direct_handle(regexp->data(isolate), isolate));
+  return *JSRegExpResultIndices::BuildIndices(isolate, match_info, data);
 }
 
 namespace {
@@ -1216,7 +1332,7 @@ DirectHandle<JSObject> ConstructNamedCaptureGroupsObject(
   DirectHandle<JSObject> groups =
       isolate->factory()->NewJSObjectWithNullProto();
 
-  const uint32_t named_capture_count = capture_map->ulength().value() >> 1;
+  const uint32_t named_capture_count = capture_map->length().value() >> 1;
   for (uint32_t i = 0; i < named_capture_count; i++) {
     const uint32_t name_ix = i * 2;
     const uint32_t index_ix = i * 2 + 1;
@@ -1263,7 +1379,7 @@ DirectHandle<FixedArray> CopyMatches(Isolate* isolate,
       matches, isolate->factory()->fixed_array_map());
   if (!has_named_captures) return copy;
 
-  const uint32_t length = copy->ulength().value();
+  const uint32_t length = copy->length().value();
   for (uint32_t i = 0; i < length; i++) {
     // Subject slices are encoded as smis; only matches carry captures.
     if (!IsJSArray(copy->get(i))) continue;
@@ -1274,9 +1390,9 @@ DirectHandle<FixedArray> CopyMatches(Isolate* isolate,
             elements, isolate->factory()->fixed_array_map());
     // The groups object is appended last, after match, captures, index and
     // subject. GetArgcForReplaceCallable counts the match itself as a capture.
-    DCHECK_EQ(new_elements->ulength().value(),
+    DCHECK_EQ(new_elements->length().value(),
               GetArgcForReplaceCallable(capture_count + 1, true));
-    const uint32_t groups_index = new_elements->ulength().value() - 1;
+    const uint32_t groups_index = new_elements->length().value() - 1;
     DCHECK(IsJSObject(new_elements->get(groups_index)));
     DirectHandle<JSObject> groups(
         Cast<JSObject>(new_elements->get(groups_index)), isolate);
@@ -1295,7 +1411,7 @@ DirectHandle<FixedArray> CopyMatches(Isolate* isolate,
 bool CachedMatchesBelongTo(Tagged<FixedArray> matches,
                            Tagged<NativeContext> native_context) {
   DisallowGarbageCollection no_gc;
-  const uint32_t length = matches->ulength().value();
+  const uint32_t length = matches->length().value();
   for (uint32_t i = 0; i < length; i++) {
     Tagged<Object> match = matches->get(i);
     if (!IsJSArray(match)) continue;
@@ -1399,8 +1515,7 @@ static Tagged<UnionOf<ExceptionHole, Null, FixedArray>> SearchRegExpMultiple(
     match_start = current_match[0];
     builder.EnsureCapacity(isolate, kMaxBuilderEntriesPerRegExpMatch);
     if (match_end < match_start) {
-      ReplacementStringBuilder::AddSubjectSlice(&builder, match_end,
-                                                match_start);
+      StringBuilderAddSubjectSlice(&builder, match_end, match_start);
     }
     match_end = current_match[1];
     {
@@ -1467,8 +1582,7 @@ static Tagged<UnionOf<ExceptionHole, Null, FixedArray>> SearchRegExpMultiple(
   if (match_start >= 0) {
     // Finished matching, with at least one match.
     if (match_end < subject_length) {
-      ReplacementStringBuilder::AddSubjectSlice(&builder, match_end,
-                                                subject_length);
+      StringBuilderAddSubjectSlice(&builder, match_end, subject_length);
     }
 
     RegExp::SetLastMatchInfo(isolate, last_match_array, subject, capture_count,
@@ -1541,7 +1655,7 @@ V8_WARN_UNUSED_RESULT MaybeDirectHandle<String> RegExpReplace(
     if (last_index <= static_cast<uint32_t>(string->length())) {
       ASSIGN_RETURN_ON_EXCEPTION(
           isolate, match_indices_obj,
-          RegExp::Exec_Single(isolate, regexp, string, last_index,
+          RegExp::Exec_Single(isolate, data, string, last_index,
                               last_match_info));
     }
 
@@ -1593,23 +1707,19 @@ V8_WARN_UNUSED_RESULT MaybeDirectHandle<String> RegExpReplace(
       }
     }
 
+    Tagged<UnionOf<ExceptionHole, String>> result;
     if (replace->length() == 0) {
       if (string->IsOneByteRepresentation()) {
-        Tagged<UnionOf<ExceptionHole, String>> result =
-            StringReplaceGlobalRegExpWithEmptyString<SeqOneByteString>(
-                isolate, string, regexp, data, last_match_info);
-        return direct_handle(Cast<String>(result), isolate);
+        result = StringReplaceGlobalRegExpWithEmptyString<SeqOneByteString>(
+            isolate, string, regexp, data, last_match_info);
       } else {
-        Tagged<UnionOf<ExceptionHole, String>> result =
-            StringReplaceGlobalRegExpWithEmptyString<SeqTwoByteString>(
-                isolate, string, regexp, data, last_match_info);
-        return direct_handle(Cast<String>(result), isolate);
+        result = StringReplaceGlobalRegExpWithEmptyString<SeqTwoByteString>(
+            isolate, string, regexp, data, last_match_info);
       }
+    } else {
+      result = StringReplaceGlobalRegExpWithString(
+          isolate, string, regexp, data, replace, last_match_info);
     }
-
-    Tagged<UnionOf<ExceptionHole, String>> result =
-        StringReplaceGlobalRegExpWithString(isolate, string, regexp, data,
-                                            replace, last_match_info);
     if (IsExceptionHole(result)) {
       return MaybeDirectHandle<String>();
     } else {
@@ -1662,7 +1772,6 @@ RUNTIME_FUNCTION(Runtime_StringReplaceNonGlobalRegExpWithFunction) {
   Factory* factory = isolate->factory();
   DirectHandle<RegExpMatchInfo> last_match_info =
       isolate->regexp_last_match_info();
-  DirectHandle<RegExpData> data(regexp->data(isolate), isolate);
 
   const int flags = regexp->flags();
   DCHECK_EQ(flags & JSRegExp::kGlobal, 0);
@@ -1681,12 +1790,14 @@ RUNTIME_FUNCTION(Runtime_StringReplaceNonGlobalRegExpWithFunction) {
   DirectHandle<Object> match_indices_obj(ReadOnlyRoots(isolate).null_value(),
                                          isolate);
 
+  DirectHandle<RegExpData> data(regexp->data(isolate), isolate);
+
   // A lastIndex exceeding the string length always returns null (signalling
   // failure) in RegExpBuiltinExec, thus we can skip the call.
   if (last_index <= static_cast<uint32_t>(subject->length())) {
     ASSIGN_RETURN_FAILURE_ON_EXCEPTION(
         isolate, match_indices_obj,
-        RegExp::Exec_Single(isolate, regexp, subject, last_index,
+        RegExp::Exec_Single(isolate, data, subject, last_index,
                             last_match_info));
   }
 
@@ -1712,7 +1823,7 @@ RUNTIME_FUNCTION(Runtime_StringReplaceNonGlobalRegExpWithFunction) {
   // named captures, they are also passed as the last argument.
 
   // The number of captures plus one for the match.
-  const int m = match_indices->number_of_capture_registers() / 2;
+  const int m = data->capture_count() + 1;
 
   bool has_named_captures = false;
   DirectHandle<TrustedFixedArray> capture_map;
@@ -1729,7 +1840,7 @@ RUNTIME_FUNCTION(Runtime_StringReplaceNonGlobalRegExpWithFunction) {
     THROW_NEW_ERROR_RETURN_FAILURE(
         isolate, NewRangeError(MessageTemplate::kTooManyArguments));
   }
-  DirectHandleVector<Object> arguments(isolate, argc);
+  DirectHandleSmallVector<Object, kStaticVectorSlots> arguments(isolate, argc);
 
   int cursor = 0;
   for (int j = 0; j < m; j++) {
@@ -2102,7 +2213,8 @@ RUNTIME_FUNCTION(Runtime_RegExpReplaceRT) {
     }
   }
 
-  // TODO(jgruber): Look into ReplacementStringBuilder instead.
+  // TODO(jgruber): Look into FixedArrayBuilder + StringBuilderConcatHelper
+  // instead.
   IncrementalStringBuilder builder(isolate);
   uint32_t next_source_position = 0;
 
@@ -2173,7 +2285,9 @@ RUNTIME_FUNCTION(Runtime_RegExpReplaceRT) {
             isolate, NewRangeError(MessageTemplate::kTooManyArguments));
       }
 
-      DirectHandleVector<Object> call_args(isolate, argc);
+      // There will be up to three more call arguments than captures.
+      DirectHandleSmallVector<Object, kStaticVectorSlots + 3> call_args(isolate,
+                                                                        argc);
 
       int cursor = 0;
       for (uint32_t j = 0; j < captures.size(); j++) {
@@ -2250,103 +2364,94 @@ RUNTIME_FUNCTION(Runtime_RegExpStringFromFlags) {
 
 namespace {
 
-template <typename SChar, typename PChar>
-inline void RegExpMatchGlobalAtom_OneCharPattern(
-    Isolate* isolate, base::Vector<const SChar> subject, const PChar pattern,
-    int start_index, uint32_t* number_of_matches, int* last_match_index,
-    const DisallowGarbageCollection& no_gc) {
+// Returns the index of the last occurrence of {c} in {slice}, or -1 if there
+// is none.
+template <typename SChar>
+int RegExpMatchGlobalAtom_FindLastOneChar(base::Vector<const SChar> slice,
+                                          SChar c) {
+  namespace hw = hwy::HWY_NAMESPACE;
+  hw::ScalableTag<SChar> tag;
+  const size_t stride = hw::Lanes(tag);
+  const auto mask = hw::Set(tag, c);
+  const SChar* const begin = slice.data();
+  const SChar* p = begin + slice.length();
+  while (static_cast<size_t>(p - begin) >= stride) {
+    p -= stride;
+    const intptr_t i = hw::FindLastTrue(tag, hw::Eq(hw::LoadU(tag, p), mask));
+    if (i >= 0) return static_cast<int>(p + i - begin);
+  }
+  while (p > begin) {
+    --p;
+    if (*p == c) return static_cast<int>(p - begin);
+  }
+  return -1;
+}
+
+// Returns the number of occurrences of {c} in {slice}.
+template <typename SChar>
+uint32_t RegExpMatchGlobalAtom_CountOneChar(base::Vector<const SChar> slice,
+                                            SChar c) {
   static_assert(std::is_unsigned_v<SChar>);
-  static_assert(std::is_unsigned_v<PChar>);
-  // We can utilize SIMD to check multiple characters at once.
-  // Since the pattern is a single char, we create a mask setting each lane in
-  // the vector to the pattern char.
-  // Since reductions from a vector to a general purpose register (i.e.
-  // ReduceSum in this algorithm) are expensive, we keep a count for each lane
-  // in a vector until the count could potentially overflow and only reduce to
-  // a general purpose register then. I.e. if SChar is uint8_t, we have a
-  // 16xuint8_t vector to count matches, which we reduce to an int every 255
-  // blocks.
+  // Count matches per lane with SIMD, reducing only before a lane could
+  // overflow. The loop doesn't track match positions (a per-block mask test
+  // serializes it).
   namespace hw = hwy::HWY_NAMESPACE;
   hw::ScalableTag<SChar> tag;
   // We need a wider tag to avoid overflows on lanes when summing up submatches.
   using WidenedTag = hw::RepartitionToWide<decltype(tag)>;
   WidenedTag sum_tag;
-  static const size_t stride = hw::Lanes(tag);
-  // Subtle: the valid variants are {SChar,PChar} in:
-  // {uint8_t,uint8_t}, {uc16,uc16}, {uc16,uint8_t}. In the latter case,
-  // we cast the uint8_t pattern to uc16 for the comparison.
-  const auto mask = hw::Set(tag, static_cast<const SChar>(pattern));
+  const size_t stride = hw::Lanes(tag);
+  const auto mask = hw::Set(tag, c);
 
-  int matches = 0;
-  auto submatches = hw::Zero(tag);
-  const SChar* last_match_block = nullptr;
-  hw::Mask<decltype(tag)> last_match_vec;
+  const SChar* const end = slice.data() + slice.length();
+  const SChar* block = slice.data();
 
-  const SChar* block = subject.data() + start_index;
-  const SChar* end = subject.data() + subject.length();
-
-  // ReduceSum is expensive, so we gather matches into a vector. max_count is
-  // the maximum number of matches we can count in the vector before it
-  // overflows.
-  int max_count = std::numeric_limits<SChar>::max();
-  while (stride * max_count <= static_cast<size_t>(end - block)) {
-    for (int i = 0; i < max_count; i++, block += stride) {
-      const auto input = hw::LoadU(tag, block);
+  // The maximum number of blocks that can be counted in {submatches} before a
+  // lane could overflow.
+  constexpr size_t kMaxBlocks = std::numeric_limits<SChar>::max();
+  uint32_t matches = 0;
+  for (size_t blocks = static_cast<size_t>(end - block) / stride; blocks > 0;) {
+    const size_t n = std::min(blocks, kMaxBlocks);
+    blocks -= n;
+    auto submatches = hw::Zero(tag);
+    for (size_t i = 0; i < n; i++, block += stride) {
       // TODO(floitsch): use an operator for the comparison when it is available
       // on RISC-V.
-      const auto match = hw::Eq(input, mask);
+      const auto match = hw::Eq(hw::LoadU(tag, block), mask);
       // Lanes with matches have all bits set, so we subtract to increase the
       // count by 1.
       submatches = hw::Sub(submatches, hw::VecFromMask(tag, match));
-      if (!hw::AllFalse(tag, match)) {
-        last_match_block = block;
-        last_match_vec = match;
-      }
     }
-    // SumsOf2 promotes the sum of 2 consecutive lanes into a wider lane.
-    auto promoted_submatches = hw::SumsOf2(submatches);
-    // Wider lane sums can be reduces without overflows.
-    matches += hw::ReduceSum(sum_tag, promoted_submatches);
-    submatches = hw::Zero(tag);
+    // SumsOf2 promotes the sum of 2 consecutive lanes into a wider lane, which
+    // can be reduced without overflow.
+    matches += hw::ReduceSum(sum_tag, hw::SumsOf2(submatches));
   }
-
-  // For blocks shorter than stride * max_count, lanes in submatches can't
-  // overflow.
-  DCHECK_LT(end - block, stride * max_count);
-  for (; stride <= static_cast<size_t>(end - block); block += stride) {
-    const auto input = hw::LoadU(tag, block);
-    // TODO(floitsch): use an operator for the comparison when it is available
-    // on RISC-V.
-    const auto match = hw::Eq(input, mask);
-    submatches = hw::Sub(submatches, hw::VecFromMask(tag, match));
-    if (!hw::AllFalse(tag, match)) {
-      last_match_block = block;
-      last_match_vec = match;
-    }
-  }
-  auto promoted_submatches = hw::SumsOf2(submatches);
-  matches += hw::ReduceSum(sum_tag, promoted_submatches);
-
-  // Handle remaining chars.
-  // last_match_block already contains the last match position, so use a special
-  // vector with lane 0 set to extract the last_match_index later.
-  const auto scalar_last_match_vec = hw::FirstN(tag, 1);
   for (; block < end; ++block) {
-    SChar c = *block;
-    if (c != static_cast<const SChar>(pattern)) continue;
-    matches++;
-    last_match_block = block;
-    last_match_vec = scalar_last_match_vec;
+    if (*block == c) matches++;
   }
+  return matches;
+}
 
-  // Store results.
+template <typename SChar, typename PChar>
+inline void RegExpMatchGlobalAtom_OneCharPattern(
+    Isolate* isolate, base::Vector<const SChar> subject, const PChar pattern,
+    int start_index, uint32_t* number_of_matches, int* last_match_index,
+    const DisallowGarbageCollection& no_gc) {
+  static_assert(std::is_unsigned_v<PChar>);
+  // Subtle: the valid variants are {SChar,PChar} in:
+  // {uint8_t,uint8_t}, {uc16,uc16}, {uc16,uint8_t}. In the latter case,
+  // we cast the uint8_t pattern to uc16 for the comparison.
+  const SChar c = static_cast<SChar>(pattern);
+  const base::Vector<const SChar> slice = subject.SubVectorFrom(start_index);
+  const uint32_t matches = RegExpMatchGlobalAtom_CountOneChar(slice, c);
+  if (matches == 0) return;
   *number_of_matches += matches;
-  if (last_match_block != nullptr) {
-    DCHECK(!hw::AllFalse(tag, last_match_vec));
-    *last_match_index = static_cast<int>(
-        last_match_block + hw::FindKnownLastTrue(tag, last_match_vec) -
-        subject.data());
-  }
+
+  // The last match is found by a backward scan.
+  const int last_match_in_slice =
+      RegExpMatchGlobalAtom_FindLastOneChar(slice, c);
+  DCHECK_NE(last_match_in_slice, -1);
+  *last_match_index = start_index + last_match_in_slice;
 }
 
 // Unimplemented.
@@ -2447,6 +2552,46 @@ inline void RegExpMatchGlobalAtom_Dispatch(
 #undef CALL_Generic
 }
 
+// Given the result of a search for the one-char pattern {c} in
+// {cached_subject}, computes the result for its prefix of length {length}.
+// The cached last match must be past the end of the prefix.
+template <typename SChar>
+inline void RegExpMatchGlobalAtom_TruncateOneCharResult(
+    Isolate* isolate, base::Vector<const SChar> cached_subject, SChar c,
+    uint32_t length, uint32_t* number_of_matches, int* last_match_index,
+    const DisallowGarbageCollection& no_gc) {
+  // There are no matches past the cached last match.
+  const uint32_t trailing_matches = RegExpMatchGlobalAtom_CountOneChar(
+      cached_subject.SubVector(length, *last_match_index + 1), c);
+  DCHECK_GE(trailing_matches, 1);
+  DCHECK_LE(trailing_matches, *number_of_matches);
+  *number_of_matches -= trailing_matches;
+  if (*number_of_matches == 0) {
+    *last_match_index = -1;
+    return;
+  }
+  *last_match_index = RegExpMatchGlobalAtom_FindLastOneChar(
+      cached_subject.SubVector(0, length), c);
+  DCHECK_NE(*last_match_index, -1);
+}
+
+inline void RegExpMatchGlobalAtom_TruncateOneCharResult(
+    Isolate* isolate, const String::FlatContent& cached_subject, base::uc16 c,
+    uint32_t length, uint32_t* number_of_matches, int* last_match_index,
+    const DisallowGarbageCollection& no_gc) {
+  if (cached_subject.IsOneByte()) {
+    // There are cached matches, so {c} must be a one-byte char.
+    DCHECK_LE(c, String::kMaxOneByteCharCode);
+    RegExpMatchGlobalAtom_TruncateOneCharResult(
+        isolate, cached_subject.ToOneByteVector(), static_cast<uint8_t>(c),
+        length, number_of_matches, last_match_index, no_gc);
+  } else {
+    RegExpMatchGlobalAtom_TruncateOneCharResult(
+        isolate, cached_subject.ToUC16Vector(), c, length, number_of_matches,
+        last_match_index, no_gc);
+  }
+}
+
 }  // namespace
 
 RUNTIME_FUNCTION(Runtime_RegExpMatchGlobalAtom) {
@@ -2484,21 +2629,56 @@ RUNTIME_FUNCTION(Runtime_RegExpMatchGlobalAtom) {
     // Reset lastIndex (the final state after this call is always 0).
     regexp->set_last_index(Smi::zero(), SKIP_WRITE_BARRIER);
 
-    // Caching.
-    int start_index = 0;  // Start matching at the beginning.
-    if (regexp::ResultsCache_MatchGlobalAtom::TryGet(
-            isolate, subject, pattern, &number_of_matches, &last_match_index)) {
-      DCHECK_GT(number_of_matches, 0);
-      DCHECK_NE(last_match_index, -1);
-      start_index = last_match_index + pattern_length;
-    }
-
     const bool is_unicode = (regexp->flags() & JSRegExp::kUnicode) != 0;
     String::FlatContent subject_content = subject->GetFlatContent(no_gc);
     String::FlatContent pattern_content = pattern->GetFlatContent(no_gc);
-    RegExpMatchGlobalAtom_Dispatch(isolate, subject_content, pattern_content,
-                                   is_unicode, start_index, &number_of_matches,
-                                   &last_match_index, no_gc);
+
+    // Caching.
+    int start_index = 0;  // Start matching at the beginning.
+    bool needs_search = true;
+    bool needs_cache_update = true;
+    Tagged<SlicedString> cached_subject;
+    if (regexp::ResultsCache_MatchGlobalAtom::TryGet(
+            isolate, subject, pattern, &number_of_matches, &last_match_index,
+            &cached_subject)) {
+      DCHECK_GT(number_of_matches, 0);
+      DCHECK_NE(last_match_index, -1);
+      // Read each length once; the checks below must hold for the contents
+      // that are scanned.
+      String::FlatContent cached_content =
+          cached_subject->GetFlatContent(no_gc);
+      const uint32_t subject_length = subject_content.length();
+      const uint32_t cached_length = cached_content.length();
+      const uint32_t cached_match_end =
+          static_cast<uint32_t>(last_match_index + pattern_length);
+      if (cached_length < subject_length) {
+        // Only the part after the last cached match remains to be searched.
+        start_index = last_match_index + pattern_length;
+      } else if (cached_match_end <= subject_length) {
+        // {subject} is the cached subject, or a prefix of it that contains all
+        // of its matches. The result is the cached one; keep the cache entry
+        // since it covers the longer slice.
+        needs_search = false;
+        needs_cache_update = false;
+      } else if (pattern_length == 1 && cached_match_end <= cached_length &&
+                 cached_match_end - subject_length <= subject_length) {
+        // {subject} is a prefix of the cached subject; drop the cached matches
+        // past its end.
+        RegExpMatchGlobalAtom_TruncateOneCharResult(
+            isolate, cached_content, pattern_content.Get(0), subject_length,
+            &number_of_matches, &last_match_index, no_gc);
+        needs_search = false;
+      } else {
+        number_of_matches = 0;
+        last_match_index = -1;
+      }
+    }
+
+    if (needs_search) {
+      RegExpMatchGlobalAtom_Dispatch(
+          isolate, subject_content, pattern_content, is_unicode, start_index,
+          &number_of_matches, &last_match_index, no_gc);
+    }
 
     if (last_match_index == -1) {
       // Not matched.
@@ -2508,9 +2688,10 @@ RUNTIME_FUNCTION(Runtime_RegExpMatchGlobalAtom) {
     // Successfully matched at least once:
     DCHECK_GE(last_match_index, 0);
 
-    // Caching.
-    regexp::ResultsCache_MatchGlobalAtom::TryInsert(
-        isolate, subject, pattern, number_of_matches, last_match_index);
+    if (needs_cache_update) {
+      regexp::ResultsCache_MatchGlobalAtom::TryInsert(
+          isolate, subject, pattern, number_of_matches, last_match_index);
+    }
   }
 
   // Update the LastMatchInfo.
@@ -2523,10 +2704,17 @@ RUNTIME_FUNCTION(Runtime_RegExpMatchGlobalAtom) {
                            kNumberOfCaptures, match_indices);
 
   // Create the result array.
-  auto elems = isolate->factory()->NewFixedArray(number_of_matches);
-  ObjectSlot dst_slot = elems->RawFieldOfFirstElement();
-  MemsetTagged(dst_slot, *pattern_handle, number_of_matches);
-  if (!HeapLayout::InReadOnlySpace(*pattern_handle)) {
+  DirectHandle<FixedArray> elems;
+  if (HeapLayout::InReadOnlySpace(*pattern_handle)) {
+    // Common for single-char patterns. Initialize the elements in a single
+    // pass; no write barrier is needed.
+    elems = isolate->factory()->NewFixedArrayWithFiller(
+        isolate->factory()->fixed_array_map(), number_of_matches,
+        pattern_handle);
+  } else {
+    elems = isolate->factory()->NewFixedArray(number_of_matches);
+    ObjectSlot dst_slot = elems->RawFieldOfFirstElement();
+    MemsetTagged(dst_slot, *pattern_handle, number_of_matches);
     WriteBarrier::ForRange(isolate->heap(), *elems, dst_slot,
                            dst_slot + number_of_matches);
   }

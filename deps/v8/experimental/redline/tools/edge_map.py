@@ -144,22 +144,37 @@ def main(argv):
     results = list(
         pool.map(lambda chunk: symbolize(args.symbolizer, d8, chunk), chunks))
 
-  os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-  tmp = out + '.tmp'
-  with gzip.open(tmp, 'wt') as f:
-    f.write(
-        json.dumps({
-            'redline_edge_map': 1,
-            'build_id': build_id,
-            'edges': len(addresses),
-            'd8': d8,
-        }) + '\n')
-    edge = 1
-    for chunk in results:
-      for frames in chunk:
-        f.write(json.dumps({'e': edge, 'f': frames}) + '\n')
-        edge += 1
-  os.replace(tmp, out)
+  out_dir = os.path.dirname(os.path.abspath(out))
+  os.makedirs(out_dir, exist_ok=True)
+  # Each run writes a temporary file of its own. Two runs for the same d8 at
+  # the same time must not write into one file.
+  fd, tmp = tempfile.mkstemp(
+      dir=out_dir, prefix=os.path.basename(out) + '.', suffix='.tmp')
+  try:
+    with os.fdopen(fd, 'wb') as raw, gzip.open(raw, 'wt') as f:
+      f.write(
+          json.dumps({
+              'redline_edge_map': 1,
+              'build_id': build_id,
+              'edges': len(addresses),
+              'd8': d8,
+          }) + '\n')
+      edge = 1
+      for chunk in results:
+        for frames in chunk:
+          f.write(json.dumps({'e': edge, 'f': frames}) + '\n')
+          edge += 1
+    # mkstemp() makes a file that only its owner can read. Give the map the
+    # mode of a file that open() makes.
+    umask = os.umask(0)
+    os.umask(umask)
+    os.chmod(tmp, 0o666 & ~umask)
+    os.replace(tmp, out)
+    tmp = None
+  finally:
+    # A run that failed must not leave its temporary file.
+    if tmp is not None:
+      os.unlink(tmp)
   print('wrote %s (%d edges, build id %s)' % (out, len(addresses), build_id))
   return 0
 

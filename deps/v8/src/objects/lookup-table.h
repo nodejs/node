@@ -35,10 +35,11 @@ class LookupTable : public FixedIntegerArrayBase<U, ByteArray> {
   // Number of remaining bits in each Entry used to store the hash tag.
   static constexpr int kHashTagBits = sizeof(U) * kBitsPerByte - kIndexBits;
   // Right-shift amount to extract the upper `kHashTagBits` bits from a
-  // `Name::HashBits::kSize`-bit Name hash.
-  static constexpr int kHashTagShift = Name::HashBits::kSize - kHashTagBits;
+  // `Name::Hash::HashBits::kSize`-bit Name hash.
+  static constexpr int kHashTagShift =
+      Name::Hash::HashBits::kSize - kHashTagBits;
   static_assert(kIndexBits > 0 && kHashTagBits > 0);
-  static_assert(kHashTagBits <= Name::HashBits::kSize);
+  static_assert(kHashTagBits <= Name::Hash::HashBits::kSize);
 
   struct Entry : BitFieldGroup<Entry, U> {
     using Base = BitFieldGroup<Entry, U>;
@@ -121,7 +122,7 @@ class LookupTable : public FixedIntegerArrayBase<U, ByteArray> {
   // Extract the upper kHashTagBits of the Name's hash as a hash tag, since the
   // low bits are already used for the initial bucket calculation.
   static constexpr uint32_t ExtractHashTag(uint32_t hash) {
-    DCHECK_LE(hash, Name::HashBits::kMax);
+    DCHECK_LE(hash, Name::Hash::HashBits::kMax);
     return hash >> kHashTagShift;
   }
 

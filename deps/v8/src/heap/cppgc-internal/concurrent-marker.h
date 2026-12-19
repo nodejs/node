@@ -5,6 +5,8 @@
 #ifndef V8_HEAP_CPPGC_INTERNAL_CONCURRENT_MARKER_H_
 #define V8_HEAP_CPPGC_INTERNAL_CONCURRENT_MARKER_H_
 
+#include <cstdint>
+
 #include "include/cppgc/platform.h"
 #include "src/heap/base/incremental-marking-schedule.h"
 #include "src/heap/cppgc-internal/marking-state.h"
@@ -49,6 +51,8 @@ class V8_EXPORT_PRIVATE ConcurrentMarkerBase {
   virtual std::unique_ptr<Visitor> CreateConcurrentMarkingVisitor(
       ConcurrentMarkingState&) const = 0;
 
+  uint64_t trace_id() const { return trace_id_; }
+
  protected:
   void IncreaseMarkingPriorityIfNeeded();
 
@@ -63,6 +67,7 @@ class V8_EXPORT_PRIVATE ConcurrentMarkerBase {
 
   std::atomic<size_t> concurrently_marked_bytes_ = 0;
   bool concurrent_marking_priority_increased_{false};
+  const uint64_t trace_id_;
 };
 
 class V8_EXPORT_PRIVATE ConcurrentMarker : public ConcurrentMarkerBase {

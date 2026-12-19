@@ -8,6 +8,8 @@
 #include <optional>
 
 #include "src/base/enum-set.h"
+#include "src/base/sanitizer/msan.h"
+#include "src/base/strong-alias.h"
 #include "src/base/unique-array.h"
 #include "src/codegen/assembler-inl.h"
 // TODO(clemensb): Remove dependences on compiler stuff.
@@ -602,8 +604,7 @@ class PrototypeSetupSequenceDetector : public Decoder {
     // call $configureAll
     final_call_position_ = position();
     final_call_pc_ = pc();
-    if (!ExpectCallWellKnownImport(
-            WellKnownImport::kConfigureAllPrototypes,
+    if (!ExpectCallImportedWithSig(
             TypeCanonicalizer::kPredefinedSigIndex_configureAll)) {
       return false;
     }
@@ -673,7 +674,7 @@ class PrototypeSetupSequenceDetector : public Decoder {
     return true;
   }
 
-  bool ExpectCallWellKnownImport(WellKnownImport wki, CanonicalTypeIndex sig) {
+  bool ExpectCallImportedWithSig(CanonicalTypeIndex sig) {
     if (consume_u8() != kExprCallFunction) return false;
     function_index_ = consume_u32v(kNoTrace);
     if (function_index_ >= module_->num_imported_functions) return false;
@@ -681,15 +682,12 @@ class PrototypeSetupSequenceDetector : public Decoder {
             module_->functions[function_index_].sig_index) != sig) {
       return false;
     }
-    // This isn't load bearing (due to code caching, we need to check at
-    // runtime), it's just an early bailout to not emit the fast path when
-    // the dynamic check can't possibly succeed.
-    WellKnownImport current_import_status =
-        module_->type_feedback.well_known_imports.get(function_index_);
-    if (current_import_status != WellKnownImport::kUninstantiated &&
-        current_import_status != wki) {
-      return false;
-    }
+    // Do not inspect `module_->type_feedback.well_known_imports` here: it is
+    // mutated at instantiation time (e.g. kUninstantiated -> kGeneric) and
+    // after streaming code-section decoding, whereas Liftoff compilation must
+    // be deterministic across initial compilation and deopt recompilation so
+    // the frame size matches. The emitted code checks the instance's
+    // `well_known_imports` array dynamically at runtime.
     return true;
   }
 
@@ -703,6 +701,7 @@ class PrototypeSetupSequenceDetector : public Decoder {
   std::array<uint32_t, kNumRecordedConstants> recorded_constants_;
 };
 
+// See docs/wasm/liftoff.md for design decisions and invariants.
 class LiftoffCompiler {
  public:
   using ValidationTag = Decoder::NoValidationTag;
@@ -716,11 +715,25 @@ class LiftoffCompiler {
   //   which is added to the PC distance on every tier-up check. This cost is
   //   for loading the tiering budget, subtracting from one entry in the array,
   //   and the conditional branch if the value is negative.
-  // - {kTierUpCostForFunctionEntry} reflects the cost for calling the frame
-  //   setup stub in the function prologue (the time is spent in another code
-  //   object and hence not reflected in the PC distance).
+  // - {kTierUpCostForFunctionEntry} reflects the cost of function entry
+  //   overhead, including calling the frame setup stub (which lives in another
+  //   code object, chases the feedback vector array, and updates the invocation
+  //   count) as well as frame setup/teardown. Charging a realistic entry cost
+  //   ensures frequently-called small functions (common in WasmGC) tier up
+  //   without requiring excessive call counts, while leaving loop backedge
+  //   tiering unaffected.
   static constexpr int kTierUpCostForCheck = 20;
-  static constexpr int kTierUpCostForFunctionEntry = 40;
+  static constexpr int kTierUpCostForFunctionEntry = 1000;
+  // Charging a capped per-call cost orders tier-up top-down (callers
+  // tier up before tiny leaves and inline them) while keeping leaves at
+  // baseline speed so un-inlinable polymorphic leaves do not starve.
+  // kMaxTierUpCallBonus caps the combined entry+call cost near 8192
+  // (1000 + 7200 = 8200), while capping the return body cost avoids
+  // premature tier-up of huge loop-free/switch functions on cold returns
+  // (loop backedges remain uncapped).
+  static constexpr int kTierUpCostPerCall = 1500;
+  static constexpr int kMaxTierUpCallBonus = 7200;
+  static constexpr int kMaxTierUpReturnBodyCost = 4096;
 
   struct ElseState {
     explicit ElseState(Zone* zone) : label(zone), state(zone) {}
@@ -879,14 +892,52 @@ class LiftoffCompiler {
       list->push_back(ool);
       return ool;
     }
+    static OutOfLineCode* DeoptPoint(Zone* zone,
+                                     ZoneVector<OutOfLineCode*>* list,
+                                     LiftoffRegList regs_to_save,
+                                     Register cached_instance_data,
+                                     Register cached_mem_start,
+                                     int cached_mem_index,
+                                     OutOfLineSafepointInfo* safepoint_info) {
+      OutOfLineCode* ool = zone->New<OutOfLineCode>();
+      ool->builtin = Builtin::kWasmLiftoffDeoptFinish;
+      ool->position = kNoSourcePosition;
+      ool->regs_to_save = regs_to_save;
+      ool->cached_instance_data = cached_instance_data;
+      ool->cached_mem_start = cached_mem_start;
+      ool->cached_mem_index = cached_mem_index;
+      ool->safepoint_info = safepoint_info;
+      list->push_back(ool);
+      return ool;
+    }
   };
+
+  static FunctionBodyHints LoadBodyHints(const CompilationEnv* env,
+                                         int func_index) {
+    DCHECK_NOT_NULL(env);
+    DCHECK_NOT_NULL(env->module);
+    DCHECK_GE(func_index, 0);
+    DCHECK_LT(static_cast<uint32_t>(func_index), env->module->functions.size());
+    return env->module->functions[func_index].hints();
+  }
+
+  static bool ComputeUseLoopHints(ForDebugging for_debugging,
+                                  FunctionBodyHints hints) {
+    // Disable loop hints for debugging builds so DebugSideTable and debug OSR
+    // layouts remain uniform, and skip functions with calls in any loop since
+    // an in-loop call would spill pinned locals and force back-edge reloads.
+    return !for_debugging && hints.is_valid() && !hints.has_calls_in_loop();
+  }
+
+  using ForMetadataOnly = base::StrongAlias<struct ForMetadataOnlyTag, bool>;
 
   LiftoffCompiler(compiler::CallDescriptor* call_descriptor,
                   CompilationEnv* env, Zone* zone,
                   std::unique_ptr<AssemblerBuffer> buffer,
                   DebugSideTableBuilder* debug_sidetable_builder,
                   const LiftoffOptions& options,
-                  WasmFunctionCoverageData* coverage_data)
+                  WasmFunctionCoverageData* coverage_data,
+                  ForMetadataOnly for_metadata_only)
       : asm_(zone, std::move(buffer)),
         return_label_state_(zone),
         descriptor_(GetLoweredCallDescriptor(zone, call_descriptor)),
@@ -894,17 +945,25 @@ class LiftoffCompiler {
         debug_sidetable_builder_(debug_sidetable_builder),
         for_debugging_(options.for_debugging),
         func_index_(options.func_index),
+        hints_(LoadBodyHints(env, options.func_index)),
+        use_loop_hints_(ComputeUseLoopHints(options.for_debugging, hints_)),
+        for_metadata_only_(for_metadata_only),
         out_of_line_code_(zone),
         out_of_line_code_without_safepoints_(zone),
-        source_position_table_builder_(zone),
+        source_position_table_builder_(
+            zone, options.generate_source_positions
+                      ? SourcePositionTableBuilder::RECORD_SOURCE_POSITIONS
+                      : SourcePositionTableBuilder::OMIT_SOURCE_POSITIONS),
         trapping_instructions_(zone),
         zone_(zone),
-        safepoint_table_builder_(zone_),
+        safepoint_table_builder_(zone_,
+                                 SafepointTableBuilder::LazyDeoptSupport::kNo),
         next_breakpoint_ptr_(options.breakpoints.begin()),
         next_breakpoint_end_(options.breakpoints.end()),
         next_dead_breakpoint_ptr_(options.dead_breakpoints.begin()),
         next_dead_breakpoint_end_(options.dead_breakpoints.end()),
         handlers_(zone),
+        encountered_call_instructions_(zone),
         max_steps_(options.max_steps),
         deopt_info_bytecode_offset_(options.deopt_info_bytecode_offset),
         deopt_location_kind_(options.deopt_location_kind) {
@@ -912,8 +971,8 @@ class LiftoffCompiler {
     // space in that vector. 128 entries is enough for ~94% of functions on
     // modern modules, as of 2022-06-03.
     out_of_line_code_without_safepoints_.reserve(128);
-    // OOL code *with* safepoints is only used for stack checks (at function
-    // entry and in loops) and tierup checks (at function exit).
+    // OOL code *with* safepoints is used for stack checks (at function entry
+    // and in loops), tierup checks (at function exit), and deopt points.
     out_of_line_code_.reserve(4);
 
     // If there are no breakpoints, both pointers should be nullptr.
@@ -1238,7 +1297,7 @@ class LiftoffCompiler {
                                        DebugSideTableBuilder::kAssumeSpilling));
 
     FREEZE_STATE(tierup_check);
-    __ CheckTierUp(declared_function_index(env_->module, func_index_),
+    __ CheckTierUp(defined_function_index(env_->module, func_index_),
                    budget_used, &ool->label, tierup_check);
 
     __ bind(&ool->continuation);
@@ -1267,9 +1326,8 @@ class LiftoffCompiler {
   V8_NOINLINE V8_PRESERVE_MOST void TraceFunctionEntry(FullDecoder* decoder) {
     CODE_COMMENT("trace function entry");
     __ SpillAllRegisters();
-    source_position_table_builder_.AddPosition(
-        __ pc_offset(), SourcePosition(decoder->position()), false);
     __ CallBuiltin(Builtin::kWasmTraceEnter);
+    RecordCallSourcePosition(decoder->position(), IsStatement::kNo);
     DefineSafepoint();
   }
 
@@ -1298,10 +1356,10 @@ class LiftoffCompiler {
 
     if (v8_flags.wasm_inlining) {
       CODE_COMMENT("frame setup");
-      int declared_func_index =
+      int defined_func_index =
           func_index_ - env_->module->num_imported_functions;
-      DCHECK_GE(declared_func_index, 0);
-      __ CallFrameSetupStub(declared_func_index);
+      DCHECK_GE(defined_func_index, 0);
+      __ CallFrameSetupStub(defined_func_index);
     } else {
       __ EnterFrame(StackFrame::WASM);
     }
@@ -1322,7 +1380,7 @@ class LiftoffCompiler {
               Register::from_code(
                   descriptor_->GetInputLocation(kInstanceDataParameterIndex)
                       .AsRegister()));
-    __ cache_state() -> SetInstanceCacheRegister(kWasmImplicitArgRegister);
+    __ cache_state()->SetInstanceCacheRegister(kWasmImplicitArgRegister);
 
     if (num_params) {
       CODE_COMMENT("process parameters");
@@ -1375,6 +1433,7 @@ class LiftoffCompiler {
     }
 
     DCHECK_EQ(__ num_locals(), __ cache_state()->stack_height());
+    __ RecordTaggedLocalSlots();
 
     if (V8_UNLIKELY(debug_sidetable_builder_)) {
       debug_sidetable_builder_->SetNumLocals(__ num_locals());
@@ -1431,7 +1490,7 @@ class LiftoffCompiler {
 
     if (V8_UNLIKELY(v8_flags.trace_wasm)) TraceFunctionEntry(decoder);
 
-    if (EnableCompilationHintsInfrastructure()) {
+    if (EnableCompilationHintsInfrastructure() && !for_metadata_only_) {
       base::MutexGuard mutex(&decoder->module_->compilation_hints_mutex);
       decoder->module_->feedback_slots_to_wire_byte_offsets.emplace(
           func_index_, std::vector<uint32_t>());
@@ -1445,6 +1504,20 @@ class LiftoffCompiler {
         ool->builtin == Builtin::kWasmStackGuard ||
         ool->builtin == Builtin::kWasmGrowableStackGuard;
     const bool is_tierup = ool->builtin == Builtin::kWasmTriggerTierUp;
+    const bool is_deopt_point =
+        ool->builtin == Builtin::kWasmLiftoffDeoptFinish;
+
+    if (is_deopt_point) {
+      DCHECK_NOT_NULL(frame_description_);
+#ifdef V8_ENABLE_CET_SHADOW_STACK
+      frame_description_->adapt_shadow_stack_pc_offset =
+          static_cast<uint32_t>(__ pc_offset());
+      if (v8_flags.cet_compatible) {
+        __ CallBuiltin(Builtin::kAdaptShadowStackForDeopt);
+      }
+#endif  // V8_ENABLE_CET_SHADOW_STACK
+      frame_description_->pc_offset = static_cast<uint32_t>(__ pc_offset());
+    }
 
     if (!ool->regs_to_save.is_empty()) {
       __ PushRegisters(ool->regs_to_save);
@@ -1461,9 +1534,12 @@ class LiftoffCompiler {
       WasmGrowableStackGuardDescriptor descriptor;
       DCHECK_EQ(0, descriptor.GetStackParameterCount());
       DCHECK_EQ(3, descriptor.GetRegisterParameterCount());
-      Register param_reg0 = descriptor.GetRegisterParameter(0);
-      Register param_reg1 = descriptor.GetRegisterParameter(1);
-      Register param_reg2 = descriptor.GetRegisterParameter(2);
+      Register param_reg0 =
+          WasmGrowableStackGuardDescriptor::GetRegisterParameter(0);
+      Register param_reg1 =
+          WasmGrowableStackGuardDescriptor::GetRegisterParameter(1);
+      Register param_reg2 =
+          WasmGrowableStackGuardDescriptor::GetRegisterParameter(2);
       __ LoadConstant(LiftoffRegister(param_reg0),
                       WasmValue::ForUintPtr((descriptor_->ParameterSlotCount() +
                                              descriptor_->ReturnSlotCount()) *
@@ -1476,7 +1552,7 @@ class LiftoffCompiler {
       WasmStackGuardDescriptor descriptor;
       DCHECK_EQ(0, descriptor.GetStackParameterCount());
       DCHECK_EQ(1, descriptor.GetRegisterParameterCount());
-      Register param_reg = descriptor.GetRegisterParameter(0);
+      Register param_reg = WasmStackGuardDescriptor::GetRegisterParameter(0);
       __ LoadConstant(LiftoffRegister(param_reg), WasmValue::ForUintPtr(0));
     }
 
@@ -1494,13 +1570,16 @@ class LiftoffCompiler {
       }
     }
 
-    source_position_table_builder_.AddPosition(
-        __ pc_offset(), SourcePosition(ool->position), true);
     __ CallBuiltin(builtin);
     auto pc_offset_after_call = __ pc_offset_for_safepoint();
-    auto safepoint = safepoint_table_builder_.DefineSafepoint(&asm_);
+    if (ool->position != kNoSourcePosition) {
+      RecordCallSourcePosition(ool->position, IsStatement::kYes,
+                               pc_offset_after_call);
+    }
     if (ool->safepoint_info) {
-      for (auto index : ool->safepoint_info->slots) {
+      SafepointTableBuilder::Safepoint safepoint =
+          safepoint_table_builder_.DefineSafepoint(&asm_);
+      for (int index : ool->safepoint_info->slots) {
         safepoint.DefineTaggedStackSlot(index);
       }
 
@@ -1510,7 +1589,7 @@ class LiftoffCompiler {
       // `DefineSafepointWithCalleeSavedRegisters` in `EmitBreakpoint`, used for
       // the WasmDebugBreak builtin).
       if (builtin == Builtin::kWasmTrapHandlerThrowTrap) {
-        for (auto reg : ool->safepoint_info->spills.GetGpList()) {
+        for (Register reg : ool->safepoint_info->spills.GetGpList()) {
           safepoint.DefineTaggedRegister(reg.code());
         }
       }
@@ -1526,18 +1605,25 @@ class LiftoffCompiler {
 
       __ RecordSpillsInSafepoint(safepoint, ool->regs_to_save,
                                  ool->safepoint_info->spills, index);
+    } else {
+      // Allocating the trap exception can trigger GC, and SafepointTable
+      // resolves the greatest entry.pc <= pc, so reset to an empty entry after
+      // any preceding non-empty safepoint (no-op on subsequent traps).
+      DCHECK(ool->regs_to_save.is_empty());
+      safepoint_table_builder_.DefineEmptySafepoint(&asm_);
     }
 
     DCHECK_EQ(!debug_sidetable_builder_, !ool->debug_sidetable_entry_builder);
     if (V8_UNLIKELY(ool->debug_sidetable_entry_builder)) {
       ool->debug_sidetable_entry_builder->set_pc_offset(pc_offset_after_call);
     }
-    DCHECK_EQ(ool->continuation.is_bound(), is_stack_check || is_tierup);
+    DCHECK_EQ(ool->continuation.is_bound(),
+              is_stack_check || is_tierup || is_deopt_point);
     if (is_stack_check) {
       MaybeOSR();
     }
     if (!ool->regs_to_save.is_empty()) __ PopRegisters(ool->regs_to_save);
-    if (is_stack_check || is_tierup) {
+    if (is_stack_check || is_tierup || is_deopt_point) {
       if (V8_UNLIKELY(ool->spilled_registers != nullptr)) {
         DCHECK(for_debugging_);
         for (auto& entry : ool->spilled_registers->entries) {
@@ -1558,6 +1644,9 @@ class LiftoffCompiler {
     if (DidAssemblerBailout(decoder)) return;
 
     DCHECK_EQ(decoder->control_depth(), 0);
+#ifdef DEBUG
+    DCHECK_EQ(debug_loop_depth_, 0u);
+#endif
     bool has_returns = !return_label_.is_unused();
     if (falls_through_to_implicit_return_ && has_returns) {
       uint32_t num_returns =
@@ -1568,7 +1657,12 @@ class LiftoffCompiler {
 
     if (has_returns) {
       __ bind(&return_label_);
-      __ cache_state() -> Steal(return_label_state_);
+      __ cache_state()->Steal(return_label_state_);
+      // `return_label_state_` was created with `kIgnoreLocals`, so locals are
+      // no longer in `cache_state_` (and were not spilled across the branch).
+      // Drop them so `ReturnImpl` (e.g. `TraceFunctionExit`) does not treat
+      // them as part of `cache_state_` or include them in safepoints.
+      __ DropLocals();
     }
 
     if (has_returns || falls_through_to_implicit_return_) {
@@ -1614,23 +1708,48 @@ class LiftoffCompiler {
     DCHECK_EQ(num_exceptions_, 0);
     DCHECK_NULL(next_dead_breakpoint_ptr_);
 
-    if (v8_flags.wasm_inlining && !encountered_call_instructions_.empty()) {
-      // Update the call targets stored in the WasmModule.
+    if (v8_flags.wasm_inlining && !encountered_call_instructions_.empty() &&
+        !for_metadata_only_) {
+      // Update the call targets stored in the WasmModule. Allocate and copy
+      // the call targets before taking the (module-wide) mutex, to keep the
+      // critical section short.
+      base::UniqueArray<uint32_t> new_call_targets =
+          base::UniqueCopyOf(encountered_call_instructions_);
+      const uint32_t liftoff_frame_size = __ GetTotalFrameSize();
+      const uint16_t liftoff_max_pushed_argument_slots =
+          base::checked_cast<uint16_t>(__ max_pushed_argument_slots());
+      // Only record frame/argument sizes for the debugging mode used by
+      // CompileWithLiftoffAndGetDeoptInfo and GetLiftoffFrameSize; debug
+      // compiles disable loop hints and can have different frame sizes.
+      const ForDebugging expected_for_debugging =
+          v8_flags.wasm_code_coverage ? kForDebugging : kNotForDebugging;
       TypeFeedbackStorage& type_feedback = env_->module->type_feedback;
       base::MutexGuard mutex_guard(&type_feedback.mutex);
       FunctionTypeFeedback& function_feedback =
           type_feedback.feedback_for_function[func_index_];
-      function_feedback.liftoff_frame_size = __ GetTotalFrameSize();
+      if (for_debugging_ == expected_for_debugging) {
+        if (deopt_location_kind_ != LocationKindForDeopt::kNone &&
+            function_feedback.liftoff_frame_size !=
+                FunctionTypeFeedback::kUninitializedLiftoffFrameSize) {
+          DCHECK_EQ(liftoff_frame_size, function_feedback.liftoff_frame_size);
+          DCHECK_EQ(liftoff_max_pushed_argument_slots,
+                    function_feedback.liftoff_max_pushed_argument_slots);
+        }
+        function_feedback.liftoff_frame_size = liftoff_frame_size;
+        function_feedback.liftoff_max_pushed_argument_slots =
+            liftoff_max_pushed_argument_slots;
+      }
       base::UniqueArray<uint32_t>& call_targets =
           function_feedback.call_targets;
       if (call_targets.empty()) {
-        call_targets = base::UniqueCopyOf(encountered_call_instructions_);
+        call_targets = std::move(new_call_targets);
       } else {
         DCHECK_EQ(call_targets, base::VectorOf(encountered_call_instructions_));
       }
     }
 
     if (frame_description_) {
+      DCHECK_NE(frame_description_->pc_offset, 0u);
       frame_description_->total_frame_size = __ GetTotalFrameSize();
     }
   }
@@ -1650,7 +1769,7 @@ class LiftoffCompiler {
         pinned.set(__ GetUnusedRegister(kGpReg, pinned));
     LoadObjectField(decoder, length_reg, input.gp(), no_reg,
                     offsetof(String, length_) - kHeapObjectTag, kI32,
-                    false /* is_signed */, false /* trapping */, pinned);
+                    false /* is_signed */, false /* trapping */);
     FuzzerChargeSteps(decoder, length_reg, kI32, pinned);
   }
 
@@ -1675,8 +1794,7 @@ class LiftoffCompiler {
                                    LiftoffRegList pinned = {}) {
     if (V8_LIKELY(max_steps_ == nullptr)) return;
     LiftoffRegister reg = pinned.set(__ PeekToRegister(stack_idx, pinned));
-    ValueKind kind =
-        __ cache_state() -> stack_state.end()[-1 - stack_idx].kind();
+    ValueKind kind = __ cache_state()->stack_state.end()[-1 - stack_idx].kind();
     FuzzerChargeSteps(decoder, reg, kind, pinned);
   }
 
@@ -1796,9 +1914,8 @@ class LiftoffCompiler {
       EmitBreakpoint(decoder);
     } else if (has_dead_breakpoint) {
       // A frame is paused at this position, but the breakpoint was removed.
-      // Adding a dead breakpoint here ensures that the source position exists,
-      // and that the offset to the return address is the same as in the old
-      // code.
+      // Adding a dead breakpoint here ensures that the statement source
+      // position and post-breakpoint return site still exist in the new code.
       CODE_COMMENT("dead breakpoint");
       Label cont;
       __ emit_jump(&cont);
@@ -1838,17 +1955,16 @@ class LiftoffCompiler {
 
   void EmitBreakpoint(FullDecoder* decoder) {
     DCHECK(for_debugging_);
-    source_position_table_builder_.AddPosition(
-        __ pc_offset(), SourcePosition(decoder->position()), true);
     __ CallBuiltin(Builtin::kWasmDebugBreak);
+    RecordCallSourcePosition(decoder->position());
     DefineSafepointWithCalleeSavedRegisters();
     RegisterDebugSideTableEntry(decoder,
                                 DebugSideTableBuilder::kAllowRegisters);
     MaybeOSR();
 
     // Reload cached registers.
-    Register instance_data = __ cache_state() -> cached_instance_data;
-    Register mem_start = __ cache_state() -> cached_mem_start;
+    Register instance_data = __ cache_state()->cached_instance_data;
+    Register mem_start = __ cache_state()->cached_mem_start;
     __ RestoreCachedRegisters(instance_data, instance_data != no_reg, mem_start,
                               mem_start != no_reg,
                               __ cache_state()->cached_mem_index);
@@ -1863,21 +1979,67 @@ class LiftoffCompiler {
   void Block(FullDecoder* decoder, Control* block) { PushControl(block); }
 
   void Loop(FullDecoder* decoder, Control* loop) {
-    // Before entering a loop, spill all locals to the stack, in order to free
-    // the cache registers, and to avoid unnecessarily reloading stack values
-    // into registers at branches.
-    //
-    // Note: We experimented with implementing better strategies here, involving
-    // pre-analysis of the function, to eliminate redundant per-iteration
-    // reloads of loop-invariant locals. But the added complexity did not
-    // significantly improve performance; the current strategy works well enough
-    // and a pre-pass is not worth it.
-    __ SpillLocals();
-
+    // Spill loop inputs first so any register shared between a loop argument
+    // and a loop-read register local drops back to single ownership.
     __ SpillLoopArgs(loop->start_merge.arity);
+
+    // Before entering a loop, spill non-loop-read locals to the stack so
+    // back-edges merge cleanly without extra reloading, while keeping
+    // loop-read register locals (function-wide union identified during upfront
+    // validation) pinned in registers when no loop in the function contains
+    // calls. See docs/wasm/liftoff.md.
+    uint32_t keep_locals_mask =
+        use_loop_hints_ ? hints_.loop_read_locals_mask() : 0;
+    if (keep_locals_mask == 0) {
+      __ SpillLocals();
+    } else {
+      // Reserve 60% of the GP cache register pool (at least 3 regs on 5-reg
+      // ia32; 6 of 10 on x64, capping pinned GP locals at 4) and half of the
+      // FP/SIMD pools for temporaries inside the loop body so pinning locals
+      // avoids extra in-loop spills.
+      constexpr int kMinFreeGpRegs = std::max<int>(
+          3, static_cast<int>(kLiftoffAssemblerGpCacheRegs.Count()) * 3 / 5);
+      constexpr int kMinFreeFpRegs = kLiftoffAssemblerFpCacheRegs.Count() / 2;
+      constexpr int kMinFreeSimdRegs =
+          kLiftoffAssemblerSimd128CacheRegs.Count() / 2;
+      __ SpillLocalsForLoop(keep_locals_mask, kMinFreeGpRegs, kMinFreeFpRegs,
+                            kMinFreeSimdRegs);
+    }
+
+    // Hoist memory 0 base pointer (and instance data if needed) before loops in
+    // single-memory functions whose loops are call-free and access linear
+    // memory, eliminating per-iteration `[instance + kMemory0StartOffset]`
+    // reloads. `use_loop_hints_` is a function-wide profitability heuristic;
+    // soundness against any unpredicted spill or `memory.grow` is always
+    // preserved by `SpillAllRegisters` clearing cache registers and back-edge
+    // `MergeStackWith(kBackwardJump)` reloading them. See docs/wasm/liftoff.md.
+    if (use_loop_hints_ && hints_.has_mem_access_in_loop() &&
+        env_->module->memories.size() == 1 &&
+        __ cache_state()->cached_mem_index != 0) {
+      DCHECK_EQ(no_reg, __ cache_state()->cached_mem_start);
+      LiftoffRegList free_gp =
+          kGpCacheRegList.MaskOut(__ cache_state()->used_registers);
+      // Reserve enough free GP registers after hoisting for address/index
+      // calculations inside the loop body (at least 3 on 5-reg ia32; 4 on
+      // 10-reg x64, so hoisting can still take 1-2 regs from `kMinFreeGpRegs`).
+      constexpr int kMinFreeGpAfterHoist = std::max<int>(
+          3, static_cast<int>(kLiftoffAssemblerGpCacheRegs.Count()) / 2 - 1);
+      int needed =
+          1 + (__ cache_state()->cached_instance_data == no_reg ? 1 : 0);
+      if (static_cast<int>(free_gp.GetNumRegsSet()) >=
+          kMinFreeGpAfterHoist + needed) {
+        GetMemoryStart_Slow(0, {});
+      }
+    }
 
     // Loop labels bind at the beginning of the block.
     __ bind(loop->label.get());
+
+#ifdef DEBUG
+    if (++debug_loop_depth_ == 1 && use_loop_hints_) {
+      __ set_disallow_spill_all_registers(true);
+    }
+#endif
 
     // Save the current cache state for the merge when jumping to this loop.
     loop->label_state.Split(*__ cache_state());
@@ -1899,6 +2061,14 @@ class LiftoffCompiler {
   void Try(FullDecoder* decoder, Control* block) {
     block->try_info = zone_->New<TryInfo>(zone_);
     PushControl(block);
+  }
+
+  void ClearPendingMessage() {
+    CODE_COMMENT("clear pending message");
+    Register the_hole = __ GetUnusedRegister(kGpReg, {}).gp();
+    __ LoadFullPointer(the_hole, kRootRegister,
+                       IsolateData::root_slot_offset(RootIndex::kTheHoleValue));
+    __ StoreRootRelative(IsolateData::pending_message_offset(), the_hole);
   }
 
   // Load the property in {kReturnRegister0}.
@@ -1944,10 +2114,10 @@ class LiftoffCompiler {
 
     CODE_COMMENT("load expected exception tag");
     Register imm_tag = pinned.set(__ GetUnusedRegister(kGpReg, pinned)).gp();
-    LOAD_PROTECTED_PTR_INSTANCE_FIELD(imm_tag, TagsTable, pinned);
+    LOAD_TAGGED_PTR_INSTANCE_FIELD(imm_tag, TagsTable, pinned);
     __ LoadTaggedPointer(
         imm_tag, imm_tag, no_reg,
-        TrustedFixedArray::OffsetOfElementAt(imm.index) - kHeapObjectTag);
+        FixedArray::OffsetOfElementAt(imm.index) - kHeapObjectTag);
 
     CODE_COMMENT("compare tags");
 
@@ -1964,13 +2134,6 @@ class LiftoffCompiler {
       __ LoadFullPointer(
           undefined.gp(), kRootRegister,
           IsolateData::root_slot_offset(RootIndex::kUndefinedValue));
-      LiftoffRegister js_tag = pinned.set(__ GetUnusedRegister(kGpReg, pinned));
-      LOAD_TAGGED_PTR_INSTANCE_FIELD(js_tag.gp(), NativeContext, pinned);
-      __ LoadTaggedPointer(
-          js_tag.gp(), js_tag.gp(), no_reg,
-          NativeContext::SlotOffset(Context::WASM_JS_TAG_INDEX));
-      __ LoadTaggedPointer(js_tag.gp(), js_tag.gp(), no_reg,
-                           offsetof(WasmTagObject, tag_) - kHeapObjectTag);
       {
         LiftoffAssembler::CacheState initial_state(zone_);
         LiftoffAssembler::CacheState end_state(zone_);
@@ -2000,8 +2163,18 @@ class LiftoffCompiler {
         __ cache_state()->Split(initial_state);
         {
           FREEZE_STATE(state_merged_explicitly);
-          __ emit_cond_jump(kNotEqual, &uncaught, kRefNull, imm_tag,
-                            js_tag.gp(), state_merged_explicitly);
+          Register js_tag = undefined.gp();
+#if V8_STATIC_ROOTS_BOOL
+          __ LoadConstant(LiftoffRegister(js_tag),
+                          WasmValue(static_cast<uint32_t>(
+                              StaticReadOnlyRoot::kWasmJSExceptionTag)));
+#else
+          __ LoadFullPointer(
+              js_tag, kRootRegister,
+              IsolateData::root_slot_offset(RootIndex::kWasmJSExceptionTag));
+#endif
+          __ emit_cond_jump(kNotEqual, &uncaught, kRefNull, imm_tag, js_tag,
+                            state_merged_explicitly);
         }
         // Case 2: A JS exception, and the expected tag is JSTag.
         // TODO(thibaudm): Can we avoid some state splitting/stealing by
@@ -2039,14 +2212,16 @@ class LiftoffCompiler {
       GetExceptionValues(decoder, __ cache_state()->stack_state.back(),
                          imm.tag);
     }
+    ClearPendingMessage();
     if (!block->try_info->in_handler) {
       block->try_info->in_handler = true;
       num_exceptions_++;
     }
   }
 
-  void Rethrow(FullDecoder* decoder, const VarState& exception) {
-    CallBuiltin(Builtin::kWasmRethrow, MakeSig::Params(kRef), {exception},
+  void Rethrow(FullDecoder* decoder, const VarState& exception,
+               Builtin builtin = Builtin::kWasmRethrow) {
+    CallBuiltin(builtin, MakeSig::Params(kRef), {exception},
                 decoder->position());
   }
 
@@ -2077,11 +2252,14 @@ class LiftoffCompiler {
     }
   }
 
-  void Rethrow(FullDecoder* decoder, Control* try_block) {
+  void Rethrow(FullDecoder* decoder, Control* try_block, RethrowKind kind) {
     int index = try_block->try_info->catch_state.stack_height() - 1;
     auto& exception = __ cache_state()->stack_state[index];
-    Rethrow(decoder, exception);
-    int pc_offset = __ pc_offset();
+    Builtin builtin = kind == RethrowKind::kExplicit ? Builtin::kWasmThrowRef
+                                                     : Builtin::kWasmRethrow;
+    Rethrow(decoder, exception, builtin);
+    int pc_offset = __ pc_offset_for_safepoint();
+    RegisterDebugSideTableEntry(decoder, DebugSideTableBuilder::kDidSpill);
     MaybeOSR();
     EmitLandingPad(decoder, pc_offset);
   }
@@ -2091,6 +2269,12 @@ class LiftoffCompiler {
     DCHECK_EQ(decoder->control_at(0), block);
     __ bind(&block->try_info->catch_label);
     __ cache_state()->Split(block->try_info->catch_state);
+    // Only clear the pending message for an explicit `catch_all`. An implicit
+    // catch-all at the end of a `try`/`catch` immediately rethrows to continue
+    // unwinding and must preserve the original pending message.
+    if (block->is_try_catchall()) {
+      ClearPendingMessage();
+    }
     if (!block->try_info->in_handler) {
       block->try_info->in_handler = true;
       num_exceptions_++;
@@ -2119,6 +2303,7 @@ class LiftoffCompiler {
       if (catch_case.kind == kCatchAll) {
         __ DropValues(1);
       }
+      ClearPendingMessage();
       BrOrRet(decoder, catch_case.br_imm.depth);
       return;
     }
@@ -2133,13 +2318,13 @@ class LiftoffCompiler {
 
     CODE_COMMENT("load expected exception tag");
     Register imm_tag = pinned.set(__ GetUnusedRegister(kGpReg, pinned)).gp();
-    LOAD_PROTECTED_PTR_INSTANCE_FIELD(imm_tag, TagsTable, pinned);
-    __ LoadTaggedPointer(imm_tag, imm_tag, no_reg,
-                         TrustedFixedArray::OffsetOfElementAt(
-                             catch_case.maybe_tag.tag_imm.index) -
-                             kHeapObjectTag);
+    LOAD_TAGGED_PTR_INSTANCE_FIELD(imm_tag, TagsTable, pinned);
+    __ LoadTaggedPointer(
+        imm_tag, imm_tag, no_reg,
+        FixedArray::OffsetOfElementAt(catch_case.maybe_tag.tag_imm.index) -
+            kHeapObjectTag);
 
-    VarState exn = __ cache_state() -> stack_state.back();
+    VarState exn = __ cache_state()->stack_state.back();
 
     CODE_COMMENT("compare tags");
     if (catch_case.maybe_tag.tag_imm.tag->sig->parameter_count() == 1 &&
@@ -2155,13 +2340,6 @@ class LiftoffCompiler {
       __ LoadFullPointer(
           undefined.gp(), kRootRegister,
           IsolateData::root_slot_offset(RootIndex::kUndefinedValue));
-      LiftoffRegister js_tag = pinned.set(__ GetUnusedRegister(kGpReg, pinned));
-      LOAD_TAGGED_PTR_INSTANCE_FIELD(js_tag.gp(), NativeContext, pinned);
-      __ LoadTaggedPointer(
-          js_tag.gp(), js_tag.gp(), no_reg,
-          NativeContext::SlotOffset(Context::WASM_JS_TAG_INDEX));
-      __ LoadTaggedPointer(js_tag.gp(), js_tag.gp(), no_reg,
-                           offsetof(WasmTagObject, tag_) - kHeapObjectTag);
       {
         LiftoffAssembler::CacheState initial_state(zone_);
         LiftoffAssembler::CacheState end_state(zone_);
@@ -2189,11 +2367,21 @@ class LiftoffCompiler {
         __ emit_jump(&done);
 
         __ bind(&js_exception);
-        __ cache_state() -> Split(initial_state);
+        __ cache_state()->Split(initial_state);
         {
           FREEZE_STATE(state_merged_explicitly);
-          __ emit_cond_jump(kNotEqual, &uncaught, kRefNull, imm_tag,
-                            js_tag.gp(), state_merged_explicitly);
+          Register js_tag = undefined.gp();
+#if V8_STATIC_ROOTS_BOOL
+          __ LoadConstant(LiftoffRegister(js_tag),
+                          WasmValue(static_cast<uint32_t>(
+                              StaticReadOnlyRoot::kWasmJSExceptionTag)));
+#else
+          __ LoadFullPointer(
+              js_tag, kRootRegister,
+              IsolateData::root_slot_offset(RootIndex::kWasmJSExceptionTag));
+#endif
+          __ emit_cond_jump(kNotEqual, &uncaught, kRefNull, imm_tag, js_tag,
+                            state_merged_explicitly);
         }
         // Case 2: A JS exception, and the expected tag is JSTag.
         // TODO(thibaudm): Can we avoid some state splitting/stealing by
@@ -2210,12 +2398,12 @@ class LiftoffCompiler {
         // Case 3: Either a wasm exception with a mismatching tag, or a JS
         // exception but the expected tag is not JSTag.
         __ bind(&uncaught);
-        __ cache_state() -> Steal(initial_state);
+        __ cache_state()->Steal(initial_state);
         __ MergeFullStackWith(block->try_info->catch_state);
         __ emit_jump(&block->try_info->catch_label);
 
         __ bind(&done);
-        __ cache_state() -> Steal(end_state);
+        __ cache_state()->Steal(end_state);
       }
     } else {
       {
@@ -2244,6 +2432,7 @@ class LiftoffCompiler {
       __ Fill(reg, exn.offset(), kRefNull);
       __ PushRegister(kRefNull, reg);
     }
+    ClearPendingMessage();
     // There is an extra copy of the exception at this point, below the unpacked
     // values (if any). It will be dropped in the branch below.
     BrOrRet(decoder, catch_case.br_imm.depth);
@@ -2251,15 +2440,20 @@ class LiftoffCompiler {
     if (is_last && !decoder->HasCatchAll(block)) {
       __ bind(&block->try_info->catch_label);
       __ cache_state()->Steal(block->try_info->catch_state);
-      ThrowRef(decoder, nullptr);
+      // Unmatched exception: rethrow without clearing the pending message or
+      // firing a new throw event.
+      ThrowRef(decoder, Builtin::kWasmRethrow);
     }
   }
 
   void ThrowRef(FullDecoder* decoder, Value*) {
     // Like Rethrow, but pops the exception from the stack.
+    ThrowRef(decoder, Builtin::kWasmThrowRef);
+  }
+
+  void ThrowRef(FullDecoder* decoder, Builtin builtin) {
     VarState exn = __ PopVarState();
-    CallBuiltin(Builtin::kWasmThrowRef, MakeSig::Params(kRef), {exn},
-                decoder->position());
+    CallBuiltin(builtin, MakeSig::Params(kRef), {exn}, decoder->position());
     int pc_offset = __ pc_offset_for_safepoint();
     RegisterDebugSideTableEntry(decoder, DebugSideTableBuilder::kDidSpill);
     MaybeOSR();
@@ -2510,7 +2704,15 @@ class LiftoffCompiler {
   }
 
   void PopControl(FullDecoder* decoder, Control* c) {
-    if (c->is_loop()) return;  // A loop just falls through.
+    if (c->is_loop()) {
+#ifdef DEBUG
+      DCHECK_GT(debug_loop_depth_, 0u);
+      if (--debug_loop_depth_ == 0) {
+        __ set_disallow_spill_all_registers(false);
+      }
+#endif
+      return;  // A loop just falls through.
+    }
     if (c->is_onearmed_if()) {
       // Special handling for one-armed ifs.
       FinishOneArmedIf(decoder, c);
@@ -2557,7 +2759,10 @@ class LiftoffCompiler {
         ExternalReferenceTable::NameOfIsolateIndependentAddress(
             ext_ref.address(), IsolateGroup::current()->external_ref_table()));
 
-    // Before making a call, spill all cache registers.
+    // Before making a call, spill all cache registers. Stack-buffer C calls
+    // back rare architecture/CPU-feature/FP16 fallbacks intentionally not
+    // mirrored in `FunctionBodyHints`.
+    LiftoffAssembler::AllowSpillAllRegistersScope allow_spill(asm_);
     __ SpillAllRegisters();
 
     // Store arguments on our stack, then align the stack for calling to C.
@@ -2822,6 +3027,7 @@ class LiftoffCompiler {
         return EmitUnOp<kI32, kI32>(
             [this](LiftoffRegister dst, LiftoffRegister src) {
               if (__ emit_i32_popcnt(dst.gp(), src.gp())) return;
+              LiftoffAssembler::AllowSpillAllRegistersScope allow_spill(asm_);
               LiftoffRegister result =
                   GenerateCCall(kI32, {VarState{kI32, src, 0}},
                                 ExternalReference::wasm_word32_popcnt());
@@ -2831,6 +3037,7 @@ class LiftoffCompiler {
         return EmitUnOp<kI64, kI64>(
             [this](LiftoffRegister dst, LiftoffRegister src) {
               if (__ emit_i64_popcnt(dst, src)) return;
+              LiftoffAssembler::AllowSpillAllRegistersScope allow_spill(asm_);
               // The c function returns i32. We will zero-extend later.
               LiftoffRegister result =
                   GenerateCCall(kI32, {VarState{kI64, src, 0}},
@@ -2857,7 +3064,7 @@ class LiftoffCompiler {
         return;
       }
       case kExprExternConvertAny: {
-        VarState input_state = __ cache_state() -> stack_state.back();
+        VarState input_state = __ cache_state()->stack_state.back();
         CallBuiltin(Builtin::kWasmExternConvertAny,
                     MakeSig::Returns(kRefNull).Params(kRefNull), {input_state},
                     decoder->position());
@@ -3152,7 +3359,7 @@ class LiftoffCompiler {
                             &LiftoffAssembler::emit_i64_shri);
       case kExprI64Rol:
 #if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64 || V8_TARGET_ARCH_LOONG64 || \
-    V8_TARGET_ARCH_MIPS64
+    V8_TARGET_ARCH_MIPS64 || V8_TARGET_ARCH_S390X
         return EmitI64Shift(&LiftoffAssembler::emit_i64_rol,
                             &LiftoffAssembler::emit_i64_roli);
 #else
@@ -3160,7 +3367,7 @@ class LiftoffCompiler {
 #endif
       case kExprI64Ror:
 #if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64 || V8_TARGET_ARCH_LOONG64 || \
-    V8_TARGET_ARCH_MIPS64
+    V8_TARGET_ARCH_MIPS64 || V8_TARGET_ARCH_S390X
         return EmitI64Shift(&LiftoffAssembler::emit_i64_ror,
                             &LiftoffAssembler::emit_i64_rori);
 #else
@@ -3355,7 +3562,7 @@ class LiftoffCompiler {
     // Compute the lowest address of the two 64bit inputs.
     // The top of the stack has the lowest address (stack grows down).
     // The top value is at the back of the stack_state.
-    int stack_offset = __ cache_state() -> stack_state.back().offset();
+    int stack_offset = __ cache_state()->stack_state.back().offset();
 
     LiftoffRegister addr_reg = __ GetUnusedRegister(kGpReg, {});
     __ LoadSpillAddress(addr_reg.gp(), stack_offset,
@@ -3397,7 +3604,7 @@ class LiftoffCompiler {
     // Compute the lowest address of the four 64bit inputs.
     // The top of the stack has the lowest address (stack grows down).
     // The top value is at the back of the stack_state.
-    int stack_offset = __ cache_state() -> stack_state.back().offset();
+    int stack_offset = __ cache_state()->stack_state.back().offset();
 
     LiftoffRegister addr_reg = __ GetUnusedRegister(kGpReg, {});
     __ LoadSpillAddress(addr_reg.gp(), stack_offset,
@@ -3460,12 +3667,6 @@ class LiftoffCompiler {
 #endif
   }
 
-  void TraceInstruction(FullDecoder* decoder, uint32_t markid) {
-#if V8_TARGET_ARCH_X64
-    __ emit_trace_instruction(markid);
-#endif
-  }
-
   void I32Const(FullDecoder* decoder, Value* result, int32_t value) {
     __ PushConstant(kI32, value);
   }
@@ -3508,7 +3709,7 @@ class LiftoffCompiler {
   }
 
   void RefFunc(FullDecoder* decoder, uint32_t function_index, Value* result) {
-    Register instance_data = __ cache_state() -> cached_instance_data;
+    Register instance_data = __ cache_state()->cached_instance_data;
     if (instance_data == no_reg) {
       instance_data = __ GetUnusedRegister(kGpReg, {}).gp();
       __ LoadInstanceDataFromFrame(instance_data);
@@ -3569,9 +3770,9 @@ class LiftoffCompiler {
       WasmTraceExitDescriptor descriptor;
       DCHECK_EQ(0, descriptor.GetStackParameterCount());
       DCHECK_EQ(1, descriptor.GetRegisterParameterCount());
-      Register param_reg = descriptor.GetRegisterParameter(0);
+      Register param_reg = WasmTraceExitDescriptor::GetRegisterParameter(0);
       if (num_returns == 1) {
-        auto& return_slot = __ cache_state() -> stack_state.back();
+        auto& return_slot = __ cache_state()->stack_state.back();
         if (return_slot.is_const()) {
           __ Spill(&return_slot);
         }
@@ -3583,9 +3784,9 @@ class LiftoffCompiler {
         compiler_->LoadSmi(LiftoffRegister{param_reg}, 0);
       }
 
-      compiler_->source_position_table_builder_.AddPosition(
-          __ pc_offset(), SourcePosition(decoder->position()), false);
       __ CallBuiltin(Builtin::kWasmTraceExit);
+      compiler_->RecordCallSourcePosition(decoder->position(),
+                                          IsStatement::kNo);
       compiler_->DefineSafepoint();
     }
 
@@ -3600,10 +3801,22 @@ class LiftoffCompiler {
     SaveAndUnfreezeCacheState saved_state_;
   };
 
+  // Computes the tier-up budget cost charged at a return or tail call.
+  // Tail calls pass `extra_calls = 1` because TierupCheckOnTailCall runs
+  // before CallDirect/CallIndirectImpl/CallRefImpl (which only increment
+  // `num_calls_` for non-tail calls).
+  int ReturnTierUpCost(int extra_calls) const {
+    int64_t calls = int64_t{num_calls_} + extra_calls;
+    int call_bonus = static_cast<int>(
+        std::min<int64_t>(kMaxTierUpCallBonus, calls * kTierUpCostPerCall));
+    int body_cost = std::min(__ pc_offset(), kMaxTierUpReturnBodyCost);
+    return kTierUpCostForFunctionEntry + call_bonus + body_cost;
+  }
+
   void TierupCheckOnTailCall(FullDecoder* decoder) {
     if (!dynamic_tiering()) return;
     TierupCheck(decoder, decoder->position(),
-                __ pc_offset() + kTierUpCostForFunctionEntry);
+                ReturnTierUpCost(/*extra_calls=*/1));
   }
 
   void DoReturn(FullDecoder* decoder, uint32_t /* drop values */) {
@@ -3633,8 +3846,7 @@ class LiftoffCompiler {
       return;
     }
     if (dynamic_tiering()) {
-      TierupCheck(decoder, decoder->position(),
-                  __ pc_offset() + kTierUpCostForFunctionEntry);
+      TierupCheck(decoder, decoder->position(), ReturnTierUpCost(0));
     }
     size_t num_returns = decoder->sig_->return_count();
     if (num_returns > 0) __ MoveToReturnLocations(decoder->sig_, descriptor_);
@@ -3645,23 +3857,25 @@ class LiftoffCompiler {
 
   void LocalGet(FullDecoder* decoder, Value* result,
                 const IndexImmediate& imm) {
-    auto local_slot = __ cache_state()->stack_state[imm.index];
-    __ cache_state()->stack_state.emplace_back(
-        local_slot.kind(), __ NextSpillOffset(local_slot.kind()));
-    auto* slot = &__ cache_state()->stack_state.back();
-    if (local_slot.is_reg()) {
+#ifdef DEBUG
+    DCHECK_IMPLIES(debug_loop_depth_ > 0 && hints_.is_valid() &&
+                       imm.index < FunctionBodyHints::kMaxTrackedLoopLocals,
+                   (hints_.loop_read_locals_mask() & (1u << imm.index)) != 0);
+#endif
+    VarState local_slot = __ cache_state()->stack_state[imm.index];
+    // Copying an existing local preserves its kind, so {has_ref_values_} was
+    // already updated when the local was initialized.
+    int offset = __ NextSpillOffset(local_slot.kind());
+    if (V8_LIKELY(local_slot.is_reg())) {
       __ cache_state()->inc_used(local_slot.reg());
-      slot->MakeRegister(local_slot.reg());
-    } else if (local_slot.is_const()) {
-      slot->MakeConstant(local_slot.i32_const());
-    } else {
-      DCHECK(local_slot.is_stack());
-      auto rc = reg_class_for(local_slot.kind());
+    } else if (local_slot.is_stack()) {
+      RegClass rc = reg_class_for(local_slot.kind());
       LiftoffRegister reg = __ GetUnusedRegister(rc, {});
       __ cache_state()->inc_used(reg);
-      slot->MakeRegister(reg);
       __ Fill(reg, local_slot.offset(), local_slot.kind());
+      local_slot.MakeRegister(reg);
     }
+    __ cache_state()->stack_state.push_back(local_slot.WithOffset(offset));
   }
 
   void LocalSetFromStackSlot(VarState* dst_slot, uint32_t local_index) {
@@ -4186,7 +4400,7 @@ class LiftoffCompiler {
       spilling = DebugSideTableBuilder::kAllowRegisters;
 
       safepoint_info = zone_->New<OutOfLineSafepointInfo>(zone_);
-      __ cache_state() -> GetTaggedSlotsForOOLCode(
+      __ cache_state()->GetTaggedSlotsForOOLCode(
           &safepoint_info->slots, &safepoint_info->spills,
           LiftoffAssembler::CacheState::SpillLocation::kTopOfStack);
       list = &out_of_line_code_;
@@ -4203,7 +4417,8 @@ class LiftoffCompiler {
     kDontCheckAlignment = false
   };
 
-  // Returns the GP {index} register holding the ptrsized index.
+  // Returns the GP {index} register holding the ptrsized index. For memory32,
+  // its high word may not be cleared, see {emit_u32_index_bounds_check}.
   // Note that the {index} will typically not be pinned, but the returned
   // register will be pinned by the caller. This avoids one pinned register if
   // {full_index} is a pair.
@@ -4275,11 +4490,8 @@ class LiftoffCompiler {
     SCOPED_CODE_COMMENT("bounds check memory");
 
     pinned.set(index_ptrsize);
-    // Convert the index to ptrsize, bounds-checking the high word on 32-bit
-    // systems for memory64.
-    if (!memory->is_memory64()) {
-      __ emit_u32_to_uintptr(index_ptrsize, index_ptrsize);
-    } else if (kSystemPointerSize == kInt32Size) {
+    // Bounds-check the high word on 32-bit systems for memory64.
+    if (memory->is_memory64() && kSystemPointerSize == kInt32Size) {
       DCHECK_GE(kMaxUInt32, memory->max_memory_size);
       OolTrapLabel trap =
           AddOutOfLineTrap(decoder, Builtin::kThrowWasmTrapMemOutOfBounds);
@@ -4330,8 +4542,13 @@ class LiftoffCompiler {
     __ emit_ptrsize_sub(effective_size_reg.gp(), mem_size.gp(),
                         end_offset_reg.gp());
 
-    __ emit_cond_jump(kUnsignedGreaterThanEqual, trap.label(), kIntPtrKind,
-                      index_ptrsize, effective_size_reg.gp(), trap.frozen());
+    if (memory->is_memory64()) {
+      __ emit_cond_jump(kUnsignedGreaterThanEqual, trap.label(), kIntPtrKind,
+                        index_ptrsize, effective_size_reg.gp(), trap.frozen());
+    } else {
+      __ emit_u32_index_bounds_check(index_ptrsize, effective_size_reg.gp(),
+                                     trap.label(), trap.frozen());
+    }
     return index_ptrsize;
   }
 
@@ -4368,6 +4585,7 @@ class LiftoffCompiler {
 
   void TraceGlobalOperation(uint32_t global_index, bool is_store,
                             WasmCodePosition position) {
+    LiftoffAssembler::AllowSpillAllRegistersScope allow_spill(asm_);
     __ SpillAllRegisters();
 
     LiftoffRegList pinned;
@@ -4387,14 +4605,13 @@ class LiftoffCompiler {
     WasmTraceGlobalDescriptor descriptor;
     DCHECK_EQ(0, descriptor.GetStackParameterCount());
     DCHECK_EQ(1, descriptor.GetRegisterParameterCount());
-    Register param_reg = descriptor.GetRegisterParameter(0);
+    Register param_reg = WasmTraceGlobalDescriptor::GetRegisterParameter(0);
     if (info.gp() != param_reg) {
       __ Move(param_reg, info.gp(), kIntPtrKind);
     }
 
-    source_position_table_builder_.AddPosition(__ pc_offset(),
-                                               SourcePosition(position), false);
     __ CallBuiltin(Builtin::kWasmTraceGlobal);
+    RecordCallSourcePosition(position, IsStatement::kNo);
     DefineSafepoint();
 
     __ DeallocateStackSlot(sizeof(GlobalTracingInfo));
@@ -4406,6 +4623,7 @@ class LiftoffCompiler {
     DCHECK(v8_flags.trace_wasm_memory);
     SCOPED_CODE_COMMENT("TraceMemoryOperation");
     // Before making the runtime call, spill all cache registers.
+    LiftoffAssembler::AllowSpillAllRegistersScope allow_spill(asm_);
     __ SpillAllRegisters();
 
     LiftoffRegList pinned;
@@ -4464,14 +4682,13 @@ class LiftoffCompiler {
     WasmTraceMemoryDescriptor descriptor;
     DCHECK_EQ(0, descriptor.GetStackParameterCount());
     DCHECK_EQ(1, descriptor.GetRegisterParameterCount());
-    Register param_reg = descriptor.GetRegisterParameter(0);
+    Register param_reg = WasmTraceMemoryDescriptor::GetRegisterParameter(0);
     if (info.gp() != param_reg) {
       __ Move(param_reg, info.gp(), kIntPtrKind);
     }
 
-    source_position_table_builder_.AddPosition(__ pc_offset(),
-                                               SourcePosition(position), false);
     __ CallBuiltin(Builtin::kWasmTraceMemory);
+    RecordCallSourcePosition(position, IsStatement::kNo);
     DefineSafepoint();
 
     __ DeallocateStackSlot(sizeof(MemoryTracingInfo));
@@ -4513,6 +4730,11 @@ class LiftoffCompiler {
   }
 
   V8_INLINE Register GetMemoryStart(int memory_index, LiftoffRegList pinned) {
+#ifdef DEBUG
+    DCHECK_IMPLIES(debug_loop_depth_ > 0 && hints_.is_valid() &&
+                       !hints_.has_calls_in_loop(),
+                   hints_.has_mem_access_in_loop());
+#endif
     if (memory_index == __ cache_state()->cached_mem_index) {
       Register memory_start = __ cache_state()->cached_mem_start;
       DCHECK_NE(no_reg, memory_start);
@@ -4558,22 +4780,14 @@ class LiftoffCompiler {
     DCHECK_EQ(index_val.type.kind(), index_slot.kind());
     bool i64_offset = imm.memory->is_memory64();
     DCHECK_EQ(i64_offset ? kI64 : kI32, index_slot.kind());
+    std::optional<LiftoffRegister> value;
     if (IndexStaticallyInBounds(imm.memory, index_slot, type.size(), &offset)) {
       __ cache_state()->stack_state.pop_back();
       SCOPED_CODE_COMMENT("load from memory (constant offset)");
       LiftoffRegList pinned;
       Register mem = pinned.set(GetMemoryStart(imm.mem_index, pinned));
-      LiftoffRegister value = pinned.set(__ GetUnusedRegister(rc, pinned));
-      __ Load(value, mem, no_reg, offset, type, nullptr, true, i64_offset);
-      if (needs_f16_to_f32_conv) {
-        LiftoffRegister dst = __ GetUnusedRegister(kFpReg, {});
-        auto conv_ref = ExternalReference::wasm_float16_to_float32();
-        GenerateCCallWithStackBuffer(&dst, kVoid, kF32,
-                                     {VarState{kI16, value, 0}}, conv_ref);
-        __ PushRegister(kF32, dst);
-      } else {
-        __ PushRegister(kind, value);
-      }
+      value = pinned.set(__ GetUnusedRegister(rc, pinned));
+      __ Load(*value, mem, no_reg, offset, type, nullptr, true, i64_offset);
     } else {
       LiftoffRegister full_index = __ PopToRegister();
       index =
@@ -4586,29 +4800,38 @@ class LiftoffCompiler {
       // Load the memory start address only now to reduce register pressure
       // (important on ia32).
       Register mem = pinned.set(GetMemoryStart(imm.mem_index, pinned));
-      LiftoffRegister value = pinned.set(__ GetUnusedRegister(rc, pinned));
+      value = pinned.set(__ GetUnusedRegister(rc, pinned));
 
       uint32_t trapping_load_pc = 0;
-      __ Load(value, mem, index, offset, type, &trapping_load_pc, true,
+      __ Load(*value, mem, index, offset, type, &trapping_load_pc, true,
               i64_offset);
       if (imm.memory->bounds_checks == kTrapHandler) {
         RegisterTrappingInstruction(decoder, trapping_load_pc);
       }
-      if (needs_f16_to_f32_conv) {
-        LiftoffRegister dst = __ GetUnusedRegister(kFpReg, {});
-        auto conv_ref = ExternalReference::wasm_float16_to_float32();
-        GenerateCCallWithStackBuffer(&dst, kVoid, kF32,
-                                     {VarState{kI16, value, 0}}, conv_ref);
-        __ PushRegister(kF32, dst);
-      } else {
-        __ PushRegister(kind, value);
-      }
     }
 
-    if (V8_UNLIKELY(v8_flags.trace_wasm_memory)) {
-      TraceMemoryOperation(false, imm.mem_index,
-                           type.mem_type().representation(), index, offset,
-                           decoder->position());
+    if (needs_f16_to_f32_conv) {
+      if (V8_UNLIKELY(v8_flags.trace_wasm_memory)) {
+        // Trace before the C conversion call clobbers `index`, pushing `value`
+        // so TraceMemoryOperation's SpillAllRegisters preserves it.
+        __ PushRegister(kind, *value);
+        TraceMemoryOperation(false, imm.mem_index,
+                             type.mem_type().representation(), index, offset,
+                             decoder->position());
+        value = __ PopToRegister();
+      }
+      LiftoffRegister dst = __ GetUnusedRegister(kFpReg, {});
+      auto conv_ref = ExternalReference::wasm_float16_to_float32();
+      GenerateCCallWithStackBuffer(&dst, kVoid, kF32,
+                                   {VarState{kI16, *value, 0}}, conv_ref);
+      __ PushRegister(kF32, dst);
+    } else {
+      __ PushRegister(kind, *value);
+      if (V8_UNLIKELY(v8_flags.trace_wasm_memory)) {
+        TraceMemoryOperation(false, imm.mem_index,
+                             type.mem_type().representation(), index, offset,
+                             decoder->position());
+      }
     }
   }
 
@@ -4885,17 +5108,20 @@ class LiftoffCompiler {
     DCHECK_EQ(machine_type(kI32), descriptor.GetParameterType(0));
     DCHECK_EQ(machine_type(kI32), descriptor.GetParameterType(1));
 
-    Register num_pages_param_reg = descriptor.GetRegisterParameter(1);
+    Register num_pages_param_reg =
+        WasmMemoryGrowDescriptor::GetRegisterParameter(1);
     if (num_pages.gp() != num_pages_param_reg) {
       __ Move(num_pages_param_reg, num_pages.gp(), kI32);
     }
 
     // Load the constant after potentially moving the {num_pages} register to
     // avoid overwriting it.
-    Register mem_index_param_reg = descriptor.GetRegisterParameter(0);
+    Register mem_index_param_reg =
+        WasmMemoryGrowDescriptor::GetRegisterParameter(0);
     __ LoadConstant(LiftoffRegister{mem_index_param_reg}, WasmValue(imm.index));
 
     __ CallBuiltin(Builtin::kWasmMemoryGrow);
+    RecordCallSourcePosition(decoder->position());
     DefineSafepoint();
     RegisterDebugSideTableEntry(decoder, DebugSideTableBuilder::kDidSpill);
     MaybeOSR();
@@ -5042,7 +5268,7 @@ class LiftoffCompiler {
       // Emit the end merge of the if/else split we materialized.
       SCOPED_CODE_COMMENT("End merge of optimized prototype setup");
       __ MergeFullStackWith(prototype_setup_end_->state);
-      __ cache_state() -> Steal(prototype_setup_end_->state);
+      __ cache_state()->Steal(prototype_setup_end_->state);
       __ bind(prototype_setup_end_->label.get());
 
       prototype_setup_end_ = nullptr;  // Done with this sequence.
@@ -5973,8 +6199,9 @@ class LiftoffCompiler {
         LiftoffRegister acc = pinned.set(__ PopToRegister(pinned));
         LiftoffRegister rhs = pinned.set(__ PopToRegister(pinned));
         LiftoffRegister lhs = pinned.set(__ PopToRegister(pinned));
-#if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_IA32
-        // x86 platforms save a move when dst == acc, so prefer that.
+#if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_IA32 || V8_TARGET_ARCH_ARM64
+        // x86 and arm64 platforms save an instruction when dst == acc, so
+        // prefer that.
         LiftoffRegister dst = (acc == lhs || acc == rhs)
                                   ? __ GetUnusedRegister(res_rc, pinned)
                                   : __ GetUnusedRegister(res_rc, {acc}, pinned);
@@ -6447,13 +6674,13 @@ class LiftoffCompiler {
     CODE_COMMENT("load exception tag");
     LiftoffRegister exception_tag =
         pinned.set(__ GetUnusedRegister(kGpReg, pinned));
-    LOAD_PROTECTED_PTR_INSTANCE_FIELD(exception_tag.gp(), TagsTable, pinned);
+    LOAD_TAGGED_PTR_INSTANCE_FIELD(exception_tag.gp(), TagsTable, pinned);
     __ LoadTaggedPointer(
         exception_tag.gp(), exception_tag.gp(), no_reg,
-        TrustedFixedArray::OffsetOfElementAt(imm.index) - kHeapObjectTag);
+        FixedArray::OffsetOfElementAt(imm.index) - kHeapObjectTag);
 
     // Finally, call WasmThrow.
-    Register instance_data = __ cache_state() -> cached_instance_data;
+    Register instance_data = __ cache_state()->cached_instance_data;
     if (instance_data == no_reg) {
       instance_data = __ GetUnusedRegister(kGpReg, pinned).gp();
       __ LoadInstanceDataFromFrame(instance_data);
@@ -6477,15 +6704,14 @@ class LiftoffCompiler {
     LiftoffRegList pinned;
     LiftoffRegister value = pinned.set(__ PopToRegister());
     bool i64_offset = imm.memory->is_memory64();
-    auto& index_slot = __ cache_state() -> stack_state.back();
+    auto& index_slot = __ cache_state()->stack_state.back();
     DCHECK_EQ(i64_offset ? kI64 : kI32, index_slot.kind());
     uintptr_t offset = imm.offset;
-    LiftoffRegList outer_pinned;
     Register index = no_reg;
 
     if (IndexStaticallyInBoundsAndAligned(imm.memory, index_slot, type.size(),
                                           &offset)) {
-      __ cache_state() -> stack_state.pop_back();  // Pop index.
+      __ cache_state()->stack_state.pop_back();  // Pop index.
       CODE_COMMENT("atomic store (constant offset)");
     } else {
       LiftoffRegister full_index = __ PopToRegister(pinned);
@@ -6496,12 +6722,16 @@ class LiftoffCompiler {
       CODE_COMMENT("atomic store");
     }
     Register addr = pinned.set(GetMemoryStart(imm.mem_index, pinned));
+    // Preserve `index` on Liftoff's value stack across AtomicStore when tracing
+    // so backends that clobber `src` (x64/ia32 xchg) or fixed registers (ARM
+    // i64 AtomicOp64) preserve or spill it via normal cache_state() tracking.
     if (V8_UNLIKELY(v8_flags.trace_wasm_memory) && index != no_reg) {
-      outer_pinned.set(index);
+      __ PushRegister(kIntPtrKind, LiftoffRegister{index});
     }
     __ AtomicStore(addr, index, offset, value, type, nullptr, imm.memory_order,
-                   outer_pinned, i64_offset);
+                   {}, i64_offset);
     if (V8_UNLIKELY(v8_flags.trace_wasm_memory)) {
+      if (index != no_reg) index = __ PopToRegister().gp();
       TraceMemoryOperation(true, imm.mem_index, type.mem_rep(), index, offset,
                            decoder->position());
     }
@@ -6511,7 +6741,7 @@ class LiftoffCompiler {
                      const MemoryAccessImmediate& imm) {
     ValueKind kind = type.value_type().kind();
     bool i64_offset = imm.memory->is_memory64();
-    auto& index_slot = __ cache_state() -> stack_state.back();
+    auto& index_slot = __ cache_state()->stack_state.back();
     DCHECK_EQ(i64_offset ? kI64 : kI32, index_slot.kind());
     uintptr_t offset = imm.offset;
     Register index = no_reg;
@@ -6519,7 +6749,7 @@ class LiftoffCompiler {
 
     if (IndexStaticallyInBoundsAndAligned(imm.memory, index_slot, type.size(),
                                           &offset)) {
-      __ cache_state() -> stack_state.pop_back();  // Pop index.
+      __ cache_state()->stack_state.pop_back();  // Pop index.
       CODE_COMMENT("atomic load (constant offset)");
     } else {
       LiftoffRegister full_index = __ PopToRegister();
@@ -6533,8 +6763,16 @@ class LiftoffCompiler {
     RegClass rc = reg_class_for(kind);
     LiftoffRegister value = pinned.set(__ GetUnusedRegister(rc, pinned));
     uint32_t trapping_load_pc = 0;
+    // Preserve `index` on Liftoff's value stack across AtomicLoad when tracing
+    // (e.g. ARM i64 AtomicLoad clobbers fixed r8/r9).
+    if (V8_UNLIKELY(v8_flags.trace_wasm_memory) && index != no_reg) {
+      __ PushRegister(kIntPtrKind, LiftoffRegister{index});
+    }
     __ AtomicLoad(value, addr, index, offset, type, &trapping_load_pc,
                   imm.memory_order, pinned, i64_offset);
+    if (V8_UNLIKELY(v8_flags.trace_wasm_memory) && index != no_reg) {
+      index = __ PopToRegister(LiftoffRegList{value}).gp();
+    }
     if (index != no_reg && imm.memory->bounds_checks == kTrapHandler) {
       DCHECK_NE(trapping_load_pc, 0);
       RegisterTrappingInstruction(decoder, trapping_load_pc);
@@ -6573,7 +6811,7 @@ class LiftoffCompiler {
     LiftoffRegister result =
         pinned.set(__ GetUnusedRegister(value.reg_class(), pinned));
 #endif
-    auto& index_slot = __ cache_state() -> stack_state.back();
+    auto& index_slot = __ cache_state()->stack_state.back();
     uintptr_t offset = imm.offset;
     bool i64_offset = imm.memory->is_memory64();
     DCHECK_EQ(i64_offset ? kI64 : kI32, index_slot.kind());
@@ -6581,7 +6819,7 @@ class LiftoffCompiler {
 
     if (IndexStaticallyInBoundsAndAligned(imm.memory, index_slot, type.size(),
                                           &offset)) {
-      __ cache_state() -> stack_state.pop_back();  // Pop index.
+      __ cache_state()->stack_state.pop_back();  // Pop index.
       CODE_COMMENT("atomic binop (constant offset)");
     } else {
       LiftoffRegister full_index = __ PopToRegister(pinned);
@@ -6652,7 +6890,7 @@ class LiftoffCompiler {
     LiftoffRegister result =
         pinned.set(__ GetUnusedRegister(reg_class_for(result_kind), pinned));
 
-    auto& index_slot = __ cache_state() -> stack_state.back();
+    auto& index_slot = __ cache_state()->stack_state.back();
     uintptr_t offset = imm.offset;
     bool i64_offset = imm.memory->is_memory64();
     DCHECK_EQ(i64_offset ? kI64 : kI32, index_slot.kind());
@@ -6660,7 +6898,7 @@ class LiftoffCompiler {
 
     if (IndexStaticallyInBoundsAndAligned(imm.memory, index_slot, type.size(),
                                           &offset)) {
-      __ cache_state() -> stack_state.pop_back();  // Pop index.
+      __ cache_state()->stack_state.pop_back();  // Pop index.
       CODE_COMMENT("atomic cmpxchg (constant offset)");
     } else {
       LiftoffRegister full_index = __ PopToRegister(pinned);
@@ -6692,11 +6930,10 @@ class LiftoffCompiler {
         StubCallMode::kCallWasmRuntimeStub);            // stub call mode
 
     __ PrepareBuiltinCall(&sig, call_descriptor, params);
-    if (position != kNoSourcePosition) {
-      source_position_table_builder_.AddPosition(
-          __ pc_offset(), SourcePosition(position), true);
-    }
     __ CallBuiltin(builtin);
+    if (position != kNoSourcePosition) {
+      RecordCallSourcePosition(position);
+    }
     DefineSafepoint();
   }
 
@@ -6792,20 +7029,26 @@ class LiftoffCompiler {
     Register index_reg =
         BoundsCheckMem(decoder, imm.memory, kInt32Size, imm.offset, full_index,
                        pinned, kDoForceCheck, kCheckAlignment);
-    pinned.set(index_reg);
 
-    uintptr_t offset = imm.offset;
-    Register addr = index_reg;
-    if (__ cache_state()->is_used(LiftoffRegister(index_reg))) {
-      addr = pinned.set(__ GetUnusedRegister(kGpReg, pinned)).gp();
-      __ Move(addr, index_reg, kIntPtrKind);
+    Register mem_start =
+        GetMemoryStart(imm.mem_index, pinned | LiftoffRegList{index_reg});
+    pinned.set(mem_start);
+
+    // Allocate `addr` disjoint from `num_waiters_to_wake` and `mem_start` (in
+    // `pinned`) and from live `cache_state()` registers. Intentionally omit
+    // `index_reg` from `pinned`: if `GetUnusedRegister` returns `index_reg`
+    // (free or after spilling its `cache_state()` uses), its physical value is
+    // still intact for the computation below.
+    Register addr = __ GetUnusedRegister(kGpReg, pinned).gp();
+    if (imm.memory->is_memory64()) {
+      __ emit_ptrsize_add(addr, index_reg, mem_start);
+    } else {
+      __ emit_u32_to_uintptr(addr, index_reg);
+      __ emit_ptrsize_add(addr, addr, mem_start);
     }
-    if (offset) {
+    if (uintptr_t offset = imm.offset) {
       __ emit_ptrsize_addi(addr, addr, offset);
     }
-
-    Register mem_start = GetMemoryStart(imm.mem_index, pinned);
-    __ emit_ptrsize_add(addr, addr, mem_start);
 
     LiftoffRegister result =
         GenerateCCall(kI32,
@@ -6983,7 +7226,7 @@ class LiftoffCompiler {
       LiftoffRegister result_reg =
           pinned.set(__ GetUnusedRegister(reg_class_for(field_kind), pinned));
       LoadObjectField(decoder, result_reg, obj.gp(), no_reg, offset, field_kind,
-                      false, implicit_check, pinned);
+                      false, implicit_check);
       LiftoffRegister new_value = opcode == kExprStructAtomicExchange
                                       ? value
                                       : pinned.set(__ GetUnusedRegister(
@@ -7136,7 +7379,7 @@ class LiftoffCompiler {
       LiftoffRegister result_reg =
           pinned.set(__ GetUnusedRegister(reg_class_for(field_kind), pinned));
       LoadObjectField(decoder, result_reg, obj.gp(), no_reg, offset, field_kind,
-                      false, implicit_check, pinned);
+                      false, implicit_check);
       {
         Label end;
         FREEZE_STATE(frozen);
@@ -7195,7 +7438,7 @@ class LiftoffCompiler {
         decoder->position());
 
     VarState timeout{kRef, LiftoffRegister{kReturnRegister0}, 0};
-    VarState expected_value = __ cache_state() -> stack_state.back();
+    VarState expected_value = __ cache_state()->stack_state.back();
     if (kind == kI64) {
       // Put the timeout BigInt on the value stack so that it gets preserved
       // across a potential GC triggered by the BigInt allocation below.
@@ -7252,7 +7495,7 @@ class LiftoffCompiler {
         decoder->position());
 
     VarState timeout{kRef, LiftoffRegister{kReturnRegister0}, 0};
-    VarState expected_value = __ cache_state() -> stack_state.back();
+    VarState expected_value = __ cache_state()->stack_state.back();
     if (kind == kI64) {
       // Put the timeout BigInt on the value stack so that it gets preserved
       // across a potential GC triggered by the BigInt allocation below.
@@ -7369,7 +7612,7 @@ class LiftoffCompiler {
       LiftoffRegister result_reg =
           pinned.set(__ GetUnusedRegister(reg_class_for(elem_kind), pinned));
       LoadObjectField(decoder, result_reg, array.gp(), index.gp(), offset,
-                      elem_kind, true, false, pinned);
+                      elem_kind, true, false);
       LiftoffRegister new_value = opcode == kExprArrayAtomicExchange
                                       ? value
                                       : pinned.set(__ GetUnusedRegister(
@@ -7552,7 +7795,7 @@ class LiftoffCompiler {
       LiftoffRegister result_reg =
           pinned.set(__ GetUnusedRegister(reg_class_for(elem_kind), pinned));
       LoadObjectField(decoder, result_reg, array.gp(), index.gp(), offset,
-                      elem_kind, true, false, pinned);
+                      elem_kind, true, false);
       {
         Label end;
         FREEZE_STATE(frozen);
@@ -7764,7 +8007,7 @@ class LiftoffCompiler {
     DCHECK(MatchingMemTypeOnTopOfStack(imm.memory.memory));
     VarState dst = PopIndexToVarState(&mem_offsets_high_word, &pinned);
 
-    Register instance_data = __ cache_state() -> cached_instance_data;
+    Register instance_data = __ cache_state()->cached_instance_data;
     if (instance_data == no_reg) {
       instance_data = __ GetUnusedRegister(kGpReg, pinned).gp();
       __ LoadInstanceDataFromFrame(instance_data);
@@ -7799,7 +8042,7 @@ class LiftoffCompiler {
 
   void DataDrop(FullDecoder* decoder, const IndexImmediate& imm) {
     LiftoffRegList pinned;
-    Register instance_data = __ cache_state() -> cached_instance_data;
+    Register instance_data = __ cache_state()->cached_instance_data;
     if (instance_data == no_reg) {
       instance_data = pinned.set(__ GetUnusedRegister(kGpReg, pinned)).gp();
       __ LoadInstanceDataFromFrame(instance_data);
@@ -7827,7 +8070,7 @@ class LiftoffCompiler {
     DCHECK(MatchingMemTypeOnTopOfStack(imm.memory_dst.memory));
     VarState dst = PopIndexToVarState(&mem_offsets_high_word, &pinned);
 
-    Register instance_data = __ cache_state() -> cached_instance_data;
+    Register instance_data = __ cache_state()->cached_instance_data;
     if (instance_data == no_reg) {
       instance_data = __ GetUnusedRegister(kGpReg, pinned).gp();
       __ LoadInstanceDataFromFrame(instance_data);
@@ -7872,7 +8115,7 @@ class LiftoffCompiler {
     DCHECK(MatchingMemTypeOnTopOfStack(imm.memory));
     VarState dst = PopIndexToVarState(&mem_offsets_high_word, &pinned);
 
-    Register instance_data = __ cache_state() -> cached_instance_data;
+    Register instance_data = __ cache_state()->cached_instance_data;
     if (instance_data == no_reg) {
       instance_data = __ GetUnusedRegister(kGpReg, pinned).gp();
       __ LoadInstanceDataFromFrame(instance_data);
@@ -8118,7 +8361,7 @@ class LiftoffCompiler {
     LiftoffRegister rtt = __ GetUnusedRegister(kGpReg, pinned);
     LoadObjectField(decoder, rtt, descriptor.gp(), no_reg,
                     WasmStruct::kHeaderSize - kHeapObjectTag, kRef, false,
-                    implicit_check, pinned);
+                    implicit_check);
     return rtt;
   }
 
@@ -8130,7 +8373,7 @@ class LiftoffCompiler {
     if (initial_values_on_stack &&
         struct_type->first_field_can_be_prototype()) {
       int slot = -struct_type->field_count();
-      return __ cache_state() -> stack_state.end()[slot];
+      return __ cache_state()->stack_state.end()[slot];
     }
     LiftoffRegister reg = __ GetUnusedRegister(kGpReg, pinned);
     LoadSmi(reg, 0);
@@ -8244,7 +8487,7 @@ class LiftoffCompiler {
     LiftoffRegister value =
         __ GetUnusedRegister(reg_class_for(field_kind), pinned);
     LoadObjectField(decoder, value, obj.gp(), no_reg, offset, field_kind,
-                    is_signed, implicit_check, pinned);
+                    is_signed, implicit_check);
     __ PushRegister(unpacked(field_kind), value);
   }
 
@@ -8408,7 +8651,7 @@ class LiftoffCompiler {
           null_check_strategy_ == compiler::NullCheckStrategy::kTrapHandler;
       LoadObjectField(decoder, array_length, array_reg.gp(), no_reg,
                       offsetof(WasmArray, length_) - kHeapObjectTag, kI32,
-                      false, implicit_null_check, pinned);
+                      false, implicit_null_check);
       LiftoffRegister index = pinned.set(__ PeekToRegister(2, pinned));
       LiftoffRegister length = pinned.set(__ PeekToRegister(0, pinned));
       LiftoffRegister index_plus_length =
@@ -8462,7 +8705,7 @@ class LiftoffCompiler {
     LoadObjectField(
         decoder, value, array.gp(), index.gp(),
         WasmArray::HeaderSize(imm.array_type->is_shared()) - kHeapObjectTag,
-        elem_kind, is_signed, false, pinned);
+        elem_kind, is_signed, false);
     __ PushRegister(unpacked(elem_kind), value);
   }
 
@@ -8562,7 +8805,7 @@ class LiftoffCompiler {
         array_obj.type.is_nullable() &&
         null_check_strategy_ == compiler::NullCheckStrategy::kTrapHandler;
     LoadObjectField(decoder, len, obj.gp(), no_reg, kLengthOffset, kI32,
-                    false /* is_signed */, implicit_null_check, pinned);
+                    false /* is_signed */, implicit_null_check);
     __ PushRegister(kI32, len);
   }
 
@@ -8729,8 +8972,7 @@ class LiftoffCompiler {
           EmitLandingPad(decoder, pc_offset);
 
           uint32_t num_locals = __ num_locals();
-          uint32_t stack_depth =
-              __ cache_state() -> stack_height() - num_locals;
+          uint32_t stack_depth = __ cache_state()->stack_height() - num_locals;
           // The decoder has already dropped start/length and pushed the array.
           DCHECK_EQ(decoder->stack_size(), stack_depth + 1 - num_exceptions_);
           prototype_setup_end_->state = __ MergeIntoNewState(
@@ -8738,7 +8980,7 @@ class LiftoffCompiler {
           __ emit_jump(prototype_setup_end_->label.get());
 
           __ bind(else_state.label.get());
-          __ cache_state() -> Steal(else_state.state);
+          __ cache_state()->Steal(else_state.state);
           // Now we're in the "else"-block for the regular path. The {call}
           // instruction at the end of the sequence will emit the final merge.
         }
@@ -8883,7 +9125,7 @@ class LiftoffCompiler {
     if (!v8_flags.wasm_merged_descriptors) {
       LoadObjectField(decoder, value, value.gp(), no_reg,
                       offsetof(Map, instance_descriptors_) - kHeapObjectTag,
-                      kRef, false, false, pinned);
+                      kRef, false, false);
     }
     __ PushRegister(kRef, value);
   }
@@ -9895,7 +10137,7 @@ class LiftoffCompiler {
     LiftoffRegister value = __ GetUnusedRegister(kGpReg, pinned);
     LoadObjectField(decoder, value, string_reg.gp(), no_reg,
                     offsetof(String, length_) - kHeapObjectTag, ValueKind::kI32,
-                    false /* is_signed */, false /* trapping */, pinned);
+                    false /* is_signed */, false /* trapping */);
     __ PushRegister(kI32, value);
   }
 
@@ -10543,6 +10785,7 @@ class LiftoffCompiler {
       if (!CheckSupportedType(decoder, ret, "return")) return;
     }
 
+    if (call_jump_mode == CallJumpMode::kCall) ++num_calls_;
     bool needs_indirect_call = imm.index < env_->module->num_imported_functions;
     auto call_descriptor = compiler::GetWasmCallDescriptor(
         zone_, imm.sig,
@@ -10586,8 +10829,6 @@ class LiftoffCompiler {
                 call_descriptor->GetStackParameterDelta(descriptor_)));
         __ TailCallIndirect(call_descriptor, target);
       } else {
-        source_position_table_builder_.AddPosition(
-            __ pc_offset(), SourcePosition(decoder->position()), true);
         __ CallIndirect(call_descriptor, target);
         int pc_offset = __ pc_offset_for_safepoint();
         FinishCall(decoder, &sig, call_descriptor, pc_offset);
@@ -10614,8 +10855,6 @@ class LiftoffCompiler {
                 call_descriptor->GetStackParameterDelta(descriptor_)));
         __ TailCallNativeWasmCode(addr);
       } else {
-        source_position_table_builder_.AddPosition(
-            __ pc_offset(), SourcePosition(decoder->position()), true);
         __ CallNativeWasmCode(addr);
         int pc_offset = __ pc_offset_for_safepoint();
         FinishCall(decoder, &sig, call_descriptor, pc_offset);
@@ -10629,6 +10868,7 @@ class LiftoffCompiler {
     for (ValueKind ret : sig.returns()) {
       if (!CheckSupportedType(decoder, ret, "return")) return;
     }
+    if (call_jump_mode == CallJumpMode::kCall) ++num_calls_;
     const WasmTable* table = imm.table_imm.table;
 
     if (deopt_info_bytecode_offset_ == decoder->pc_offset() &&
@@ -10752,7 +10992,7 @@ class LiftoffCompiler {
       // After this computation we don't need the index register any more. If
       // there is no other user we can overwrite it.
       bool index_reg_still_used =
-          __ cache_state() -> get_use_count(LiftoffRegister{index_reg}) > 1;
+          __ cache_state()->get_use_count(LiftoffRegister{index_reg}) > 1;
       if (index_reg_still_used) entry_offset = temps.Acquire(kGpReg).gp();
 
       __ emit_u32_to_uintptr(entry_offset, index_reg);
@@ -10952,8 +11192,6 @@ class LiftoffCompiler {
                 call_descriptor->GetStackParameterDelta(descriptor_)));
         __ TailCallIndirect(call_descriptor, target);
       } else {
-        source_position_table_builder_.AddPosition(
-            __ pc_offset(), SourcePosition(decoder->position()), true);
         __ CallIndirect(call_descriptor, target);
         int pc_offset = __ pc_offset_for_safepoint();
         FinishCall(decoder, &sig, call_descriptor, pc_offset);
@@ -11005,25 +11243,39 @@ class LiftoffCompiler {
     }
 #endif
 
-    LiftoffAssembler::CacheState initial_state(zone_);
-    initial_state.Split(*__ cache_state());
-    // TODO(mliedtke): The deopt point should be in out-of-line-code.
-    Label deopt_point;
-    Label callref;
-    __ emit_jump(&callref);
-    __ bind(&deopt_point);
-    uint32_t adapt_shadow_stack_pc_offset = __ pc_offset();
-#ifdef V8_ENABLE_CET_SHADOW_STACK
-    if (v8_flags.cet_compatible) {
-      __ CallBuiltin(Builtin::kAdaptShadowStackForDeopt);
+    DCHECK_NULL(debug_sidetable_builder_);
+    // Capture the var_state and cached_instance_data at the call site;
+    // pc_offset (and CET adapt_shadow_stack_pc_offset) are filled when the
+    // out-of-line stub is emitted in GenerateOutOfLineCode.
+    StoreFrameDescriptionForDeopt(decoder);
+
+    OutOfLineSafepointInfo* safepoint_info =
+        zone_->New<OutOfLineSafepointInfo>(zone_);
+    __ cache_state()->GetTaggedSlotsForOOLCode(
+        &safepoint_info->slots, &safepoint_info->spills,
+        LiftoffAssembler::CacheState::SpillLocation::kTopOfStack);
+
+    LiftoffRegList regs_to_save = __ cache_state()->used_registers;
+    // The cached instance data and memory start will be reloaded separately.
+    if (__ cache_state()->cached_instance_data != no_reg) {
+      DCHECK(regs_to_save.has(__ cache_state()->cached_instance_data));
+      regs_to_save.clear(__ cache_state()->cached_instance_data);
     }
-#endif  // V8_ENABLE_CET_SHADOW_STACK
-    StoreFrameDescriptionForDeopt(decoder, adapt_shadow_stack_pc_offset);
-    CallBuiltin(Builtin::kWasmLiftoffDeoptFinish, MakeSig(), {},
-                kNoSourcePosition);
-    __ MergeStackWith(initial_state, 0, LiftoffAssembler::kForwardJump);
-    __ cache_state() -> Steal(initial_state);
-    __ bind(&callref);
+    if (__ cache_state()->cached_mem_start != no_reg) {
+      DCHECK(regs_to_save.has(__ cache_state()->cached_mem_start));
+      regs_to_save.clear(__ cache_state()->cached_mem_start);
+    }
+
+    // Emit the deopt point out-of-line so calling WasmLiftoffDeoptFinish pushes
+    // live registers onto the stack instead of spilling them into the Liftoff
+    // frame and inflating its frame size relative to the normal compilation
+    // (which Turboshaft uses to compute its entry stack check offset).
+    OutOfLineCode* ool = OutOfLineCode::DeoptPoint(
+        zone_, &out_of_line_code_, regs_to_save,
+        __ cache_state()->cached_instance_data,
+        __ cache_state()->cached_mem_start, __ cache_state()->cached_mem_index,
+        safepoint_info);
+    __ bind(&ool->continuation);
   }
 
   void CallRefImpl(FullDecoder* decoder, ValueType func_ref_type,
@@ -11032,6 +11284,7 @@ class LiftoffCompiler {
     for (ValueKind ret : sig.returns()) {
       if (!CheckSupportedType(decoder, ret, "return")) return;
     }
+    if (call_jump_mode == CallJumpMode::kCall) ++num_calls_;
     compiler::CallDescriptor* call_descriptor = compiler::GetWasmCallDescriptor(
         zone_, type_sig, compiler::WasmCallKind::kWasmIndirectFunction);
     call_descriptor = GetLoweredCallDescriptor(zone_, call_descriptor);
@@ -11108,8 +11361,6 @@ class LiftoffCompiler {
               call_descriptor->GetStackParameterDelta(descriptor_)));
       __ TailCallIndirect(call_descriptor, target_reg);
     } else {
-      source_position_table_builder_.AddPosition(
-          __ pc_offset(), SourcePosition(decoder->position()), true);
       __ CallIndirect(call_descriptor, target_reg);
       int pc_offset = __ pc_offset_for_safepoint();
       FinishCall(decoder, &sig, call_descriptor, pc_offset);
@@ -11196,7 +11447,7 @@ class LiftoffCompiler {
 
   void LoadObjectField(FullDecoder* decoder, LiftoffRegister dst, Register src,
                        Register offset_reg, int offset, ValueKind kind,
-                       bool is_signed, bool trapping, LiftoffRegList pinned) {
+                       bool is_signed, bool trapping) {
     uint32_t trapping_load_pc = 0;
     if (is_reference(kind)) {
       __ LoadTaggedPointer(dst.gp(), src, offset_reg, offset,
@@ -11307,6 +11558,8 @@ class LiftoffCompiler {
   void FinishCall(FullDecoder* decoder, ValueKindSig* sig,
                   compiler::CallDescriptor* call_descriptor,
                   int pc_offset_after_call) {
+    RecordCallSourcePosition(decoder->position(), IsStatement::kYes,
+                             pc_offset_after_call);
     DefineSafepoint(pc_offset_after_call);
     RegisterDebugSideTableEntry(decoder, DebugSideTableBuilder::kDidSpill);
 
@@ -11371,6 +11624,26 @@ class LiftoffCompiler {
     __ bind(&done);
   }
 
+  enum class IsStatement : bool { kNo = false, kYes = true };
+
+  // Record a call's source position at 1 byte before its return address
+  // (`pc_offset_for_safepoint() - 1`). This guarantees that
+  // `WasmCode::GetSourcePositionBefore(return_pc)` finds the entry and that
+  // `FindNewPC` in `wasm-debug.cc` can always compute the new return address as
+  // `code_offset + 1`, independent of call sequence lengths or interleaved
+  // constant/veneer pools (matching `kTrappingInstructionReturnAddressOffset`).
+  void RecordCallSourcePosition(int position,
+                                IsStatement is_statement = IsStatement::kYes,
+                                int pc_offset_after_call = 0) {
+    if (pc_offset_after_call == 0) {
+      pc_offset_after_call = __ pc_offset_for_safepoint();
+    }
+    DCHECK_GT(pc_offset_after_call, 0);
+    source_position_table_builder_.AddPosition(
+        pc_offset_after_call - 1, SourcePosition(position),
+        is_statement == IsStatement::kYes);
+  }
+
   void RegisterTrappingInstruction(FullDecoder* decoder,
                                    uint32_t trapping_instruction_pc) {
     trapping_instructions_.emplace_back(
@@ -11405,7 +11678,7 @@ class LiftoffCompiler {
                       FeedbackConstants::kHeaderSlots <
                   static_cast<size_t>(std::numeric_limits<int>::max()));
 
-    if (EnableCompilationHintsInfrastructure()) {
+    if (EnableCompilationHintsInfrastructure() && !for_metadata_only_) {
       base::MutexGuard mutex(&decoder->module_->compilation_hints_mutex);
       decoder->module_->feedback_slots_to_wire_byte_offsets[func_index_]
           .push_back(decoder->pc_relative_offset());
@@ -11433,9 +11706,9 @@ class LiftoffCompiler {
     for (int control_depth = decoder->control_depth() - 1; control_depth >= -1;
          --control_depth) {
       auto* cache_state =
-          control_depth == -1 ? __ cache_state()
-                              : &decoder->control_at(control_depth)
-                                     ->label_state;
+          control_depth == -1
+              ? __ cache_state()
+              : &decoder->control_at(control_depth)->label_state;
       os << PrintCollection(cache_state->stack_state);
       if (control_depth != -1) PrintF("; ");
     }
@@ -11443,8 +11716,13 @@ class LiftoffCompiler {
   }
 
   void DefineSafepoint(int pc_offset = 0) {
-    auto safepoint = safepoint_table_builder_.DefineSafepoint(&asm_, pc_offset);
-    __ cache_state()->DefineSafepoint(safepoint);
+    if (!__ has_ref_values()) {
+      safepoint_table_builder_.DefineEmptySafepoint(&asm_, pc_offset);
+      return;
+    }
+    SafepointTableBuilder::Safepoint safepoint =
+        safepoint_table_builder_.DefineSafepoint(&asm_, pc_offset);
+    __ DefineSafepoint(safepoint);
   }
 
   void DefineSafepointWithCalleeSavedRegisters(int pc_offset = 0) {
@@ -11458,15 +11736,18 @@ class LiftoffCompiler {
   // caller then.
   V8_INLINE Register LoadInstanceIntoRegister(LiftoffRegList pinned,
                                               Register fallback) {
-    Register instance = __ cache_state() -> cached_instance_data;
-    if (V8_UNLIKELY(instance == no_reg)) {
+    Register instance = __ cache_state()->cached_instance_data;
+    if (instance == no_reg) {
       instance = LoadInstanceIntoRegister_Slow(pinned, fallback);
     }
     return instance;
   }
 
-  V8_NOINLINE V8_PRESERVE_MOST Register
-  LoadInstanceIntoRegister_Slow(LiftoffRegList pinned, Register fallback) {
+  // Intentionally not V8_PRESERVE_MOST (and not V8_UNLIKELY above): misses are
+  // common (e.g., after calls or in GetMemoryStart_Slow), and callers
+  // immediately make a normal-ABI assembler call anyway.
+  V8_NOINLINE Register LoadInstanceIntoRegister_Slow(LiftoffRegList pinned,
+                                                     Register fallback) {
     DCHECK_EQ(no_reg, __ cache_state()->cached_instance_data);
     SCOPED_CODE_COMMENT("load instance");
     Register instance = __ cache_state()->TrySetCachedInstanceRegister(
@@ -11509,6 +11790,12 @@ class LiftoffCompiler {
   const ForDebugging for_debugging_;
   LiftoffBailoutReason bailout_reason_ = kNoReason;
   const int func_index_;
+  const FunctionBodyHints hints_;
+  const bool use_loop_hints_;
+  const ForMetadataOnly for_metadata_only_;
+#ifdef DEBUG
+  uint32_t debug_loop_depth_ = 0;
+#endif
   // For both OOL code lists, the OutOfLineCode objects themselves are placed
   // in the zone directly, to prevent them from moving, so that pointers to
   // their contained Labels are stable.
@@ -11562,7 +11849,12 @@ class LiftoffCompiler {
   // Holds the call target, or for "call_indirect" and "call_ref" the sentinels
   // {FunctionTypeFeedback::kCallIndirect} / {FunctionTypeFeedback::kCallRef}.
   // After compilation, this is transferred into {WasmModule::type_feedback}.
-  std::vector<uint32_t> encountered_call_instructions_;
+  SmallZoneVector<uint32_t, 32> encountered_call_instructions_;
+
+  // Running count of non-tail call instructions decoded so far in this
+  // function, used by ReturnTierUpCost (tracked independently of
+  // --wasm-inlining).
+  int num_calls_ = 0;
 
   // Pointer to information passed from the fuzzer. The pointer will be
   // embedded in generated code, which will update the value at runtime.
@@ -11587,16 +11879,16 @@ constexpr WasmOpcode LiftoffCompiler::kNoOutstandingOp;
 // static
 constexpr base::EnumSet<ValueKind> LiftoffCompiler::kUnconditionallySupported;
 
-std::unique_ptr<AssemblerBuffer> NewLiftoffAssemblerBuffer(int func_body_size) {
+constexpr char kLiftoffZoneName[] = "LiftoffCompilationZone";
+
+int LiftoffAssemblerBufferSize(int func_body_size) {
   size_t code_size_estimate =
       WasmCodeManager::EstimateLiftoffCodeSize(func_body_size);
-  // Allocate the initial buffer a bit bigger to avoid reallocation during code
-  // generation. Overflows when casting to int are fine, as we will allocate at
-  // least {AssemblerBase::kMinimalBufferSize} anyway, so in the worst case we
-  // have to grow more often.
-  int initial_buffer_size = static_cast<int>(128 + code_size_estimate * 4 / 3);
-
-  return NewAssemblerBuffer(initial_buffer_size);
+  // Request a bit more than the estimate to avoid reallocation during code
+  // generation. Overflows when casting to int are fine, as both
+  // {NewAssemblerBuffer} and {LiftoffCompilationContext::NewAssemblerBuffer}
+  // enforce a minimum size, so in the worst case we have to grow more often.
+  return static_cast<int>(128 + code_size_estimate * 4 / 3);
 }
 
 }  // namespace
@@ -11613,7 +11905,21 @@ WasmCompilationResult ExecuteLiftoffCompilation(
               "wasm.CompileBaseline", "funcIndex", compiler_options.func_index,
               "bodySize", func_body_size);
 
-  Zone zone(GetWasmEngine()->allocator(), "LiftoffCompilationZone");
+  LiftoffCompilationContext* context = compiler_options.context;
+  std::optional<Zone> owned_zone;
+  Zone* zone_ptr = context ? context->zone()
+                           : &owned_zone.emplace(GetWasmEngine()->allocator(),
+                                                 kLiftoffZoneName);
+  // Reset the reused zone when compilation exits (after {decoder} and any other
+  // zone-backed objects are destroyed) so idle memory stays bounded across
+  // publishing, lock waits, and subsequent TurboFan units.
+  struct ZoneResetScope {
+    LiftoffCompilationContext* const context;
+    ~ZoneResetScope() {
+      if (context) context->ResetZone();
+    }
+  } zone_reset_scope{context};
+  Zone& zone = *zone_ptr;
   auto call_descriptor = compiler::GetWasmCallDescriptor(&zone, func_body.sig);
 
   std::unique_ptr<DebugSideTableBuilder> debug_sidetable_builder;
@@ -11627,10 +11933,10 @@ WasmCompilationResult ExecuteLiftoffCompilation(
   WasmFunctionCoverageData* function_coverage_data = nullptr;
   if (V8_UNLIKELY(v8_flags.wasm_code_coverage)) {
     DCHECK_NOT_NULL(env->module_coverage_data);
-    int declared_function_index =
+    int defined_function_index =
         compiler_options.func_index - env->module->num_imported_functions;
     function_coverage_data = env->module_coverage_data->GetFunctionCoverageData(
-        declared_function_index);
+        defined_function_index);
     if (!function_coverage_data) {
       // There can be a race here, if another thread finds that
       // GetFunctionCoverageData() returns nullptr, but in that case we would
@@ -11639,7 +11945,7 @@ WasmCompilationResult ExecuteLiftoffCompilation(
           &zone, {func_body.start, static_cast<size_t>(func_body_size)});
       basic_block_calculator.ComputeBasicBlocks();
       function_coverage_data = env->module_coverage_data->InstallCoverageData(
-          declared_function_index, basic_block_calculator.GetCodeRanges());
+          defined_function_index, basic_block_calculator.GetCodeRanges());
     }
   }
 
@@ -11648,8 +11954,11 @@ WasmCompilationResult ExecuteLiftoffCompilation(
       compiler_options.detected_features ? compiler_options.detected_features
                                          : &unused_detected_features,
       func_body, call_descriptor, env, &zone,
-      NewLiftoffAssemblerBuffer(func_body_size), debug_sidetable_builder.get(),
-      compiler_options, function_coverage_data);
+      context ? context->NewAssemblerBuffer(
+                    LiftoffAssemblerBufferSize(func_body_size))
+              : NewAssemblerBuffer(LiftoffAssemblerBufferSize(func_body_size)),
+      debug_sidetable_builder.get(), compiler_options, function_coverage_data,
+      LiftoffCompiler::ForMetadataOnly{false});
   decoder.Decode();
   LiftoffCompiler* compiler = &decoder.interface();
   if (decoder.failed()) compiler->OnFirstError(&decoder);
@@ -11684,7 +11993,13 @@ WasmCompilationResult ExecuteLiftoffCompilation(
 
   WasmCompilationResult result;
   compiler->GetCode(&result.code_desc);
-  result.instr_buffer = compiler->ReleaseBuffer();
+  if (context) {
+    // The code lives in the arena of the context (or a standalone grown
+    // buffer retained by the context until {ReleaseCode}).
+    context->CommitCode(compiler->ReleaseBuffer(), &result.code_desc);
+  } else {
+    result.instr_buffer = compiler->ReleaseBuffer();
+  }
   result.source_positions = compiler->GetSourcePositionTable();
   result.trapping_instructions_data = compiler->GetTrappingInstructionsData();
   result.frame_slot_count = compiler->GetTotalFrameSlotCountForGC();
@@ -11695,6 +12010,16 @@ WasmCompilationResult ExecuteLiftoffCompilation(
   result.result_tier = ExecutionTier::kLiftoff;
   result.for_debugging = compiler_options.for_debugging;
   result.frame_has_feedback_slot = v8_flags.wasm_inlining;
+  // Omitting source positions in compiled code is only supported for regular
+  // (non-debugging, non-deopt) compilations of module functions whose wire
+  // bytes are stored.
+  DCHECK_IMPLIES(
+      !compiler_options.generate_source_positions,
+      compiler_options.for_debugging == kNotForDebugging &&
+          compiler_options.deopt_location_kind == LocationKindForDeopt::kNone &&
+          compiler_options.func_index >= 0 &&
+          env->module->functions[compiler_options.func_index].code.is_set());
+  result.lazy_source_positions = !compiler_options.generate_source_positions;
   result.liftoff_frame_descriptions = compiler->ReleaseFrameDescriptions();
   if (auto* debug_sidetable = compiler_options.debug_sidetable) {
     *debug_sidetable = debug_sidetable_builder->GenerateDebugSideTable();
@@ -11716,21 +12041,203 @@ WasmCompilationResult ExecuteLiftoffCompilation(
   return result;
 }
 
+// An assembler buffer which lives in the code arena of a
+// {LiftoffCompilationContext}, or temporarily owns a standalone grown chunk
+// until it is superseded by another {Grow()} or transferred to the context in
+// {CommitCode()}.
+class LiftoffCompilationContext::ArenaAssemblerBuffer final
+    : public AssemblerBuffer {
+ public:
+  ArenaAssemblerBuffer(uint8_t* start, int size,
+                       base::UniqueArray<uint8_t> owned_chunk = {})
+      : owned_chunk_(std::move(owned_chunk)), start_(start), size_(size) {}
+
+  bool owns_chunk() const { return owned_chunk_ != nullptr; }
+  base::UniqueArray<uint8_t> ReleaseOwnedChunk() {
+    return std::move(owned_chunk_);
+  }
+
+  uint8_t* start() const override { return start_; }
+
+  int size() const override { return size_; }
+
+  std::unique_ptr<AssemblerBuffer> Grow(int new_size) override {
+    DCHECK_LT(size(), new_size);
+    // Allocate a standalone chunk rather than appending to the context's chunks
+    // so repeated linear growths (such as kDoubleCapped1MB on non-x64) free
+    // superseded intermediate buffers immediately instead of retaining O(N^2)
+    // memory until {ReleaseCode}.
+    base::UniqueArray<uint8_t> chunk =
+        base::UniqueArray<uint8_t>::NewForOverwrite(
+            static_cast<size_t>(new_size));
+    uint8_t* ptr = chunk.begin();
+#ifdef DEBUG
+    ZapCode(reinterpret_cast<Address>(ptr), new_size);
+#endif
+    MSAN_ALLOCATED_UNINITIALIZED_MEMORY(ptr, new_size);
+    return std::make_unique<ArenaAssemblerBuffer>(ptr, new_size,
+                                                  std::move(chunk));
+  }
+
+ private:
+  base::UniqueArray<uint8_t> owned_chunk_;
+  uint8_t* const start_;
+  const int size_;
+};
+
+LiftoffCompilationContext::LiftoffCompilationContext() = default;
+
+LiftoffCompilationContext::~LiftoffCompilationContext() = default;
+
+Zone* LiftoffCompilationContext::zone() {
+  if (!zone_.has_value()) {
+    zone_.emplace(GetWasmEngine()->allocator(), kLiftoffZoneName);
+  }
+  return &zone_.value();
+}
+
+void LiftoffCompilationContext::ResetZone() {
+  if (!zone_.has_value()) return;
+  zone_->Reset();
+  if (zone_->segment_bytes_allocated() > kMaxRetainedZoneSize) {
+    zone_.reset();
+  }
+}
+
+void LiftoffCompilationContext::AddChunk(size_t min_size) {
+  size_t size = std::max(kChunkSize, min_size);
+  base::UniqueArray<uint8_t> chunk =
+      base::UniqueArray<uint8_t>::NewForOverwrite(size);
+#ifdef DEBUG
+  ZapCode(reinterpret_cast<Address>(chunk.begin()), size);
+#endif
+  chunks_.push_back(std::move(chunk));
+  committed_pos_ = 0;
+}
+
+std::unique_ptr<AssemblerBuffer> LiftoffCompilationContext::NewAssemblerBuffer(
+    int min_size) {
+  size_t needed = static_cast<size_t>(
+      std::max(AssemblerBase::kDefaultBufferSize, min_size));
+  if (chunks_.empty() || chunks_.back().size() - committed_pos_ < needed) {
+    AddChunk(needed);
+  }
+  base::UniqueArray<uint8_t>& chunk = chunks_.back();
+  // Hand out all remaining memory of the chunk. {CommitCode} will later only
+  // mark as used what was actually needed.
+  size_t available = chunk.size() - committed_pos_;
+  CHECK_GE(kMaxInt, available);
+  uint8_t* start = chunk.begin() + committed_pos_;
+  MSAN_ALLOCATED_UNINITIALIZED_MEMORY(start, available);
+  return std::make_unique<ArenaAssemblerBuffer>(start,
+                                                static_cast<int>(available));
+}
+
+void LiftoffCompilationContext::CommitCode(
+    std::unique_ptr<AssemblerBuffer> buffer, CodeDesc* desc) {
+  ArenaAssemblerBuffer* arena_buffer =
+      static_cast<ArenaAssemblerBuffer*>(buffer.get());
+  if (arena_buffer->owns_chunk()) {
+    chunks_.push_back(arena_buffer->ReleaseOwnedChunk());
+    committed_pos_ = 0;
+  }
+  DCHECK(!chunks_.empty());
+  base::UniqueArray<uint8_t>& chunk = chunks_.back();
+  DCHECK_LE(chunk.begin(), desc->buffer);
+  DCHECK_LE(desc->buffer + desc->buffer_size, chunk.begin() + chunk.size());
+  // The relocation info was written backwards from the end of the buffer. Move
+  // it right behind the instructions, such that the memory behind can be
+  // reused for the next function.
+  DCHECK_EQ(desc->reloc_offset, desc->buffer_size - desc->reloc_size);
+  DCHECK_LE(desc->instr_size, desc->reloc_offset);
+  if (desc->reloc_size > 0) {
+    memmove(desc->buffer + desc->instr_size, desc->buffer + desc->reloc_offset,
+            static_cast<size_t>(desc->reloc_size));
+  }
+  desc->reloc_offset = desc->instr_size;
+  desc->buffer_size = desc->instr_size + desc->reloc_size;
+  size_t end_offset = static_cast<size_t>(desc->buffer - chunk.begin()) +
+                      static_cast<size_t>(desc->buffer_size);
+  committed_pos_ = RoundUp<kSystemPointerSize>(end_offset);
+  // Rounding up can exceed the chunk by a few bytes, which only means that the
+  // next function needs a new chunk.
+  if (committed_pos_ > chunk.size()) committed_pos_ = chunk.size();
+}
+
+void LiftoffCompilationContext::ReleaseCode() {
+  committed_pos_ = 0;
+  if (chunks_.empty()) return;
+  // Keep one chunk within {kMaxRetainedChunkSize} alive for reuse.
+  for (auto it = chunks_.rbegin(); it != chunks_.rend(); ++it) {
+    if (it->size() <= kMaxRetainedChunkSize) {
+      if (&*it != &chunks_.front()) {
+        std::swap(chunks_.front(), *it);
+      }
+      chunks_.resize(1);
+#ifdef DEBUG
+      ZapCode(reinterpret_cast<Address>(chunks_.front().begin()),
+              chunks_.front().size());
+#endif
+      return;
+    }
+  }
+  chunks_.clear();
+}
+
+namespace {
+
+// Recompile an existing Liftoff function solely to regenerate metadata
+// (either a {DebugSideTable} for debugging code or a source position table for
+// non-debugging code) without mutating {WasmModule}.
+template <typename Callback>
+auto RecompileLiftoffForMetadata(const WasmCode* code,
+                                 const LiftoffOptions& options,
+                                 DebugSideTableBuilder* debug_sidetable_builder,
+                                 const Callback& on_decoded) {
+  DCHECK(code->is_liftoff());
+  NativeModule* native_module = code->native_module();
+  const WasmModule* module = native_module->module();
+  const WasmFunction* function = &module->functions[code->index()];
+  // Hold on to the wire bytes storage while decoding the function body.
+  std::shared_ptr<WireBytesStorage> wire_bytes_storage =
+      native_module->compilation_state()->GetWireBytesStorage();
+  base::Vector<const uint8_t> function_bytes =
+      wire_bytes_storage->GetCode(function->code);
+  CompilationEnv env = CompilationEnv::ForModule(native_module);
+  FunctionBody func_body{function->sig, function->code.offset(),
+                         function_bytes.begin(), function_bytes.end()};
+
+  WasmFunctionCoverageData* coverage_data = nullptr;
+  if (V8_UNLIKELY(v8_flags.wasm_code_coverage)) {
+    DCHECK_NE(kNotForDebugging, options.for_debugging);
+    DCHECK_NOT_NULL(env.module_coverage_data);
+    int defined_function_index = code->index() - module->num_imported_functions;
+    coverage_data = env.module_coverage_data->GetFunctionCoverageData(
+        defined_function_index);
+    DCHECK_NOT_NULL(coverage_data);
+  }
+
+  Zone zone(GetWasmEngine()->allocator(), "LiftoffMetadataZone");
+  compiler::CallDescriptor* call_descriptor =
+      compiler::GetWasmCallDescriptor(&zone, function->sig);
+  WasmDetectedFeatures detected;
+  WasmFullDecoder<Decoder::NoValidationTag, LiftoffCompiler> decoder(
+      &zone, module, env.enabled_features, &detected, func_body,
+      call_descriptor, &env, &zone,
+      NewAssemblerBuffer(
+          LiftoffAssemblerBufferSize(static_cast<int>(function_bytes.size()))),
+      debug_sidetable_builder, options, coverage_data,
+      LiftoffCompiler::ForMetadataOnly{true});
+  decoder.Decode();
+  DCHECK(decoder.ok());
+  DCHECK(!decoder.interface().did_bailout());
+  return on_decoded(decoder.interface());
+}
+
+}  // namespace
+
 std::unique_ptr<DebugSideTable> GenerateLiftoffDebugSideTable(
     const WasmCode* code) {
-  auto* native_module = code->native_module();
-  auto* function = &native_module->module()->functions[code->index()];
-  ModuleWireBytes wire_bytes{native_module->wire_bytes()};
-  base::Vector<const uint8_t> function_bytes =
-      wire_bytes.GetFunctionBytes(function);
-  CompilationEnv env = CompilationEnv::ForModule(native_module);
-  FunctionBody func_body{function->sig, 0, function_bytes.begin(),
-                         function_bytes.end()};
-
-  Zone zone(GetWasmEngine()->allocator(), "LiftoffDebugSideTableZone");
-  auto call_descriptor = compiler::GetWasmCallDescriptor(&zone, function->sig);
-  DebugSideTableBuilder debug_sidetable_builder;
-  WasmDetectedFeatures detected;
   constexpr int kSteppingBreakpoints[] = {0};
   DCHECK(code->for_debugging() == kForDebugging ||
          code->for_debugging() == kForStepping);
@@ -11738,28 +12245,32 @@ std::unique_ptr<DebugSideTable> GenerateLiftoffDebugSideTable(
       code->for_debugging() == kForStepping
           ? base::ArrayVector(kSteppingBreakpoints)
           : base::Vector<const int>{};
-  WasmFunctionCoverageData* coverage_data = nullptr;
-  if (V8_UNLIKELY(v8_flags.wasm_code_coverage)) {
-    DCHECK_NOT_NULL(env.module_coverage_data);
-    int declared_function_index =
-        code->index() - native_module->module()->num_imported_functions;
-    coverage_data = env.module_coverage_data->GetFunctionCoverageData(
-        declared_function_index);
-    DCHECK_NOT_NULL(coverage_data);
-  }
-  WasmFullDecoder<Decoder::NoValidationTag, LiftoffCompiler> decoder(
-      &zone, native_module->module(), env.enabled_features, &detected,
-      func_body, call_descriptor, &env, &zone,
-      NewAssemblerBuffer(AssemblerBase::kDefaultBufferSize),
-      &debug_sidetable_builder,
-      LiftoffOptions{.func_index = code->index(),
-                     .for_debugging = code->for_debugging(),
-                     .breakpoints = breakpoints},
-      coverage_data);
-  decoder.Decode();
-  DCHECK(decoder.ok());
-  DCHECK(!decoder.interface().did_bailout());
-  return debug_sidetable_builder.GenerateDebugSideTable();
+  DebugSideTableBuilder debug_sidetable_builder;
+  LiftoffOptions options{.func_index = code->index(),
+                         .for_debugging = code->for_debugging(),
+                         .breakpoints = breakpoints,
+                         .generate_source_positions = false};
+  return RecompileLiftoffForMetadata(
+      code, options, &debug_sidetable_builder, [&](LiftoffCompiler&) {
+        return debug_sidetable_builder.GenerateDebugSideTable();
+      });
+}
+
+base::UniqueArray<uint8_t> GenerateLiftoffSourcePositionTable(
+    const WasmCode* code) {
+  TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.wasm.detailed"),
+              "wasm.GenerateLiftoffSourcePositionTable");
+  DCHECK_EQ(kNotForDebugging, code->for_debugging());
+  LiftoffOptions options{.func_index = code->index(),
+                         .for_debugging = kNotForDebugging};
+  return RecompileLiftoffForMetadata(
+      code, options, nullptr, [&](LiftoffCompiler& compiler) {
+        // The recompilation must reproduce the exact same code.
+        CodeDesc desc;
+        compiler.GetCode(&desc);
+        CHECK_EQ(desc.instr_size, code->unpadded_binary_size());
+        return compiler.GetSourcePositionTable();
+      });
 }
 
 #undef __

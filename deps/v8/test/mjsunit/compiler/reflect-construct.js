@@ -137,3 +137,47 @@
   assertThrows(foo, TypeError);
   assertEquals(0, dummy_length_counter);
 })();
+
+// Test Reflect.construct with Object and a generator newTarget that already
+// has an initial map.
+(function() {
+  "use strict";
+
+  function test(gen) {
+    gen();
+    function construct(newTarget) {
+      return Reflect.construct(Object, arguments, newTarget);
+    }
+    function caller() {
+      return construct(gen);
+    }
+    %PrepareFunctionForOptimization(construct);
+    %PrepareFunctionForOptimization(caller);
+    assertInstanceof(construct(Object), Object);
+    assertThrows(caller, TypeError);
+    %OptimizeFunctionOnNextCall(caller);
+    assertThrows(caller, TypeError);
+  }
+
+  function* syncGen() {
+    yield 1;
+  }
+  async function* asyncGen() {
+    yield 1;
+  }
+  const conciseGen = {
+    *m() {
+      yield 1;
+    }
+  }.m;
+  const asyncConciseGen = {
+    async *m() {
+      yield 1;
+    }
+  }.m;
+
+  test(syncGen);
+  test(asyncGen);
+  test(conciseGen);
+  test(asyncConciseGen);
+})();

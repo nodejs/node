@@ -926,7 +926,7 @@ bool operator==(AssertNotNullParameters const& lhs,
   V(PlainPrimitiveToNumber, Operator::kNoProperties, 1, 0)                   \
   V(PlainPrimitiveToWord32, Operator::kNoProperties, 1, 0)                   \
   V(PlainPrimitiveToFloat64, Operator::kNoProperties, 1, 0)                  \
-  V(ChangeTaggedSignedToInt32, Operator::kNoProperties, 1, 0)                \
+  V(ChangeTaggedSignedToInt32, Operator::kNoProperties, 1, 1)                \
   V(ChangeTaggedSignedToInt64, Operator::kNoProperties, 1, 0)                \
   V(ChangeTaggedToInt32, Operator::kNoProperties, 1, 0)                      \
   V(ChangeTaggedToInt64, Operator::kNoProperties, 1, 0)                      \
@@ -1488,30 +1488,6 @@ struct SimplifiedOperatorGlobalCache final {
   };
   WasmArrayLengthOperator kWasmArrayLengthNullCheck{true};
   WasmArrayLengthOperator kWasmArrayLengthNoNullCheck{false};
-
-  struct WasmArrayInitializeLengthOperator final : public Operator {
-    WasmArrayInitializeLengthOperator()
-        : Operator(IrOpcode::kWasmArrayInitializeLength,
-                   Operator::kNoThrow | Operator::kNoRead | Operator::kNoDeopt,
-                   "WasmArrayInitializeLength", 2, 1, 1, 0, 1, 0) {}
-  };
-  WasmArrayInitializeLengthOperator kWasmArrayInitializeLength;
-
-  struct StringAsWtf16Operator final : public Operator {
-    StringAsWtf16Operator()
-        : Operator(IrOpcode::kStringAsWtf16,
-                   Operator::kEliminatable | Operator::kIdempotent,
-                   "StringAsWtf16", 1, 1, 1, 1, 1, 1) {}
-  };
-  StringAsWtf16Operator kStringAsWtf16;
-
-  struct StringPrepareForGetCodeunitOperator final : public Operator {
-    StringPrepareForGetCodeunitOperator()
-        : Operator(IrOpcode::kStringPrepareForGetCodeunit,
-                   Operator::kEliminatable, "StringPrepareForGetCodeunit", 1, 1,
-                   1, 3, 1, 1) {}
-  };
-  StringPrepareForGetCodeunitOperator kStringPrepareForGetCodeunit;
 #endif
 
   struct StringToLowerCaseIntlOperator final : public Operator {
@@ -1809,21 +1785,6 @@ const Operator* SimplifiedOperatorBuilder::CheckTurboshaftTypeOf() {
 }
 
 #if V8_ENABLE_WEBASSEMBLY
-const Operator* SimplifiedOperatorBuilder::WasmTypeCheck(
-    WasmTypeCheckConfig config) {
-  return zone_->New<Operator1<WasmTypeCheckConfig>>(
-      IrOpcode::kWasmTypeCheck, Operator::kEliminatable | Operator::kIdempotent,
-      "WasmTypeCheck", 2, 1, 1, 1, 1, 1, config);
-}
-
-const Operator* SimplifiedOperatorBuilder::WasmTypeCheckAbstract(
-    WasmTypeCheckConfig config) {
-  return zone_->New<Operator1<WasmTypeCheckConfig>>(
-      IrOpcode::kWasmTypeCheckAbstract,
-      Operator::kEliminatable | Operator::kIdempotent, "WasmTypeCheckAbstract",
-      1, 1, 1, 1, 1, 1, config);
-}
-
 const Operator* SimplifiedOperatorBuilder::WasmTypeCast(
     WasmTypeCheckConfig config) {
   return zone_->New<Operator1<WasmTypeCheckConfig>>(
@@ -1846,18 +1807,12 @@ const Operator* SimplifiedOperatorBuilder::RttCanon(
                                      "RttCanon", 1, 0, 0, 1, 0, 0, index.index);
 }
 
-// Note: The following two operators have a control input solely to find the
-// typing context from the control path in wasm-gc-operator-reducer.
+// Note: The following operator has a control input solely to find the typing
+// context from the control path in wasm-gc-operator-reducer.
 struct IsNullOperator final : public Operator1<wasm::ValueType> {
   explicit IsNullOperator(wasm::ValueType type)
       : Operator1(IrOpcode::kIsNull, Operator::kPure, "IsNull", 1, 0, 1, 1, 0,
                   0, type) {}
-};
-
-struct IsNotNullOperator final : public Operator1<wasm::ValueType> {
-  explicit IsNotNullOperator(wasm::ValueType type)
-      : Operator1(IrOpcode::kIsNotNull, Operator::kPure, "IsNotNull", 1, 0, 1,
-                  1, 0, 0, type) {}
 };
 
 struct NullOperator final : public Operator1<wasm::ValueType> {
@@ -1885,17 +1840,6 @@ const Operator* SimplifiedOperatorBuilder::AssertNotNull(wasm::ValueType type,
 
 const Operator* SimplifiedOperatorBuilder::IsNull(wasm::ValueType type) {
   return zone()->New<IsNullOperator>(type);
-}
-const Operator* SimplifiedOperatorBuilder::IsNotNull(wasm::ValueType type) {
-  return zone()->New<IsNotNullOperator>(type);
-}
-
-const Operator* SimplifiedOperatorBuilder::StringAsWtf16() {
-  return &cache_.kStringAsWtf16;
-}
-
-const Operator* SimplifiedOperatorBuilder::StringPrepareForGetCodeunit() {
-  return &cache_.kStringPrepareForGetCodeunit;
 }
 
 const Operator* SimplifiedOperatorBuilder::WasmAnyConvertExtern() {
@@ -1946,10 +1890,6 @@ const Operator* SimplifiedOperatorBuilder::WasmArrayLength(
     CheckForNull null_check) {
   return null_check == kWithNullCheck ? &cache_.kWasmArrayLengthNullCheck
                                       : &cache_.kWasmArrayLengthNoNullCheck;
-}
-
-const Operator* SimplifiedOperatorBuilder::WasmArrayInitializeLength() {
-  return &cache_.kWasmArrayInitializeLength;
 }
 
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -2443,6 +2383,25 @@ size_t hash_value(CheckBoundsParameters const& p) {
   return base::hash_combine(hash_value(p.check_parameters()), p.flags());
 }
 
+std::ostream& operator<<(std::ostream& os, CheckBoundsFlags flags) {
+  if (!flags) return os << "None";
+  constexpr std::pair<CheckBoundsFlag, const char*> kFlagNames[] = {
+      {CheckBoundsFlag::kConvertStringAndMinusZero,
+       "ConvertStringAndMinusZero"},
+      {CheckBoundsFlag::kAbortOnOutOfBounds, "AbortOnOutOfBounds"},
+      {CheckBoundsFlag::kAllow64BitBounds, "Allow64BitBounds"},
+      {CheckBoundsFlag::kSpeculativeBoundsCheck, "SpeculativeBoundsCheck"},
+  };
+  const char* separator = "";
+  for (const auto& [flag, name] : kFlagNames) {
+    if (flags & flag) {
+      os << separator << name;
+      separator = " | ";
+    }
+  }
+  return os;
+}
+
 std::ostream& operator<<(std::ostream& os, CheckBoundsParameters const& p) {
   os << p.check_parameters() << ", " << p.flags();
   return os;
@@ -2481,21 +2440,19 @@ FastApiCallParameters const& FastApiCallParametersOf(const Operator* op) {
 std::ostream& operator<<(std::ostream& os, FastApiCallParameters const& p) {
   FastApiCallFunction c_function = p.c_function();
   os << c_function.address << ":" << c_function.signature << ", ";
-  return os << p.feedback() << ", " << p.descriptor();
+  return os << p.feedback();
 }
 
 size_t hash_value(FastApiCallParameters const& p) {
   FastApiCallFunction c_function = p.c_function();
   size_t hash = base::hash_combine(c_function.address, c_function.signature);
-  return base::hash_combine(hash, FeedbackSource::Hash()(p.feedback()),
-                            p.descriptor());
+  return base::hash_combine(hash, FeedbackSource::Hash()(p.feedback()));
 }
 
 bool operator==(FastApiCallParameters const& lhs,
                 FastApiCallParameters const& rhs) {
   return lhs.c_function() == rhs.c_function() &&
-         lhs.feedback() == rhs.feedback() &&
-         lhs.descriptor() == rhs.descriptor();
+         lhs.feedback() == rhs.feedback();
 }
 
 const Operator* SimplifiedOperatorBuilder::NewDoubleElements() {
@@ -2702,21 +2659,16 @@ const Operator* SimplifiedOperatorBuilder::TransitionAndStoreNonNumberElement(
 }
 
 const Operator* SimplifiedOperatorBuilder::FastApiCall(
-    FastApiCallFunction c_function, FeedbackSource const& feedback,
-    CallDescriptor* descriptor) {
+    FastApiCallFunction c_function, FeedbackSource const& feedback) {
   CHECK_NOT_NULL(c_function.signature);
   const CFunctionInfo* signature = c_function.signature;
   const int c_arg_count = signature->ArgumentCount();
-  // Arguments for CallApiCallbackOptimizedXXX builtin (including context)
-  // plus JS arguments (including receiver).
-  int slow_arg_count = static_cast<int>(descriptor->ParameterCount());
 
-  int value_input_count =
-      FastApiCallNode::ArityForArgc(c_arg_count, slow_arg_count);
+  int value_input_count = FastApiCallNode::ArityForArgc(c_arg_count);
   return zone()->New<Operator1<FastApiCallParameters>>(
       IrOpcode::kFastApiCall, Operator::kNoProperties, "FastApiCall",
       value_input_count, 1, 1, 1, 1, 2,
-      FastApiCallParameters(c_function, feedback, descriptor));
+      FastApiCallParameters(c_function, feedback));
 }
 
 // static
@@ -2725,15 +2677,6 @@ int FastApiCallNode::FastCallArgumentCount(Node* node) {
   const CFunctionInfo* signature = p.c_function().signature;
   CHECK_NOT_NULL(signature);
   return signature->ArgumentCount();
-}
-
-// static
-int FastApiCallNode::SlowCallArgumentCount(Node* node) {
-  FastApiCallParameters p = FastApiCallParametersOf(node->op());
-  CallDescriptor* descriptor = p.descriptor();
-  CHECK_NOT_NULL(descriptor);
-  return kSlowCodeTarget + static_cast<int>(descriptor->ParameterCount()) +
-         kFrameState;
 }
 
 #undef PURE_OP_LIST

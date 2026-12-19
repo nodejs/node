@@ -33,27 +33,37 @@ When proposing a fix, ensure the code adheres to V8 standards:
 - **Fail Fast Over Defensive Workarounds**: Never introduce defensive
   programming patterns to paper over unexpected compiler states or invariant
   violations (e.g., silent early returns, fallback dummy values, defensive
-  clamping, or non-exhaustive switch `default: break;`). If an invariant is
-  expected to hold, assert it via `DCHECK` or `CHECK` so that violations are
-  caught immediately by debug builds and fuzzers rather than masked.
+  clamping, or non-exhaustive switch `default: break;`). Assert expected
+  invariants: default to `DCHECK` (also for trusted inputs, accesses confined to
+  the sandbox, and invariants release-checked downstream); reserve `SBXCHECK`
+  (`src/sandbox/check.h`) for out-of-sandbox memory-safety invariants on
+  untrusted in-sandbox data (rarely as defense in depth); use `CHECK` for other
+  invariants that must hold in release builds. Apply the same criteria when
+  choosing casts (`src/objects/casting.h`).
 - **Encapsulation**: Encapsulate data-structure mutations as methods on the
   owning class rather than duplicating low-level steps across callers.
-- **Mandatory Reproducer Rule**: Unless explicitly specified otherwise by the
-  user, **every single bug fix in V8 MUST be uploaded with a working reproducer
-  (regression test)**. Uploading just the fix alone is NEVER acceptable. Always
-  verify that every regression test (and every test case within it) a) actually
-  exercises the specific code path/fix being tested and b) fails without the fix
-  (for `%OptimizeFunctionOnNextCall` tests targeting Maglev, omit
-  `--optimize-on-next-call-optimizes-to-maglev` from `// Flags:` in the test
-  file and verify failure under `--variants=stress_maglev`).
-- **Documentation Sync Requirement**: Whenever a CL changes V8 architecture,
-  data structures, object layouts, pipeline passes, bytecodes/IR nodes, flags,
-  or cross-tier invariants (or adds a feature or bug fix that invalidates or
-  expands a concept covered in `docs/`), search `docs/` (`git --no-pager grep`
-  across `docs/` or run the `doc-invalidation-checker` skill) and update the
-  relevant `.md` file(s) in the same CL. Keep `docs/security/triaging.md`
-  unchanged unless explicitly requested by the user, as it is maintained
-  manually.
+- **Mandatory Reproducer Rule**: Unless waived by the user, every bug fix
+  (crash, correctness, or security) MUST include a regression test where every
+  test case exercises the modified path and fails without the fix (for Maglev
+  `%OptimizeFunctionOnNextCall` tests, omit
+  `--optimize-on-next-call-optimizes-to-maglev` from `// Flags:` and verify
+  failure under `--variants=stress_maglev`). Also add concise tests (preferring
+  `mjsunit`, including `%` runtime functions) for new features, cleanly testable
+  behavior/optimization effects, or touched/added paths that lack existing
+  coverage and can be tested. Do NOT add new tests (or bloated C++ `unittests` /
+  brittle change-detector checks) for refactorings or optimizations without such
+  testable effects when existing tests already cover the affected paths.
+- **Documentation and Comments Explain Why**: In code you add or change, add a
+  brief rationale comment for local decisions (tuned constants, fast-path vs.
+  slow-path splits, non-obvious caps and invariants), linking
+  `See docs/<path>.md` (file path only) when deeper rationale lives there. When
+  a CL changes a design decision, trade-off, or cross-component invariant
+  covered by an existing `docs/` file, or contradicts one (search with
+  `git --no-pager grep` or run `doc-invalidation-checker`), update that file in
+  the same CL with the smallest diff describing the new design per "Writing
+  Guidelines" in `docs/README.md`. Most refactorings and bug fixes need no
+  `docs/` change. Keep `docs/security/triaging.md` unchanged unless explicitly
+  requested.
 
 ## Technical Guardrails & Guidelines
 
@@ -66,10 +76,16 @@ When proposing a fix, ensure the code adheres to V8 standards:
   non-hot method definitions in the corresponding `.cc` file rather than inline
   in `.h`, and place file-local helpers that do not need `this` in an anonymous
   `namespace {}` in the `.cc` file rather than as private class methods.
+- **Strong Types Over Raw `bool` Parameters**: Prefer `base::StrongAlias`
+  (`src/base/strong-alias.h`), `enum class`, or `base::Flags`
+  (`src/base/flags.h`) over raw `bool` function parameters when the meaning is
+  not obvious at call sites (avoiding `/*param=*/false` comments); obvious
+  single-argument setters like `set_foo(bool)` are fine as `bool`.
 - **Pre-Upload Diff Self-Review**: Inspect `git diff` before uploading to ensure
   minimal diff noise, tight local variable scopes (declaring variables at first
-  use), clean regression tests, and synchronized `docs/` updates for any
-  modified invariants, classes, passes, or flags.
+  use), clean regression tests, brief "why" comments on local trade-offs, and
+  focused `docs/` updates when a design decision, invariant, or documented claim
+  changed.
 - **Cleanup Constraint**: Keep diffs small by changing only the code and `docs/`
   documentation intended for the task. Propose cleanups to nearby unrelated code
   as a separate patch to keep the current change focused.
@@ -107,3 +123,83 @@ When proposing a fix, ensure the code adheres to V8 standards:
   instead.
 - **Be careful with forward declarations:** Many types are forward declared; if
   you want to use them, you'll need to find the definition.
+
+## Inspector & Debugger Invariants
+
+- **Side-effect check mode is non-reentrant and per-call:**
+  `Debug::StartSideEffectCheckMode()` asserts
+  `DCHECK_EQ(isolate_->debug_execution_mode(), DebugInfo::kBreakpoints)` and is
+  not re-entrant. `DebugEvaluate::Global`, `DebugEvaluate::Evaluate`, and
+  `v8::debug::CallFunctionOn` enable it only around the single user-code
+  `Execution::Call`. Inspector post-processing that touches JS objects (such as
+  `InjectedScript::wrapEvaluateResult`, `createExceptionDetails`, or
+  `.repl_result` lookup) must run inside an explicit
+  `v8::debug::SideEffectCheckScope` when `throwOnSideEffect` is enabled; never
+  nest `StartSideEffectCheckMode()` or `SideEffectCheckScope` inside an already
+  active side-effect check mode.
+- **Execution termination vs. `v8::TryCatch` and `PrepareForExecutionScope`:**
+  `v8::TryCatch::HasCaught()` returns `true` even on execution termination
+  (while `TryCatch::Exception()` returns `v8::Null()`), and
+  `PrepareForExecutionScope` calls `i_isolate->clear_internal_exception()` on
+  entry. Always check `tryCatch.HasTerminated() || !tryCatch.CanContinue()`
+  before `tryCatch.HasCaught()`, and stop making V8 API calls once
+  `isolate->IsExecutionTerminating()` is true unless explicitly propagating or
+  recovering termination.
+- **Avoid `toStringView("literal")` dangling pointers:**
+  `v8_inspector::toStringView` (`src/inspector/string-util.h`) only provides
+  overloads for `const String16&` and `const char* str[N]` (array of pointers,
+  not a string literal reference). Passing a string literal decays to
+  `const char*`, constructs a temporary `String16`, and returns a `StringView`
+  pointing to freed memory. Use
+  `StringView(reinterpret_cast<const uint8_t*>(lit), sizeof(lit) - 1)` or bind a
+  local `String16` variable that outlives the `StringView` consumer.
+- **Keep `ValueMirror` / `RemoteObject` independent of property slots:** For the
+  same `WrapOptions`, `RemoteObject` (`type`, `subtype`, `className`,
+  `description`, preview) depends only on the value, not how it was reached
+  (e.g. `[[Prototype]]`). Do not add modes, flags, or `create*` variants keyed
+  on property name or parent, or patch `setDescription()`/`setClassName()` in
+  `InjectedScript`; property-specific labels belong in the frontend.
+- **Pin inspector objects across re-entrant calls:** Anything that can run JS,
+  pause, or call the embedder can destroy the session, its agents, contexts, or
+  injected scripts. Hold `KeepSessionAliveScope` and `shared_ptr`s or look them
+  up again by ID, iterate over snapshots of IDs, and re-`initialize()` an
+  `InjectedScript::Scope` after JS ran.
+- **Respect inspector trust boundaries:** Gate isolate-wide CDP features on
+  `V8Inspector::kFullyTrusted`, resolve contexts, objects, scripts, and call
+  frames within the session's `contextGroupId`, and never store raw C++ pointers
+  in in-sandbox objects.
+- **No page JS in interrupts or passive inspection:** Never open
+  `AllowJavascriptExecutionScope` on paths reachable from an API interrupt,
+  decide whether a getter is safe to call with
+  `v8::debug::IsBuiltinOrApiFunction()` (not `kNoScriptId`), and build internal
+  objects with `createDataProperty()`.
+- **No microtasks or thenables under `throwOnSideEffect`:** Evaluate with
+  `v8::MicrotasksScope::kDoNotRunMicrotasks`, do not use `v8::Promise::Resolver`
+  or attach `ProtocolPromiseHandler` callbacks, and with `awaitPromise` or
+  `replMode` only unwrap an already fulfilled `v8::Promise`.
+- **Oilpan discipline in `src/inspector/`:** Hold Oilpan objects from off-heap
+  code with `cppgc::Persistent`/`WeakPersistent` (raw pointers only in
+  `CPPGC_STACK_ALLOCATED()` helpers), do not dereference other Oilpan objects in
+  destructors, null-check `m_inspector` in `V8Console`/`TaskInfo` callbacks, and
+  post a task instead of running JS or sending CDP messages in weak callbacks.
+- **Budget page-controlled serialization:** Charge `ProtocolValueBudget` or
+  `CustomPreviewBudget` before reserving or iterating, open a `HandleScope` per
+  loop iteration, bound depth with `kMaxProtocolDepth`, and return protocol
+  errors (not `DCHECK`/`CHECK` failures) for oversized values or bad CDP input.
+- **Treat scope metadata as untrusted in `src/debug/`:** Bound frame and context
+  slot indices with release checks, read context slots only after `HasContext()`
+  and a matching `ContextSlotIndex()`, refuse debugger writes to synthetic
+  variables and TDZ holes, and restart only plain JS frames.
+- **Keep debugger state consistent:** Do not switch a `DebugInfo` out of
+  `kSideEffects` during side-effect checks, check
+  `has_scheduled_restart_frame()` inside a `DebugScope`, and keep debugger
+  activation out of startup snapshot creation.
+- **Evolve the inspector API and protocol compatibly:** In
+  `include/v8-inspector.h`, give new virtuals of embedder-implemented interfaces
+  a default implementation and change signatures through a forwarding overload;
+  expose debugging features through `include/js_protocol.pdl` and mark new
+  protocol items `experimental`.
+- **Avoid inspector test traps:** Check that `-expected.txt` shows the behavior
+  under test (e.g. non-empty `setBreakpointByUrl` locations), reference nested
+  functions that get breakpoints, and add `--no-stress-incremental-marking` to
+  tests that take heap snapshots while not paused.

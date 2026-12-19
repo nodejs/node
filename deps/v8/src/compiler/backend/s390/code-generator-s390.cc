@@ -1435,7 +1435,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
                                      set_isolate_data_slots,
                                      has_function_descriptor, &return_location);
       }
-      RecordSafepoint(instr->reference_map(), pc_offset);
+      RecordSafepoint(instr, pc_offset);
 
       if (instr->HasCallDescriptorFlag(CallDescriptor::kHasExceptionHandler)) {
         handlers_.push_back({nullptr, pc_offset});
@@ -1535,15 +1535,22 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
 
       Register lhs_register = sp;
       uint32_t offset;
+      Label underflow;
+      const bool has_offset = ShouldApplyOffsetToStackCheck(instr, &offset);
 
-      if (ShouldApplyOffsetToStackCheck(instr, &offset)) {
+      if (has_offset) {
         lhs_register = i.TempRegister(0);
+        __ CmpU64(sp, Operand(offset));
+        __ blt(&underflow);
         __ SubS64(lhs_register, sp, Operand(offset));
       }
 
       constexpr size_t kValueIndex = 0;
       DCHECK(instr->InputAt(kValueIndex)->IsRegister());
       __ CmpU64(lhs_register, i.InputRegister(kValueIndex));
+      if (has_offset) {
+        __ bind(&underflow);
+      }
       break;
     }
     case kArchStackCheckOffset:
@@ -1580,9 +1587,18 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       if (mode > RecordWriteMode::kValueIsPointer) {
         __ JumpIfSmi(value, ool->exit());
       }
-      __ CheckPageFlag(object, scratch0,
-                       MemoryChunk::kPointersFromHereAreInterestingMask, ne,
-                       ool->entry());
+      if (mode == RecordWriteMode::kValueIsMap) {
+        // Maps are never allocated in the young generation, so storing a map
+        // never requires the generational barrier. The barrier is thus only
+        // needed while marking. Checking the marking flag instead of the page
+        // flags of the host object avoids jumping to the out-of-line code for
+        // each map store into an old object.
+        __ JumpIfMarking(ool->entry());
+      } else {
+        __ CheckPageFlag(object, scratch0,
+                         MemoryChunk::kPointersFromHereAreInterestingMask, ne,
+                         ool->entry());
+      }
       __ bind(ool->exit());
       break;
     }
@@ -2175,8 +2191,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       if (i.OutputCount() > 1) {
         __ mov(i.OutputRegister(1), Operand(1));
       }
-      __ ConvertDoubleToInt32(i.OutputRegister(0), i.InputDoubleRegister(0),
-                              kRoundToNearest);
+      __ ConvertDoubleToInt32(i.OutputRegister(0), i.InputDoubleRegister(0));
       __ b(Condition(0xE), &done, Label::kNear);  // normal case
       if (i.OutputCount() > 1) {
         __ mov(i.OutputRegister(1), Operand::Zero());
@@ -3614,17 +3629,24 @@ void CodeGenerator::AssembleConstructFrame() {
     Label done;
 
     // If the frame is bigger than the stack, we throw the stack overflow
-    // exception unconditionally. Thereby we can avoid the integer overflow
-    // check in the condition code.
+    // exception unconditionally.
     if (stack_space < static_cast<size_t>(v8_flags.stack_size) * KB) {
-      Register stack_limit = r1;
-      __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
       if (stack_space > 0) {
-        __ AddS64(stack_limit, stack_limit,
-                  Operand(static_cast<int32_t>(stack_space)));
+        Register stack_limit = r1;
+        Label overflow;
+        __ CmpU64(sp, Operand(static_cast<int32_t>(stack_space)));
+        __ blt(&overflow);
+        __ SubS64(r0, sp, Operand(static_cast<int32_t>(stack_space)));
+        __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
+        __ CmpU64(r0, stack_limit);
+        __ bge(&done);
+        __ bind(&overflow);
+      } else {
+        Register stack_limit = r1;
+        __ LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
+        __ CmpU64(sp, stack_limit);
+        __ bge(&done);
       }
-      __ CmpU64(sp, stack_limit);
-      __ bge(&done);
     }
 
     if (is_js_to_wasm) {

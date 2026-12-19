@@ -53,6 +53,11 @@ description: Turboshaft C++ coding conventions. Use when writing, modifying, or 
   `Validate()` methods, and expose typed helpers in `assembler.h` rather than
   calling `ReduceIfReachable*` directly.
 
+- Keep operations in `operations.h` as compact as possible: use the smallest
+  field types that fit the value range (e.g., `uint8_t` or
+  `enum class ... : uint8_t` instead of `int`, or bitfields to pack small flags)
+  and order fields to minimize alignment padding.
+
 - Operations that can throw JS exceptions must be added to
   `TURBOSHAFT_JS_THROWING_OPERATION_LIST` with `THROWING_OP_BOILERPLATE`, and
   wrapped in a `ThrowingScope` when emitted in `GraphBuilder` /

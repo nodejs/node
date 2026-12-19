@@ -265,4 +265,6 @@ Rules:
 | Generators designed on a bug of the set | The bug set measures memory, not fuzzing | Use the held-out set (redline-bug-reinjection) |
 | An output directory used again | Lost corpus and mixed data | A new name for each run |
 | A copy that does not keep the file times | Wrong Fuzzilli times | `rsync -a`, `cp -a` or `tar` |
+| A comparison with Fuzzilli on a host where `/proc/sys/kernel/core_pattern` is a pipe | Fuzzilli sets the core dump limit of its d8 to 0, and the kernel ignores 0 for a pipe. Each crash of that d8 waits for the core dump handler, and Fuzzilli can count the crash as a timeout. Redline sets the limit to 1, so its d8 ends at once. | Use a host with a file `core_pattern` for this comparison. `run_arm.sh` writes a warning. |
+| `ulimit -c 0` before Redline starts | Redline cannot set the core dump limit of its d8 to 1. On a host with a pipe `core_pattern`, each crash waits for the core dump handler. Redline writes a warning. | Start Redline with a hard core limit of 1 or more. |
 | A number copied from an old report | Wrong claims | Recompute from raw data |

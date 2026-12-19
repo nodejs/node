@@ -48,7 +48,8 @@ V8_OBJECT class JSBoundFunction
     : public JSFunctionOrBoundFunctionOrWrappedFunction {
  public:
   static MaybeHandle<String> GetName(Isolate* isolate,
-                                     DirectHandle<JSBoundFunction> function);
+                                     DirectHandle<JSBoundFunction> function,
+                                     ShouldThrow should_throw = kThrowOnError);
   static Maybe<uint32_t> GetLength(Isolate* isolate,
                                    DirectHandle<JSBoundFunction> function);
 
@@ -88,7 +89,8 @@ V8_OBJECT class JSWrappedFunction
     : public JSFunctionOrBoundFunctionOrWrappedFunction {
  public:
   static MaybeHandle<String> GetName(Isolate* isolate,
-                                     DirectHandle<JSWrappedFunction> function);
+                                     DirectHandle<JSWrappedFunction> function,
+                                     ShouldThrow should_throw = kThrowOnError);
   static Maybe<uint32_t> GetLength(Isolate* isolate,
                                    DirectHandle<JSWrappedFunction> function);
   // https://tc39.es/proposal-shadowrealm/#sec-wrappedfunctioncreate
@@ -279,6 +281,8 @@ V8_OBJECT class JSFunction : public JSFunctionOrBoundFunctionOrWrappedFunction {
 
   inline bool IsLoggingRequested(Isolate* isolate) const;
   inline bool IsOptimizationRequested(Isolate* isolate) const;
+  static inline bool IsOptimizationRequested(Isolate* isolate,
+                                             JSDispatchHandle handle);
   inline bool IsMaglevRequested(Isolate* isolate) const;
   inline bool IsTurbofanRequested(Isolate* isolate) const;
   V8_INLINE std::optional<CodeKind> GetRequestedOptimizationIfAny(
@@ -356,9 +360,9 @@ V8_OBJECT class JSFunction : public JSFunctionOrBoundFunctionOrWrappedFunction {
 
   // Resets function to clear compiled data after bytecode has been flushed.
   inline bool NeedsResetDueToFlushedBytecode(Isolate* isolate);
-  inline bool NeedsResetDueToFlushedBytecode(Isolate* isolate,
-                                             Tagged<SharedFunctionInfo> sfi,
-                                             Tagged<Code> code);
+  static inline bool NeedsResetDueToFlushedBytecode(
+      Isolate* isolate, Tagged<SharedFunctionInfo> sfi, Tagged<Code> code,
+      JSDispatchHandle dispatch_handle);
   inline void ResetIfCodeFlushed(
       Isolate* isolate,
       std::optional<

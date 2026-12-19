@@ -34,7 +34,7 @@ Contents:
 ```sh
 V8=<your V8 checkout>
 cd $V8
-gn gen out/redline --args='is_debug=false target_cpu="x64" use_allocator_shim=false use_remoteexec=true'
+gn gen out/redline --args='is_debug=false target_cpu="x64" use_allocator_shim=false v8_build_redline=true use_remoteexec=true'
 autoninja -C out/redline redline        # TUTORIAL.md section 2 explains the args
 alias redline=$V8/out/redline/redline
 export REDLINE_D8=$V8/out/fuzzbuild/d8  # TUTORIAL.md section 1 builds it
@@ -68,8 +68,8 @@ clang-tidy -p out/redline experimental/redline/generators/generators.cc
 |---|---|---|---|---|
 | Init | an init strategy | `engine/config.cc` | `ReadInitConfig` | `init` |
 | Pick | a seed or partner strategy (`Selector<const Program>`) | `corpus/corpus.cc` | `RegisterBuiltinSelectors<const Program>` | `selection.seeds`, `selection.partners` |
-| Mutate | a mutator (`Mutator`) | `mutators/mutators.cc` | `MutatorSet::CreateDefault` | `selection.mutators` |
-| Mutate | a generator | `generators/generators.cc`, or the file of its area: `generators/shapes_generators.cc` (new program shapes) or `generators/template_generators.cc` (Fuzzilli templates) | `GeneratorSet::CreateDefault`, or the list of the area file (`ShapesGenerators`, `TemplateGenerators`) | `selection.generators` |
+| Mutate | a mutator (`Mutator`) | `mutators/mutators.cc`, or a per-area file (`mutators/jit_compound.cc`, `mutators/wasm_*.cc`) | `MutatorSet::CreateDefault` | `selection.mutators` |
+| Mutate | a generator | `generators/generators.cc`, or the file of its area (`shapes_generators.cc`, `template_generators.cc`, `wasm_module.cc`, `v8_wasm_generator.cc`) | `GeneratorSet::CreateDefault`, or the list of the area file (`ShapesGenerators`, `TemplateGenerators`) | `selection.generators` |
 | Mutate | a mutator or generator strategy | `mutators/mutators.cc`, `generators/generators.cc` | `RegisterBuiltinSelectors<Mutator>`, `RegisterBuiltinSelectors<Generator>` | `selection.mutators`, `selection.generators` |
 | Accept | a criterion | `engine/config.cc`, `engine/fuzzer.cc` | `ReadAcceptConfig`, `Worker::Commit` | `accept`, `stages.check` |
 | Minimize | a reducer (`Reducer`) | `minimizer/minimizer.cc` | `Minimizer::CreateDefaultReducers` | `stages.minimize.reducers` |
@@ -77,7 +77,8 @@ clang-tidy -p out/redline experimental/redline/generators/generators.cc
 | any | a number (tunable) | next to its use | `REDLINE_TUNABLE` | `tunables` |
 
 Execute and Publish are fixed code in `engine/fuzzer.cc` and `exec/`. Crash triage is in `engine/crash.cc`, `engine/fuzzer.cc` and `engine/amplifier.cc`.
-Generators of one area can also be in a file of their own. For example, `generators/typing_generators.cc` has the generators for typed functions, destructuring and scopes. `RegisterTypingGenerators()` adds them in `GeneratorSet::CreateDefault`.
+WebAssembly analysis, section and wire editing, opcode tables, synthesis, cache, canonicalizer guard and V8 generator wrapper live in `wasm/`.
+Generators of one area can also be in a file of their own. For example, `generators/typing_generators.cc` has the generators for typed functions, destructuring and scopes, and `generators/values_generators.cc` and `generators/api_generators.cc` hold value and API generators. `RegisterTypingGenerators()` adds the typing generators in `GeneratorSet::CreateDefault`.
 File names in the text and the tables are relative to `experimental/redline/`. The commands run in the root of the V8 checkout.
 
 ### 2.2 Programs, FAST and the Builder
@@ -122,7 +123,8 @@ const int calls = 1 + r.SmallCount(kAtomicsOpsMaxCalls.AsInt() - 1);
 Rules:
 
 - Every probability, count and limit in a component is a tunable. Do not write a number in the code.
-- The name starts with the owner: `generators.<Generator>.`, `mutators.<Mutator>.`, `codegen.<helper>.`, `minimizer.<reducer>.` or `flags.` (the random d8 flags).
+- The name starts with the owner: `generators.<Generator>.`, `mutators.<Mutator>.`, `codegen.<helper>.`, `minimizer.<reducer>.`, `material.`, `selection.swarm.`, `salvage.`, `prelude.`, `explore.`, `selfdiff.`, `target.`, `wasm.typing.`, `wasm.synth.` or `flags.` (d8 flags). The `flags.` tunables set probabilities for `maglev`, `turbolev` and `runtime`. The `fuzzilli` profile keeps the fixed numbers of Fuzzilli.
+- New WebAssembly tunables follow one naming rule: probabilities use `*_chance`, weights use `*_weight` and upper bounds use `max_*`.
 - When you replace a number in existing code, the default is the old number. Then the behavior does not change.
 - `redline fuzz --help-tunables` lists all tunables. The flag `--tunable=NAME=VALUE` and the `tunables` block set them. The flag also works with `mutate` and `audit`.
 
@@ -167,7 +169,9 @@ A generator gets a `GenContext` (`generators/generator.h`):
 | Member | Use |
 |---|---|
 | `ctx.syntax` | the syntactic context at the insertion point: `strict`, `in_function`, `in_loop`, `in_async` and others |
-| `ctx.visible` | the variables that are visible and initialized at the insertion point, innermost first, each with a type guess (`JsType`) |
+| `ctx.visible` | the variables that are visible and initialized at the insertion point, innermost first, each with a type guess (`JsType`) and `is_namespace` flag |
+| `ctx.FindVisible(name)` | the innermost visible `Variable` with `name`, or `nullptr` |
+| `ctx.InfoOf(name)` | the `BindingInfo` facts for the innermost visible binding with `name`, keyed by declaration identifier |
 | `ctx.rng()` | the random generator of the worker. Use only this one: the same seed must give the same program. |
 | `ctx.tree()` | the tree that owns the new nodes (`T(ctx)` in `generators.cc`) |
 | `ctx.depth`, `ctx.max_depth` | the nesting depth of generated code |
@@ -406,6 +410,16 @@ Expression* call = cg.CallMethod(view, m.name, cg.Arguments(m));  // m: the Buil
 - Keep the ranges valid. A call that always throws spends an execution and finds nothing. The tunables `codegen.argument.range_edge_chance` and `codegen.argument.enum_invalid_chance` already add a few values outside the ranges.
 - The `DiscoveredApi` generator uses the same signatures for the paths that the target reports (`Environment::DiscoveredSignature`). Add a path outside the model with `discovered(...)`.
 
+### 3.11 Add a Wasm synthesizer family
+
+`wasm/synth.cc` builds typed WebAssembly sequences for `WasmInsert` and the Wasm generators. Split families live in separate `wasm/synth_<family>.cc` files and share helpers through `wasm/synth_internal.h`.
+
+1. Write the family entry points in `wasm/synth_<family>.cc` and declare them in `wasm/synth_internal.h`. Add the `.cc` file to `experimental/redline/BUILD.gn`.
+2. Wrap speculative bytes with `wasm::detail::RollbackGuard` so failed emissions leave `*out` and `ctx.emitted_opcodes` unchanged.
+3. Declare weights, chances and bounds with `REDLINE_TUNABLE` under `wasm.synth.*`. Follow the naming rule (`*_chance`, `*_weight`, `max_*`). Set the default weight of new optional families to `0`.
+4. Dispatch from `EmitValue`, `EmitVoidSequence` or `EmitTopTransform` in `wasm/synth.cc`. Guard traps with address masks, non-zero divisors and `ctx.site_loop_depth` bounds.
+5. Add unit checks in `commands/selftest_wasm_*.cc`, and run `redline selftest --offline`.
+
 ---
 
 ## 4. Add a mutator
@@ -543,6 +557,15 @@ The capture saved the parent, the child and a JSON file with the worker, the tim
 Compare the parent with the child. In this capture, the mutator negated the test of a `for` loop, and the program timed out.
 A possible change: remove the loop cases from `TestOf`. Measure the change with section 10 before you keep it.
 
+### 4.7 Add a WasmJsDrive mode
+
+`WasmJsDrive` selects among mode emitters split across `mutators/wasm_js_drive_*.cc`. They share `DriveState`, `BoundFuncExport`, `ImportBuildOptions` and AST helpers through `mutators/wasm_js_drive_internal.h` and `mutators/wasm_drive_helpers.h`.
+
+1. Declare the `Emit*Mode` function in `mutators/wasm_js_drive_internal.h`.
+2. Add the mode implementation and its mode-private tunables (`mutators.WasmJsDrive.*`) to the matching `mutators/wasm_js_drive_*.cc` file, or create a new file in `BUILD.gn`.
+3. Add the enumerator to `DriveMode` and its weight tunable (`mutators.WasmJsDrive.*_weight`) in `mutators/wasm_js_drive.cc`. Keep weights at `0` for non-deterministic or heavy modes.
+4. Dispatch the new `DriveMode` in `WasmJsDriveMutator::Mutate`, and add deterministic AST and target tests in `commands/selftest_wasm_js_drive.cc`.
+
 ---
 
 ## 5. Add a reducer
@@ -611,6 +634,7 @@ class Truncator : public Reducer {
 
 1. Add `reducers.push_back(std::make_unique<YourReducer>());` to `Minimizer::CreateDefaultReducers()`.
 2. Do not add it to `Minimizer::DefaultOrder()` yet. The default order applies to every session. Change it only with A/B evidence.
+   The same rule applies to `Minimizer::CrashOrder()`, the order of the crash minimizer.
 3. Select your reducer in the configuration:
 
 ```json
@@ -618,6 +642,7 @@ class Truncator : public Reducer {
 ```
 
 An unknown name in this list is an error at startup.
+`crash_minimizer.reducers` selects the reducers of the crash minimizer in the same way.
 
 ### 5.4 Try the reducer on captured pairs
 
@@ -822,18 +847,22 @@ A preset is a JSON configuration for one area of V8, in `experimental/redline/pr
 ```
 $ cat experimental/redline/presets/maglev.json
 {
-  "d8_extra_args": ["--maglev", "--no-turbofan", "--jit-fuzzing"],
+  "d8_extra_args": ["--maglev", "--no-turbofan", "--jit-fuzzing", "--optimize-on-next-call-optimizes-to-maglev"],
   "randomize_d8_flags": true,
-  "selection": {"seeds": {"strategy": "rarity"}, "partners": {"strategy": "rarity-partner"}, "mutators": {"strategy": "adaptive"},
+  "stages": {"mutate": {"focus_chain": 0.3}},
+  "selection": {"seeds": {"strategy": "rarity"}, "partners": {"strategy": "rarity-partner"}, "mutators": {"strategy": "adaptive", "params": {"weights": {"JitCompound": 0.5}}},
     "generators": {"strategy": "adaptive", "params": {"weights": {
-      "JitOptimize": 8, "Deopt": 3, "OsrLoop": 3, "ElementsKind": 4, "ShapeChange": 3}}}}
+      "JitOptimize": 8, "JitTricky": 4, "Deopt": 3, "LazyDeopt": 3, "OsrLoop": 3, "ElementsKind": 4, "ShapeChange": 3}}}},
+  "tunables": {"prelude.on_demand": 1, "explore.timeout_factor": 1, "salvage.chance": 0}
 }
 ```
 
 - `d8_extra_args` is appended to the d8 flags, like `--d8-extra-args`.
-- `randomize_d8_flags` gives each new d8 process random extra flags (DESIGN.md section 5.4). The `flags.*` tunables set their probabilities.
+- `randomize_d8_flags` gives each new d8 process random extra flags (DESIGN.md section 5.4). The `flags.*` tunables set their probabilities in the `maglev`, `turbolev` and `runtime` profiles. The `fuzzilli` profile uses the fixed probabilities of Fuzzilli.
+- `stages.mutate.focus_chain` focuses that share of mutation chains on one function body.
 - `selection` sets the strategies. All presets use the strategies of the latest A/B experiment: `rarity`, `rarity-partner` and `adaptive`.
-- `weights` replaces the base weight of the named generators. The others keep their built-in weight.
+- `weights` replaces the base weight of the named mutators and generators. The other components keep their built-in weight.
+- `tunables` sets `prelude.on_demand` to 1, `explore.timeout_factor` to 1 and `salvage.chance` to 0.
 
 ### 8.2 Make your own preset
 
@@ -871,7 +900,8 @@ An unknown generator, tunable, strategy or key stops `redline fuzz` before any d
 
 - Do not raise the weight of a generator that resembles one known bug. The A/B results must stay valid for every preset.
 - Keep `WasmModule` at weight 0, except in the `wasm` preset. The A/B experiment compares JavaScript-only runs.
-- Measure a preset with section 10 before you commit it. A new preset also needs `redline selftest --offline`: it loads every preset.
+- Set `prelude.on_demand` to 1, `explore.timeout_factor` to 1 and `salvage.chance` to 0 in every built-in preset.
+- Measure a preset with section 10 before you commit it. A new preset also needs `redline selftest --offline`: it loads every preset and checks all three tunables.
 
 ---
 
@@ -918,8 +948,9 @@ The second command writes one event per check and per minimization in `OUT/event
 ### 9.3 A crash
 
 A crash goes to `OUT/crashes/` with the minimized program (`.js`), the original program (`.orig.js`) and a report (`.txt`).
+A minimized crash also gets a reproducer (`.repro.js`): the prelude statements that the crash needs and the program. d8 runs it without the prelude.
 The report has the crash signature and the result of the reproduction runs.
-`redline minimize --oracle=crash FILE` runs the program with the same prelude as a session, and minimizes it again.
+`redline minimize --oracle=crash FILE` runs the program with the same prelude as a session, and minimizes it again. It keeps the crash signature of the first run.
 If the crash needs earlier programs, the `.history/` directory of the crash has them.
 The `.bundle.js` file has them and the crash program in one file for `d8 --bundle-reprl`.
 
@@ -1006,4 +1037,5 @@ checklist into commands and a report.
 - [ ] `--run`: the share of failures and timeouts is known and explained in the CL description.
 - [ ] Audit: no crash signature above 0.5% for a new or changed generator.
 - [ ] A/B: a change of a weight, a strategy or a default has a measured result in the CL description.
+- [ ] If you change the default prelude (`engine/prelude.cc`), run the whole-against-on-demand comparison on a corpus again. `prelude.on_demand` works only with the default prelude. Another prelude stays whole with a warning.
 - [ ] [TUTORIAL.md](TUTORIAL.md), [DESIGN.md](DESIGN.md) and this guide are still correct.

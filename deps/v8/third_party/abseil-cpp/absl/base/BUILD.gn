@@ -21,11 +21,27 @@ absl_source_set("errno_saver") {
   deps = [ ":config" ]
 }
 
+absl_source_set("cpu_detect_internal") {
+  public = [ "internal/cpu_detect_internal.h" ]
+  visibility = [ ":*" ]
+  deps = [ ":config" ]
+}
+
 absl_source_set("cpu_detect") {
-  sources = [ "internal/cpu_detect.cc" ]
+  sources = [
+    "internal/cpu_detect_arm.cc",
+    "internal/cpu_detect_internal.cc",
+    "internal/cpu_detect_other.cc",
+    "internal/cpu_detect_ppc.cc",
+    "internal/cpu_detect_x86.cc",
+  ]
   public = [ "internal/cpu_detect.h" ]
   visibility = [ "//third_party/abseil-cpp/absl/*" ]
-  deps = [ ":config" ]
+  deps = [
+    ":config",
+    ":cpu_detect_internal",
+    ":errno_saver",
+  ]
 }
 
 absl_source_set("hardening") {
@@ -294,6 +310,11 @@ absl_source_set("exception_testing") {
   ]
 }
 
+absl_source_set("preprocessor") {
+  public = [ "internal/preprocessor.h" ]
+  visibility = [ "//third_party/abseil-cpp/absl/*" ]
+}
+
 absl_source_set("pretty_function") {
   public = [ "internal/pretty_function.h" ]
   visibility = [ "//third_party/abseil-cpp/absl/*" ]
@@ -469,6 +490,7 @@ absl_test("cpu_detect_test") {
   deps = [
     ":config",
     ":cpu_detect",
+    ":cpu_detect_internal",
   ]
 }
 

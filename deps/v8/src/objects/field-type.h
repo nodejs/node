@@ -28,7 +28,8 @@ class FieldType : public AllStatic {
   V8_EXPORT_PRIVATE static DirectHandle<FieldType> Class(DirectHandle<Map> map,
                                                          Isolate* isolate);
 
-  static bool NowContains(Tagged<FieldType> type, Tagged<Object> value);
+  V8_EXPORT_PRIVATE static bool NowContains(Tagged<FieldType> type,
+                                            Tagged<Object> value);
 
   static bool NowContains(Tagged<FieldType> type, DirectHandle<Object> value) {
     return NowContains(type, *value);

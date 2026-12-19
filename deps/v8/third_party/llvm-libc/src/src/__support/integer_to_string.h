@@ -69,8 +69,9 @@
 #include "src/__support/big_int.h" // make_integral_or_big_int_unsigned_t
 #include "src/__support/common.h"
 #include "src/__support/ctype_utils.h"
+#include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
-#include "src/__support/wctype_utils.h"
+#include "src/__support/wctype_basics.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
@@ -108,7 +109,7 @@ template <typename CharT> class BackwardStringBufferWriter {
   bool out_of_range = false;
 
 public:
-  BackwardStringBufferWriter(cpp::span<CharT> buffer)
+  BackwardStringBufferWriter(cpp::span<CharT> buffer LIBC_LIFETIMEBOUND)
       : buffer(buffer), remaining(buffer.size()) {}
 
   LIBC_INLINE size_t size() const { return buffer.size() - remaining; }
@@ -194,7 +195,11 @@ extract_decimal_digit(T &value) {
   // 8, that makes WORD_SIZE/2 a multiple of 4, so that K is a power of 16. And
   // all powers of 16 (larger than 1) are congruent to 6 mod 10, by induction:
   // 16 itself is, and 6^2=36 is also congruent to 6.
-  Word acc_remainder = 0;
+  // Widen the accumulator to at least size_t so narrow Word types neither
+  // wrap around nor require -Wconversion casts after integer promotion.
+  using AccType =
+      cpp::conditional_t<(sizeof(Word) < sizeof(size_t)), size_t, Word>;
+  AccType acc_remainder = 0;
   constexpr Word HALFWORD_BITS = T::WORD_SIZE / 2;
   constexpr Word HALFWORD_MASK = ((Word(1) << HALFWORD_BITS) - 1);
   // Sum both halves of all words except the low one.
@@ -279,7 +284,7 @@ extract_decimal_digit(T &value) {
   // low word of the accumulator to it.
   constexpr Word C = Word(-1) / 5 * 4; // calculate 0xCCCC as 4/5 of 0xFFFF
   Word acc_lo = 0, acc_hi = 0; // accumulator of all the half-products so far
-  Word carry_bit, carry_word = 0;
+  Word carry_bit = 0, carry_word = 0;
 
   for (size_t i = 0; i < T::WORD_COUNT; i++) {
     // Make the two-word product of C with the current input word.
@@ -359,11 +364,20 @@ class IntegerToString {
     using UNSIGNED_T = make_integral_or_big_int_unsigned_t<T>;
 
     LIBC_INLINE static CharT digit_char(uint8_t digit) {
-      const CharT result = internal::int_to_b36_char(digit);
-      if constexpr (Fmt::BASE <= 10) {
-        return result;
+      if constexpr (cpp::is_same_v<CharT, char>) {
+        const char result = internal::int_to_b36_char(digit);
+        if constexpr (Fmt::BASE <= 10) {
+          return result;
+        } else {
+          return Fmt::IS_UPPERCASE ? internal::toupper(result) : result;
+        }
       } else {
-        return Fmt::IS_UPPERCASE ? internal::toupper(result) : result;
+        const wchar_t result = internal::int_to_b36_wchar(digit);
+        if constexpr (Fmt::BASE <= 10) {
+          return result;
+        } else {
+          return Fmt::IS_UPPERCASE ? internal::ascii::toupper(result) : result;
+        }
       }
     }
 
@@ -457,7 +471,7 @@ public:
   }
 
   [[nodiscard]] LIBC_INLINE static cpp::optional<cpp::basic_string_view<CharT>>
-  format_to(cpp::span<CharT> buffer, T value) {
+  format_to(cpp::span<CharT> buffer LIBC_LIFETIMEBOUND, T value) {
     details::BackwardStringBufferWriter<CharT> writer(buffer);
     IntegerWriter::write(value, writer);
     if (writer.ok())
@@ -470,7 +484,7 @@ public:
 
   LIBC_INLINE size_t size() const { return written; }
   LIBC_INLINE cpp::basic_string_view<CharT> view() && = delete;
-  LIBC_INLINE cpp::basic_string_view<CharT> view() const & {
+  LIBC_INLINE cpp::basic_string_view<CharT> view() const &LIBC_LIFETIMEBOUND {
     return cpp::basic_string_view<CharT>(array.data() + array.size() - size(),
                                          size());
   }

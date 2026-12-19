@@ -4,10 +4,17 @@
 
 #include "src/d8/d8.h"
 
+#include <array>
+#include <limits>
+#include <span>
+#include <type_traits>
+
+#include "include/v8-container.h"
 #include "include/v8-fast-api-calls.h"
 #include "include/v8-function.h"
 #include "include/v8-template.h"
 #include "src/api/api-inl.h"
+#include "src/objects/js-array-buffer-inl.h"
 
 // This file exposes a d8.test.fast_c_api object, which adds testing facility
 // for writing mjsunit tests that exercise fast API calls.
@@ -108,7 +115,10 @@ class FastCApiObject {
           "Invalid parameter, destination array is too small.");
       return;
     }
-    uint8_t* memory = reinterpret_cast<uint8_t*>(array->GetBuffer()->Data());
+    i::DisallowGarbageCollection no_gc;
+    i::Tagged<i::JSTypedArray> i_array =
+        i::Cast<i::JSTypedArray>(*Utils::OpenDirectHandle(*array));
+    uint8_t* memory = reinterpret_cast<uint8_t*>(i_array->DataPtr());
     memcpy(memory, source.data, source.length);
   }
 
@@ -259,7 +269,9 @@ class FastCApiObject {
                            ->Value();
         sum += value;
       } else if (element->IsUndefined()) {
-        // Hole: ignore the element.
+        if constexpr (std::is_floating_point_v<Type>) {
+          sum += std::numeric_limits<Type>::quiet_NaN();
+        }
       } else {
         isolate->ThrowError("unexpected element type in JSArray");
         return sum;
@@ -293,17 +305,16 @@ class FastCApiObject {
       return 0;
     }
 
-    Type buffer[1024];
-    bool result = TryToCopyAndConvertArrayToCppBuffer<
-        CTypeInfoBuilder<Type>::Build().GetId(), Type>(array, buffer, 1024);
-    if (!result) {
+    std::array<Type, 1024> buffer;
+    std::span<Type> dst = std::span<Type>(buffer).first(length);
+    if (!array->TryCopyElements(dst)) {
       return AddAllSequenceJSArrayHelper(options.isolate, array);
     }
     DCHECK_EQ(array->Length(), length);
 
     Type sum = 0;
-    for (uint32_t i = 0; i < length; ++i) {
-      sum += buffer[i];
+    for (Type elem : dst) {
+      sum += elem;
     }
 
     return sum;
@@ -610,153 +621,6 @@ class FastCApiObject {
   }
 
 #ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-  template <v8::CTypeInfo::Flags flags>
-  static AnyCType AddAllAnnotateFastCallbackPatch(
-      AnyCType receiver, AnyCType arg_i32, AnyCType arg_u32, AnyCType arg_i64,
-      AnyCType arg_u64, AnyCType options) {
-    AnyCType ret;
-    ret.double_value = AddAllAnnotateFastCallback<flags>(
-        receiver.object_value, arg_i32.int32_value, arg_u32.uint32_value,
-        arg_i64.int64_value, arg_u64.uint64_value, *options.options_value);
-    return ret;
-  }
-#endif  //  V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-
-  template <v8::CTypeInfo::Flags flags>
-  static double AddAllAnnotateFastCallback(Local<Object> receiver,
-                                           int32_t arg_i32, uint32_t arg_u32,
-                                           int64_t arg_i64, uint64_t arg_u64,
-                                           FastApiCallbackOptions& options) {
-    FastCApiObject* self = UnwrapObject(receiver);
-    CHECK_NOT_NULL(self);
-    self->fast_call_count_++;
-
-    return static_cast<double>(arg_i32) + static_cast<double>(arg_u32) +
-           static_cast<double>(arg_i64) + static_cast<double>(arg_u64);
-  }
-
-  static void AddAllAnnotateSlowCallback(
-      const FunctionCallbackInfo<Value>& info) {
-    DCHECK(i::ValidateCallbackInfo(info));
-    Isolate* isolate = info.GetIsolate();
-
-    FastCApiObject* self = UnwrapObject(info.This());
-    CHECK_SELF_OR_THROW_SLOW();
-    self->slow_call_count_++;
-
-    HandleScope handle_scope(isolate);
-
-    double sum = 0;
-    if (info.Length() > 1 && info[1]->IsNumber()) {
-      sum += info[1]->Int32Value(isolate->GetCurrentContext()).FromJust();
-    }
-    if (info.Length() > 2 && info[2]->IsNumber()) {
-      sum += info[2]->Uint32Value(isolate->GetCurrentContext()).FromJust();
-    }
-    if (info.Length() > 3 && info[3]->IsNumber()) {
-      sum += info[3]->IntegerValue(isolate->GetCurrentContext()).FromJust();
-    }
-    if (info.Length() > 4 && info[4]->IsNumber()) {
-      sum += info[4]->IntegerValue(isolate->GetCurrentContext()).FromJust();
-    }
-
-    info.GetReturnValue().Set(Number::New(isolate, sum));
-  }
-
-#ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-  static AnyCType EnforceRangeCompareI32Patch(AnyCType receiver,
-                                              AnyCType real_arg,
-                                              AnyCType checked_arg,
-                                              AnyCType options) {
-    AnyCType ret;
-    ret.bool_value = EnforceRangeCompare<int32_t>(
-        receiver.object_value, real_arg.double_value, checked_arg.int32_value,
-        *options.options_value);
-    return ret;
-  }
-  static AnyCType EnforceRangeCompareU32Patch(AnyCType receiver,
-                                              AnyCType real_arg,
-                                              AnyCType checked_arg,
-                                              AnyCType options) {
-    AnyCType ret;
-    ret.bool_value = EnforceRangeCompare<uint32_t>(
-        receiver.object_value, real_arg.double_value, checked_arg.uint32_value,
-        *options.options_value);
-    return ret;
-  }
-  static AnyCType EnforceRangeCompareI64Patch(AnyCType receiver,
-                                              AnyCType real_arg,
-                                              AnyCType checked_arg,
-                                              AnyCType options) {
-    AnyCType ret;
-    ret.bool_value = EnforceRangeCompare<int64_t>(
-        receiver.object_value, real_arg.double_value, checked_arg.int64_value,
-        *options.options_value);
-    return ret;
-  }
-  static AnyCType EnforceRangeCompareU64Patch(AnyCType receiver,
-                                              AnyCType real_arg,
-                                              AnyCType checked_arg,
-                                              AnyCType options) {
-    AnyCType ret;
-    ret.bool_value = EnforceRangeCompare<uint64_t>(
-        receiver.object_value, real_arg.double_value, checked_arg.uint64_value,
-        *options.options_value);
-    return ret;
-  }
-#endif  //  V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-
-  template <typename IntegerT>
-  static bool EnforceRangeCompare(Local<Object> receiver, double real_arg,
-                                  IntegerT checked_arg,
-                                  FastApiCallbackOptions& options) {
-    FastCApiObject* self = UnwrapObject(receiver);
-    CHECK_NOT_NULL(self);
-    self->fast_call_count_++;
-
-    if (!base::IsValueInRangeForNumericType<IntegerT>(real_arg)) {
-      return false;
-    }
-    return static_cast<IntegerT>(real_arg) == checked_arg;
-  }
-
-  template <typename IntegerT>
-  static void EnforceRangeCompareSlowCallback(
-      const FunctionCallbackInfo<Value>& info) {
-    DCHECK(i::ValidateCallbackInfo(info));
-    Isolate* isolate = info.GetIsolate();
-
-    FastCApiObject* self = UnwrapObject(info.This());
-    CHECK_SELF_OR_THROW_SLOW();
-    self->slow_call_count_++;
-
-    HandleScope handle_scope(isolate);
-
-    double real_arg = 0;
-    if (info.Length() > 0 && info[0]->IsNumber()) {
-      real_arg = info[0]->NumberValue(isolate->GetCurrentContext()).FromJust();
-    }
-    // Special range checks for int64 and uint64. uint64_max rounds to 2^64 when
-    // converted to double, so 2^64 would be considered within uint64 range even
-    // though it's not. For int64 the same happens with 2^63.
-    bool in_range = base::IsValueInRangeForNumericType<IntegerT>(real_arg);
-    if (in_range) {
-      IntegerT checked_arg = 0;
-      if (info.Length() > 1 && info[1]->IsNumber()) {
-        double checked_arg_as_double =
-            info[1]->NumberValue(isolate->GetCurrentContext()).FromJust();
-        if (base::IsValueInRangeForNumericType<IntegerT>(
-                checked_arg_as_double)) {
-          checked_arg = static_cast<IntegerT>(checked_arg_as_double);
-        }
-      }
-      info.GetReturnValue().Set(static_cast<IntegerT>(real_arg) == checked_arg);
-    } else {
-      info.GetIsolate()->ThrowError("Argument out of range.");
-    }
-  }
-
-#ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
   static AnyCType ClampCompareI32Patch(AnyCType receiver, AnyCType in_range,
                                        AnyCType real_arg, AnyCType checked_arg,
                                        AnyCType options) {
@@ -810,8 +674,9 @@ class FastCApiObject {
       if (upper_bound > internal::kMaxSafeInteger) {
         upper_bound = static_cast<IntegerT>(internal::kMaxSafeInteger);
       }
-      CHECK(!std::isnan(real_arg));
-      if (real_arg < static_cast<double>(lower_bound)) {
+      if (std::isnan(real_arg)) {
+        CHECK_EQ(0, checked_arg);
+      } else if (real_arg < static_cast<double>(lower_bound)) {
         CHECK_EQ(lower_bound, checked_arg);
       } else if (real_arg > static_cast<double>(upper_bound)) {
         CHECK_EQ(upper_bound, checked_arg);
@@ -898,85 +763,6 @@ class FastCApiObject {
                              static_cast<double>(upper_bound));
       }
       info.GetReturnValue().Set(Number::New(isolate, clamped));
-    }
-  }
-
-#ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-  static AnyCType CheckRestrictedFloat32Patch(AnyCType receiver, AnyCType param,
-                                              AnyCType options) {
-    AnyCType ret;
-    CheckRestrictedFloat32FastCallback(receiver.object_value, param.float_value,
-                                       *options.options_value);
-    return ret;
-  }
-  static AnyCType CheckRestrictedFloat64Patch(AnyCType receiver, AnyCType param,
-                                              AnyCType options) {
-    AnyCType ret;
-    CheckRestrictedFloat64FastCallback(
-        receiver.object_value, param.double_value, *options.options_value);
-    return ret;
-  }
-#endif  // V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-
-  static void CheckRestrictedFloat32FastCallback(
-      Local<Object> receiver, float param, FastApiCallbackOptions& options) {
-    FastCApiObject* self = UnwrapObject(receiver);
-    CHECK_NOT_NULL(self);
-    self->fast_call_count_++;
-
-    CHECK(std::isfinite(param));
-  }
-
-  static void CheckRestrictedFloat64FastCallback(
-      Local<Object> receiver, double param, FastApiCallbackOptions& options) {
-    FastCApiObject* self = UnwrapObject(receiver);
-    CHECK_NOT_NULL(self);
-    self->fast_call_count_++;
-
-    CHECK(std::isfinite(param));
-  }
-
-  static void CheckRestrictedFloat32SlowCallback(
-      const FunctionCallbackInfo<Value>& info) {
-    DCHECK(i::ValidateCallbackInfo(info));
-    Isolate* isolate = info.GetIsolate();
-    FastCApiObject* self = UnwrapObject(info.This());
-    CHECK_SELF_OR_THROW_SLOW();
-    self->slow_call_count_++;
-
-    HandleScope handle_scope(isolate);
-
-    if (info.Length() < 1 || !info[0]->IsNumber()) {
-      isolate->ThrowError("Argument must be a number.");
-      return;
-    }
-    float param = static_cast<float>(
-        info[0]->NumberValue(isolate->GetCurrentContext()).FromJust());
-    if (!std::isfinite(param)) {
-      isolate->ThrowError("Argument must be a finite number.");
-      return;
-    }
-  }
-
-  static void CheckRestrictedFloat64SlowCallback(
-      const FunctionCallbackInfo<Value>& info) {
-    DCHECK(i::ValidateCallbackInfo(info));
-    Isolate* isolate = info.GetIsolate();
-    FastCApiObject* self = UnwrapObject(info.This());
-    CHECK_SELF_OR_THROW_SLOW();
-    self->slow_call_count_++;
-
-    HandleScope handle_scope(isolate);
-
-    if (info.Length() < 1 || !info[0]->IsNumber()) {
-      isolate->ThrowError("Argument must be a number.");
-      return;
-    }
-    double param =
-        info[0]->NumberValue(isolate->GetCurrentContext()).FromJust();
-    if (!std::isfinite(param)) {
-      isolate->ThrowError("Argument must be a finite number.");
-      return;
     }
   }
 
@@ -1815,80 +1601,6 @@ Local<FunctionTemplate> Shell::CreateTestFastCApiTemplate(Isolate* isolate) {
             signature, 1, ConstructorBehavior::kThrow,
             SideEffectType::kHasSideEffect, &add_32bit_int_c_func));
 
-    static CFunction add_all_annotate_c_func = CFunction::Make(
-        FastCApiObject::AddAllAnnotateFastCallback<
-            v8::CTypeInfo::Flags::kEnforceRangeBit>
-            V8_IF_USE_SIMULATOR(FastCApiObject::AddAllAnnotateFastCallbackPatch<
-                                v8::CTypeInfo::Flags::kEnforceRangeBit>));
-    api_obj_ctor->PrototypeTemplate()->Set(
-        isolate, "add_all_annotate_enforce_range",
-        FunctionTemplate::New(
-            isolate, FastCApiObject::AddAllAnnotateSlowCallback, Local<Value>(),
-            signature, 1, ConstructorBehavior::kThrow,
-            SideEffectType::kHasSideEffect, &add_all_annotate_c_func));
-
-    // Testing enforce range annotation.
-
-    static CFunction enforce_range_compare_i32_c_func =
-        CFunctionBuilder()
-            .Fn(FastCApiObject::EnforceRangeCompare<int32_t>)
-            .Arg<2, v8::CTypeInfo::Flags::kEnforceRangeBit>()
-#ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Patch(FastCApiObject::EnforceRangeCompareI32Patch)
-#endif  // V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Build();
-    api_obj_ctor->PrototypeTemplate()->Set(
-        isolate, "enforce_range_compare_i32",
-        FunctionTemplate::New(
-            isolate, FastCApiObject::EnforceRangeCompareSlowCallback<int32_t>,
-            Local<Value>(), signature, 1, ConstructorBehavior::kThrow,
-            SideEffectType::kHasSideEffect, &enforce_range_compare_i32_c_func));
-
-    static CFunction enforce_range_compare_u32_c_func =
-        CFunctionBuilder()
-            .Fn(FastCApiObject::EnforceRangeCompare<uint32_t>)
-            .Arg<2, v8::CTypeInfo::Flags::kEnforceRangeBit>()
-#ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Patch(FastCApiObject::EnforceRangeCompareU32Patch)
-#endif  // V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Build();
-    api_obj_ctor->PrototypeTemplate()->Set(
-        isolate, "enforce_range_compare_u32",
-        FunctionTemplate::New(
-            isolate, FastCApiObject::EnforceRangeCompareSlowCallback<uint32_t>,
-            Local<Value>(), signature, 1, ConstructorBehavior::kThrow,
-            SideEffectType::kHasSideEffect, &enforce_range_compare_u32_c_func));
-
-    static CFunction enforce_range_compare_i64_c_func =
-        CFunctionBuilder()
-            .Fn(FastCApiObject::EnforceRangeCompare<int64_t>)
-            .Arg<2, v8::CTypeInfo::Flags::kEnforceRangeBit>()
-#ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Patch(FastCApiObject::EnforceRangeCompareI64Patch)
-#endif  // V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Build();
-    api_obj_ctor->PrototypeTemplate()->Set(
-        isolate, "enforce_range_compare_i64",
-        FunctionTemplate::New(
-            isolate, FastCApiObject::EnforceRangeCompareSlowCallback<int64_t>,
-            Local<Value>(), signature, 1, ConstructorBehavior::kThrow,
-            SideEffectType::kHasSideEffect, &enforce_range_compare_i64_c_func));
-
-    static CFunction enforce_range_compare_u64_c_func =
-        CFunctionBuilder()
-            .Fn(FastCApiObject::EnforceRangeCompare<uint64_t>)
-            .Arg<2, v8::CTypeInfo::Flags::kEnforceRangeBit>()
-#ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Patch(FastCApiObject::EnforceRangeCompareU64Patch)
-#endif  // V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Build();
-    api_obj_ctor->PrototypeTemplate()->Set(
-        isolate, "enforce_range_compare_u64",
-        FunctionTemplate::New(
-            isolate, FastCApiObject::EnforceRangeCompareSlowCallback<uint64_t>,
-            Local<Value>(), signature, 1, ConstructorBehavior::kThrow,
-            SideEffectType::kHasSideEffect, &enforce_range_compare_u64_c_func));
-
     // Testing clamp annotation.
 
     static CFunction clamp_compare_i32_c_func =
@@ -1950,38 +1662,6 @@ Local<FunctionTemplate> Shell::CreateTestFastCApiTemplate(Isolate* isolate) {
             isolate, FastCApiObject::ClampCompareSlowCallback<uint64_t>,
             Local<Value>(), signature, 1, ConstructorBehavior::kThrow,
             SideEffectType::kHasSideEffect, &clamp_compare_u64_c_func));
-
-    // Testing restricted float annotation.
-
-    static CFunction check_restricted_float32_c_func =
-        CFunctionBuilder()
-            .Fn(FastCApiObject::CheckRestrictedFloat32FastCallback)
-            .Arg<1, v8::CTypeInfo::Flags::kIsRestrictedBit>()
-#ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Patch(FastCApiObject::CheckRestrictedFloat32Patch)
-#endif  // V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Build();
-    api_obj_ctor->PrototypeTemplate()->Set(
-        isolate, "check_restricted_float32",
-        FunctionTemplate::New(
-            isolate, FastCApiObject::CheckRestrictedFloat32SlowCallback,
-            Local<Value>(), signature, 1, ConstructorBehavior::kThrow,
-            SideEffectType::kHasSideEffect, &check_restricted_float32_c_func));
-
-    static CFunction check_restricted_float64_c_func =
-        CFunctionBuilder()
-            .Fn(FastCApiObject::CheckRestrictedFloat64FastCallback)
-            .Arg<1, v8::CTypeInfo::Flags::kIsRestrictedBit>()
-#ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Patch(FastCApiObject::CheckRestrictedFloat64Patch)
-#endif  // V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Build();
-    api_obj_ctor->PrototypeTemplate()->Set(
-        isolate, "check_restricted_float64",
-        FunctionTemplate::New(
-            isolate, FastCApiObject::CheckRestrictedFloat64SlowCallback,
-            Local<Value>(), signature, 1, ConstructorBehavior::kThrow,
-            SideEffectType::kHasSideEffect, &check_restricted_float64_c_func));
 
     static CFunction is_valid_api_object_c_func =
         CFunction::Make(FastCApiObject::IsFastCApiObjectFastCallback);
@@ -2101,23 +1781,6 @@ Local<FunctionTemplate> Shell::CreateTestFastCApiTemplate(Isolate* isolate) {
         FunctionTemplate::New(isolate, FastCApiObject::ResetCounts,
                               Local<Value>(), signature, 1,
                               ConstructorBehavior::kThrow));
-
-    static CFunction add_all_32bit_int_5args_enforce_range_c_func =
-        CFunctionBuilder()
-            .Fn(FastCApiObject::AddAll32BitIntFastCallback_5Args)
-            .Arg<3, v8::CTypeInfo::Flags::kEnforceRangeBit>()
-            .Arg<5, v8::CTypeInfo::Flags::kEnforceRangeBit>()
-#ifdef V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Patch(FastCApiObject::AddAll32BitIntFastCallback_5ArgsPatch)
-#endif  // V8_USE_SIMULATOR_WITH_GENERIC_C_CALLS
-            .Build();
-    api_obj_ctor->PrototypeTemplate()->Set(
-        isolate, "add_all_5args_enforce_range",
-        FunctionTemplate::New(
-            isolate, FastCApiObject::AddAll32BitIntSlowCallback, Local<Value>(),
-            signature, 1, ConstructorBehavior::kThrow,
-            SideEffectType::kHasNoSideEffect,
-            &add_all_32bit_int_5args_enforce_range_c_func));
   }
   api_obj_ctor->InstanceTemplate()->SetInternalFieldCount(
       FastCApiObject::kV8WrapperObjectIndex + 1);
@@ -2146,7 +1809,7 @@ namespace {
 v8::Intercepted D8InterceptCallback(Local<Name> property,
                                     const PropertyCallbackInfo<Value>& info) {
   Isolate* isolate = info.GetIsolate();
-  Local<Value> data = info.DataV2().As<Value>();
+  Local<Value> data = info.Data().As<Value>();
   if (!data->IsFunction()) {
     isolate->ThrowError("Interceptor callback must be a function");
     return v8::Intercepted::kYes;

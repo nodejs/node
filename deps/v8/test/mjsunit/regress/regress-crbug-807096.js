@@ -23,7 +23,5 @@ let g = ({a = (async ({b = {a = c} = {
 
 testAsync(assert => {
   assert.plan(1);
-  g({}).catch(e => {
-    assert.equals("ReferenceError", e.name);
-  });
+  assert.throwsAsync(g({}), ReferenceError);
 });

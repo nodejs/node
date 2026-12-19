@@ -5,9 +5,11 @@
 #ifndef V8_TOOLS_V8WINDBG_SRC_V8_DEBUG_HELPER_INTEROP_H_
 #define V8_TOOLS_V8WINDBG_SRC_V8_DEBUG_HELPER_INTEROP_H_
 
+// clang-format off
 // Must be included before DbgModel.h.
 #include <new>
 #include <wrl.h>
+// clang-format on
 
 #include <DbgModel.h>
 
@@ -15,6 +17,8 @@
 #include <map>
 #include <string>
 #include <vector>
+
+#include "tools/debug_helper/debug-helper.h"
 
 namespace WRL = Microsoft::WRL;
 
@@ -110,6 +114,12 @@ struct V8HeapObject {
 V8HeapObject GetHeapObject(WRL::ComPtr<IDebugHostContext> sp_context,
                            uint64_t address, uint64_t referring_pointer,
                            const char* type_name, bool is_compressed);
+
+HRESULT GetHandleValue(WRL::ComPtr<IDebugHostContext> context,
+                       v8::debug_helper::HandleStorageKind storage_kind,
+                       uintptr_t storage_value, uintptr_t storage_address,
+                       v8::debug_helper::HandleValueResult* result,
+                       bool* incomplete_read);
 
 // Expand a compressed pointer from 32 bits to the format that
 // GetObjectProperties expects for compressed pointers.

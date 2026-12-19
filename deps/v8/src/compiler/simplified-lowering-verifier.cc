@@ -477,7 +477,6 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(TailCall)
       CASE(Terminate)
       CASE(Throw)
-      CASE(TraceInstruction)
       // Constant operators
       CASE(TaggedIndexConstant)
       CASE(Float32Constant)
@@ -751,7 +750,7 @@ void SimplifiedLoweringVerifier::VisitNode(Node* node,
       CASE(JSGeneratorRestoreContinuation)
       CASE(JSGeneratorRestoreContextNoCell)
       CASE(JSGeneratorRestoreRegister)
-      CASE(JSGeneratorRestoreInputOrDebugPos)
+      CASE(JSGeneratorRestoreInput)
       CASE(JSFulfillPromise)
       CASE(JSPerformPromiseThen)
       CASE(JSPromiseResolve)

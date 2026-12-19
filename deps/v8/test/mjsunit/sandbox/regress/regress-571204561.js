@@ -31,7 +31,8 @@ const segmenter = new Intl.Segmenter('en');
 const kIcuIteratorOffset = Sandbox.getFieldOffset(
     Sandbox.getInstanceTypeIdOf(segmenter.segment('hello')),
     'icu_iterator_with_text');
-const kCppGcWrapperOffset = 4;
+const kCppGcWrapperOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('CPP_GCMANAGED_BASE_TYPE'), 'cpp_gc_wrapper');
 
 function GetHandleAddr(segments_obj) {
   const addr = Sandbox.getAddressOf(segments_obj);

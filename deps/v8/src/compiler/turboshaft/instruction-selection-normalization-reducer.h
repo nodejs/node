@@ -43,6 +43,9 @@ namespace v8::internal::compiler::turboshaft {
 //
 //  * Canonicalizing SIMD multiplications of matching widening extensions into
 //    ExtMul operations.
+//
+//  * Replacing SIMD saturating narrowing conversions with truncating
+//    conversions when saturation is not required on ARM64.
 
 #include "src/compiler/turboshaft/define-assembler-macros.inc"
 
@@ -140,17 +143,25 @@ class InstructionSelectionNormalizationReducer : public Next {
     if (ShouldSkipOptimizationStep()) goto no_change;
 
 #if V8_TARGET_ARCH_ARM64
+    using BinopKind = Simd128BinopOp::Kind;
+    using UnaryKind = Simd128UnaryOp::Kind;
+
+    if (std::optional<V<Simd128>> result =
+            TryReduceNarrowing(left, right, kind)) {
+      return *result;
+    }
+
     if (std::optional<WideningMulMatch> match =
             TryMatchMulOfExtends(left, right, kind)) {
       return __ Simd128Binop(match->left, match->right, match->extmul_kind);
     }
 
-    if (CpuFeatures::IsSupported(DOTPROD) &&
-        kind == Simd128BinopOp::Kind::kI32x4Add) {
+    if (CpuFeatures::IsSupported(DOTPROD) && kind == BinopKind::kI32x4Add) {
       // The following almost looks like a pairwise dot-product, except for the
       // root addition:
-      // I32x4Add(I32xExtAddPairwise(I16x8ExtMulLowI8x16S(x, y)),
-      //          I32x4ExtAddPairwise(I16x8ExtMulHighI8x16S(x, y)))
+      // I32x4Add(
+      //     I32x4ExtAddPairwiseI16x8{S,U}(I16x8ExtMulLowI8x16{S,U}(x, y)),
+      //     I32x4ExtAddPairwiseI16x8{S,U}(I16x8ExtMulHighI8x16{S,U}(x, y)))
       // To use the dot-product instruction, the root needs to be converted to
       // I32x4AddPairwise.
       //
@@ -180,13 +191,15 @@ class InstructionSelectionNormalizationReducer : public Next {
 
       auto TryCastExtMul = [this](V<Simd128> node) -> const Simd128BinopOp* {
         if (auto* unop = __ Get(node).template TryCast<Simd128UnaryOp>()) {
-          if (unop->kind == Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S) {
-            if (auto* binop =
-                    __ Get(unop->input()).template TryCast<Simd128BinopOp>()) {
-              if (binop->kind == Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16S ||
-                  binop->kind == Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16S) {
-                return binop;
-              }
+          if (auto* binop =
+                  __ Get(unop->input()).template TryCast<Simd128BinopOp>()) {
+            if ((unop->kind == UnaryKind::kI32x4ExtAddPairwiseI16x8S &&
+                 binop->kind == any_of(BinopKind::kI16x8ExtMulLowI8x16S,
+                                       BinopKind::kI16x8ExtMulHighI8x16S)) ||
+                (unop->kind == UnaryKind::kI32x4ExtAddPairwiseI16x8U &&
+                 binop->kind == any_of(BinopKind::kI16x8ExtMulLowI8x16U,
+                                       BinopKind::kI16x8ExtMulHighI8x16U))) {
+              return binop;
             }
           }
         }
@@ -195,7 +208,15 @@ class InstructionSelectionNormalizationReducer : public Next {
 
       const Simd128BinopOp* mul_left = TryCastExtMul(left);
       const Simd128BinopOp* mul_right = TryCastExtMul(right);
-      if (mul_left && mul_right && mul_left->kind != mul_right->kind &&
+      if (!mul_left || !mul_right) goto no_change;
+      const bool left_is_unsigned =
+          mul_left->kind == any_of(BinopKind::kI16x8ExtMulLowI8x16U,
+                                   BinopKind::kI16x8ExtMulHighI8x16U);
+      const bool right_is_unsigned =
+          mul_right->kind == any_of(BinopKind::kI16x8ExtMulLowI8x16U,
+                                    BinopKind::kI16x8ExtMulHighI8x16U);
+      if (left_is_unsigned == right_is_unsigned &&
+          mul_left->kind != mul_right->kind &&
           mul_left->left() == mul_right->left() &&
           mul_left->right() == mul_right->right()) {
         // Using 16-bit elements, the top half is interleaved into the odd
@@ -211,25 +232,22 @@ class InstructionSelectionNormalizationReducer : public Next {
         V<Simd128> shuffle_right = __ Simd128Shuffle(
             mul_right->right(), mul_right->right(), shuffle_kind, shuffle);
         return __ Simd128Binop(shuffle_left, shuffle_right,
-                               Simd128BinopOp::Kind::kI32x4DotI8x16S);
+                               left_is_unsigned ? BinopKind::kI32x4DotI8x16U
+                                                : BinopKind::kI32x4DotI8x16S);
       }
     }
 
-    if (kind != Simd128BinopOp::Kind::kI32x4DotI16x8S) goto no_change;
+    if (kind != BinopKind::kI32x4DotI16x8S) goto no_change;
 
-    auto GetExtMul =
-        [this](OpIndex input) -> std::optional<Simd128BinopOp::Kind> {
-      using unop_extmul_pair =
-          std::pair<Simd128UnaryOp::Kind, Simd128BinopOp::Kind>;
+    auto GetExtMul = [this](OpIndex input) -> std::optional<BinopKind> {
+      using unop_extmul_pair = std::pair<UnaryKind, BinopKind>;
       std::array extend_muls = std::to_array<unop_extmul_pair>({
-          {Simd128UnaryOp::Kind::kI16x8SConvertI8x16Low,
-           Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16S},
-          {Simd128UnaryOp::Kind::kI16x8SConvertI8x16High,
-           Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16S},
-          {Simd128UnaryOp::Kind::kI16x8UConvertI8x16Low,
-           Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16U},
-          {Simd128UnaryOp::Kind::kI16x8UConvertI8x16High,
-           Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16U},
+          {UnaryKind::kI16x8SConvertI8x16Low, BinopKind::kI16x8ExtMulLowI8x16S},
+          {UnaryKind::kI16x8SConvertI8x16High,
+           BinopKind::kI16x8ExtMulHighI8x16S},
+          {UnaryKind::kI16x8UConvertI8x16Low, BinopKind::kI16x8ExtMulLowI8x16U},
+          {UnaryKind::kI16x8UConvertI8x16High,
+           BinopKind::kI16x8ExtMulHighI8x16U},
       });
 
       if (const Simd128UnaryOp* unop =
@@ -243,27 +261,25 @@ class InstructionSelectionNormalizationReducer : public Next {
       return {};
     };
 
-    if (std::optional<Simd128BinopOp::Kind> left_extmul = GetExtMul(left)) {
-      if (std::optional<Simd128BinopOp::Kind> right_extmul = GetExtMul(right)) {
+    if (std::optional<BinopKind> left_extmul = GetExtMul(left)) {
+      if (std::optional<BinopKind> right_extmul = GetExtMul(right)) {
         OpIndex left_conv = __ Get(left).input(0);
         OpIndex right_conv = __ Get(right).input(0);
         if (left_extmul.value() == right_extmul.value()) {
-          Simd128BinopOp::Kind extmul_kind = left_extmul.value();
-          Simd128UnaryOp::Kind extadd_kind =
-              extmul_kind == Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16S ||
-                      extmul_kind ==
-                          Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16S
-                  ? Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S
-                  : Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8U;
+          BinopKind extmul_kind = left_extmul.value();
+          UnaryKind extadd_kind =
+              extmul_kind == BinopKind::kI16x8ExtMulLowI8x16S ||
+                      extmul_kind == BinopKind::kI16x8ExtMulHighI8x16S
+                  ? UnaryKind::kI32x4ExtAddPairwiseI16x8S
+                  : UnaryKind::kI32x4ExtAddPairwiseI16x8U;
           return __ Simd128Unary(
               __ Simd128Binop(left_conv, right_conv, extmul_kind), extadd_kind);
         }
-        OpIndex mul_low = __ Simd128Binop(
-            left, right, Simd128BinopOp::Kind::kI32x4ExtMulLowI16x8S);
-        OpIndex mul_high = __ Simd128Binop(
-            left, right, Simd128BinopOp::Kind::kI32x4ExtMulHighI16x8S);
-        return __ Simd128Binop(mul_low, mul_high,
-                               Simd128BinopOp::Kind::kI32x4AddPairwise);
+        OpIndex mul_low =
+            __ Simd128Binop(left, right, BinopKind::kI32x4ExtMulLowI16x8S);
+        OpIndex mul_high =
+            __ Simd128Binop(left, right, BinopKind::kI32x4ExtMulHighI16x8S);
+        return __ Simd128Binop(mul_low, mul_high, BinopKind::kI32x4AddPairwise);
       }
     }
 #endif  // V8_TARGET_ARCH_ARM64
@@ -274,6 +290,95 @@ class InstructionSelectionNormalizationReducer : public Next {
 
  private:
 #if V8_ENABLE_SIMD128 && V8_TARGET_ARCH_ARM64
+  // This function returns
+  //  * The unshifted value if truncation makes both shifts redundant.
+  //  * `input` if truncation is safe but the shifts must be kept.
+  //  * `std::nullopt` if we cannot remove saturation.
+  std::optional<V<Simd128>> TryMatchTruncatingShift(V<Simd128> input,
+                                                    Simd128BinopOp::Kind kind) {
+    const OperationMatcher& matcher = __ matcher();
+    const Simd128ShiftOp* right_shift = matcher.TryCast<Simd128ShiftOp>(input);
+    if (!right_shift) return std::nullopt;
+    const MachineRepresentation wide_lane_rep =
+        Simd128BinopOp::input_element_rep(kind);
+    if (right_shift->input_element_rep() != wide_lane_rep) {
+      return std::nullopt;
+    }
+    const bool is_signed_narrow =
+        kind == any_of(Simd128BinopOp::Kind::kI8x16SConvertI16x8,
+                       Simd128BinopOp::Kind::kI16x8SConvertI32x4);
+    using ShiftKind = Simd128ShiftOp::Kind;
+    if (is_signed_narrow &&
+        right_shift->kind !=
+            any_of(ShiftKind::kI16x8ShrS, ShiftKind::kI32x4ShrS)) {
+      return std::nullopt;
+    }
+    if (!is_signed_narrow &&
+        right_shift->kind !=
+            any_of(ShiftKind::kI16x8ShrU, ShiftKind::kI32x4ShrU)) {
+      return std::nullopt;
+    }
+    int32_t right_shift_amount;
+    if (!matcher.MatchIntegralWord32Constant(right_shift->shift(),
+                                             &right_shift_amount)) {
+      return std::nullopt;
+    }
+
+    const int wide_lane_bits = ElementSizeInBits(wide_lane_rep);
+    // Shift amounts must be modulo lane_bits.
+    right_shift_amount &= wide_lane_bits - 1;
+    const int narrow_lane_bits = wide_lane_bits / 2;
+    if (right_shift_amount < narrow_lane_bits) return std::nullopt;
+    if (right_shift_amount > narrow_lane_bits) return input;
+
+    const Simd128ShiftOp* left_shift =
+        matcher.TryCast<Simd128ShiftOp>(right_shift->input());
+    if (left_shift &&
+        left_shift->kind ==
+            any_of(ShiftKind::kI16x8Shl, ShiftKind::kI32x4Shl) &&
+        left_shift->input_element_rep() == right_shift->input_element_rep()) {
+      int32_t left_shift_amount;
+      if (matcher.MatchIntegralWord32Constant(left_shift->shift(),
+                                              &left_shift_amount) &&
+          // Shift amounts must be modulo lane_bits.
+          (left_shift_amount & (wide_lane_bits - 1)) == narrow_lane_bits) {
+        return left_shift->input();
+      }
+    }
+    return input;
+  }
+
+  std::optional<V<Simd128>> TryMatchTruncatingInput(V<Simd128> input,
+                                                    Simd128BinopOp::Kind kind) {
+    const OperationMatcher& matcher = __ matcher();
+    if (const auto* constant = matcher.TryCast<Simd128ConstantOp>(input);
+        constant && constant->IsZero()) {
+      return input;
+    }
+    return TryMatchTruncatingShift(input, kind);
+  }
+
+  std::optional<V<Simd128>> TryReduceNarrowing(V<Simd128> left,
+                                               V<Simd128> right,
+                                               Simd128BinopOp::Kind kind) {
+    using Kind = Simd128BinopOp::Kind;
+    if (kind != any_of(Kind::kI8x16SConvertI16x8, Kind::kI8x16UConvertI16x8,
+                       Kind::kI16x8SConvertI32x4, Kind::kI16x8UConvertI32x4)) {
+      return std::nullopt;
+    }
+
+    if (const auto low = TryMatchTruncatingInput(left, kind)) {
+      if (const auto high = TryMatchTruncatingInput(right, kind)) {
+        const int lane_bits =
+            ElementSizeInBits(Simd128BinopOp::input_element_rep(kind));
+        const Kind truncate_kind = lane_bits == 16 ? Kind::kI8x16TruncateI16x8
+                                                   : Kind::kI16x8TruncateI32x4;
+        return __ Simd128Binop(*low, *high, truncate_kind);
+      }
+    }
+    return std::nullopt;
+  }
+
   struct WideningMulMatch {
     V<Simd128> left;
     V<Simd128> right;

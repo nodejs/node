@@ -30,6 +30,7 @@ UnoptimizedCompilationInfo::UnoptimizedCompilationInfo(Zone* zone,
   // OptimizedCompilationInfo.
   DCHECK_NOT_NULL(literal);
   literal_ = literal;
+  compiled_with_outer_function_ = literal != parse_info->literal();
   source_range_map_ = parse_info->source_range_map();
 }
 
@@ -52,11 +53,18 @@ UnoptimizedCompilationInfo::SourcePositionRecordingMode() const {
     return SourcePositionTableBuilder::RECORD_SOURCE_POSITIONS;
   }
 
+  // Top-level code and code compiled together with its outer function usually
+  // runs right away and only once. Formatting an error stack while it runs
+  // would otherwise parse it a second time to collect its source positions.
+  if (literal_->is_toplevel() || compiled_with_outer_function_) {
+    return SourcePositionTableBuilder::RECORD_SOURCE_POSITIONS;
+  }
+
   // Always collect source positions for functions that cannot be lazily
   // compiled, e.g. class member initializer functions.
   return !literal_->AllowsLazyCompilation()
              ? SourcePositionTableBuilder::RECORD_SOURCE_POSITIONS
-             : SourcePositionTableBuilder::LAZY_SOURCE_POSITIONS;
+             : SourcePositionTableBuilder::OMIT_SOURCE_POSITIONS;
 }
 
 }  // namespace internal

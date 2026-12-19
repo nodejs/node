@@ -443,13 +443,29 @@ std::shared_ptr<NativeModule> NativeModuleCache::Update(
 
 void NativeModuleCache::Erase(NativeModule* native_module) {
   if (!v8_flags.wasm_native_module_cache) return;
+  base::Vector<const uint8_t> wire_bytes = native_module->wire_bytes();
   // Happens in some tests where bytes are set directly.
-  if (native_module->wire_bytes().empty()) return;
+  if (wire_bytes.empty()) return;
   base::MutexGuard lock(&mutex_);
-  size_t prefix_hash = PrefixHash(native_module->wire_bytes());
-  map_.erase(Key{prefix_hash, native_module->enabled_features(),
-                 native_module->compile_imports(),
-                 native_module->wire_bytes()});
+  size_t prefix_hash = PrefixHash(wire_bytes);
+  auto it = map_.find(Key{prefix_hash, native_module->enabled_features(),
+                          native_module->compile_imports(), wire_bytes});
+  // Only erase if this entry's key points into {native_module}'s wire bytes,
+  // not a newer module or placeholder for the same bytes (e.g. after {Clear}).
+  if (it != map_.end() && it->first.bytes.begin() == wire_bytes.begin()) {
+    DCHECK(!it->second.has_value() || it->second->expired());
+    map_.erase(it);
+    cache_cv_.NotifyAll();
+  }
+}
+
+void NativeModuleCache::Clear() {
+  if (!v8_flags.wasm_native_module_cache) return;
+  base::MutexGuard lock(&mutex_);
+  // Only drop completed module entries; preserve in-progress {nullopt}
+  // placeholders owned by active compilations.
+  std::erase_if(map_,
+                [](const auto& entry) { return entry.second.has_value(); });
   cache_cv_.NotifyAll();
 }
 
@@ -638,14 +654,14 @@ bool WasmEngine::SyncValidate(Isolate* isolate, WasmEnabledFeatures enabled,
   TRACE_EVENT("v8.wasm", "wasm.SyncValidate");
   if (bytes.empty()) return false;
 
-  WasmDetectedFeatures unused_detected_features;
-  auto result =
-      DecodeWasmModule(isolate, enabled, bytes, true, DecodingMethod::kSync,
-                       &unused_detected_features);
+  WasmDetectedFeatures detected_features;
+  auto result = DecodeWasmModule(isolate, enabled, bytes, true,
+                                 DecodingMethod::kSync, &detected_features);
   if (result.failed()) return false;
   WasmError error = ValidateAndSetBuiltinImports(
-      result.value().get(), bytes, compile_imports, &unused_detected_features);
-  return !error.has_error();
+      result.value().get(), bytes, compile_imports, &detected_features);
+  if (error.has_error()) return false;
+  return !ValidateDetectedFeatures(detected_features).has_error();
 }
 
 MaybeDirectHandle<WasmModuleObject> WasmEngine::SyncCompile(
@@ -653,6 +669,10 @@ MaybeDirectHandle<WasmModuleObject> WasmEngine::SyncCompile(
     CompileTimeImports compile_imports, ErrorThrower* thrower,
     base::UniqueArray<const uint8_t> bytes, std::string_view source_url,
     MaybeDirectHandle<Map> maybe_map) {
+  if (v8_flags.jitless && !v8_flags.wasm_jitless) {
+    thrower->CompileError("Wasm code generation disallowed in jitless mode");
+    return {};
+  }
   int compilation_id = next_compilation_id_.fetch_add(1);
   TRACE_EVENT("v8.wasm", "wasm.SyncCompile", "id", compilation_id);
   v8::metrics::Recorder::ContextId context_id =
@@ -674,6 +694,10 @@ MaybeDirectHandle<WasmModuleObject> WasmEngine::SyncCompile(
             ValidateAndSetBuiltinImports(module.get(), bytes.as_span(),
                                          compile_imports, &detected_features)) {
       thrower->CompileError("%s @+%u", error.message().c_str(), error.offset());
+      return {};
+    }
+    if (WasmError error = ValidateDetectedFeatures(detected_features)) {
+      thrower->CompileFailed(error);
       return {};
     }
   }
@@ -759,7 +783,11 @@ void WasmEngine::AsyncInstantiate(
     // We have to move the exception to the promise chain.
     DirectHandle<JSAny> exception(Cast<JSAny>(isolate->exception()), isolate);
     isolate->clear_exception();
+    if (!isolate->debug()->is_active()) {
+      isolate->clear_pending_message();
+    }
     resolver->OnInstantiationFailed(exception);
+    isolate->clear_pending_message();
   } else {
     DCHECK(thrower.error());
     resolver->OnInstantiationFailed(thrower.Reify());
@@ -1668,6 +1696,10 @@ void WasmEngine::StreamingCompilationFailed(
                                                   compile_imports);
 }
 
+void WasmEngine::ClearNativeModuleCacheForTesting() {
+  native_module_cache_.Clear();
+}
+
 void WasmEngine::FreeNativeModule(NativeModule* native_module) {
   base::MutexGuard guard(&mutex_);
   auto module = native_modules_.find(native_module);
@@ -2111,13 +2143,15 @@ namespace {
 
 struct GlobalWasmState {
   // Note: The order of fields is important here, as the WasmEngine's destructor
-  // must run first. It contains a barrier which ensures that background threads
-  // finished, and that has to happen before the WasmCodeManager gets destroyed.
+  // must run first (so `engine` must be declared last). It contains a barrier
+  // which ensures that background threads finished before the WasmCodeManager
+  // gets destroyed, and its destructor may access other global state (such as
+  // `type_names_provider` for off-heap memory estimation).
   WasmCodeManager code_manager;
   WasmImportWrapperCache import_wrapper_cache;
   WasmStackEntryWrapperCache stack_wrapper_cache;
-  WasmEngine engine;
   CanonicalTypeNamesProvider type_names_provider;
+  WasmEngine engine;
 };
 
 GlobalWasmState* global_wasm_state = nullptr;

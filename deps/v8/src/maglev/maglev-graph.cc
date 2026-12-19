@@ -8,8 +8,7 @@
 
 #include "src/compiler/js-heap-broker-inl.h"
 #include "src/heap/local-factory-inl.h"
-#include "src/maglev/maglev-deopt-frame-visitor.h"
-#include "src/maglev/maglev-graph-printer.h"
+#include "src/maglev/maglev-ir-inl.h"
 #include "src/maglev/maglev-ir.h"
 #include "src/objects/function-kind.h"
 #include "src/objects/objects-inl.h"
@@ -25,17 +24,6 @@
 
 namespace v8::internal::maglev {
 
-void Graph::UnwrapDeoptFrames() {
-  for (DeoptFrame* top_frame : eager_deopt_top_frames_) {
-    EagerDeoptInfo(zone(), top_frame, {}).Unwrap();
-  }
-  for (auto [top_frame, result_location] : lazy_deopt_top_frames_) {
-    LazyDeoptInfo(zone(), top_frame, result_location.first,
-                  result_location.second, {})
-        .Unwrap();
-  }
-}
-
 HeapConstant* Graph::GetHeapNumberConstant(double constant) {
   uint64_t bits = Float64(constant).get_bits();
   auto it = heap_number_constants_.find(bits);
@@ -47,7 +35,8 @@ HeapConstant* Graph::GetHeapNumberConstant(double constant) {
             ->NewHeapNumberFromBits<AllocationType::kOld>(bits);
     compiler::HeapNumberRef number_ref =
         MakeRef(broker(), broker()->CanonicalPersistentHandle(number));
-    HeapConstant* node = CreateNewConstantNode<HeapConstant>(0, number_ref);
+    HeapConstant* node = CreateNewConstantNode<HeapConstant>(
+        0, number_ref, NodeType::kHeapNumber);
     heap_number_constants_.emplace(bits, node);
     return node;
   }
@@ -138,6 +127,47 @@ void Graph::RemoveUnreachableBlocks() {
   set_may_have_unreachable_blocks(false);
 }
 
+Jump* Graph::FoldBranch(BasicBlock* block, bool if_true) {
+  CHECK(block->control_node()->Is<BranchControlNode>());
+  BranchControlNode* branch_node =
+      block->control_node()->Cast<BranchControlNode>();
+  BasicBlock* target =
+      if_true ? branch_node->if_true() : branch_node->if_false();
+  BasicBlock* unreachable_block =
+      if_true ? branch_node->if_false() : branch_node->if_true();
+  DCHECK_NE(target, unreachable_block);
+
+  // Remove predecessor from unreachable block.
+  if (!unreachable_block->has_state()) {
+    unreachable_block->set_predecessor(nullptr);
+  } else {
+    // Split-edge form guarantees that {unreachable_block} has a single
+    // predecessor, which is {block}.
+    DCHECK_EQ(unreachable_block->predecessor_count(), 1);
+    DCHECK_EQ(unreachable_block->predecessor_at(0), block);
+    unreachable_block->state()->RemovePredecessorAt(0);
+  }
+
+  // Update control node.
+  branch_node->ClearInputs();
+  Jump* new_control_node = branch_node->OverwriteWith<Jump>();
+  new_control_node->set_target(target);
+
+  // Cache predecessor id from the target in the unconditional jump.
+  constexpr int kPredecessorId = 0;
+#ifdef DEBUG
+  if (target->has_state()) {
+    // Split-edge form guarantees that {target} has a single predecessor, which
+    // is {block}.
+    DCHECK_EQ(target->predecessor_count(), 1);
+    DCHECK_EQ(target->predecessor_at(kPredecessorId), block);
+  }
+#endif
+  new_control_node->set_predecessor_id(kPredecessorId);
+  set_may_have_unreachable_blocks(true);
+  return new_control_node;
+}
+
 ValueNode* Graph::GetConstant(compiler::ObjectRef ref) {
   if (ref.IsSmi()) {
     return GetSmiConstant(ref.AsSmi());
@@ -157,7 +187,7 @@ ValueNode* Graph::GetConstant(compiler::ObjectRef ref) {
     }
   }
 
-  return GetOrAddNewConstantNode(heap_constants_, ref.AsHeapObject());
+  return GetOrAddNewConstantNode(heap_constants_, constant, broker());
 }
 
 #ifdef DEBUG

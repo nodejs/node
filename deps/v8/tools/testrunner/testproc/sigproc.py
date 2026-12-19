@@ -13,20 +13,31 @@ from testrunner.local import utils
 class SignalProc(base.TestProcObserver):
   def __init__(self):
     super(SignalProc, self).__init__()
-    self.exit_code = utils.EXIT_CODE_PASS
+    # Only the signal handlers below change the exit code.
+    self._exit_code = utils.EXIT_CODE_PASS
     signal.signal(signal.SIGINT, self._on_ctrlc)
     signal.signal(signal.SIGTERM, self._on_sigterm)
 
+  @property
+  def exit_code(self):
+    """Returns the exit code indicating if a SIGINT or SIGTERM happened."""
+    return self._exit_code
+
+  @property
+  def aborted(self):
+    """Returns True if the run was aborted by SIGINT or SIGTERM."""
+    return self._exit_code != utils.EXIT_CODE_PASS
+
   def _on_ctrlc(self, _signum, _stack_frame):
     logging.warning('Ctrl-C detected, early abort...')
-    self.exit_code = utils.EXIT_CODE_INTERRUPTED
+    self._exit_code = utils.EXIT_CODE_INTERRUPTED
     self.stop()
     if logging.getLogger().isEnabledFor(logging.INFO):
       faulthandler.dump_traceback()
 
   def _on_sigterm(self, _signum, _stack_frame):
     logging.warning('SIGTERM received, early abort...')
-    self.exit_code = utils.EXIT_CODE_TERMINATED
+    self._exit_code = utils.EXIT_CODE_TERMINATED
     self.stop()
     if logging.getLogger().isEnabledFor(logging.INFO):
       faulthandler.dump_traceback()

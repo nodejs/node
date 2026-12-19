@@ -4,6 +4,7 @@
 
 #include "tools/v8windbg/src/object-inspection.h"
 
+#include "src/common/globals.h"
 #include "src/flags/flags.h"
 #include "tools/v8windbg/base/utilities.h"
 #include "tools/v8windbg/src/v8-debug-helper-interop.h"
@@ -59,13 +60,14 @@ IFACEMETHODIMP V8CachedObject::GetCachedV8HeapObject(
   if (!heap_object_initialized_) {
     heap_object_initialized_ = true;
     uint64_t tagged_ptr = 0;
-    uint64_t bytes_read;
+    uint64_t bytes_read = 0;
+    size_t size = is_compressed_ ? i::kTaggedSize : sizeof(i::Address);
     HRESULT hr = sp_debug_host_memory->ReadBytes(
-        context_.Get(), location_, reinterpret_cast<void*>(&tagged_ptr),
-        is_compressed_ ? i::kTaggedSize : sizeof(void*), &bytes_read);
+        context_.Get(), location_, reinterpret_cast<void*>(&tagged_ptr), size,
+        &bytes_read);
     // S_FALSE can be returned if fewer bytes were read than were requested. We
     // need all of the bytes, so check for S_OK.
-    if (hr != S_OK) {
+    if (hr != S_OK || bytes_read != size) {
       std::stringstream message;
       message << "Unable to read memory";
       if (location_.IsVirtualAddress()) {
@@ -197,6 +199,168 @@ HRESULT CreateSyntheticObjectForV8Object(IDebugHostContext* ctx,
   // V8ObjectDataModel::GetCachedObject.
   return CreateSyntheticObjectWithParentAndDataContext(
       ctx, Extension::Current()->GetObjectDataModel(), cached_object, result);
+}
+
+HRESULT CreateObjectForTaggedValue(WRL::ComPtr<IDebugHostContext> context,
+                                   uint64_t value, const char* type_hint,
+                                   IModelObject** result,
+                                   const Location* tagged_location = nullptr) {
+  auto cached_object = WRL::Make<V8CachedObject>(::GetHeapObject(
+      context, value, tagged_location ? tagged_location->GetOffset() : 0,
+      type_hint, /*is_compressed=*/false));
+  if (tagged_location) {
+    auto* extension = Extension::Current();
+    WRL::ComPtr<IDebugHostType> tagged_type;
+    if (type_hint && *type_hint) {
+      std::u16string name = ConvertToU16String(
+          std::string("v8::internal::Tagged<") + type_hint + ">");
+      tagged_type = extension->GetTypeFromV8Module(context, name.c_str());
+    }
+    if (!tagged_type) tagged_type = extension->GetV8TaggedObjectType(context);
+    ULONG64 size = 0;
+    if (tagged_type && SUCCEEDED(tagged_type->GetSize(&size)) &&
+        size == sizeof(i::Address)) {
+      // Preserve the native type, slot address and raw fields when possible.
+      // Seed the decoded value so this path needs no Tagged<T> generic metadata
+      // or additional unchecked read of its storage.
+      WRL::ComPtr<IModelObject> native_value;
+      RETURN_IF_FAIL(sp_data_model_manager->CreateTypedObject(
+          context.Get(), *tagged_location, tagged_type.Get(), &native_value));
+      RETURN_IF_FAIL(native_value->SetContextForDataModel(
+          extension->GetObjectDataModel(), cached_object.Get()));
+      *result = native_value.Detach();
+      return S_OK;
+    }
+  }
+  return CreateSyntheticObjectForV8Object(context.Get(), cached_object.Get(),
+                                          result);
+}
+
+HRESULT TypeHasNamedField(IDebugHostType* type, const wchar_t* name,
+                          bool* found) {
+  *found = false;
+  WRL::ComPtr<IDebugHostSymbolEnumerator> fields;
+  RETURN_IF_FAIL(type->EnumerateChildren(SymbolField, name, &fields));
+  if (!fields) return E_NOTIMPL;
+  WRL::ComPtr<IDebugHostSymbol> field;
+  HRESULT status = fields->GetNext(&field);
+  if (status != E_BOUNDS) {
+    RETURN_IF_FAIL(status);
+    if (!field) return E_NOTIMPL;
+    *found = true;
+    return S_OK;
+  }
+
+  // SymbolField enumeration excludes inherited fields. Only inspect metadata;
+  // GetRawValue/GetRawReference remain responsible for adjusting base offsets.
+  WRL::ComPtr<IDebugHostSymbolEnumerator> bases;
+  RETURN_IF_FAIL(type->EnumerateChildren(SymbolBaseClass, nullptr, &bases));
+  if (!bases) return E_NOTIMPL;
+  while (true) {
+    WRL::ComPtr<IDebugHostSymbol> base;
+    status = bases->GetNext(&base);
+    if (status == E_BOUNDS) return S_OK;
+    RETURN_IF_FAIL(status);
+    if (!base) return E_NOTIMPL;
+    WRL::ComPtr<IDebugHostType> base_type;
+    RETURN_IF_FAIL(base->GetType(&base_type));
+    if (!base_type) return E_NOTIMPL;
+    RETURN_IF_FAIL(TypeHasNamedField(base_type.Get(), name, found));
+    if (*found) return S_OK;
+  }
+}
+
+bool IsMissingHandleFieldStatus(HRESULT status) {
+  return status == E_FAIL || status == E_BOUNDS || status == E_NOT_SET;
+}
+
+HRESULT GetHandleStorage(IModelObject* handle, IModelObject** storage,
+                         bool* indirect) {
+  WRL::ComPtr<IModelObject> wrapper = handle;
+  // There is at most one nested wrapper: MaybeLocal::local_, or handle_ in
+  // DirectHandle/MaybeDirectHandle when direct handles are disabled.
+  for (int level = 0; level < 2; ++level) {
+    bool nested = false;
+    for (const wchar_t* name :
+         {L"location_", L"obj_", L"ptr_", L"local_", L"handle_"}) {
+      bool is_wrapper =
+          wcscmp(name, L"local_") == 0 || wcscmp(name, L"handle_") == 0;
+      WRL::ComPtr<IModelObject> field;
+      // RawSearchNone resolves inherited fields, including debug-only bases.
+      // Values can be recoverable even when the host cannot make a reference.
+      HRESULT status =
+          wrapper->GetRawValue(SymbolField, name, RawSearchNone, &field);
+      WRL::ComPtr<IModelObject> reference;
+      HRESULT reference_status = wrapper->GetRawReference(
+          SymbolField, name, RawSearchNone, &reference);
+      Location location;
+      if (!is_wrapper && SUCCEEDED(reference_status) &&
+          SUCCEEDED(reference->GetLocation(&location)) &&
+          location.IsVirtualAddress()) {
+        // Native intrinsic conversion can accept partial memory reads. Keep
+        // addressable storage as a reference so we can check the byte count.
+        *indirect = wcscmp(name, L"location_") == 0;
+        *storage = reference.Detach();
+        return S_OK;
+      }
+      if (FAILED(status)) {
+        if (SUCCEEDED(reference_status)) return status;
+        if (!IsMissingHandleFieldStatus(status)) return status;
+        if (!IsMissingHandleFieldStatus(reference_status)) {
+          return reference_status;
+        }
+        WRL::ComPtr<IDebugHostType> type;
+        RETURN_IF_FAIL(wrapper->GetTypeInfo(&type));
+        if (!type) return E_NOTIMPL;
+        bool found;
+        RETURN_IF_FAIL(TypeHasNamedField(type.Get(), name, &found));
+        // Missing-field HRESULTs can also describe unavailable storage. Only
+        // try another layout when symbols confirm that this field is absent.
+        if (found) return status;
+        continue;
+      }
+      if (is_wrapper) {
+        wrapper = std::move(field);
+        nested = true;
+        break;
+      }
+      *indirect = wcscmp(name, L"location_") == 0;
+      *storage = field.Detach();
+      return S_OK;
+    }
+    if (!nested) {
+      Location location;
+      return FAILED(wrapper->GetLocation(&location)) ? E_NOT_SET : E_NOTIMPL;
+    }
+  }
+  return E_NOTIMPL;
+}
+
+HRESULT HandleError(HRESULT error, const wchar_t* message,
+                    IModelObject** result) {
+  RETURN_IF_FAIL(
+      sp_data_model_manager->CreateErrorObject(error, message, result));
+  return error;
+}
+
+HRESULT HandleStorageError(IModelObject* handle, HRESULT hr,
+                           IModelObject** result) {
+  WRL::ComPtr<IDebugHostType> type;
+  ULONG64 size;
+  // Do not replace an interruption with a missing-symbol error.
+  if (hr != E_ABORT && (hr == E_NOTIMPL || FAILED(handle->GetTypeInfo(&type)) ||
+                        !type || FAILED(type->GetSize(&size)))) {
+    return HandleError(E_NOTIMPL,
+                       L"Unsupported handle layout or missing type symbols",
+                       result);
+  }
+  Location location;
+  if (SUCCEEDED(handle->GetLocation(&location)) &&
+      location.IsVirtualAddress()) {
+    return HandleError(hr, L"Unable to read handle storage", result);
+  }
+  return HandleError(
+      hr, L"Handle value is unavailable (possibly optimized out)", result);
 }
 
 // Creates an IModelObject to represent a field that is not a struct or array.
@@ -526,57 +690,104 @@ IFACEMETHODIMP V8ObjectDataModel::EnumerateKeys(
 IFACEMETHODIMP V8LocalValueProperty::GetValue(
     PCWSTR pwsz_key, IModelObject* p_v8_local_instance,
     IModelObject** pp_value) noexcept {
-  // Get the parametric type within v8::Local<*>
-  // Set value to a pointer to an instance of this type.
-
-  WRL::ComPtr<IDebugHostType> sp_type;
-  RETURN_IF_FAIL(p_v8_local_instance->GetTypeInfo(&sp_type));
-
-  bool is_generic;
-  RETURN_IF_FAIL(sp_type->IsGeneric(&is_generic));
-  if (!is_generic) return E_FAIL;
-
-  WRL::ComPtr<IDebugHostSymbol> sp_generic_arg;
-  RETURN_IF_FAIL(sp_type->GetGenericArgumentAt(0, &sp_generic_arg));
-
-  _bstr_t generic_name;
-  RETURN_IF_FAIL(sp_generic_arg->GetName(generic_name.GetAddress()));
-
-  WRL::ComPtr<IDebugHostContext> sp_ctx;
-  RETURN_IF_FAIL(p_v8_local_instance->GetContext(&sp_ctx));
-
-  Location loc;
-  RETURN_IF_FAIL(p_v8_local_instance->GetLocation(&loc));
-
-  // Read the pointer at the Object location
-  ULONG64 obj_address;
-  RETURN_IF_FAIL(
-      sp_debug_host_memory->ReadPointers(sp_ctx.Get(), loc, 1, &obj_address));
-
-  // If the val_ is a nullptr, then there is no value in the Local.
-  if (obj_address == 0) {
-    RETURN_IF_FAIL(CreateString(std::u16string{u"<empty>"}, pp_value));
-  } else {
-    // Get the corresponding Tagged<T> type for the generic_name found above.
-    std::string narrow_tagged_name = std::string("v8::internal::Tagged<") +
-                                     static_cast<const char*>(generic_name) +
-                                     ">";
-    std::u16string tagged_type_name = ConvertToU16String(narrow_tagged_name);
-    WRL::ComPtr<IDebugHostType> tagged_type =
-        Extension::Current()->GetTypeFromV8Module(sp_ctx,
-                                                  tagged_type_name.c_str());
-    if (tagged_type == nullptr) {
-      // If we couldn't find the specific tagged type, try to find
-      // Tagged<Object> instead.
-      tagged_type = Extension::Current()->GetV8TaggedObjectType(sp_ctx);
-    }
-
-    // Create the result.
-    RETURN_IF_FAIL(sp_data_model_manager->CreateTypedObject(
-        sp_ctx.Get(), obj_address, tagged_type.Get(), pp_value));
+  *pp_value = nullptr;
+  ModelObjectKind kind;
+  RETURN_IF_FAIL(p_v8_local_instance->GetKind(&kind));
+  if (kind == ObjectNoValue || kind == ObjectError) {
+    return HandleError(E_NOT_SET,
+                       L"Handle value is unavailable (possibly optimized out)",
+                       pp_value);
   }
-
-  return S_OK;
+  WRL::ComPtr<IModelObject> storage;
+  bool indirect;
+  HRESULT status = GetHandleStorage(p_v8_local_instance, &storage, &indirect);
+  if (FAILED(status)) {
+    return HandleStorageError(p_v8_local_instance, status, pp_value);
+  }
+  WRL::ComPtr<IDebugHostType> storage_type;
+  ULONG64 size;
+  status = storage->GetTypeInfo(&storage_type);
+  if (FAILED(status) || !storage_type) {
+    return HandleStorageError(p_v8_local_instance,
+                              FAILED(status) ? status : E_NOTIMPL, pp_value);
+  }
+  status = storage_type->GetSize(&size);
+  if (FAILED(status)) {
+    return HandleStorageError(p_v8_local_instance, status, pp_value);
+  }
+  if (size != sizeof(i::Address)) {
+    return HandleStorageError(p_v8_local_instance, E_NOTIMPL, pp_value);
+  }
+  ULONG64 value = 0;
+  WRL::ComPtr<IDebugHostContext> context;
+  Location storage_location;
+  uintptr_t storage_address = 0;
+  if (SUCCEEDED(storage->GetLocation(&storage_location)) &&
+      storage_location.IsVirtualAddress()) {
+    RETURN_IF_FAIL(p_v8_local_instance->GetContext(&context));
+    ULONG64 bytes_read = 0;
+    status =
+        sp_debug_host_memory->ReadBytes(context.Get(), storage_location, &value,
+                                        sizeof(i::Address), &bytes_read);
+    if (FAILED(status)) {
+      return HandleError(status, L"Unable to read handle storage", pp_value);
+    }
+    if (status != S_OK || bytes_read != sizeof(i::Address)) {
+      return HandleError(HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY),
+                         L"Incomplete handle storage read", pp_value);
+    }
+    storage_address = static_cast<uintptr_t>(storage_location.GetOffset());
+  } else {
+    _variant_t intrinsic;
+    status = storage->GetIntrinsicValueAs(VT_UI8, &intrinsic);
+    if (status != S_OK) {
+      return HandleStorageError(
+          p_v8_local_instance,
+          FAILED(status) ? status : HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY),
+          pp_value);
+    }
+    value = intrinsic.ullVal;
+  }
+  // A recovered indirect pointer needs a context for its slot read. Direct
+  // and empty indirect storage need no reader or context to be interpreted.
+  if (indirect && value != 0 && !context) {
+    RETURN_IF_FAIL(p_v8_local_instance->GetContext(&context));
+  }
+  v8::debug_helper::HandleValueResult handle_value;
+  bool incomplete_read;
+  status =
+      ::GetHandleValue(context,
+                       indirect ? v8::debug_helper::HandleStorageKind::kIndirect
+                                : v8::debug_helper::HandleStorageKind::kDirect,
+                       static_cast<uintptr_t>(value), storage_address,
+                       &handle_value, &incomplete_read);
+  if (FAILED(status)) {
+    return HandleError(status,
+                       incomplete_read ? L"Incomplete handle slot read"
+                                       : L"Unable to read handle slot",
+                       pp_value);
+  }
+  if (handle_value.is_empty) return CreateString(u"<empty>", pp_value);
+  if (!context) RETURN_IF_FAIL(p_v8_local_instance->GetContext(&context));
+  Location value_location(handle_value.value_address);
+  const Location* tagged_location =
+      handle_value.value_address ? &value_location : nullptr;
+  // A type hint is optional. In particular, PDBs may omit template arguments
+  // or Tagged<T> instantiations. Public API classes are not heap-layout types.
+  std::string type_hint;
+  WRL::ComPtr<IDebugHostType> type;
+  WRL::ComPtr<IDebugHostSymbol> argument;
+  _bstr_t argument_name;
+  if (SUCCEEDED(p_v8_local_instance->GetTypeInfo(&type)) && type &&
+      SUCCEEDED(type->GetGenericArgumentAt(0, &argument)) && argument &&
+      SUCCEEDED(argument->GetName(argument_name.GetAddress())) &&
+      argument_name.length() != 0) {
+    std::string name = static_cast<const char*>(argument_name);
+    if (name.starts_with("v8::internal::")) type_hint = std::move(name);
+  }
+  return CreateObjectForTaggedValue(context, handle_value.value,
+                                    type_hint.c_str(), pp_value,
+                                    tagged_location);
 }
 
 IFACEMETHODIMP V8LocalValueProperty::SetValue(
@@ -684,14 +895,8 @@ IFACEMETHODIMP InspectV8ObjectMethod::Call(IModelObject* p_context_object,
   WRL::ComPtr<IDebugHostContext> sp_ctx;
   RETURN_IF_FAIL(sp_debug_host->GetCurrentContext(&sp_ctx));
 
-  // We can't use CreateTypedObject for a value which may not actually reside
-  // anywhere in memory, so create a synthetic object.
-  WRL::ComPtr<V8CachedObject> cached_object =
-      WRL::Make<V8CachedObject>(::GetHeapObject(
-          sp_ctx, tagged_value, 0, static_cast<const char*>(type_name),
-          /*is_compressed=*/false));
-  return CreateSyntheticObjectForV8Object(sp_ctx.Get(), cached_object.Get(),
-                                          pp_result);
+  return CreateObjectForTaggedValue(
+      sp_ctx, tagged_value, static_cast<const char*>(type_name), pp_result);
 }
 
 // Creates an IModelObject representing the data in the given property.

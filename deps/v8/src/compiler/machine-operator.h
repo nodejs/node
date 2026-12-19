@@ -627,7 +627,7 @@ class V8_EXPORT_PRIVATE MachineOperatorBuilder final
   //
   // Some operators can have the behaviour on overflow change through specifying
   // TruncateKind. The exact semantics are documented in the tests in
-  // test/cctest/compiler/test-run-machops.cc .
+  // test/unittests/compiler/run-machops-unittest.cc .
   const Operator* ChangeFloat32ToFloat64();
   const Operator* ChangeFloat64ToInt32();   // narrowing
   const Operator* ChangeFloat64ToInt64();
@@ -778,11 +778,6 @@ class V8_EXPORT_PRIVATE MachineOperatorBuilder final
   // Change signalling NaN to quiet NaN.
   // Identity for any input that is not signalling NaN.
   const Operator* Float64SilenceNaN();
-
-  // SIMD operators also used outside of Wasm (e.g. swisstable).
-  const Operator* I8x16Splat();
-  const Operator* I8x16Eq();
-  const Operator* I8x16BitMask();
 
 #if V8_ENABLE_SIMD128
   // SIMD operators.
@@ -983,6 +978,7 @@ class V8_EXPORT_PRIVATE MachineOperatorBuilder final
   const Operator* I16x8ExtAddPairwiseI8x16S();
   const Operator* I16x8ExtAddPairwiseI8x16U();
 
+  const Operator* I8x16Splat();
   const Operator* I8x16ExtractLaneU(int32_t);
   const Operator* I8x16ExtractLaneS(int32_t);
   const Operator* I8x16ReplaceLane(int32_t);
@@ -996,6 +992,7 @@ class V8_EXPORT_PRIVATE MachineOperatorBuilder final
   const Operator* I8x16SubSatS();
   const Operator* I8x16MinS();
   const Operator* I8x16MaxS();
+  const Operator* I8x16Eq();
   const Operator* I8x16Ne();
   const Operator* I8x16GtS();
   const Operator* I8x16GeS();
@@ -1011,6 +1008,7 @@ class V8_EXPORT_PRIVATE MachineOperatorBuilder final
   const Operator* I8x16RoundingAverageU();
   const Operator* I8x16Popcnt();
   const Operator* I8x16Abs();
+  const Operator* I8x16BitMask();
 
   const Operator* S128Const(const uint8_t value[16]);
 
@@ -1062,8 +1060,6 @@ class V8_EXPORT_PRIVATE MachineOperatorBuilder final
                             uint8_t laneidx);
 
 #endif  // V8_ENABLE_SIMD128
-
-  const Operator* TraceInstruction(uint32_t markid);
 
   // load [base + index]
   const Operator* Load(LoadRepresentation rep);

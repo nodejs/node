@@ -45,7 +45,7 @@ OptimizedCompilationInfo::OptimizedCompilationInfo(
   // Collect source positions for optimized code when profiling or if debugger
   // is active, to be able to get more precise source positions at the price of
   // more memory consumption.
-  if (isolate->NeedsDetailedOptimizedCodeLineInfo()) {
+  if (isolate->NeedsSourcePositionTables()) {
     // We might not have source positions if collection fails (e.g. because we
     // run out of stack space).
     if (bytecode_array_->HasSourcePositionTable()) {
@@ -118,6 +118,8 @@ void OptimizedCompilationInfo::ConfigureFlags() {
 #endif  // ENABLE_GDB_JIT_INTERFACE && DEBUG
       break;
     case CodeKind::WASM_FUNCTION:
+      if (v8_flags.turbo_allocation_folding) set_allocation_folding();
+      [[fallthrough]];
     case CodeKind::WASM_TO_CAPI_FUNCTION:
       set_switch_jump_table();
       break;
@@ -256,6 +258,7 @@ Tagged<JSGlobalObject> OptimizedCompilationInfo::global_object() const {
 int OptimizedCompilationInfo::AddInlinedFunction(
     IndirectHandle<SharedFunctionInfo> inlined_function,
     IndirectHandle<BytecodeArray> inlined_bytecode, SourcePosition pos) {
+  DCHECK(!HasReachedMaxInliningId());
   int id = static_cast<int>(inlined_functions_.size());
   inlined_functions_.push_back(
       InlinedFunctionHolder(inlined_function, inlined_bytecode, pos));

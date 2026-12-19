@@ -192,10 +192,10 @@ class ABSL_ATTRIBUTE_TRIVIAL_ABI Cord {
   // movable. The moved-from state is valid but unspecified.
   // Moves need to be declared since they are otherwise inhibited via the
   // declaration of the destructor.
-  Cord(const Cord&) = default;
+  Cord(const Cord&);
   Cord(Cord&&) = default;
-  Cord& operator=(const Cord&) = default;
-  Cord& operator=(Cord&&) = default;
+  Cord& operator=(const Cord&);
+  Cord& operator=(Cord&&);
 
   // Creates a Cord from a `src` string. This constructor is marked explicit to
   // prevent implicit Cord constructions from arguments convertible to an
@@ -949,6 +949,7 @@ class ABSL_ATTRIBUTE_TRIVIAL_ABI Cord {
     void remove_prefix(size_t n);  // REQUIRES: holding data
     void AppendArray(absl::string_view src, MethodIdentifier method);
     absl::string_view FindFlatStartPiece() const;
+    absl::string_view FindFlatEndPiece() const;
 
     // Creates a CordRepFlat instance from the current inlined data with `extra'
     // bytes of desired additional capacity.
@@ -1156,10 +1157,8 @@ CordRep* absl_nonnull NewExternalRep(absl::string_view data,
 // Overload for function reference types that dispatches using a function
 // pointer because there are no `alignof()` or `sizeof()` a function reference.
 // NOLINTNEXTLINE - suppress clang-tidy raw pointer return.
-inline CordRep* absl_nonnull NewExternalRep(
-    absl::string_view data, void (&releaser)(absl::string_view)) {
-  return NewExternalRep(data, &releaser);
-}
+CordRep* absl_nonnull NewExternalRep(absl::string_view data,
+                                     void (&releaser)(absl::string_view));
 
 }  // namespace cord_internal
 

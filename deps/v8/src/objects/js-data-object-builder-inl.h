@@ -69,7 +69,8 @@ class FoldedMutableHeapNumberAllocator {
     if (mutable_double_address_ < raw_bytes_end) {
       isolate_->heap()->CreateFillerObjectAt(
           mutable_double_address_,
-          base::checked_cast<int>(raw_bytes_end - mutable_double_address_));
+          base::checked_cast<int>(raw_bytes_end - mutable_double_address_),
+          Executability::NOT_EXECUTABLE);
     } else {
       DCHECK_EQ(mutable_double_address_, raw_bytes_end);
     }
@@ -280,6 +281,14 @@ bool JSDataObjectBuilder::TryAddFastPropertyForValue(
 template <typename ValueIterator>
 inline void JSDataObjectBuilder::CreateAndInitialiseObject(
     ValueIterator&& value_it, DirectHandle<FixedArrayBase> elements) {
+  if (current_property_index_ < property_count_in_expected_final_map_) {
+    // If we stayed on the expected map fast path until bailing out on a
+    // deprecated map or exhausting an iterator with fewer properties than
+    // `expected_property_count_`, rewind to the last added property before
+    // updating a deprecated map or allocating.
+    RewindExpectedFinalMapFastPathToBeforeCurrent();
+  }
+
   bool needs_migration = false;
   if (map_->is_deprecated()) {
     // We could get a deprecated map here if a GetKey/GetValue deprecated the
@@ -308,17 +317,6 @@ inline void JSDataObjectBuilder::CreateAndInitialiseObject(
   // object.
   DCHECK(object_.is_null());
 
-  if (current_property_index_ < property_count_in_expected_final_map_) {
-    // If we were on the expected map fast path all the way, but never reached
-    // the expected final map itself, then finalize the map by rewinding to
-    // the one whose property is the actual current property index.
-    //
-    // TODO(leszeks): Do we actually want to use the final map fast path when
-    // we know that the current map _can't_ reach the final map? Will we even
-    // hit this case given that we check for matching instance size?
-    RewindExpectedFinalMapFastPathToBeforeCurrent();
-  }
-
   if (map_->is_dictionary_map()) {
     // It's only safe to emit a dictionary map when we've not set up any
     // properties, as the caller assumes it can set up the first N properties
@@ -332,47 +330,73 @@ inline void JSDataObjectBuilder::CreateAndInitialiseObject(
     return;
   }
 
+  Handle<JSObject> object = AllocateAndInitialiseFastObject(
+      isolate_, map_, current_property_index_, extra_heap_numbers_needed_,
+      heap_number_mode_, value_it, elements);
+
+  if (needs_migration) {
+    JSObject::MigrateToMap(isolate_, object, Map::Update(isolate_, map_));
+  }
+
+  object_ = object;
+}
+
+template <typename ValueIterator>
+Handle<JSObject> JSDataObjectBuilder::AllocateAndInitialiseFastObject(
+    Isolate* isolate, DirectHandle<Map> map, int property_count,
+    uint32_t extra_heap_numbers_needed, HeapNumberMode heap_number_mode,
+    ValueIterator&& value_it,
+    MaybeDirectHandle<FixedArrayBase> maybe_elements) {
+  DCHECK(!map->is_dictionary_map());
   // The map should have as many own descriptors as the number of properties
   // we've created so far...
-  DCHECK_EQ(current_property_index_, map_->NumberOfOwnDescriptors());
+  DCHECK_EQ(property_count, map->NumberOfOwnDescriptors());
 
   // ... and all of those properties should be in-object data properties.
-  DCHECK_EQ(current_property_index_,
-            map_->GetInObjectProperties() - map_->UnusedInObjectProperties());
+  DCHECK_EQ(property_count,
+            map->GetInObjectProperties() - map->UnusedInObjectProperties());
 
   // Create a folded mutable HeapNumber allocation area before allocating the
   // object -- this ensures that there is no allocation between the object
   // allocation and its initial fields being initialised, where the verifier
   // would see invalid double field state.
-  FoldedMutableHeapNumberAllocation hn_allocation(isolate_,
-                                                  extra_heap_numbers_needed_);
+  FoldedMutableHeapNumberAllocation hn_allocation(isolate,
+                                                  extra_heap_numbers_needed);
 
   // Allocate the object then immediately start a no_gc scope -- again, this
   // is so the verifier doesn't see invalid double field state.
-  Handle<JSObject> object = isolate_->factory()->NewJSObjectFromMap(
-      map_, AllocationType::kYoung, DirectHandle<AllocationSite>::null(),
+  Handle<JSObject> object = isolate->factory()->NewJSObjectFromMap(
+      map, AllocationType::kYoung, DirectHandle<AllocationSite>::null(),
       NewJSObjectType::kNoEmbedderFieldsAndNoApiWrapper);
   {
     DisallowGarbageCollection no_gc;
     Tagged<JSObject> raw_object = *object;
 
-    raw_object->set_elements(*elements);
+    DirectHandle<FixedArrayBase> elements;
+    if (maybe_elements.ToHandle(&elements)) {
+      // Object is the most recent young allocation, so no write barrier
+      // required.
+      raw_object->set_elements(*elements, SKIP_WRITE_BARRIER);
+    } else {
+      DCHECK_EQ(raw_object->elements(),
+                ReadOnlyRoots(isolate).empty_fixed_array());
+    }
     Tagged<DescriptorArray> descriptors =
         raw_object->map()->instance_descriptors();
 
-    FoldedMutableHeapNumberAllocator hn_allocator(isolate_, &hn_allocation,
+    FoldedMutableHeapNumberAllocator hn_allocator(isolate, &hn_allocation,
                                                   no_gc);
 
     // Initialize the in-object properties up to the last added property.
     int current_property_offset = raw_object->GetInObjectPropertyOffset(0);
-    for (int i = 0; i < current_property_index_; ++i) {
+    for (int i = 0; i < property_count; ++i) {
       InternalIndex descriptor_index(i);
       Tagged<Object> value = value_it.GetNext();
 
       // See comment in RegisterFieldNeedsFreshHeapNumber, we need to allocate
       // HeapNumbers for double representation fields when we can't make
       // existing HeapNumbers mutable, or when we only have a Smi value.
-      if (heap_number_mode_ != kHeapNumbersGuaranteedUniquelyOwned ||
+      if (heap_number_mode != kHeapNumbersGuaranteedUniquelyOwned ||
           IsSmi(value)) {
         PropertyDetails details = descriptors->GetDetails(descriptor_index);
         if (details.representation().IsDouble()) {
@@ -399,15 +423,65 @@ inline void JSDataObjectBuilder::CreateAndInitialiseObject(
                                                SKIP_WRITE_BARRIER);
       current_property_offset += kTaggedSize;
     }
-    DCHECK_EQ(current_property_offset, object->map()->GetInObjectPropertyOffset(
-                                           current_property_index_));
+    DCHECK_EQ(current_property_offset,
+              object->map()->GetInObjectPropertyOffset(property_count));
+  }
+  return object;
+}
+
+template <typename GetValueFunction>
+MaybeHandle<JSObject> JSDataObjectBuilder::TryBuildFastObject(
+    Isolate* isolate, DirectHandle<Map> map, int property_count,
+    HeapNumberMode heap_number_mode, GetValueFunction&& get_value) {
+  DCHECK(!map.is_null());
+  DCHECK(!map->is_dictionary_map());
+  DCHECK(!map->is_deprecated());
+  DCHECK_EQ(map->instance_type(), JS_OBJECT_TYPE);
+  DCHECK_EQ(property_count, map->NumberOfOwnDescriptors());
+  // `empty_fixed_array()` is a valid backing store for any fast elements kind
+  // when element capacity is 0, but is invalid for dictionary-elements maps.
+  // Also require an exact in-object property count so we don't reuse maps with
+  // out-of-object or unused in-object slots (e.g., from duplicate keys).
+  if (!IsFastElementsKind(map->elements_kind()) ||
+      map->GetInObjectProperties() != property_count) {
+    return {};
   }
 
-  if (needs_migration) {
-    JSObject::MigrateToMap(isolate_, object, Map::Update(isolate_, map_));
+  uint32_t extra_heap_numbers_needed = 0;
+  {
+    DisallowGarbageCollection no_gc;
+    Tagged<DescriptorArray> descriptors = map->instance_descriptors();
+    for (int i = 0; i < property_count; ++i) {
+      InternalIndex descriptor_index(i);
+      PropertyDetails details = descriptors->GetDetails(descriptor_index);
+      DCHECK_EQ(details.kind(), PropertyKind::kData);
+      DCHECK_EQ(details.location(), PropertyLocation::kField);
+      DCHECK_EQ(details.attributes(), NONE);
+      DCHECK(details.is_in_object());
+      Tagged<Object> value = get_value(i);
+      Representation rep = details.representation();
+      if (!Object::FitsRepresentation(value, rep)) return {};
+      if (rep.IsHeapObject() &&
+          !FieldType::NowContains(descriptors->GetFieldType(descriptor_index),
+                                  value)) {
+        return {};
+      }
+      if (rep.IsDouble() &&
+          (heap_number_mode != kHeapNumbersGuaranteedUniquelyOwned ||
+           IsSmi(value))) {
+        extra_heap_numbers_needed++;
+      }
+    }
   }
 
-  object_ = object;
+  struct IndexedValueIterator {
+    GetValueFunction& get_value;
+    int index = 0;
+    V8_INLINE Tagged<Object> GetNext() { return get_value(index++); }
+  } value_it{get_value};
+  return AllocateAndInitialiseFastObject(isolate, map, property_count,
+                                         extra_heap_numbers_needed,
+                                         heap_number_mode, value_it);
 }
 
 template <typename Char, typename GetKeyFunction>

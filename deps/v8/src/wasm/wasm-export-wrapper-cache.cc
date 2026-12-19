@@ -67,7 +67,7 @@ uint32_t WasmExportWrapperCache::Capacity(
   // If we ever add more reserved slots, we'll have to subtract them properly
   // rather than just shifting them out implicitly.
   static_assert((kReservedSlots >> 1) == 0);
-  return cache->ulength().value() >> 1;
+  return cache->length().value() >> 1;
 }
 
 // static
@@ -75,7 +75,7 @@ Tagged<ProtectedWeakFixedArray> WasmExportWrapperCache::EnsureCapacity(
     Isolate* isolate) {
   Tagged<ProtectedWeakFixedArray> cache =
       isolate->heap()->js_to_wasm_wrappers();
-  uint32_t cache_len = cache->ulength().value();
+  const uint32_t cache_len = cache->length().value();
   if (cache_len == 0) {
     // Lazy initialization.
     static constexpr uint32_t kInitialCapacity = 16;
@@ -151,7 +151,7 @@ void WasmExportWrapperCache::PutInternal(
 // static
 void WasmExportWrapperCache::Verify(Heap* heap) {
   Tagged<ProtectedWeakFixedArray> cache = heap->js_to_wasm_wrappers();
-  uint32_t cache_len = cache->ulength().value();
+  const uint32_t cache_len = cache->length().value();
   if (cache_len == 0) return;
   CHECK(cache->get(kNumUsedElementsIndex).IsSmi());
   for (uint32_t i = kReservedSlots; i < cache_len; i += kSlotsPerEntry) {

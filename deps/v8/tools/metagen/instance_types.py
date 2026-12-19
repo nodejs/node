@@ -1,46 +1,26 @@
 # Copyright 2026 the V8 project authors. All rights reserved.
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
-"""Instance-type IR, constraint solver, and macro emission.
+"""Assigns instance types to classes and emits the instance type macros.
 
-The solver is a direct port of Torque's
-`src/torque/instance-type-generator.cc`. We mirror its names, control
-flow, data layout, and tie-breaking so the emitted macros are
-comparable against Torque's reference emission (metagen.py --check;
-comment-insensitive since the two generators emit different source
-links).
+The solver is a port of src/torque/instance-type-generator.cc. It keeps
+Torque's names, control flow and tie-breaking so that both produce the
+same values (see metagen.py --check).
 
-Takes the flat `ClassInfo` list produced by `cpp_hier`, builds and
-solves the IT tree, and emits:
+Takes the `ClassInfo` list from parse.py, builds and solves the instance
+type tree, and emits:
 
-  - `TORQUE_ASSIGNED_INSTANCE_TYPES` -- FIRST_/LAST_/_TYPE constants
-  - `TORQUE_ASSIGNED_INSTANCE_TYPE_LIST` -- flat list of concrete _TYPEs
-  - `INSTANCE_TYPE_LIST_{SINGLE,MULTIPLE,RANGE}` -- bucket lists that
-    drive auto-emission of `IsX` predicates (instance-type-checker.h),
-    `InstanceTypeTraits` declarations (instance-type-inl.h), and heap
-    snapshot labels (heap-snapshot-generator.cc). The buckets are a
-    pure function of the solved tree; the IT enum is the source of
-    truth. There is no FULLY_DEFINED vs ONLY_DECLARED partition here --
-    that distinction is about whether Torque emits a `TqClass` debug
-    reader, a layout-availability concern owned by Torque.
-  - `HEAP_OBJECT_DIAGNOSTIC_DISPATCH_LIST` -- the Print/Verify dispatch
-    cases for objects-printer.cc / objects-debug.cc, derived from
-    detected Name##Print / Name##Verify declarations (see
+  - `TORQUE_ASSIGNED_INSTANCE_TYPES`: the FIRST_, LAST_ and _TYPE
+    constants.
+  - `TORQUE_ASSIGNED_INSTANCE_TYPE_LIST`: the _TYPE constants of concrete
+    classes.
+  - `INSTANCE_TYPE_LIST_{SINGLE,MULTIPLE,RANGE}`: the checker lists. They
+    are used to generate the `IsX` predicates (instance-type-checker.h),
+    the `InstanceTypeTraits` declarations (instance-type-inl.h) and the
+    heap snapshot labels (heap-snapshot-generator.cc).
+  - `HEAP_OBJECT_DIAGNOSTIC_DISPATCH_LIST`: the Print and Verify dispatch
+    cases for objects-printer.cc and objects-debug.cc (see
     emit_dispatch_macro).
-
-Mapped pieces:
-  Torque                                | Python
-  --------------------------------------|---------------------------
-  InstanceTypeConstraints (constants.h) | InstanceTypeConstraints
-  ClassType (subset)                    | ClassInfo
-  InstanceTypeTree                      | InstanceTypeTree
-  BuildInstanceTypeTree                 | build_instance_type_tree
-  PropagateInstanceTypeConstraints      | propagate_constraints
-  SolveInstanceTypeConstraints          | solve_constraints
-  CompareUnconstrainedTypes             | _unconstrained_sort_key
-  PrintInstanceTypes                    | emit_enum_macros +
-                                          emit_bucket_macros
-  GenerateInstanceTypes                 | (driven by metagen.py)
 """
 
 from __future__ import annotations
@@ -54,21 +34,21 @@ INT_MIN = -(1 << 31)
 
 @dataclasses.dataclass
 class InstanceTypeConstraints:
-  """Matches torque's InstanceTypeConstraints struct (constants.h)."""
+  """Port of Torque's InstanceTypeConstraints (constants.h)."""
   value: int = -1  # @apiExposedInstanceTypeValue(N)
   num_flags_bits: int = -1  # @reserveBitsInInstanceType(N)
 
 
 @dataclasses.dataclass
 class ClassInfo:
-  """One class participating in IT generation, with the subset of
-  metadata the solver needs. Field names track Torque's `ClassType` /
-  `InstanceTypeConstraints` so the solver can mirror the C++ logic
-  line-for-line. Populated by the libclang harvest (`cpp_hier.py`)."""
+  """What the solver needs to know about one class.
+
+  Field names follow Torque's `ClassType` and `InstanceTypeConstraints`.
+  Created by parse.py.
+  """
   name: str
   base: str | None
-  # Source position -- "file.h:line:col" (1-based). Diagnostics only;
-  # deliberately absent from the emitted output (see the note above
+  # "file.h:line:col". Used in error messages only (see the comment above
   # _EnumEmission).
   position: str
   is_abstract: bool
@@ -76,23 +56,20 @@ class ClassInfo:
   highest_within_parent: bool
   lowest_within_parent: bool
   constraints: InstanceTypeConstraints
-  # V8_IT_NO_AUTO_CHECKER: omit this class from the checker bucket lists.
-  # The class still participates in enum emission when combined with
-  # V8_IT_OWN_TYPE.
+  # V8_IT_NO_AUTO_CHECKER: leave this class out of the checker lists.
   no_auto_checker: bool = False
-  # Class declares Name##Print(std::ostream&) / Name##Verify(Isolate*)
-  # (the harvest parses with -DOBJECT_PRINT -DVERIFY_HEAP so DECL_PRINTER
-  # / DECL_VERIFIER expand). Drives the diagnostic-dispatch emission.
+  # Whether the class declares Name##Print and Name##Verify. See
+  # emit_dispatch_macro.
   has_printer: bool = False
   has_verifier: bool = False
-  # V8_IT_NO_AUTO_DISPATCH: dispatched by a hand-written case in
-  # objects-printer.cc / objects-debug.cc instead of the generated list.
+  # V8_IT_NO_AUTO_DISPATCH: objects-printer.cc and objects-debug.cc
+  # dispatch this class by hand.
   no_auto_dispatch: bool = False
 
 
 @dataclasses.dataclass
 class InstanceTypeTree:
-  """Matches torque's InstanceTypeTree struct."""
+  """Port of Torque's InstanceTypeTree."""
   cls: ClassInfo
   children: list["InstanceTypeTree"] = dataclasses.field(default_factory=list)
   start: int = INT_MAX
@@ -104,13 +81,10 @@ class InstanceTypeTree:
 
 def build_instance_type_tree(
     classes: list[ClassInfo]) -> InstanceTypeTree | None:
-  """Assemble every ClassType into a single-rooted tree.
+  """Port of BuildInstanceTypeTree. Builds one tree from `classes`.
 
-    Mirrors Torque's BuildInstanceTypeTree, which walks GlobalContext's
-    type aliases. We walk the scanned ClassInfo list instead. If the
-    scan picked up two classes with the same name we keep the first,
-    matching Torque's "already encountered" check.
-    """
+  If two classes have the same name, the first one is kept, as in Torque.
+  """
   by_name: dict[str, InstanceTypeTree] = {}
   for c in classes:
     if c.name in by_name:
@@ -121,17 +95,14 @@ def build_instance_type_tree(
   for node in by_name.values():
     parent_name = node.cls.base
     parent = by_name.get(parent_name) if parent_name else None
-    # Torque's GetSuperClass returns nullptr for non-class parents
-    # (type aliases like StrongTagged). Treat unknown names the same
-    # way -- the node becomes a root candidate.
+    # A class whose base is not in `classes` is a root.
     if parent is None:
       if root is not None:
         print(
-            f"[itypes] error: multiple roots: {root.cls.name} "
+            f"[metagen] two root classes: {root.cls.name} "
             f"({root.cls.position}) and {node.cls.name} "
-            f"({node.cls.position}). The second class would be silently "
-            f"dropped from IT generation; check that its base class is "
-            f"reachable in the participating set.",
+            f"({node.cls.position}). Every class except the root needs a "
+            f"base class in the instance-type tree.",
             file=sys.stderr)
         sys.exit(1)
       root = node
@@ -143,9 +114,9 @@ def build_instance_type_tree(
 def propagate_constraints(root: InstanceTypeTree) -> None:
   """Port of PropagateInstanceTypeConstraints.
 
-    Post-order walk: child ranges roll up into parent start/end/num_values,
-    then the root's own constraints are applied on top.
-    """
+  Merges the ranges of the children into `root`, then applies the
+  constraints of `root` itself.
+  """
   for child in root.children:
     propagate_constraints(child)
     if child.start < root.start:
@@ -160,7 +131,7 @@ def propagate_constraints(root: InstanceTypeTree) -> None:
   root.num_values += root.num_own_values
 
   if constraints.num_flags_bits != -1:
-    # Flag-class: subclasses share its bits, don't get their own values.
+    # Subclasses of a class with flag bits get no values of their own.
     root.children.clear()
     root.num_values = 1 << constraints.num_flags_bits
     root.num_own_values = root.num_values
@@ -170,7 +141,7 @@ def propagate_constraints(root: InstanceTypeTree) -> None:
   if constraints.value != -1:
     if root.num_own_values != 1:
       print(
-          f"[itypes] error: explicit instance-type value on "
+          f"[metagen] explicit instance-type value on "
           f"abstract class {root.cls.name}",
           file=sys.stderr)
       sys.exit(1)
@@ -187,9 +158,8 @@ def _select_own_values(root: InstanceTypeTree, start_value: int) -> int:
     root.value = start_value
   elif root.value < start_value:
     print(
-        f"[itypes] error: failed to assign instance type "
-        f"{root.value} to {root.cls.name} (start={start_value}) "
-        f"({root.cls.position})",
+        f"[metagen] {root.cls.position}: {root.cls.name}: cannot assign "
+        f"instance type {root.value}, the next free value is {start_value}.",
         file=sys.stderr)
     sys.exit(1)
   return root.value + root.num_own_values
@@ -198,9 +168,8 @@ def _select_own_values(root: InstanceTypeTree, start_value: int) -> int:
 def _unconstrained_sort_key(node: InstanceTypeTree) -> tuple:
   """Port of CompareUnconstrainedTypes.
 
-    Torque sorts DESCENDING by num_values, then ASCENDING by name.
-    Python's sort key is naturally ascending, so invert num_values.
-    """
+  Sorts by descending num_values, then by ascending name.
+  """
   return (-node.num_values, node.cls.name)
 
 
@@ -212,36 +181,31 @@ def solve_constraints(
   """Port of SolveInstanceTypeConstraints."""
   if root.start < start_value:
     print(
-        f"[itypes] error: failed to assign instance type "
-        f"{root.start} to {root.cls.name} (start={start_value}) "
-        f"({root.cls.position})",
+        f"[metagen] {root.cls.position}: {root.cls.name}: cannot assign "
+        f"instance type {root.start}, the next free value is {start_value}.",
         file=sys.stderr)
     sys.exit(1)
 
-  # Split children into four buckets, matching Torque exactly.
+  # Split the children into four groups, as Torque does.
   lowest_child: InstanceTypeTree | None = None
   highest_child: InstanceTypeTree | None = None
-  # Torque's std::multimap<int, ...> keeps insertion order among
-  # equal keys but sorts by key ascending. Python sorting is stable,
-  # so we collect then sort by start.
+  # Torque keeps these in a std::multimap keyed by start, which preserves
+  # insertion order among equal keys. The stable sort below does the same.
   constrained_children: list[InstanceTypeTree] = []
-  # Torque's std::map<ITT*, ..., CompareUnconstrainedTypes> keeps keys
-  # in descending-num_values / ascending-name order. We sort
-  # explicitly below.
   unconstrained_children: list[InstanceTypeTree] = []
 
   for child in root.children:
     if child.cls.highest_within_parent:
       if highest_child is not None:
         print(
-            f"[itypes] error: two highest children of "
+            f"[metagen] two highest children of "
             f"{root.cls.name}: {highest_child.cls.name}, "
             f"{child.cls.name}",
             file=sys.stderr)
         sys.exit(1)
       if child.cls.lowest_within_parent:
         print(
-            f"[itypes] error: class both highest and lowest: "
+            f"[metagen] class both highest and lowest: "
             f"{child.cls.name}",
             file=sys.stderr)
         sys.exit(1)
@@ -249,7 +213,7 @@ def solve_constraints(
     elif child.cls.lowest_within_parent:
       if lowest_child is not None:
         print(
-            f"[itypes] error: two lowest children of "
+            f"[metagen] two lowest children of "
             f"{root.cls.name}: {lowest_child.cls.name}, "
             f"{child.cls.name}",
             file=sys.stderr)
@@ -270,7 +234,7 @@ def solve_constraints(
     start_value = solve_constraints(lowest_child, start_value, root.children)
 
   for constrained in constrained_children:
-    # Try placing own type before the constrained child.
+    # Place the own value before the constrained child if it fits.
     if own_type_pending:
       fits_before = ((root.value != -1 and root.value < constrained.start) or
                      (root.value == -1 and
@@ -279,7 +243,7 @@ def solve_constraints(
         start_value = _select_own_values(root, start_value)
         own_type_pending = False
 
-    # Greedy: biggest unconstrained first, as long as it fits.
+    # Place the unconstrained children that fit, largest first.
     remaining: list[InstanceTypeTree] = []
     for uc in unconstrained_children:
       if uc.num_values + start_value <= constrained.start:
@@ -312,7 +276,7 @@ def solve_constraints(
 
 
 def assign_instance_types(classes: list[ClassInfo]) -> InstanceTypeTree | None:
-  """Top-level entry point. Matches torque's AssignInstanceTypes."""
+  """Port of AssignInstanceTypes. Returns the solved tree."""
   root = build_instance_type_tree(classes)
   if root is None:
     return None
@@ -322,10 +286,7 @@ def assign_instance_types(classes: list[ClassInfo]) -> InstanceTypeTree | None:
   return destination[0] if destination else None
 
 
-# ---------------------------------------------------------------------------
-# Output emission (matches src/torque/instance-type-generator.cc
-# PrintInstanceTypes + GenerateInstanceTypes).
-# ---------------------------------------------------------------------------
+# Output. Ports PrintInstanceTypes and GenerateInstanceTypes.
 
 
 def capify_with_underscores(s: str) -> str:
@@ -346,11 +307,9 @@ def capify_with_underscores(s: str) -> str:
   return "".join(result)
 
 
-# Emission carries NO source-position comments (Torque's emission has
-# them): instance-types.h sits in the near-global include set, and
-# position-bearing comments would change its contents (and thus rebuild
-# the world, past the write-if-changed check) on every line shift in
-# any harvested header.
+# Unlike Torque's, the output has no source position comments. Almost
+# every file includes instance-types.h, and with positions in it, moving a
+# line in any parsed header would rebuild all of them.
 
 
 @dataclasses.dataclass
@@ -367,12 +326,10 @@ def _emit_enum_walk(
   type_name = capify_with_underscores(root.cls.name) + "_TYPE"
   inner_indent = indent
 
-  # Every type gets FIRST_/LAST_ range markers, aliasing the sole value
-  # for single-instance-type classes. Generated CSA references the range
-  # markers unconditionally (Torque's GetClassInstanceTypeRange), so the
-  # single-vs-range decision in DownCastForTorqueClass is made against
-  # this header's values at C++ compile time instead of being baked in
-  # at Torque codegen time from Torque's own (possibly divergent) tree.
+  # Every class gets FIRST_ and LAST_ constants, also one with a single
+  # value. Torque-generated code uses them for every class (see
+  # GetClassInstanceTypeRange), so the choice between an equality check and
+  # a range check is made from these values when the C++ is compiled.
   out.assigned_types += f"{indent}V(FIRST_{type_name}, {root.start}) \\\n"
   if root.num_values > 1:
     inner_indent += "  "
@@ -383,17 +340,14 @@ def _emit_enum_walk(
   for child in root.children:
     _emit_enum_walk(child, inner_indent, out)
 
-  # LAST_* marker is omitted for flag types (num_own_values > 1 means
-  # @reserveBitsInInstanceType(N) is active).
+  # Classes with flag bits (num_own_values > 1) get no LAST_ constant.
   if root.num_own_values <= 1:
     out.assigned_types += f"{indent}V(LAST_{type_name}, {root.end}) \\\n"
 
 
 def emit_enum_macros(root: InstanceTypeTree | None) -> str:
-  """Emit the IT enum macro definitions
-  (TORQUE_ASSIGNED_INSTANCE_TYPES, TORQUE_ASSIGNED_INSTANCE_TYPE_LIST)
-  as a single string ending with a trailing blank line.
-  """
+  """Emit TORQUE_ASSIGNED_INSTANCE_TYPES and
+  TORQUE_ASSIGNED_INSTANCE_TYPE_LIST."""
   e = _EnumEmission()
   if root is not None:
     _emit_enum_walk(root, "  ", e)
@@ -413,27 +367,23 @@ def emit_enum_macros(root: InstanceTypeTree | None) -> str:
   return "\n".join(lines) + "\n"
 
 
-# ---------------------------------------------------------------------------
-# Bucket emission for auto-generated instance-type consumers.
-#
-# Bucket placement signal: SINGLE vs MULTIPLE vs RANGE, derived from
-# the tree's `num_values` and `num_own_values`:
+# The checker lists. A class is listed by its `num_own_values` and
+# `num_values`:
 #   - num_own_values == 1 and num_values == 1: SINGLE
 #   - num_own_values == 1 and num_values > 1: MULTIPLE
-#   - num_own_values == 0 and num_values > 1: RANGE
-# ---------------------------------------------------------------------------
+#   - num_values > 1: also RANGE, except for the root
 
 
 @dataclasses.dataclass
-class _BucketsEmission:
+class _CheckerLists:
   single: str = ""
   multiple: str = ""
   range_: str = ""
 
 
-def _emit_buckets_walk(
+def _emit_checker_lists_walk(
     root: InstanceTypeTree,
-    out: _BucketsEmission,
+    out: _CheckerLists,
     is_root: bool = False,
 ) -> None:
   type_name = capify_with_underscores(root.cls.name) + "_TYPE"
@@ -446,26 +396,20 @@ def _emit_buckets_walk(
       out.multiple += line
 
   for child in root.children:
-    _emit_buckets_walk(child, out)
+    _emit_checker_lists_walk(child, out)
 
   if root.num_values > 1 and not root.cls.no_auto_checker:
-    # Matches torque's check: "if root->type->GetSuperClass() != nullptr".
-    # We approximate GetSuperClass() returning non-null with "not the
-    # tree root" (the tree root's GetSuperClass is nullptr). Emitted
-    # for flag classes (num_own_values > 1) too -- the range macro
-    # gets a {FIRST,LAST}_<NAME>_TYPE pair even though the assigned-
-    # types macro omits the explicit LAST_<NAME>_TYPE in that case.
+    # Torque skips the class without a superclass, which is the root.
     if not is_root:
       out.range_ += (f"  V({root.cls.name}, FIRST_{type_name}, "
                      f"LAST_{type_name}) \\\n")
 
 
-def emit_bucket_macros(root: InstanceTypeTree | None) -> str:
-  """Emit the bucket macro definitions as a single string ending
-  with a trailing blank line."""
-  e = _BucketsEmission()
+def emit_checker_lists(root: InstanceTypeTree | None) -> str:
+  """Emit INSTANCE_TYPE_LIST_{SINGLE,MULTIPLE,RANGE}."""
+  e = _CheckerLists()
   if root is not None:
-    _emit_buckets_walk(root, e, is_root=True)
+    _emit_checker_lists_walk(root, e, is_root=True)
 
   lines: list[str] = []
 
@@ -510,12 +454,11 @@ def emit_dispatch_macro(root: InstanceTypeTree | None) -> str:
   HeapObject::HeapObjectPrint (objects-printer.cc) and
   HeapObject::HeapObjectVerify (objects-debug.cc).
 
-  A class is included iff it has its own instance-type value and
-  declares both Name##Print(std::ostream&) and Name##Verify(Isolate*)
-  (typically via DECL_PRINTER / DECL_VERIFIER), unless it carries
-  V8_IT_NO_AUTO_DISPATCH -- those classes are dispatched by
-  hand-written cases in the two switches, and a generated entry would
-  produce a duplicate case label.
+  A class is listed if it has its own instance type value and declares
+  both Name##Print and Name##Verify (usually through DECL_PRINTER and
+  DECL_VERIFIER). Classes with V8_IT_NO_AUTO_DISPATCH are left out: the
+  switches have hand-written cases for them, and a generated entry would
+  duplicate the case label.
   """
   entries: list[str] = []
   if root is not None:

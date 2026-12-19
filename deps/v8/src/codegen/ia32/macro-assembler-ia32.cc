@@ -2212,6 +2212,14 @@ void MacroAssembler::CheckPageFlag(Register object, Register scratch, int mask,
   j(cc, condition_met, condition_met_distance);
 }
 
+void MacroAssembler::JumpIfMarking(Label* is_marking,
+                                   Label::Distance condition_met_distance) {
+  DCHECK(root_array_available());
+  cmpb(Operand(kRootRegister, IsolateData::is_marking_flag_offset()),
+       Immediate(0));
+  j(not_equal, is_marking, condition_met_distance);
+}
+
 void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
                                                  Register value,
                                                  Register scratch, Label* ok) {
@@ -2219,16 +2227,18 @@ void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
   DCHECK(!AreAliased(object, scratch));
   DCHECK(!AreAliased(value, scratch));
 
+  // Write barrier can also be removed if value is in read-only space.
+  CheckPageFlag(value, scratch, MemoryChunk::kIsInReadOnlyHeapMask, not_zero,
+                ok);
+
+  Label check_in_young;
+
   // The most common case: Static write barrier elimination is allowed on the
   // last young allocation.
   lea(scratch, Operand(object, -kHeapObjectTag));
   cmp(scratch,
       Operand(kRootRegister, IsolateData::last_young_allocation_offset()));
-  j(Condition::equal, ok);
-
-  // Write barier can also be removed if value is in read-only space.
-  CheckPageFlag(value, scratch, MemoryChunk::kIsInReadOnlyHeapMask, not_zero,
-                ok);
+  j(Condition::equal, &check_in_young);
 
   Label not_ok;
 
@@ -2250,7 +2260,15 @@ void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
   // Check (object address+1) < LAB top.
   cmp(object,
       Operand(kRootRegister, IsolateData::new_allocation_info_top_offset()));
-  j(Condition::kUnsignedLessThan, ok);
+  j(Condition::kUnsignedGreaterThanEqual, &not_ok);
+
+  // Only skip the C++ check if the host is actually on a young-generation page
+  // (when young allocations are routed to old space, last_young_allocation_ or
+  // the new-space LAB may refer to a non-young page and must be checked in
+  // C++).
+  bind(&check_in_young);
+  CheckPageFlag(object, scratch, MemoryChunk::kIsInYoungGenerationMask,
+                not_zero, ok);
 
   // Slow path: Potentially check more cases in C++.
   bind(&not_ok);

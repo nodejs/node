@@ -389,12 +389,12 @@ OptionalMapRef NodeProperties::GetJSCreateMap(JSHeapBroker* broker,
       mnewtarget.Ref(broker).IsJSFunctionWithPrototype()) {
     ObjectRef target = mtarget.Ref(broker);
     JSFunctionRef newtarget = mnewtarget.Ref(broker).AsJSFunction();
-    if (newtarget.has_initial_map(broker)) {
+    if (newtarget.map(broker).is_constructor() &&
+        newtarget.has_initial_map(broker)) {
       MapRef initial_map = newtarget.initial_map(broker);
       OptionalObjectRef ctor = initial_map.GetConstructor(broker);
       if (ctor.has_value() && ctor->equals(target)) {
         DCHECK(target.AsJSFunction().map(broker).is_constructor());
-        DCHECK(newtarget.map(broker).is_constructor());
         return initial_map;
       }
     }

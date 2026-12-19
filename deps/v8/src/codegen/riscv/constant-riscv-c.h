@@ -102,6 +102,76 @@ constexpr Opcode RO_C_ZEXT_W = C1 | (0b100111 << kRvcFunct6Shift) |
                                (0b100 << kRvcRs2sShift);
 #endif
 // clang-format on
+
+// Get the encoding type of a 16-bit instruction, whose upper half of bits
+// must be zero.
+V8_INLINE constexpr InstructionBase::Type RvcOpcodeType(Instr bits) {
+  auto field = [bits](int hi, int lo) {
+    return (bits >> lo) & ((2U << (hi - lo)) - 1);
+  };
+  if (bits == 0) return InstructionBase::kUnsupported;
+  switch (bits & kRvcOpcodeMask) {
+    case RO_C_ADDI4SPN:
+      return InstructionBase::kCIWType;
+    case RO_C_FLD:
+    case RO_C_LW:
+#ifdef V8_TARGET_ARCH_RISCV64
+    case RO_C_LD:
+#endif
+      return InstructionBase::kCLType;
+    case RO_C_LBU:  // Zcb loads/stores, all sharing funct3=100.
+      // The five Zcb load/store instructions are distinguished by the
+      // fixed bits [12:10]: 000/001 are CL-format loads, 010/011 are
+      // CS-format stores.
+      return (field(12, 10) == 0b000 || field(12, 10) == 0b001)
+                 ? InstructionBase::kCLType
+                 : InstructionBase::kCSType;
+    case RO_C_FSD:
+    case RO_C_SW:
+#ifdef V8_TARGET_ARCH_RISCV64
+    case RO_C_SD:
+#endif
+      return InstructionBase::kCSType;
+    case RO_C_NOP_ADDI:
+    case RO_C_LI:
+#ifdef V8_TARGET_ARCH_RISCV64
+    case RO_C_ADDIW:
+#endif
+    case RO_C_LUI_ADD:
+      return InstructionBase::kCIType;
+    case RO_C_MISC_ALU:
+      if (field(11, 10) != 0b11) return InstructionBase::kCBType;
+      // CU-format Zcb unary instructions (c.zext.b, c.not, ...) share the
+      // funct3=100 and bits [12:10]=111 encodings with the RV64 CA
+      // instructions but use funct2=11 at bits [6:5].
+      if (field(12, 10) == 0b111 && field(6, 5) == 0b11)
+        return InstructionBase::kCBType;
+      return InstructionBase::kCAType;
+    case RO_C_J:
+      return InstructionBase::kCJType;
+    case RO_C_BEQZ:
+    case RO_C_BNEZ:
+      return InstructionBase::kCBType;
+    case RO_C_SLLI:
+    case RO_C_FLDSP:
+    case RO_C_LWSP:
+#ifdef V8_TARGET_ARCH_RISCV64
+    case RO_C_LDSP:
+#endif
+      return InstructionBase::kCIType;
+    case RO_C_JR_MV_ADD:
+      return InstructionBase::kCRType;
+    case RO_C_FSDSP:
+    case RO_C_SWSP:
+#ifdef V8_TARGET_ARCH_RISCV64
+    case RO_C_SDSP:
+#endif
+      return InstructionBase::kCSSType;
+    default:
+      return InstructionBase::kUnsupported;
+  }
+}
+
 }  // namespace internal
 }  // namespace v8
 #endif  // V8_CODEGEN_RISCV_CONSTANT_RISCV_C_H_

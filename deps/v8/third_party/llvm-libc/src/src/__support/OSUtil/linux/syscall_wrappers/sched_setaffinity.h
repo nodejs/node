@@ -14,11 +14,14 @@
 #ifndef LLVM_LIBC_SRC___SUPPORT_OSUTIL_LINUX_SYSCALL_WRAPPERS_SCHED_SETAFFINITY_H
 #define LLVM_LIBC_SRC___SUPPORT_OSUTIL_LINUX_SYSCALL_WRAPPERS_SCHED_SETAFFINITY_H
 
+#include "hdr/errno_macros.h"
 #include "hdr/types/pid_t.h"
+#include "hdr/types/size_t.h"
+#include "src/__support/CPP/limits.h"
 #include "src/__support/CPP/span.h"
 #include "src/__support/OSUtil/linux/syscall.h" // syscall_checked
-#include "src/__support/common.h"
 #include "src/__support/error_or.h"
+#include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
 
 #include <sys/syscall.h> // For syscall numbers
@@ -28,8 +31,15 @@ namespace linux_syscalls {
 
 LIBC_INLINE ErrorOr<int>
 sched_setaffinity(pid_t tid, cpp::span<const unsigned char> mask) {
-  return syscall_checked<int>(SYS_sched_setaffinity, tid, mask.size(),
-                              mask.data());
+  if (mask.size() > static_cast<size_t>(cpp::numeric_limits<int>::max()))
+    return Error(EINVAL);
+  LIBC_SANITIZER_SYSCALL_PRE(sched_setaffinity, tid, mask.size(), mask.data());
+  auto syscall_ret = syscall_checked<int>(SYS_sched_setaffinity, tid,
+                                          mask.size(), mask.data());
+  LIBC_SANITIZER_SYSCALL_POST(sched_setaffinity,
+                              syscall_result_to_long(syscall_ret), tid,
+                              mask.size(), mask.data());
+  return syscall_ret;
 }
 
 } // namespace linux_syscalls

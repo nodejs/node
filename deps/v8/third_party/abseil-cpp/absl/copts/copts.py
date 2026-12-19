@@ -202,4 +202,18 @@ COPT_VARS = {
         # Object file doesn't export any previously undefined symbols
         "-ignore:4221",
     ],
+    # Hardware-accelerated Randen AES flags (isolated to randen_hwaes.cc).
+    "ABSL_RANDOM_HWAES_ARM64_FLAGS": [
+        "-march=armv8-a+crypto",
+    ],
+    # Big-endian ppc64 does not enable VSX or POWER8 vector instructions by
+    # default, and Clang's -mcrypto does not imply -mpower8-vector or -mvsx.
+    "ABSL_RANDOM_HWAES_PPC_FLAGS": [
+        "-mcrypto",
+        "-mpower8-vector",
+        "-mvsx",
+    ],
+    "ABSL_RANDOM_HWAES_X64_FLAGS": [
+        "-maes",
+    ],
 }

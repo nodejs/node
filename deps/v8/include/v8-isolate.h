@@ -57,11 +57,6 @@ class Recorder;
  * If you are using threads then you should hold the V8::Locker lock while
  * setting the stack limit and you must set a non-default stack limit separately
  * for each thread.
- *
- * The arguments for set_max_semi_space_size, set_max_old_space_size,
- * set_max_executable_size, set_code_range_size specify limits in MB.
- *
- * The argument for set_max_semi_space_size_in_kb is in KB.
  */
 class V8_EXPORT ResourceConstraints {
  public:
@@ -161,7 +156,6 @@ class V8_EXPORT ResourceConstraints {
   }
 
  private:
-  static constexpr size_t kMB = 1048576u;
   size_t code_range_size_ = 0;
   size_t max_old_generation_size_ = 0;
   size_t max_young_generation_size_ = 0;
@@ -604,13 +598,15 @@ class V8_EXPORT Isolate {
     kWasmBulkMemory = 109,
     kWasmMultiValue = 110,
     kWasmExceptionHandling = 111,
-    kInvalidatedMegaDOMProtector = 112,
+    kInvalidatedMegaDOMProtector V8_DEPRECATE_SOON(
+        "The MegaDOMProtector has been removed") = 112,
     kFunctionPrototypeArguments = 113,
     kFunctionPrototypeCaller = 114,
     kTurboFanOsrCompileStarted = 115,
     kAsyncStackTaggingCreateTaskCall = 116,
     kDurationFormat = 117,
-    kInvalidatedNumberStringNotRegexpLikeProtector = 118,
+    kInvalidatedNumberStringNotRegexpLikeProtector V8_DEPRECATE_SOON(
+        "The NumberStringNotRegexpLikeProtector has been removed") = 118,
     kOBSOLETE_RegExpUnicodeSetIncompatibilitiesWithUnicodeMode = 119,
     kOBSOLETE_ImportAssertionDeprecatedSyntax = 120,
     kLocaleInfoObsoletedGetters = 121,
@@ -685,6 +681,8 @@ class V8_EXPORT Isolate {
     kWasmWideArithmetic = 190,
     kBigInt = 191,
     kExtendingNonExtensibleWithPrivateProxyTrap = 192,
+    kIteratorConcat = 193,
+    kMathSumPrecise = 194,
 
     // If you add new values here, you'll also need to update Chromium's:
     // web_feature.mojom, use_counter_callback.cc, and enums.xml. V8 changes to
@@ -1276,6 +1274,9 @@ class V8_EXPORT Isolate {
    * Sets a callback on the isolate that gets called when the CppHeap gets
    * detached. The callback can then either take ownership of the CppHeap, or
    * the CppHeap gets deallocated.
+   *
+   * Before the callback is invoked, the CppHeap is garbage collected without
+   * scanning the stack, so that only Persistent handles keep objects alive.
    */
   void SetReleaseCppHeapCallbackForTesting(ReleaseCppHeapCallback callback);
 
@@ -1404,9 +1405,16 @@ class V8_EXPORT Isolate {
   void RemoveCallCompletedCallback(CallCompletedCallback callback);
 
   /**
-   * Set the PromiseHook callback for various promise lifecycle
-   * events.
+   * Set the PromiseHook callback for various promise lifecycle events.
+   * Passing a non-null hook requires building V8 with
+   * v8_enable_promise_hooks = true. Changing the default for
+   * v8_enable_promise_hooks to false is planned for Chrome M164 / V8 16.4
+   * (branching Feb 8, 2027).
    */
+  V8_DEPRECATE_SOON(
+      "v8_enable_promise_hooks is planned to default to false in Chrome M164 / "
+      "V8 16.4 (branching Feb 8, 2027); build with v8_enable_promise_hooks = "
+      "true if needed.")
   void SetPromiseHook(PromiseHook hook);
 
   /**
@@ -1507,22 +1515,6 @@ class V8_EXPORT Isolate {
    */
   void SetMetricsRecorder(
       const std::shared_ptr<metrics::Recorder>& metrics_recorder);
-
-  /**
-   * Enables the host application to provide a mechanism for recording a
-   * predefined set of data as crash keys to be used in postmortem debugging in
-   * case of a crash.
-   */
-  V8_DEPRECATE_SOON("Use V8::SetCrashKeyCallbacks instead")
-  void SetAddCrashKeyCallback(AddCrashKeyCallback);
-
-  /**
-   * Enables the host application to provide a mechanism for allocating a new
-   * crash key and setting/updating values for them.
-   */
-  V8_DEPRECATE_SOON("Use V8::SetCrashKeyCallbacks instead")
-  void SetCrashKeyStringCallbacks(AllocateCrashKeyStringCallback,
-                                  SetCrashKeyStringCallback);
 
   /**
    * Optional notification that the system is running low on memory.
@@ -1740,14 +1732,31 @@ class V8_EXPORT Isolate {
    * given threshold percentage of the initial heap limit.
    * The threshold percentage is a number in (0.0, 1.0) range.
    */
+  V8_DEPRECATE_SOON(
+      "Use RemoveNearHeapLimitCallback with an explicit heap_limit instead.")
   void AutomaticallyRestoreInitialHeapLimit(double threshold_percent = 0.5);
 
   /**
    * Set the callback to invoke to check if code generation from
    * strings should be allowed.
    */
+  START_ALLOW_USE_DEPRECATED()
+  V8_DEPRECATE_SOON("Use SetHostCompileStringsCallbacks instead.")
   void SetModifyCodeGenerationFromStringsCallback(
       ModifyCodeGenerationFromStringsCallback2 callback);
+  END_ALLOW_USE_DEPRECATED()
+
+  /**
+   * Set the callbacks implementing ECMA-262 HostEnsureCanCompileStrings
+   * (section 19.2.1.2) and HostGetCodeForEval (section 19.2.1.3) for dynamic
+   * code compilation from strings.
+   *
+   * Both callbacks must be non-null. Mutually exclusive with
+   * SetModifyCodeGenerationFromStringsCallback.
+   */
+  void SetHostCompileStringsCallbacks(
+      HostEnsureCanCompileStringsCallback ensure_can_compile_strings,
+      HostGetCodeForEvalCallback get_code_for_eval);
 
   /**
    * Set the callback to invoke when a dynamic script (e.g. eval or Function) is
@@ -1769,11 +1778,7 @@ class V8_EXPORT Isolate {
    * is that the embedder sets them at most once.
    */
   void SetWasmModuleCallback(WasmModuleCallback callback);
-  V8_DEPRECATED("Use the WasmModuleCallback overload instead")
-  void SetWasmModuleCallback(ExtensionCallback callback);
   void SetWasmInstanceCallback(WasmInstanceCallback callback);
-  V8_DEPRECATED("Use the WasmInstanceCallback overload instead")
-  void SetWasmInstanceCallback(ExtensionCallback callback);
 
   void SetWasmStreamingCallback(WasmStreamingCallback callback);
 

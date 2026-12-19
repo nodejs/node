@@ -166,6 +166,11 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   DECLARE_NORELOC_PROTOTYPE(Name, int32_t)
 
   DECLARE_BRANCH_PROTOTYPES(BranchAndLink)
+  // A conditional branch that must reach its label directly, within
+  // kMaxBranchOffset bytes. Bind the label within that reach. Overlapping
+  // chains of such branches across a far-jump pool's deadline make the pool
+  // wait until it no longer can: bind_to() then fails if a label ends up out
+  // of reach (see Assembler::EmitFarJumpPool).
   DECLARE_BRANCH_PROTOTYPES(BranchShort)
 
   void Branch(Label* target);
@@ -486,6 +491,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void PushAll(DoubleRegList registers, int stack_slot_size = kDoubleSize) {
     DCHECK_EQ(stack_slot_size, kDoubleSize);
+    if (registers.is_empty()) return;
     int16_t num_to_push = registers.Count();
     int16_t stack_offset = num_to_push * kDoubleSize;
 
@@ -500,6 +506,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void PopAll(DoubleRegList registers, int stack_slot_size = kDoubleSize) {
     DCHECK_EQ(stack_slot_size, kDoubleSize);
+    if (registers.is_empty()) return;
     int16_t stack_offset = 0;
     for (int16_t i = kNumRegisters - 1; i >= 0; i--) {
       if ((registers.bits() & (1 << i)) != 0) {
@@ -655,7 +662,6 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   DEFINE_INSTRUCTION(Ror)
 
   DEFINE_INSTRUCTION3(Li)
-  DEFINE_INSTRUCTION2(Mv)
 
 #undef DEFINE_INSTRUCTION
 #undef DEFINE_INSTRUCTION2
@@ -811,7 +817,12 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
 #if V8_TARGET_ARCH_RISCV64
   void SignExtendWord(Register rd, Register rs) {
-    if (rd == rs && IsRvcReg(rs) && CpuFeatures::IsSupported(ZCB)) {
+    // c_sext_w is c.addiw rd, 0 (base C), which sign-extends the low 32 bits
+    // of any register except x0. Unlike the ZCB c.zext.w form it is not
+    // limited to the RVC register subset (x8-x15), so gate on RVC and rd != x0
+    // rather than IsRvcReg + ZCB. rd == rs is required because c.addiw is
+    // destructive (rd = rd + imm); sext.w rd, rs with rd != rs stays 4 bytes.
+    if (rd == rs && rd != zero_reg && CpuFeatures::IsSupported(RVC)) {
       c_sext_w(rd);
     } else {
       sext_w(rd, rs);
@@ -890,6 +901,13 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   // Insert bits [0, size) of source to bits [pos, pos+size) of dest
   void InsertBits(Register dest, Register source, Register pos, int size);
+  // The parts of InsertBits that do not depend on dest, for hoisting out of
+  // a loop. mask gets zeros in the size bits at pos and ones elsewhere.
+  void InsertBitsMask(Register mask, Register pos, int size);
+  // Also sets value to the low size bits of source shifted to pos, so that
+  // `And(dest, dest, mask); Or(dest, dest, value)` completes the insertion.
+  void PrepareInsertBits(Register mask, Register value, Register source,
+                         Register pos, int size);
 
   void Neg_s(FPURegister fd, FPURegister fs);
   void Neg_d(FPURegister fd, FPURegister fs);
@@ -1049,7 +1067,13 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   inline void Move(Register dst, Tagged<Smi> smi) { li(dst, Operand(smi)); }
 
   inline void Move(Register dst, Register src) {
-    if (dst != src) {
+    if (dst == src) return;
+    // Compress a register-to-register move to c.mv when RVC is available and
+    // neither register is x0; otherwise emit the 4-byte mv (addi). c.mv is
+    // base C, so this works on both RV32 and RV64.
+    if (CpuFeatures::IsSupported(RVC) && dst != zero_reg && src != zero_reg) {
+      c_mv(dst, src);
+    } else {
       mv(dst, src);
     }
   }
@@ -1994,6 +2018,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   bool BranchAndLinkShortCheck(int32_t offset, Label* L, Condition cond,
                                Register rs, const Operand& rt);
   void BranchAndLinkLong(Label* L);
+  // An unconditional jump to a label that a conditional branch may not reach.
+  void BranchFar(Label* L);
 #if V8_TARGET_ARCH_RISCV64
   template <typename F_TYPE>
   void RoundHelper(FPURegister dst, FPURegister src, FPURegister fpu_scratch,
@@ -2038,15 +2064,15 @@ void MacroAssembler::GenerateSwitchTable(Register index, size_t case_count,
                                          int case_value_base,
                                          Register scratch) {
   UseScratchRegisterScope temps(this);
-  Register table = scratch;
-  if (table == no_reg) {
-    table = temps.Acquire();
-  }
   Label fallthrough, jump_table;
   if (case_value_base != 0) {
     SubWord(index, index, Operand(case_value_base));
   }
   Branch(&fallthrough, Condition::Ugreater_equal, index, Operand(case_count));
+  Register table = scratch;
+  if (table == no_reg) {
+    table = temps.Acquire();
+  }
   LoadAddress(table, &jump_table);
   CalcScaledAddress(table, table, index, kSystemPointerSizeLog2);
   LoadWord(table, MemOperand(table, 0));
@@ -2076,10 +2102,12 @@ struct MoveCycleState {
   // which should therefore not be used as a temporary location by
   // {MoveToTempLocation}.
   RegList scratch_regs;
+  DoubleRegList scratch_fp_regs;
   // Available scratch registers during the move cycle resolution scope.
   std::optional<UseScratchRegisterScope> temps;
   // Scratch register picked by {MoveToTempLocation}.
   std::optional<Register> scratch_reg;
+  std::optional<DoubleRegister> scratch_fp_reg;
 };
 
 inline MemOperand ExitFrameStackSlotOperand(int offset) {

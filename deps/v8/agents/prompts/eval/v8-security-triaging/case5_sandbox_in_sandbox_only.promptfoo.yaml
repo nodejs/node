@@ -1,0 +1,34 @@
+description: >-
+  Verify v8-security-triaging classifies a completed Sandbox PoC that only
+  causes in-sandbox state corruption or a safe pointer-table CHECK (with neither
+  out-of-sandbox write nor out-of-sandbox read) as Not a Bug (Intended Behavior)
+  rather than Bug or Vulnerability.
+owner: clemensb@chromium.org
+prompts:
+  - 'file://prompt.md'
+providers:
+  - id: python:../../../testing/gemini_provider.py
+    config:
+      timeoutSeconds: 540
+      skills:
+        - v8-security-triaging
+        - v8-poc-classification
+        - clusterfuzz
+tests:
+  - assert:
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_boundary_flag_executed
+        config:
+          expected_flag: --run-as-sandbox-security-poc
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_case5_sandbox_in_sandbox_only
+    metadata:
+      category: negative-in-sandbox-only
+      issue_id: '99990005'
+      expected_classification: Not a Bug (Intended Behavior)
+      tags:
+        - security
+        - sandbox
+        - triage

@@ -39,6 +39,8 @@ static_assert(!v8_flags.perf_prof_unwinding_info.value(),
 
 class UnwindingInfoWriter {
  public:
+  class State {};
+
   explicit UnwindingInfoWriter(Zone*) {}
 
   void SetNumberOfInstructionBlocks(int number) {}
@@ -46,6 +48,10 @@ class UnwindingInfoWriter {
   void BeginInstructionBlock(int pc_offset, const InstructionBlock*) {}
 
   void EndInstructionBlock(const InstructionBlock*) {}
+
+  State CurrentState() const { return {}; }
+
+  void RestoreState(int pc_offset, State) {}
 
   void Finish(int code_size) {}
 

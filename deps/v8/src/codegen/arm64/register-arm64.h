@@ -5,6 +5,8 @@
 #ifndef V8_CODEGEN_ARM64_REGISTER_ARM64_H_
 #define V8_CODEGEN_ARM64_REGISTER_ARM64_H_
 
+#include <iterator>
+
 #include "src/codegen/arm64/utils-arm64.h"
 #include "src/codegen/register-base.h"
 #include "src/common/globals.h"
@@ -601,7 +603,7 @@ ALIAS_REGISTER(VRegister, fp_scratch2, d31);
 
 // Arm64 calling convention
 constexpr Register kCArgRegs[] = {x0, x1, x2, x3, x4, x5, x6, x7};
-constexpr int kRegisterPassedArguments = arraysize(kCArgRegs);
+constexpr int kRegisterPassedArguments = std::size(kCArgRegs);
 constexpr int kFPRegisterPassedArguments = 8;
 
 // AreAliased returns true if any of the named registers overlap. Arguments set

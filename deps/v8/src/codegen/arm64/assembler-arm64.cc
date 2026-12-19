@@ -30,6 +30,8 @@
 
 #include "src/codegen/arm64/assembler-arm64.h"
 
+#include <iterator>
+
 #include "src/base/bits.h"
 #include "src/base/cpu/cpu.h"
 #include "src/base/small-vector.h"
@@ -59,14 +61,6 @@ CpuFeatureSet SimulatorFeaturesFromCommandLine() {
       v8_flags.sim_arm64_optional_features.value());
 }
 #endif  // USE_SIMULATOR
-
-#if defined(V8_HOST_ARCH_ARM64) && !defined(USE_SIMULATOR) && defined(__clang__)
-__attribute__((target("sve"))) unsigned ReadSVEVectorLengthInBytes() {
-  // SVE vector length when all byte elements are used.
-  constexpr unsigned sv_all_bytes = 31;
-  return static_cast<unsigned>(__builtin_sve_svcntb_pat(sv_all_bytes));
-}
-#endif
 
 constexpr CpuFeatureSet CpuFeaturesFromCompiler() {
   CpuFeatureSet features;
@@ -98,6 +92,12 @@ constexpr CpuFeatureSet CpuFeaturesFromCompiler() {
 #endif
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
   features.Add(FP16);
+#endif
+#if defined(__ARM_FEATURE_SME)
+  features.Add(SME);
+#endif
+#if defined(__ARM_FEATURE_SME2)
+  features.Add(SME2);
 #endif
 #if defined(__ARM_FEATURE_SVE)
   features.Add(SVE);
@@ -140,20 +140,6 @@ bool CpuFeatures::SupportsSimd128() {
 #endif  // V8_ENABLE_SIMD128
 }
 
-// TODO(whunt): simulate 256-bit vector registers.
-unsigned CpuFeatures::svevlen() {
-#ifdef USE_SIMULATOR
-  return kSimd128Size;
-#elif defined(V8_HOST_ARCH_ARM64) && defined(__clang__)
-  if (!base::CPU::GetInstance().has_sve()) {
-    return 0;
-  }
-  return ReadSVEVectorLengthInBytes();
-#else
-  return 0;
-#endif
-}
-
 void CpuFeatures::ProbeImpl(bool cross_compile) {
   // Only use statically determined features for cross compile (snapshot).
   if (cross_compile) {
@@ -170,6 +156,8 @@ void CpuFeatures::ProbeImpl(bool cross_compile) {
 
 #ifdef USE_SIMULATOR
   supported_ |= SimulatorFeaturesFromCommandLine();
+  // TODO(whunt): Simulate 256-bit scalable vector registers.
+  vlen_ = kQRegSizeInBits;
 #else
   // Probe for additional features at runtime.
   base::CPU cpu;
@@ -201,8 +189,18 @@ void CpuFeatures::ProbeImpl(bool cross_compile) {
   if (cpu.has_mops()) {
     runtime.Add(MOPS);
   }
+  if (cpu.has_sme()) {
+    runtime.Add(SME);
+    streaming_vlen_ = cpu.streaming_vlen();
+    DCHECK_NE(streaming_vlen_, base::CPU::kUnknownVlen);
+  }
+  if (cpu.has_sme2()) {
+    runtime.Add(SME2);
+  }
   if (cpu.has_sve()) {
     runtime.Add(SVE);
+    vlen_ = cpu.vlen();
+    DCHECK_NE(vlen_, base::CPU::kUnknownVlen);
   }
   if (cpu.has_sve2()) {
     runtime.Add(SVE2);
@@ -358,7 +356,7 @@ bool AreAliased(const CPURegister& reg1, const CPURegister& reg2,
 
   const CPURegister regs[] = {reg1, reg2, reg3, reg4, reg5, reg6, reg7, reg8};
 
-  for (unsigned i = 0; i < arraysize(regs); i++) {
+  for (unsigned i = 0; i < std::size(regs); i++) {
     if (regs[i].IsRegister()) {
       number_of_valid_regs++;
       unique_regs |= (uint64_t{1} << regs[i].code());
@@ -474,6 +472,7 @@ Assembler::Assembler(const MaybeAssemblerZone& zone,
     : AssemblerBase(options, std::move(buffer)),
       zone_(zone),
       unresolved_branches_(zone_.get()),
+      newer_links_(zone_.get()),
       constpool_(this) {
   Reset();
 
@@ -489,7 +488,16 @@ Assembler::~Assembler() {
   DCHECK_EQ(veneer_pool_blocked_nesting_, 0);
 }
 
-void Assembler::AbortedCodeGeneration() { constpool_.Clear(); }
+void Assembler::ClearUnresolvedBranches() {
+  unresolved_branches_.Clear();
+  newer_links_.Clear();
+  next_veneer_pool_check_ = kMaxInt;
+}
+
+void Assembler::ClearInternalState() {
+  constpool_.Clear();
+  ClearUnresolvedBranches();
+}
 
 void Assembler::Reset() {
 #ifdef DEBUG
@@ -502,7 +510,7 @@ void Assembler::Reset() {
   reloc_info_writer.Reposition(buffer_start_ + buffer_->size(), pc_);
   constpool_.Clear();
   constpool_.SetNextCheckIn(ConstantPool::kCheckInterval);
-  next_veneer_pool_check_ = kMaxInt;
+  ClearUnresolvedBranches();
 }
 
 #if defined(V8_OS_WIN)
@@ -609,6 +617,35 @@ void Assembler::CheckLabelLinkChain(Label const* label) {
 #endif
 }
 
+namespace {
+
+bool LinkChainHasInternalReference(Instruction* link) {
+  while (true) {
+    if (link->IsUnresolvedInternalReference()) return true;
+    Instruction* next_link = link->ImmPCOffsetTarget();
+    if (link == next_link) return false;
+    link = next_link;
+  }
+}
+
+}  // namespace
+
+Instruction* Assembler::NewerLink(Label* label, Instruction* link) {
+  DCHECK(label->is_linked());
+  if (newer_links_.StartTracking(label)) {
+    int newer = label->pos();
+    while (true) {
+      const int older =
+          newer + static_cast<int>(InstructionAt(newer)->ImmPCOffset());
+      if (older == newer) break;
+      newer_links_.Set(older, newer);
+      newer = older;
+    }
+  }
+  return InstructionAt(
+      newer_links_.Get(static_cast<int>(InstructionOffset(link))));
+}
+
 void Assembler::RemoveBranchFromLabelLinkChain(Instruction* branch,
                                                Label* label,
                                                Instruction* label_veneer) {
@@ -616,16 +653,16 @@ void Assembler::RemoveBranchFromLabelLinkChain(Instruction* branch,
 
   CheckLabelLinkChain(label);
 
+  const auto offset_of = [this](Instruction* instr) {
+    return static_cast<int>(InstructionOffset(instr));
+  };
+
   Instruction* link = InstructionAt(label->pos());
   Instruction* prev_link = link;
   Instruction* next_link;
 
   if (link != branch) {
-    int i = static_cast<int>(InstructionOffset(branch));
-    // Currently, we don't support adr instructions sharing labels with
-    // branches in the link chain.
-    DCHECK(branch_link_chain_back_edge_.contains(i));
-    prev_link = InstructionAt(branch_link_chain_back_edge_.at(i));
+    prev_link = NewerLink(label, branch);
     link = branch;
   }
 
@@ -642,67 +679,67 @@ void Assembler::RemoveBranchFromLabelLinkChain(Instruction* branch,
       label->Unuse();
     } else {
       // Label -> this branch -> 1+ branches -> start
-      label->link_to(static_cast<int>(InstructionOffset(next_link)));
-      branch_link_chain_back_edge_.erase(
-          static_cast<int>(InstructionOffset(next_link)));
+      label->link_to(offset_of(next_link));
+      newer_links_.Erase(offset_of(next_link));
     }
   } else if (branch == next_link) {
     // The branch is the last (but not also the first) instruction in the chain.
     //
     // Label -> 1+ branches -> this branch -> start
     prev_link->SetImmPCOffsetTarget(zone(), options(), prev_link);
-    branch_link_chain_back_edge_.erase(
-        static_cast<int>(InstructionOffset(branch)));
+    newer_links_.Erase(offset_of(branch));
   } else {
     // The branch is in the middle of the chain.
     //
     // Label -> 1+ branches -> this branch -> 1+ branches -> start
-    int n = static_cast<int>(InstructionOffset(next_link));
-    if (branch_link_chain_back_edge_.contains(n)) {
-      // Update back edge such that the branch after this branch points to the
-      // branch before it.
-      branch_link_chain_back_edge_[n] =
-          static_cast<int>(InstructionOffset(prev_link));
-      branch_link_chain_back_edge_.erase(
-          static_cast<int>(InstructionOffset(branch)));
-    }
-
+    newer_links_.Erase(offset_of(branch));
+    // Currently, we don't support adr instructions sharing labels with
+    // branches in the link chain.
     if (prev_link->IsUnresolvedInternalReference() ||
         prev_link->IsTargetInImmPCOffsetRange(next_link)) {
       prev_link->SetImmPCOffsetTarget(zone(), options(), next_link);
+      newer_links_.Set(offset_of(next_link), offset_of(prev_link));
     } else if (label_veneer != nullptr) {
-      // Use the veneer for all previous links in the chain.
-      prev_link->SetImmPCOffsetTarget(zone(), options(), prev_link);
+      // Internal references must stay linked until bind(), and branches before
+      // {branch} might not reach them. If an older link is an internal
+      // reference, resolve all branches in the chain to {label_veneer} and
+      // re-thread only the internal references.
+      Instruction* last_kept_link;
+      if (LinkChainHasInternalReference(next_link)) {
+        last_kept_link = nullptr;
+        link = InstructionAt(label->pos());
+      } else {
+        last_kept_link = prev_link;
+        link = next_link;
+      }
 
       bool end_of_chain = false;
-      link = next_link;
       while (!end_of_chain) {
         next_link = link->ImmPCOffsetTarget();
         end_of_chain = (link == next_link);
-        link->SetImmPCOffsetTarget(zone(), options(), label_veneer);
-        // {link} is now resolved; remove it from {unresolved_branches_} so
-        // we won't later try to process it again, which would fail because
-        // by walking the chain of its label's unresolved branch instructions,
-        // we won't find it: {prev_link} is now the end of that chain after
-        // its update above.
-        if (link->IsCondBranchImm() || link->IsCompareBranch()) {
-          static_assert(Instruction::ImmBranchRange(CondBranchType) ==
-                        Instruction::ImmBranchRange(CompareBranchType));
-          int max_reachable_pc = static_cast<int>(InstructionOffset(link)) +
-                                 Instruction::ImmBranchRange(CondBranchType);
-          unresolved_branches_.erase(max_reachable_pc);
-        } else if (link->IsTestBranch()) {
-          // Add 1 to account for branch type tag bit.
-          int max_reachable_pc = static_cast<int>(InstructionOffset(link)) +
-                                 Instruction::ImmBranchRange(TestBranchType) +
-                                 1;
-          unresolved_branches_.erase(max_reachable_pc);
-        } else {
-          // Other branch types and internal references are not handled by
-          // veneers.
+        const int link_offset = offset_of(link);
+        if (link->IsUnresolvedInternalReference()) {
+          if (last_kept_link == nullptr) {
+            label->link_to(link_offset);
+            newer_links_.Erase(link_offset);
+          } else {
+            last_kept_link->SetImmPCOffsetTarget(zone(), options(), link);
+            newer_links_.Set(link_offset, offset_of(last_kept_link));
+          }
+          last_kept_link = link;
+        } else if (link != branch) {
+          // The branch being removed is skipped here because it was unlinked
+          // above and the caller patches it to the veneer.
+          link->SetImmPCOffsetTarget(zone(), options(), label_veneer);
+          unresolved_branches_.Resolve(link_offset);
+          newer_links_.Erase(link_offset);
         }
         link = next_link;
       }
+
+      // Terminate the chain.
+      DCHECK_NOT_NULL(last_kept_link);
+      last_kept_link->SetImmPCOffsetTarget(zone(), options(), last_kept_link);
     } else {
       // The assert below will fire.
       // Some other work could be attempted to fix up the chain, but it would be
@@ -738,7 +775,7 @@ void Assembler::bind(Label* label) {
   DCHECK(!label->is_near_linked());
   DCHECK(!label->is_bound());
 
-  DeleteUnresolvedBranchInfoForLabel(label);
+  const bool has_newer_links = newer_links_.StopTracking(label);
 
   // If the label is linked, the link chain looks something like this:
   //
@@ -774,11 +811,9 @@ void Assembler::bind(Label* label) {
     } else {
       link->SetImmPCOffsetTarget(zone(), options(),
                                  reinterpret_cast<Instruction*>(pc_));
-
-      // Discard back edge data for this link.
-      branch_link_chain_back_edge_.erase(
-          static_cast<int>(InstructionOffset(link)));
+      unresolved_branches_.Resolve(linkoffset);
     }
+    if (has_newer_links) newer_links_.Erase(prevlinkoffset);
 
     // Link the label to the previous link in the chain.
     if (linkoffset - prevlinkoffset == kStartOfLabelLinkChain) {
@@ -821,6 +856,9 @@ int Assembler::LinkAndGetByteOffsetTo(Label* label) {
       // instruction from the start of the buffer.
       offset = label->pos() - pc_offset();
       DCHECK_NE(offset, kStartOfLabelLinkChain);
+      if (newer_links_.Tracks(label)) {
+        newer_links_.Set(label->pos(), pc_offset());
+      }
       // Note that the offset here needs to be PC-relative only so that the
       // first instruction in a buffer can link to an unbound label. Otherwise,
       // the offset would be 0 for this case, and 0 is reserved for
@@ -837,58 +875,25 @@ int Assembler::LinkAndGetByteOffsetTo(Label* label) {
   return offset;
 }
 
-void Assembler::DeleteUnresolvedBranchInfoForLabelTraverse(Label* label) {
-  DCHECK(label->is_linked());
-  CheckLabelLinkChain(label);
-
-  int link_offset = label->pos();
-  int link_pcoffset;
-  bool end_of_chain = false;
-
-  while (!end_of_chain) {
-    Instruction* link = InstructionAt(link_offset);
-    int max_reachable_pc = static_cast<int>(InstructionOffset(link));
-
-    // ADR instructions and unconditional branches are not handled by veneers.
-    if (link->IsCondBranchImm() || link->IsCompareBranch()) {
-      static_assert(Instruction::ImmBranchRange(CondBranchType) ==
-                    Instruction::ImmBranchRange(CompareBranchType));
-      max_reachable_pc += Instruction::ImmBranchRange(CondBranchType);
-      unresolved_branches_.erase(max_reachable_pc);
-      link_pcoffset = link->ImmCondBranch() * kInstrSize;
-    } else if (link->IsTestBranch()) {
-      // Add one to account for branch type tag bit.
-      max_reachable_pc += Instruction::ImmBranchRange(TestBranchType) + 1;
-      unresolved_branches_.erase(max_reachable_pc);
-      link_pcoffset = link->ImmTestBranch() * kInstrSize;
-    } else if (link->IsUncondBranchImm()) {
-      link_pcoffset = link->ImmUncondBranch() * kInstrSize;
-    } else {
-      link_pcoffset = static_cast<int>(link->ImmPCOffset());
-    }
-
-    end_of_chain = (link_pcoffset == 0);
-    link_offset = link_offset + link_pcoffset;
+void UnresolvedBranches::Clear() {
+  for (Queue* queue : {&test_, &cond_}) {
+    queue->entries.clear();
+    queue->head = 0;
   }
+  unresolved_bits_.Clear();
+  resolved_count_ = 0;
 }
 
-void Assembler::DeleteUnresolvedBranchInfoForLabel(Label* label) {
-  if (unresolved_branches_.empty()) {
-    DCHECK_EQ(next_veneer_pool_check_, kMaxInt);
-    return;
+void UnresolvedBranches::Compact() {
+  for (Queue* queue : {&test_, &cond_}) {
+    auto& entries = queue->entries;
+    entries.erase(
+        std::remove_if(entries.begin(), entries.end(),
+                       [this](const Info& info) { return IsResolved(info); }),
+        entries.end());
+    queue->head = 0;
   }
-
-  if (label->is_linked()) {
-    // Branches to this label will be resolved when the label is bound, normally
-    // just after all the associated info has been deleted.
-    DeleteUnresolvedBranchInfoForLabelTraverse(label);
-  }
-  if (unresolved_branches_.empty()) {
-    next_veneer_pool_check_ = kMaxInt;
-  } else {
-    next_veneer_pool_check_ =
-        unresolved_branches_first_limit() - kVeneerDistanceCheckMargin;
-  }
+  resolved_count_ = 0;
 }
 
 bool Assembler::IsConstantPoolAt(const Instruction* instr) {
@@ -1590,7 +1595,21 @@ void Assembler::ldr(const CPURegister& rt, const Operand& operand) {
   }
 }
 
+namespace {
+
+// Relocation modes whose values are 32 bits wide and are loaded into a W
+// register, so they only need a 32-bit constant pool entry.
+constexpr bool UsesInt32PoolEntry(RelocInfo::Mode rmode) {
+  return rmode == RelocInfo::COMPRESSED_EMBEDDED_OBJECT ||
+         rmode == RelocInfo::JS_DISPATCH_HANDLE ||
+         rmode == RelocInfo::WASM_CANONICAL_SIG_ID ||
+         rmode == RelocInfo::WASM_CODE_POINTER_TABLE_ENTRY;
+}
+
+}  // namespace
+
 void Assembler::ldr(const CPURegister& rt, const Immediate& imm) {
+  DCHECK_IMPLIES(UsesInt32PoolEntry(imm.rmode()), rt.IsW());
   BlockPoolsScope no_pool_before_ldr_pcrel_instr(this);
   RecordRelocInfo(imm.rmode(), imm.value());
   // The load will be patched when the constpool is emitted, patching code
@@ -1859,6 +1878,14 @@ void Assembler::sdot(const VRegister& vd, const VRegister& vn,
   DCHECK((vn.Is16B() && vd.Is4S()) || (vn.Is8B() && vd.Is2S()));
   DCHECK(AreSameFormat(vn, vm));
   Emit(VFormat(vd) | NEON_SDOT | Rm(vm) | Rn(vn) | Rd(vd));
+}
+
+void Assembler::udot(const VRegister& vd, const VRegister& vn,
+                     const VRegister& vm) {
+  DCHECK(IsEnabled(DOTPROD));
+  DCHECK((vn.Is16B() && vd.Is4S()) || (vn.Is8B() && vd.Is2S()));
+  DCHECK(AreSameFormat(vn, vm));
+  Emit(VFormat(vd) | NEON_UDOT | Rm(vm) | Rn(vn) | Rd(vd));
 }
 
 void Assembler::NEON3DifferentL(const VRegister& vd, const VRegister& vn,
@@ -4680,7 +4707,7 @@ bool Assembler::IsImmLogical(uint64_t value, unsigned width, unsigned* n,
   int multiplier_idx = CountLeadingZeros(d, kXRegSizeInBits) - 57;
   // Ensure that the index to the multipliers array is within bounds.
   DCHECK((multiplier_idx >= 0) &&
-         (static_cast<size_t>(multiplier_idx) < arraysize(multipliers)));
+         (static_cast<size_t>(multiplier_idx) < std::size(multipliers)));
   uint64_t multiplier = multipliers[multiplier_idx];
   uint64_t candidate = (b - a) * multiplier;
 
@@ -4838,8 +4865,7 @@ void Assembler::RecordRelocInfo(RelocInfo::Mode rmode, intptr_t data,
       Handle<HeapObject> handle(reinterpret_cast<Address*>(data));
       data = AddEmbeddedObject(handle);
     }
-    if (rmode == RelocInfo::COMPRESSED_EMBEDDED_OBJECT ||
-        rmode == RelocInfo::JS_DISPATCH_HANDLE) {
+    if (UsesInt32PoolEntry(rmode)) {
       if (constpool_.RecordEntry(static_cast<uint32_t>(data), rmode) ==
           RelocInfoStatus::kMustOmitForDuplicate) {
         return;
@@ -4940,12 +4966,12 @@ void ConstantPool::Check(Emission force_emit, Jump require_jump,
     // the constant pool.
     int worst_case_size = ComputeSize(Jump::kRequired, Alignment::kRequired);
     assm_->CheckVeneerPool(false, require_jump == Jump::kRequired,
-                           assm_->kVeneerDistanceMargin + worst_case_size +
+                           Assembler::kVeneerDistanceMargin + worst_case_size +
                                static_cast<int>(margin));
 
     // Check that the code buffer is large enough before emitting the constant
     // pool (this includes the gap to the relocation information).
-    int needed_space = worst_case_size + assm_->kGap;
+    int needed_space = worst_case_size + Assembler::kGap;
     while (assm_->buffer_space() <= needed_space) {
       assm_->GrowBuffer();
     }
@@ -4969,17 +4995,6 @@ const size_t ConstantPool::kApproxDistToPool64 = kApproxDistToPool32;
 const size_t ConstantPool::kOpportunityDistToPool32 = 64 * KB;
 const size_t ConstantPool::kOpportunityDistToPool64 = 64 * KB;
 const size_t ConstantPool::kApproxMaxEntryCount = 512;
-
-intptr_t Assembler::MaxPCOffsetAfterVeneerPoolIfEmittedNow(size_t margin) {
-  // Account for the branch and guard around the veneers.
-  static constexpr int kBranchSizeInBytes = kInstrSize;
-  static constexpr int kGuardSizeInBytes = kInstrSize;
-  const size_t max_veneer_size_in_bytes =
-      unresolved_branches_.size() * kVeneerCodeSize;
-  return static_cast<intptr_t>(pc_offset() + kBranchSizeInBytes +
-                               kGuardSizeInBytes + max_veneer_size_in_bytes +
-                               margin);
-}
 
 void Assembler::RecordVeneerPool(int location_offset, int size) {
   Assembler::BlockPoolsScope block_pools(this, PoolEmissionCheck::kSkip);
@@ -5013,56 +5028,33 @@ void Assembler::EmitVeneers(bool force_emit, bool need_protection,
   // max-reachable-pc of the branch has been exhausted by the current codegen
   // state. Specifically, we emit when the max-reachable-pc of the branch <= the
   // max-pc-after-veneers (over-approximated).
-  const intptr_t max_pc_after_veneers =
+  const int64_t max_pc_after_veneers =
       MaxPCOffsetAfterVeneerPoolIfEmittedNow(margin);
 
-  {
-    // The `unresolved_branches_` map is sorted by max-reachable-pc in ascending
-    // order.
-    auto it = unresolved_branches_.begin();
-    while (it != unresolved_branches_.end()) {
-      const int max_reachable_pc = it->first & ~1;
-      if (!force_emit && max_reachable_pc > max_pc_after_veneers) break;
+  // Veneer emission can resolve further branches to the same label, so look
+  // up the first unresolved branch again in each iteration.
+  while (const UnresolvedBranches::Info* first = unresolved_branches_.First()) {
+    if (!force_emit && first->max_reachable_pc > max_pc_after_veneers) break;
+    const int branch_offset = first->pc_offset;
+    Label* label = first->label;
 
-      // Found a task. We'll emit a veneer for this.
-
-      // Calculate the branch location from the maximum reachable PC. Only
-      // B.cond, CB[N]Z and TB[N]Z are veneered, and the first two branch types
-      // have the same range. The LSB (branch type tag bit) is set for TB[N]Z,
-      // clear otherwise.
-      int pc_offset = it->first;
-      if (pc_offset & 1) {
-        pc_offset -= (Instruction::ImmBranchRange(TestBranchType) + 1);
-      } else {
-        static_assert(Instruction::ImmBranchRange(CondBranchType) ==
-                      Instruction::ImmBranchRange(CompareBranchType));
-        pc_offset -= Instruction::ImmBranchRange(CondBranchType);
-      }
 #ifdef DEBUG
-      Label veneer_size_check;
-      bind(&veneer_size_check);
+    Label veneer_size_check;
+    bind(&veneer_size_check);
 #endif
-      Label* label = it->second;
-      Instruction* veneer = reinterpret_cast<Instruction*>(pc_);
-      Instruction* branch = InstructionAt(pc_offset);
-      RemoveBranchFromLabelLinkChain(branch, label, veneer);
-      branch->SetImmPCOffsetTarget(zone(), options(), veneer);
-      b(label);  // This may end up pointing at yet another veneer later on.
-      DCHECK_EQ(SizeOfCodeGeneratedSince(&veneer_size_check),
-                static_cast<uint64_t>(kVeneerCodeSize));
-      it = unresolved_branches_.erase(it);
-    }
+    Instruction* veneer = reinterpret_cast<Instruction*>(pc_);
+    Instruction* branch = InstructionAt(branch_offset);
+    // An unresolved branch links backwards along the label's chain.
+    DCHECK_LE(branch->ImmPCOffset(), 0);
+    RemoveBranchFromLabelLinkChain(branch, label, veneer);
+    branch->SetImmPCOffsetTarget(zone(), options(), veneer);
+    unresolved_branches_.Resolve(branch_offset);
+    b(label);  // This may end up pointing at yet another veneer later on.
+    DCHECK_EQ(SizeOfCodeGeneratedSince(&veneer_size_check),
+              static_cast<uint64_t>(kVeneerCodeSize));
   }
 
-  // Update next_veneer_pool_check_ (tightly coupled with unresolved_branches_).
-  // This must happen after the calls to {RemoveBranchFromLabelLinkChain},
-  // because that function can resolve additional branches.
-  if (unresolved_branches_.empty()) {
-    next_veneer_pool_check_ = kMaxInt;
-  } else {
-    next_veneer_pool_check_ =
-        unresolved_branches_first_limit() - kVeneerDistanceCheckMargin;
-  }
+  UpdateNextVeneerPoolCheck();
 
   // Record the veneer pool size.
   int pool_size = static_cast<int>(SizeOfCodeGeneratedSince(&size_check));
@@ -5071,16 +5063,8 @@ void Assembler::EmitVeneers(bool force_emit, bool need_protection,
   bind(&end);
 }
 
-void Assembler::CheckVeneerPool(bool force_emit, bool require_jump,
-                                size_t margin) {
-  // There is nothing to do if there are no pending veneer pool entries.
-  if (unresolved_branches_.empty()) {
-    DCHECK_EQ(next_veneer_pool_check_, kMaxInt);
-    return;
-  }
-
-  DCHECK(pc_offset() < unresolved_branches_first_limit());
-
+void Assembler::CheckVeneerPoolImpl(bool force_emit, bool require_jump,
+                                    size_t margin) {
   // Some short sequence of instruction mustn't be broken up by veneer pool
   // emission, such sequences are protected by calls to BlockVeneerPoolFor and
   // BlockVeneerPoolScope.
@@ -5089,16 +5073,27 @@ void Assembler::CheckVeneerPool(bool force_emit, bool require_jump,
     return;
   }
 
-  if (!require_jump) {
-    // Prefer emitting veneers protected by an existing instruction.
-    margin *= kVeneerNoProtectionFactor;
+  if (unresolved_branches_.empty()) {
+    next_veneer_pool_check_ = kMaxInt;
+    return;
   }
+
+  DCHECK_LE(UnresolvedBranchesFirstLimitLowerBound(),
+            unresolved_branches_first_limit());
+  DCHECK_LT(pc_offset(), unresolved_branches_first_limit());
+
   if (force_emit || ShouldEmitVeneers(margin)) {
     EmitVeneers(force_emit, require_jump, margin);
   } else {
-    next_veneer_pool_check_ =
-        unresolved_branches_first_limit() - kVeneerDistanceCheckMargin;
+    UpdateNextVeneerPoolCheck();
   }
+}
+
+void Assembler::UpdateNextVeneerPoolCheck() {
+  next_veneer_pool_check_ =
+      unresolved_branches_.empty()
+          ? kMaxInt
+          : unresolved_branches_first_limit() - kVeneerDistanceCheckMargin;
 }
 
 int Assembler::buffer_space() const {

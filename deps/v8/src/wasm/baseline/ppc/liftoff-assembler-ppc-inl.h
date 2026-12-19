@@ -5,6 +5,8 @@
 #ifndef V8_WASM_BASELINE_PPC_LIFTOFF_ASSEMBLER_PPC_INL_H_
 #define V8_WASM_BASELINE_PPC_LIFTOFF_ASSEMBLER_PPC_INL_H_
 
+#include <iterator>
+
 #include "src/base/logging.h"
 #include "src/codegen/assembler.h"
 #include "src/codegen/atomic-memory-order.h"
@@ -141,7 +143,7 @@ int LiftoffAssembler::PrepareStackFrame() {
   return offset;
 }
 
-void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
+void LiftoffAssembler::CallFrameSetupStub(int defined_function_index) {
 // The standard library used by gcc tryjobs does not consider `std::find` to be
 // `constexpr`, so wrap it in a `#ifdef __clang__` block.
 #ifdef __clang__
@@ -156,7 +158,7 @@ void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
   mov(scratch, Operand(StackFrame::TypeToMarker(StackFrame::WASM)));
   PushCommonFrame(scratch);
   LoadConstant(LiftoffRegister(kLiftoffFrameSetupFunctionReg),
-               WasmValue(declared_function_index));
+               WasmValue(defined_function_index));
   CallBuiltin(Builtin::kWasmLiftoffFrameSetup);
 }
 
@@ -181,8 +183,8 @@ void LiftoffAssembler::PrepareTailCall(int num_callee_stack_params,
 
   // Set the new stack and frame pointer.
   AddS64(sp, fp, Operand(-stack_param_delta * kSystemPointerSize));
-  Pop(r0, fp);
-  mtlr(r0);
+  Pop(scratch, fp);
+  mtlr(scratch);
 }
 
 void LiftoffAssembler::AlignFrameSize() {}
@@ -239,17 +241,21 @@ void LiftoffAssembler::PatchPrepareStackFrame(
   patching_assembler.b(jump_offset, LeaveLK);
 
   // If the frame is bigger than the stack, we throw the stack overflow
-  // exception unconditionally. Thereby we can avoid the integer overflow
-  // check in the condition code.
+  // exception unconditionally.
   RecordComment("OOL: stack check for large frame");
   Label continuation;
   if (max_stack_space < v8_flags.stack_size * 1024) {
     UseScratchRegisterScope temps(this);
+    Register scratch = temps.Acquire();
+    Label overflow;
+    CmpU64(sp, Operand(max_stack_space));
+    blt(&overflow);
+    SubS64(scratch, sp, Operand(max_stack_space));
     Register stack_limit = temps.Acquire();
     LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
-    AddS64(stack_limit, stack_limit, Operand(max_stack_space));
-    CmpU64(sp, stack_limit);
+    CmpU64(scratch, stack_limit);
     bge(&continuation);
+    bind(&overflow);
   }
 
   if (v8_flags.wasm_growable_stacks) {
@@ -320,7 +326,7 @@ bool LiftoffAssembler::NeedsAlignment(ValueKind kind) {
   return (kind == kS128 || is_reference(kind));
 }
 
-void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
+void LiftoffAssembler::CheckTierUp(int defined_func_index, int budget_used,
                                    Label* ool_label,
                                    const FreezeCacheState& frozen) {
   UseScratchRegisterScope temps(this);
@@ -336,15 +342,14 @@ void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
           FieldMemOperand(instance_data,
                           WasmTrustedInstanceData::kTieringBudgetArrayOffset));
 
-  int budget_arr_offset = kInt32Size * declared_func_index;
+  int budget_arr_offset = kInt32Size * defined_func_index;
   // Pick a random register from kLiftoffAssemblerGpCacheRegs.
   // TODO(miladfarca): Use ScratchRegisterScope when available.
   Register budget = r15;
   push(budget);
   MemOperand budget_addr(budget_array, budget_arr_offset);
   LoadS32(budget, budget_addr);
-  mov(r0, Operand(budget_used));
-  sub(budget, budget, r0, LeaveOE, SetRC);
+  SubS32(budget, budget, Operand(budget_used), SetRC);
   StoreU32(budget, budget_addr);
   pop(budget);
   blt(ool_label, cr0);
@@ -1888,13 +1893,15 @@ bool LiftoffAssembler::emit_type_conversion(WasmOpcode opcode,
     }
     case kExprI32UConvertF64:
     case kExprI32UConvertF32: {
+      UseScratchRegisterScope temps(this);
+      Register scratch = temps.Acquire();
       mtfsb0(VXCVI);  // clear FPSCR:VXCVI bit
-      ConvertDoubleToUnsignedInt64(src.fp(), r0, kScratchDoubleReg,
+      ConvertDoubleToUnsignedInt64(src.fp(), scratch, kScratchDoubleReg,
                                    kRoundToZero);
       mcrfs(cr0, VXCVI);  // extract FPSCR field containing VXCVI into cr0
       boverflow(trap, cr0);
-      ZeroExtWord32(dst.gp(), r0);
-      CmpU64(dst.gp(), r0);
+      ZeroExtWord32(dst.gp(), scratch);
+      CmpU64(dst.gp(), scratch);
       bne(trap);
       return true;
     }
@@ -2354,7 +2361,9 @@ SIMD_SHIFT_RR_LIST(EMIT_SIMD_SHIFT_RR)
 #define EMIT_SIMD_SHIFT_RI(name, op, mask)                                     \
   void LiftoffAssembler::emit_##name(LiftoffRegister dst, LiftoffRegister lhs, \
                                      int32_t rhs) {                            \
-    op(dst.simd128(), lhs.simd128(), Operand(rhs & mask), r0,                  \
+    UseScratchRegisterScope temps(this);                                       \
+    Register scratch = temps.Acquire();                                        \
+    op(dst.simd128(), lhs.simd128(), Operand(rhs & mask), scratch,             \
        kScratchSimd128Reg);                                                    \
   }
 SIMD_SHIFT_RI_LIST(EMIT_SIMD_SHIFT_RI)
@@ -2427,12 +2436,13 @@ SIMD_UNOP_WITH_SCRATCH_LIST(EMIT_SIMD_UNOP_WITH_SCRATCH)
   V(i32x4_alltrue, I32x4AllTrue) \
   V(i16x8_alltrue, I16x8AllTrue) \
   V(i8x16_alltrue, I8x16AllTrue)
-#define EMIT_SIMD_ALL_TRUE(name, op)                              \
-  void LiftoffAssembler::emit_##name(LiftoffRegister dst,         \
-                                     LiftoffRegister src) {       \
-    UseScratchRegisterScope temps(this);                          \
-    Register scratch = temps.Acquire();                           \
-    op(dst.gp(), src.simd128(), r0, scratch, kScratchSimd128Reg); \
+#define EMIT_SIMD_ALL_TRUE(name, op)                                    \
+  void LiftoffAssembler::emit_##name(LiftoffRegister dst,               \
+                                     LiftoffRegister src) {             \
+    UseScratchRegisterScope temps(this);                                \
+    Register scratch = temps.Acquire();                                 \
+    Register scratch2 = temps.Acquire();                                \
+    op(dst.gp(), src.simd128(), scratch, scratch2, kScratchSimd128Reg); \
   }
 SIMD_ALL_TRUE_LIST(EMIT_SIMD_ALL_TRUE)
 #undef EMIT_SIMD_ALL_TRUE
@@ -2586,12 +2596,16 @@ void LiftoffAssembler::emit_inc_i32_at(Address address) {
 
 void LiftoffAssembler::emit_f64x2_splat(LiftoffRegister dst,
                                         LiftoffRegister src) {
-  F64x2Splat(dst.simd128(), src.fp(), r0);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  F64x2Splat(dst.simd128(), src.fp(), scratch);
 }
 
 void LiftoffAssembler::emit_f32x4_splat(LiftoffRegister dst,
                                         LiftoffRegister src) {
-  F32x4Splat(dst.simd128(), src.fp(), kScratchDoubleReg, r0);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  F32x4Splat(dst.simd128(), src.fp(), kScratchDoubleReg, scratch);
 }
 
 void LiftoffAssembler::emit_i64x2_splat(LiftoffRegister dst,
@@ -2617,8 +2631,10 @@ void LiftoffAssembler::emit_i8x16_splat(LiftoffRegister dst,
 void LiftoffAssembler::emit_f64x2_extract_lane(LiftoffRegister dst,
                                                LiftoffRegister lhs,
                                                uint8_t imm_lane_idx) {
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
   F64x2ExtractLane(dst.fp(), lhs.simd128(), imm_lane_idx, kScratchSimd128Reg,
-                   r0);
+                   scratch);
 }
 
 void LiftoffAssembler::emit_f32x4_extract_lane(LiftoffRegister dst,
@@ -2670,16 +2686,20 @@ void LiftoffAssembler::emit_f64x2_replace_lane(LiftoffRegister dst,
                                                LiftoffRegister src1,
                                                LiftoffRegister src2,
                                                uint8_t imm_lane_idx) {
-  F64x2ReplaceLane(dst.simd128(), src1.simd128(), src2.fp(), imm_lane_idx, r0,
-                   kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  F64x2ReplaceLane(dst.simd128(), src1.simd128(), src2.fp(), imm_lane_idx,
+                   scratch, kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_f32x4_replace_lane(LiftoffRegister dst,
                                                LiftoffRegister src1,
                                                LiftoffRegister src2,
                                                uint8_t imm_lane_idx) {
-  F32x4ReplaceLane(dst.simd128(), src1.simd128(), src2.fp(), imm_lane_idx, r0,
-                   kScratchDoubleReg, kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  F32x4ReplaceLane(dst.simd128(), src1.simd128(), src2.fp(), imm_lane_idx,
+                   scratch, kScratchDoubleReg, kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_i64x2_replace_lane(LiftoffRegister dst,
@@ -2719,8 +2739,9 @@ void LiftoffAssembler::emit_i64x2_mul(LiftoffRegister dst, LiftoffRegister lhs,
   UseScratchRegisterScope temps(this);
   Register scratch1 = temps.Acquire();
   Register scratch2 = temps.Acquire();
-  I64x2Mul(dst.simd128(), lhs.simd128(), rhs.simd128(), scratch1, r0, scratch2,
-           kScratchSimd128Reg);
+  Register scratch3 = temps.Acquire();
+  I64x2Mul(dst.simd128(), lhs.simd128(), rhs.simd128(), scratch1, scratch2,
+           scratch3, kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_f64x2_min(LiftoffRegister dst, LiftoffRegister lhs,
@@ -2761,18 +2782,19 @@ void LiftoffAssembler::LoadTransform(LiftoffRegister dst, Register src_addr,
   *trapping_load_pc = pc_offset();
   MachineType memtype = type.mem_type();
   if (transform == LoadTransformationKind::kExtend) {
+    Register scratch2 = temps.Acquire();
     if (memtype == MachineType::Int8()) {
       LoadAndExtend8x8SLE(dst.simd128(), src_op);
     } else if (memtype == MachineType::Uint8()) {
-      LoadAndExtend8x8ULE(dst.simd128(), src_op, r0, kScratchSimd128Reg);
+      LoadAndExtend8x8ULE(dst.simd128(), src_op, scratch2, kScratchSimd128Reg);
     } else if (memtype == MachineType::Int16()) {
       LoadAndExtend16x4SLE(dst.simd128(), src_op);
     } else if (memtype == MachineType::Uint16()) {
-      LoadAndExtend16x4ULE(dst.simd128(), src_op, r0, kScratchSimd128Reg);
+      LoadAndExtend16x4ULE(dst.simd128(), src_op, scratch2, kScratchSimd128Reg);
     } else if (memtype == MachineType::Int32()) {
       LoadAndExtend32x2SLE(dst.simd128(), src_op);
     } else if (memtype == MachineType::Uint32()) {
-      LoadAndExtend32x2ULE(dst.simd128(), src_op, r0, kScratchSimd128Reg);
+      LoadAndExtend32x2ULE(dst.simd128(), src_op, scratch2, kScratchSimd128Reg);
     }
   } else if (transform == LoadTransformationKind::kZeroExtend) {
     if (memtype == MachineType::Int32()) {
@@ -2872,32 +2894,47 @@ void LiftoffAssembler::emit_s128_relaxed_laneselect(LiftoffRegister dst,
 
 void LiftoffAssembler::emit_f64x2_convert_low_i32x4_u(LiftoffRegister dst,
                                                       LiftoffRegister src) {
-  F64x2ConvertLowI32x4U(dst.simd128(), src.simd128(), r0, kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  F64x2ConvertLowI32x4U(dst.simd128(), src.simd128(), scratch,
+                        kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_i64x2_bitmask(LiftoffRegister dst,
                                           LiftoffRegister src) {
-  I64x2BitMask(dst.gp(), src.simd128(), r0, kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  I64x2BitMask(dst.gp(), src.simd128(), scratch, kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_i64x2_uconvert_i32x4_low(LiftoffRegister dst,
                                                      LiftoffRegister src) {
-  I64x2UConvertI32x4Low(dst.simd128(), src.simd128(), r0, kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  I64x2UConvertI32x4Low(dst.simd128(), src.simd128(), scratch,
+                        kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_i64x2_uconvert_i32x4_high(LiftoffRegister dst,
                                                       LiftoffRegister src) {
-  I64x2UConvertI32x4High(dst.simd128(), src.simd128(), r0, kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  I64x2UConvertI32x4High(dst.simd128(), src.simd128(), scratch,
+                         kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_i32x4_bitmask(LiftoffRegister dst,
                                           LiftoffRegister src) {
-  I32x4BitMask(dst.gp(), src.simd128(), r0, kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  I32x4BitMask(dst.gp(), src.simd128(), scratch, kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_i16x8_bitmask(LiftoffRegister dst,
                                           LiftoffRegister src) {
-  I16x8BitMask(dst.gp(), src.simd128(), r0, kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  I16x8BitMask(dst.gp(), src.simd128(), scratch, kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_i32x4_dot_i8x16_i7x16_add_s(LiftoffRegister dst,
@@ -2932,22 +2969,25 @@ void LiftoffAssembler::emit_i8x16_shuffle(LiftoffRegister dst,
 #endif
   UseScratchRegisterScope temps(this);
   Register scratch = temps.Acquire();
+  Register scratch2 = temps.Acquire();
   I8x16Shuffle(dst.simd128(), lhs.simd128(), rhs.simd128(), vals[1], vals[0],
-               r0, scratch, kScratchSimd128Reg);
+               scratch, scratch2, kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_v128_anytrue(LiftoffRegister dst,
                                          LiftoffRegister src) {
   UseScratchRegisterScope temps(this);
   Register scratch = temps.Acquire();
-  V128AnyTrue(dst.gp(), src.simd128(), r0, scratch, kScratchSimd128Reg);
+  Register scratch2 = temps.Acquire();
+  V128AnyTrue(dst.gp(), src.simd128(), scratch2, scratch, kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_i8x16_bitmask(LiftoffRegister dst,
                                           LiftoffRegister src) {
   UseScratchRegisterScope temps(this);
   Register scratch = temps.Acquire();
-  I8x16BitMask(dst.gp(), src.simd128(), scratch, r0, kScratchSimd128Reg);
+  Register scratch2 = temps.Acquire();
+  I8x16BitMask(dst.gp(), src.simd128(), scratch, scratch2, kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_s128_const(LiftoffRegister dst,
@@ -2960,7 +3000,8 @@ void LiftoffAssembler::emit_s128_const(LiftoffRegister dst,
 #endif
   UseScratchRegisterScope temps(this);
   Register scratch = temps.Acquire();
-  S128Const(dst.simd128(), vals[1], vals[0], r0, scratch);
+  Register scratch2 = temps.Acquire();
+  S128Const(dst.simd128(), vals[1], vals[0], scratch, scratch2);
 }
 
 void LiftoffAssembler::emit_s128_select(LiftoffRegister dst,
@@ -2972,22 +3013,34 @@ void LiftoffAssembler::emit_s128_select(LiftoffRegister dst,
 
 void LiftoffAssembler::emit_i16x8_uconvert_i8x16_low(LiftoffRegister dst,
                                                      LiftoffRegister src) {
-  I16x8UConvertI8x16Low(dst.simd128(), src.simd128(), r0, kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  I16x8UConvertI8x16Low(dst.simd128(), src.simd128(), scratch,
+                        kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_i16x8_uconvert_i8x16_high(LiftoffRegister dst,
                                                       LiftoffRegister src) {
-  I16x8UConvertI8x16High(dst.simd128(), src.simd128(), r0, kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  I16x8UConvertI8x16High(dst.simd128(), src.simd128(), scratch,
+                         kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_i32x4_uconvert_i16x8_low(LiftoffRegister dst,
                                                      LiftoffRegister src) {
-  I32x4UConvertI16x8Low(dst.simd128(), src.simd128(), r0, kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  I32x4UConvertI16x8Low(dst.simd128(), src.simd128(), scratch,
+                        kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::emit_i32x4_uconvert_i16x8_high(LiftoffRegister dst,
                                                       LiftoffRegister src) {
-  I32x4UConvertI16x8High(dst.simd128(), src.simd128(), r0, kScratchSimd128Reg);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  I32x4UConvertI16x8High(dst.simd128(), src.simd128(), scratch,
+                         kScratchSimd128Reg);
 }
 
 void LiftoffAssembler::StackCheck(Label* ool_code) {
@@ -3118,7 +3171,7 @@ void LiftoffAssembler::CallC(const std::initializer_list<VarState> args,
   int stack_args = 0;
   ParallelMove parallel_move{this};
   for (const VarState& arg : args) {
-    if (reg_args < int{arraysize(kCArgRegs)}) {
+    if (reg_args < int{std::size(kCArgRegs)}) {
       parallel_move.LoadIntoRegister(LiftoffRegister{kCArgRegs[reg_args]}, arg);
       ++reg_args;
     } else {

@@ -8,7 +8,6 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
-#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -16,6 +15,7 @@
 #include <cerrno>
 #include <cstring>
 
+#include "experimental/redline/base/subprocess.h"
 #include "experimental/redline/base/time_util.h"
 
 namespace redline {
@@ -89,8 +89,7 @@ ProcessResult RunProcess(
     result.error = std::string("posix_spawn: ") + strerror(rc);
     return result;
   }
-  struct rlimit no_core = {0, 0};
-  prlimit(pid, RLIMIT_CORE, &no_core, nullptr);
+  DisableCoreDumps(pid);
   result.started = true;
 
   // Read stderr until EOF or the timeout; keep at most max_stderr bytes.

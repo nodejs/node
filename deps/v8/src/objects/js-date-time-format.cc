@@ -23,12 +23,15 @@
 #include "src/objects/js-date-time-format-inl.h"
 #ifdef V8_TEMPORAL_SUPPORT
 #include "src/objects/js-temporal-objects-inl.h"
+#include "src/objects/js-temporal-zoneinfo64.h"
 #if __has_include("temporal/AnyCalendarKind.hpp")
 #include "temporal/AnyCalendarKind.hpp"
 #include "temporal/Instant.hpp"
+#include "temporal/TimeZone.hpp"
 #else
 #include "temporal_rs/AnyCalendarKind.hpp"
 #include "temporal_rs/Instant.hpp"
+#include "temporal_rs/TimeZone.hpp"
 #endif
 #endif  // V8_TEMPORAL_SUPPORT
 #include "src/objects/managed-inl.h"
@@ -103,7 +106,21 @@ JSDateTimeFormat::HourCycle DefaultHourCycle12(
       defaultHourCycle == JSDateTimeFormat::HourCycle::kH12) {
     return defaultHourCycle;
   }
-  if (std::strcmp(locale.getCountry(), "JP") == 0) {
+  const char* country = locale.getCountry();
+  icu::Locale max_locale;
+  if (country[0] == '\0') {
+    // Match ICU's DateTimePatternGenerator::getAllowedHourFormats by
+    // maximizing the locale when no region subtag is present (e.g., "ja" ->
+    // "ja-Jpan-JP"). Use the base name to avoid ICU's locale length limit
+    // with long extensions.
+    max_locale = icu::Locale::createFromName(locale.getBaseName());
+    UErrorCode status = U_ZERO_ERROR;
+    max_locale.addLikelySubtags(status);
+    if (U_SUCCESS(status)) {
+      country = max_locale.getCountry();
+    }
+  }
+  if (std::strcmp(country, "JP") == 0) {
     return JSDateTimeFormat::HourCycle::kH11;
   }
   return JSDateTimeFormat::HourCycle::kH12;
@@ -2057,7 +2074,7 @@ MaybeDirectHandle<JSDateTimeFormat> JSDateTimeFormat::UnwrapDateTimeFormat(
 }
 
 // Convert the input in the form of
-// [+-\u2212]hh:?mm  to the ID acceptable for SimpleTimeZone
+// [+-]hh:?mm  to the ID acceptable for SimpleTimeZone
 // GMT[+-]hh or GMT[+-]hh:mm or empty
 std::optional<std::string> GetOffsetTimeZone(Isolate* isolate,
                                              DirectHandle<String> time_zone) {
@@ -2069,19 +2086,13 @@ std::optional<std::string> GetOffsetTimeZone(Isolate* isolate,
     // Error
     return std::nullopt;
   }
-  std::string tz("GMT");
-  switch (flat.Get(0)) {
-    case 0x2212:
-    case '-':
-      tz += '-';
-      break;
-    case '+':
-      tz += '+';
-      break;
-    default:
-      // Error
-      return std::nullopt;
+  uint16_t sign = flat.Get(0);
+  if (sign != '+' && sign != '-') {
+    // Error
+    return std::nullopt;
   }
+  std::string tz("GMT");
+  tz += sign;
   // 00 - 23
   uint16_t h0 = flat.Get(1);
   uint16_t h1 = flat.Get(2);
@@ -2133,6 +2144,15 @@ std::unique_ptr<icu::TimeZone> JSDateTimeFormat::CreateTimeZone(
     return tz;
   }
   std::string time_zone = time_zone_string->ToStdString();
+#ifdef V8_TEMPORAL_SUPPORT
+  std::optional<temporal_rs::TemporalError> error =
+      temporal_rs::TimeZone::try_from_identifier_str_with_provider(
+          time_zone, ZoneInfo64Provider::Singleton().Provider())
+          .err();
+  if (error.has_value() && error->kind == temporal_rs::ErrorKind::Range) {
+    return std::unique_ptr<icu::TimeZone>();
+  }
+#endif  // V8_TEMPORAL_SUPPORT
   std::string canonicalized = CanonicalizeTimeZoneID(time_zone);
   if (canonicalized.empty()) return std::unique_ptr<icu::TimeZone>();
   std::unique_ptr<icu::TimeZone> tz(
@@ -2648,7 +2668,6 @@ MaybeDirectHandle<JSDateTimeFormat> JSDateTimeFormat::CreateDateTimeFormat(
   std::string calendar_stdstr;
   if (maybe_calendar.FromJust()) {
     calendar_stdstr = calendar_str->ToStdString();
-    icu::Locale default_locale;
     if (!Intl::IsWellFormedCalendar(calendar_stdstr)) {
       THROW_NEW_ERROR(isolate,
                       NewRangeError(MessageTemplate::kInvalid,
@@ -2692,7 +2711,7 @@ MaybeDirectHandle<JSDateTimeFormat> JSDateTimeFormat::CreateDateTimeFormat(
   //     localeData).
   //
   Intl::ResolvedLocale r;
-  if (!Intl::ResolveLocale(isolate, JSDateTimeFormat::GetAvailableLocales(),
+  if (!Intl::ResolveLocale(isolate, JSDateTimeFormat::GetAvailableLocales,
                            requested_locales, locale_matcher,
                            {"nu", "ca", "hc"})
            .To(&r)) {
@@ -2730,6 +2749,16 @@ MaybeDirectHandle<JSDateTimeFormat> JSDateTimeFormat::CreateDateTimeFormat(
       Intl::IsValidCalendar(icu_locale, calendar_stdstr)) {
     icu_locale.setUnicodeKeywordValue("ca", calendar_stdstr, status);
     DCHECK(U_SUCCESS(status));
+  }
+  if (maybe_calendar.FromJust() ||
+      r.extensions.find("ca") != r.extensions.end()) {
+    UErrorCode ca_status = U_ZERO_ERROR;
+    std::string ca =
+        icu_locale.getUnicodeKeywordValue<std::string>("ca", ca_status);
+    if (U_SUCCESS(ca_status) && ca == "islamic") {
+      icu_locale.setUnicodeKeywordValue("ca", "islamic-tbla", status);
+      DCHECK(U_SUCCESS(status));
+    }
   }
 
   if (maybe_numberingSystem.FromJust() &&

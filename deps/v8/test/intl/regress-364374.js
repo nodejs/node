@@ -46,7 +46,6 @@ const special_time_zones = [
   "US/Michigan",
   "US/Mountain",
   "US/Pacific",
-  "US/Pacific-New",
   "US/Samoa",
   "W-SU",
   "WET",

@@ -157,7 +157,9 @@
   'kraken/audio-dft': [SLOW],
   'kraken/audio-fft': [SLOW],
   'kraken/audio-oscillator': [SLOW],
-  'octane/pdfjs': [SLOW],
+
+  # https://crbug.com/568633434 (flaky TSAN race)
+  'octane/pdfjs': [SKIP],
 }],  # 'tsan'
 
 ##############################################################################
@@ -177,5 +179,13 @@
   'octane/box2d': [SKIP],
   'octane/crypto': [SKIP],
 }], # 'variant == jitless and mode == debug and tsan'
+
+##############################################################################
+# Tests that are too slow in particular slow configurations, based on test
+# durations in ResultDB (median >= 300s, or >= 120s for jitless and
+# nooptimization on arm64 simulator debug).
+['arch == arm64 and mode == debug and simulator_run', {
+  'octane/box2d': [SKIP],
+}],  # 'arch == arm64 and mode == debug and simulator_run'
 
 ]

@@ -104,31 +104,26 @@ class V8_EXPORT_PRIVATE HeapLimits {
  public:
   static size_t GlobalMemorySizeFromV8Size(size_t v8_size);
 
-  HeapLimits(Heap* heap, const ResourceConstraints& constraints,
+  HeapLimits(Heap* heap, size_t min_old_generation_size,
              size_t max_old_generation_size,
              size_t initial_old_generation_size);
 
   HeapLimitBounds AtLeastCurrentLimits() const;
   HeapLimitBounds AtMostCurrentLimits() const;
 
-  Heap::LimitsComputationResult UpdateAllocationLimits(
-      Heap::HeapGrowingMode mode, const HeapLimitBounds& boundaries,
-      const char* caller = __builtin_FUNCTION());
-
-  void ShrinkAllocationLimitIfNotConfigured(size_t old_generation_consumed,
-                                            size_t global_consumed);
+  void UpdateAllocationLimits(Heap::HeapGrowingMode mode,
+                              const HeapLimitBounds& boundaries,
+                              const char* caller = __builtin_FUNCTION());
 
   // Sets allocation limits for both old generation and the global heap.
   void SetAllocationLimit(size_t new_old_generation_allocation_limit,
                           size_t new_global_allocation_limit,
                           const char* reason = __builtin_FUNCTION());
-  void ResetAllocationLimit();
 
-  // Sets max/min old generation size and computes the new global heap limit
-  // from it.
-  void SetMinimumSizes(size_t min_old_generation_size, size_t physical_memory);
-  void SetMaximumSizes(size_t max_old_generation_size, size_t physical_memory);
-  void MaybeResetMaximumSizes(size_t physical_memory);
+  // Sets max old generation size and computes the new global heap limit from
+  // it.
+  void SetMaximumSize(size_t max_old_generation_size);
+  void MaybeResetMaximumSize();
 
   void UpdateConsumedAfterGC();
 
@@ -145,9 +140,8 @@ class V8_EXPORT_PRIVATE HeapLimits {
 
   size_t PromotedSinceLastGC(size_t old_generation_size) const;
 
-  bool using_initial_limit() const {
-    return using_initial_limit_.load(std::memory_order_relaxed);
-  }
+  // True before the first full GC while using the initial allocation limit.
+  bool using_initial_limit() const;
 
   size_t old_generation_allocation_limit() const {
     return old_generation_allocation_limit_.load(std::memory_order_relaxed);
@@ -194,9 +188,6 @@ class V8_EXPORT_PRIVATE HeapLimits {
   size_t initial_max_old_generation_size() const {
     return initial_max_old_generation_size_;
   }
-  size_t initial_old_generation_size() const {
-    return initial_old_generation_size_;
-  }
 
   size_t min_old_generation_size() const { return min_old_generation_size_; }
   size_t max_old_generation_size() const {
@@ -211,10 +202,6 @@ class V8_EXPORT_PRIVATE HeapLimits {
     return external_memory_limit_for_interrupt_.load(std::memory_order_relaxed);
   }
 
-  void set_using_initial_limit(bool value) {
-    using_initial_limit_.store(value, std::memory_order_relaxed);
-  }
-
  private:
   static constexpr size_t kExternalAllocationLimitForInterrupt = 128 * KB;
 
@@ -225,28 +212,17 @@ class V8_EXPORT_PRIVATE HeapLimits {
 
   Heap* const heap_;
 
-  size_t initial_max_old_generation_size_ = 0;
-  size_t initial_old_generation_size_ = 0;
-
-  // Before the first full GC the old generation allocation limit is considered
-  // to be *not* configured (unless initial limits were provided by the
-  // embedder, see below). In this mode V8 starts with a very large old
-  // generation allocation limit initially. Minor GCs may then shrink this
-  // initial limit down until the first full GC computes a proper old generation
-  // allocation limit in Heap::RecomputeLimits. The old generation allocation
-  // limit is then considered to be configured for all subsequent GCs. After the
-  // first full GC this field is only ever reset for top context disposals.
-  std::atomic<bool> using_initial_limit_ = true;
+  const size_t initial_max_old_generation_size_;
 
   // Full garbage collections can be skipped if the old generation size
   // is below this threshold.
-  size_t min_old_generation_size_ = 0;
+  const size_t min_old_generation_size_;
   // If the old generation size exceeds this limit, then V8 will
   // crash with out-of-memory error.
   std::atomic<size_t> max_old_generation_size_{0};
   // TODO(mlippautz): Clarify whether this should take some embedder
   // configurable limit into account.
-  size_t min_global_memory_size_ = 0;
+  const size_t min_global_memory_size_;
   std::atomic<size_t> max_global_memory_size_{0};
 
   // The size of objects in old generation after the last MarkCompact GC.

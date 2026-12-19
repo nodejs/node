@@ -230,7 +230,6 @@ TEST_F(ArrayBufferSweeperTest, ArrayBuffer_UnregisterDuringSweep) {
 
 TEST_F(ArrayBufferSweeperTest, ArrayBuffer_SemiSpaceCopyThenPagePromotion) {
   if (!v8_flags.incremental_marking) return;
-  if (v8_flags.minor_ms) return;
   v8_flags.concurrent_array_buffer_sweeping.Set(false);
   v8_flags.scavenger_precise_object_pinning.Set(false);
   ManualGCScope manual_gc_scope(i_isolate());

@@ -4,7 +4,6 @@
 
 #include "src/compiler/turboshaft/wasm-turboshaft-compiler.h"
 
-#include "src/codegen/optimized-compilation-info.h"
 #include "src/compiler/pipeline.h"
 // TODO(14108): Remove.
 #include "src/compiler/wasm-compiler.h"

@@ -93,7 +93,7 @@ V8_OBJECT class TemplateInfo : public HeapObject {
   static MaybeHandle<ReturnType> ProbeInstantiationsCache(
       Isolate* isolate, DirectHandle<NativeContext> native_context,
       DirectHandle<TemplateInfo> info, CachingMode caching_mode) {
-    return Cast<ReturnType>(
+    return CheckedCast<ReturnType>(
         ProbeInstantiationsCache(isolate, native_context, info, caching_mode));
   }
 

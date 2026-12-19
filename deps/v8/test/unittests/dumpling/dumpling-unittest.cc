@@ -893,6 +893,64 @@ TEST_F(DumplingTest, TurboEscapedRestParamsFunction) {
   RunTurboTest(program, expected);
 }
 
+// With --load-dump-positions, a run dumps only the frames at the loaded
+// positions, and a frame that is not dumped leaves no header.
+TEST_F(DumplingTest, InterpreterLoadDumpPositions) {
+  const char* recorded_program =
+      "function foo(x, y) {\n"
+      "  return x + y;\n"
+      "}\n"
+      "foo(10, 2);\n";
+  // The same program, plus a function and a call without recorded positions.
+  const char* program =
+      "function foo(x, y) {\n"
+      "  return x + y;\n"
+      "}\n"
+      "foo(10, 2);\n"
+      "function bar(z) {\n"
+      "  return z;\n"
+      "}\n"
+      "bar(7);\n";
+
+  i::FlagScope<bool> interpreter_dumping_flag_scope(
+      &i::v8_flags.interpreter_dumping, true);
+  v8::HandleScope scope(isolate());
+  i::DumplingManager* dm =
+      reinterpret_cast<i::Isolate*>(isolate())->dumpling_manager();
+  dm->set_print_into_string(true);
+
+  // Record the positions of the first program.
+  {
+    i::FlagScope<bool> generate_scope(&i::v8_flags.generate_dump_positions,
+                                      true);
+    dm->PrepareForNextREPRLCycle();
+    CHECK(!RunJS(recorded_program).IsEmpty());
+    dm->FinishCurrentREPRLCycle();
+  }
+
+  // The positions must stay for the next cycle, as positions from a file do.
+  i::FlagScope<bool> load_scope(&i::v8_flags.load_dump_positions, true);
+  dm->PrepareForNextREPRLCycle();
+  CHECK(!RunJS(program).IsEmpty());
+  const std::string output = dm->GetOutput();
+  dm->FinishCurrentREPRLCycle();
+
+  // The start frame of foo is dumped.
+  EXPECT_TRUE(CheckOutput(output, R"(---I\s+)"
+                                  R"(b:0\s+)"
+                                  R"(f:\d+\s+)"
+                                  R"(x:<undefined>\s+)"
+                                  R"(n:2\s+)"
+                                  R"(m:0\s+)"
+                                  R"(a0:10\s+)"
+                                  R"(a1:2\s+)"));
+  // No frame of bar is dumped.
+  EXPECT_FALSE(std::regex_search(output, std::regex(R"(a0:7\s)")));
+  // A frame that is not dumped leaves no header.
+  EXPECT_FALSE(std::regex_search(output, std::regex(R"(---I\s+---I)")));
+  EXPECT_FALSE(std::regex_search(output, std::regex(R"(---I\s*$)")));
+}
+
 }  // namespace v8
 
 #endif  // V8_DUMPLING

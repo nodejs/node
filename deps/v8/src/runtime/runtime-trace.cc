@@ -258,6 +258,14 @@ RUNTIME_FUNCTION(Runtime_DumpExecutionFrame) {
   Handle<Object> accumulator = args.at(2);
 
   int offset = bytecode_offset - BytecodeArray::kHeaderSize + kHeapObjectTag;
+  // With --load-dump-positions, skip a position that is not dumped before the
+  // walk over the bytecode array below: that walk costs O(bytecode array
+  // length), and this function runs at every bytecode.
+  if (v8_flags.load_dump_positions &&
+      !isolate->dumpling_manager()->IsLoadedDumpPosition(
+          function->shared()->StartPosition(), offset)) {
+    return ReadOnlyRoots(isolate).undefined_value();
+  }
   interpreter::BytecodeArrayIterator bytecode_iterator(bytecode_array);
   AdvanceToOffsetForTracing(bytecode_iterator, offset);
 

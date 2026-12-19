@@ -12,3 +12,10 @@ monorail {
 buganizer_public: {
   component_id: 1456124
 }
+agentic_review {
+  capability_groups {
+    path_expression: "include/js_protocol\\.pdl"
+    path_expression: "include/v8-inspector[^/]*\\.h"
+    rules: "knowledge_base/rules/inspector/public-api-and-cdp.md"
+  }
+}

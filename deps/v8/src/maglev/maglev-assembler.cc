@@ -421,7 +421,9 @@ void MaglevAssembler::MaterialiseValueNode(Register dst, ValueNode* value) {
         bind(&done);
         break;
       }
-      case ValueRepresentation::kTagged:
+      case ValueRepresentation::kAnyTagged:
+      case ValueRepresentation::kTaggedSigned:
+      case ValueRepresentation::kTaggedPointer:
       case ValueRepresentation::kRawPtr:
       case ValueRepresentation::kNone:
         UNREACHABLE();
@@ -824,8 +826,10 @@ void AttemptOnStackReplacement(MaglevAssembler* masm,
     // If tiering is already in progress wait.
     static_assert(FeedbackVector::Flags::OsrTieringInProgressBit::kMask <=
                   0xff);
+    constexpr int kFeedbackFlagsByteOffset =
+        offsetof(FeedbackVector, flags_) + (V8_TARGET_BIG_ENDIAN_BOOL ? 1 : 0);
     __ TestUint8AndJumpIfAnySet(
-        FieldMemOperand(scratch0, offsetof(FeedbackVector, flags_)),
+        FieldMemOperand(scratch0, kFeedbackFlagsByteOffset),
         FeedbackVector::Flags::OsrTieringInProgressBit::kMask,
         *no_code_for_osr);
 

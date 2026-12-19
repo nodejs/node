@@ -32,4 +32,13 @@ transitioning builtin RegExpPrototypeTestFast(
       otherwise return False;
   return True;
 }
+
+// Like RegExpExecDataFast, but for test.
+transitioning builtin RegExpTestDataFast(
+    implicit context: Context)(data: RegExpData, string: String): Boolean {
+  dcheck((SmiUntag(data.flags) & IntPtrConstant(kGlobalOrSticky)) == 0);
+  RegExpExecInternal_Single(data, string, SmiConstant(0))
+      otherwise return False;
+  return True;
+}
 }

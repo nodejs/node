@@ -7,7 +7,8 @@
 const kHeapObjectTag = 0x1;
 const kJSBoundFunctionType = Sandbox.getInstanceTypeIdFor("JS_BOUND_FUNCTION_TYPE");
 const kJSBoundFunctionBoundArgumentsOffset = Sandbox.getFieldOffset(kJSBoundFunctionType, "bound_arguments");
-const kFixedArrayLengthOffset = 4;
+const kFixedArrayLengthOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor("FIXED_ARRAY_TYPE"), "length");
 
 const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 const getPtr = (obj) => Sandbox.getAddressOf(obj) + kHeapObjectTag;

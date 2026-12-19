@@ -1,0 +1,3 @@
+Tests that WeakMap constructor defers OOM breaks until completion on fast array inputs.
+reason: OOM
+oom pause count: 1, probe value: 19999, exception: false

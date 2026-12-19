@@ -4874,14 +4874,17 @@ void MacroAssembler::LoadAddress(Register dst, Label* target) {
 
 void MacroAssembler::LoadAddressPCRelative(Register dst, Label* target) {
   ASM_CODE_COMMENT(this);
+  BlockTrampolinePoolScope block_trampoline_pool(this);
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  mov(scratch, ra);
   nal();
   // daddiu could handle 16-bit pc offset.
   int32_t offset = branch_offset_helper(target, OffsetSize::kOffset16);
   DCHECK(is_int16(offset));
-  mov(t8, ra);                    // Delay slot and pc base address
   daddiu(dst, ra, offset);        // Address that ra really points to
   daddiu(dst, dst, -kInstrSize);  // Fix offset computed based on ra
-  mov(ra, t8);
+  mov(ra, scratch);
 }
 
 void MacroAssembler::Push(Tagged<Smi> smi) {
@@ -5137,6 +5140,8 @@ Operand MacroAssembler::ClearedValue() const {
   return Operand(static_cast<int32_t>(i::kClearedWeakValue.ptr()));
 }
 
+// Must preserve s2: InvokeFunctionCode loads the code entry point into it
+// before calling this.
 void MacroAssembler::InvokePrologue(Register expected_parameter_count,
                                     Register actual_parameter_count,
                                     InvokeType type) {
@@ -5303,19 +5308,29 @@ void MacroAssembler::InvokeFunctionCode(
     LoadRoot(a3, RootIndex::kUndefinedValue);
   }
 
-  Register scratch = s1;
-  if (argument_adaption_mode == ArgumentAdaptionMode::kAdapt) {
-    Register expected_parameter_count = a2;
-    LoadParameterCountFromJSDispatchTable(expected_parameter_count,
-                                          dispatch_handle, scratch);
-    InvokePrologue(expected_parameter_count, actual_parameter_count, type);
-  }
-
   // We call indirectly through the code field in the function to
   // allow recompilation to take effect without changing any of the
   // call sites.
-  LoadEntrypointFromJSDispatchTable(kJavaScriptCallCodeStartRegister,
-                                    dispatch_handle, scratch);
+  Register scratch = s1;
+  if (argument_adaption_mode == ArgumentAdaptionMode::kAdapt) {
+    // InvokePrologue clobbers a2 but preserves s2.
+    Register expected_parameter_count = a2;
+    Register entrypoint = s2;
+    LoadEntrypointAndParameterCountFromJSDispatchTable(
+        entrypoint, expected_parameter_count, dispatch_handle, scratch);
+    InvokePrologue(expected_parameter_count, actual_parameter_count, type);
+    if (v8_flags.debug_code) {
+      Register reloaded_entrypoint = expected_parameter_count;
+      LoadEntrypointFromJSDispatchTable(reloaded_entrypoint, dispatch_handle,
+                                        scratch);
+      Check(eq, AbortReason::kWrongFunctionCodeStart, entrypoint,
+            Operand(reloaded_entrypoint));
+    }
+    mov(kJavaScriptCallCodeStartRegister, entrypoint);
+  } else {
+    LoadEntrypointFromJSDispatchTable(kJavaScriptCallCodeStartRegister,
+                                      dispatch_handle, scratch);
+  }
   Label done;
   switch (type) {
     case InvokeType::kCall:
@@ -6414,6 +6429,15 @@ void MacroAssembler::CheckPageFlag(Register object, Register scratch, int mask,
   Ld(scratch, MemOperand(scratch, MemoryChunk::FlagsOffset()));
   And(scratch, scratch, Operand(mask));
   Branch(condition_met, cc, scratch, Operand(zero_reg));
+}
+
+void MacroAssembler::JumpIfMarking(Label* is_marking) {
+  DCHECK(root_array_available());
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  Lbu(scratch,
+      MemOperand(kRootRegister, IsolateData::is_marking_flag_offset()));
+  Branch(is_marking, ne, scratch, Operand(zero_reg));
 }
 
 Register GetRegisterThatIsNotOneOf(Register reg1, Register reg2, Register reg3,

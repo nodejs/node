@@ -44,7 +44,6 @@ class WasmDetectedFeatures;
 namespace compiler::turboshaft {
 class Graph;
 class PipelineData;
-class TurboshaftCompilationJob;
 }  // namespace compiler::turboshaft
 
 namespace compiler {
@@ -117,8 +116,7 @@ class Pipeline : public AllStatic {
       const ProfileDataFromFile* profile_data, int finalize_order);
 
 #if V8_ENABLE_WEBASSEMBLY
-  static wasm::WasmCompilationResult
-  GenerateCodeForWasmNativeStubFromTurboshaft(
+  static wasm::WasmCompilationResult GenerateWasmNativeWrapper(
       const wasm::CanonicalSig* sig, wasm::WrapperCompilationInfo wrapper_info,
       const char* debug_name, const AssemblerOptions& assembler_options,
       DirectHandle<JSReceiver> callable = {});
@@ -128,11 +126,9 @@ class Pipeline : public AllStatic {
       wasm::WasmDetectedFeatures* detected,
       DelayedCounterUpdates* counter_updates);
 
-  static std::unique_ptr<compiler::turboshaft::TurboshaftCompilationJob>
-  NewWasmTurboshaftWrapperCompilationJob(
-      Isolate* isolate, const wasm::CanonicalSig* sig,
-      wasm::WrapperCompilationInfo wrapper_info,
-      std::unique_ptr<char[]> debug_name, const AssemblerOptions& options);
+  static Handle<Code> GenerateWasmHeapWrapper(
+      Isolate* isolate, const wasm::CanonicalSig* sig, CodeKind code_kind,
+      const char* debug_name, const AssemblerOptions& assembler_options);
 #endif
 
   static MaybeHandle<Code> GenerateCodeForTurboshaftBuiltin(
@@ -147,6 +143,9 @@ class Pipeline : public AllStatic {
   // ---------------------------------------------------------------------------
   // The following methods are for testing purposes only. Avoid production use.
   // ---------------------------------------------------------------------------
+
+  // Returns the hash that builtin PGO profiles are validated against.
+  V8_EXPORT_PRIVATE static int HashGraphForPGOForTesting(const TFGraph* graph);
 
   // Run the pipeline on JavaScript bytecode and generate code.
   V8_EXPORT_PRIVATE static MaybeHandle<Code> GenerateCodeForTesting(

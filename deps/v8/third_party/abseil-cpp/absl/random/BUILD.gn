@@ -22,6 +22,7 @@ absl_source_set("distributions") {
   sources = [
     "discrete_distribution.cc",
     "gaussian_distribution.cc",
+    "poisson_distribution.cc",
   ]
   public = [
     "bernoulli_distribution.h",
@@ -37,7 +38,7 @@ absl_source_set("distributions") {
     "zipf_distribution.h",
   ]
   deps = [
-    "//third_party/abseil-cpp/absl/base:base_internal",
+    "//third_party/abseil-cpp/absl/algorithm:container",
     "//third_party/abseil-cpp/absl/base:config",
     "//third_party/abseil-cpp/absl/base:core_headers",
     "//third_party/abseil-cpp/absl/meta:type_traits",
@@ -73,7 +74,6 @@ absl_source_set("seed_sequences") {
     "//third_party/abseil-cpp/absl/random/internal:entropy_pool",
     "//third_party/abseil-cpp/absl/random/internal:salted_seed_seq",
     "//third_party/abseil-cpp/absl/random/internal:seed_material",
-    "//third_party/abseil-cpp/absl/strings:string_view",
     "//third_party/abseil-cpp/absl/types:span",
   ]
 }
@@ -82,7 +82,6 @@ absl_source_set("bit_gen_ref") {
   public = [ "bit_gen_ref.h" ]
   deps = [
     ":mocking_access",
-    ":random",
     "//third_party/abseil-cpp/absl/base:config",
     "//third_party/abseil-cpp/absl/base:core_headers",
     "//third_party/abseil-cpp/absl/base:fast_type_id",
@@ -135,6 +134,7 @@ absl_test("bernoulli_distribution_test") {
   deps = [
     ":distributions",
     ":random",
+    "//third_party/abseil-cpp/absl/random/internal:distribution_test_util",
     "//third_party/abseil-cpp/absl/random/internal:pcg_engine",
     "//third_party/abseil-cpp/absl/random/internal:sequence_urbg",
   ]
@@ -182,6 +182,7 @@ absl_test("log_uniform_int_distribution_test") {
     ":random",
     "//third_party/abseil-cpp/absl/base:core_headers",
     "//third_party/abseil-cpp/absl/log",
+    "//third_party/abseil-cpp/absl/numeric:int128",
     "//third_party/abseil-cpp/absl/random/internal:distribution_test_util",
     "//third_party/abseil-cpp/absl/random/internal:pcg_engine",
     "//third_party/abseil-cpp/absl/random/internal:sequence_urbg",
@@ -211,6 +212,7 @@ absl_test("poisson_distribution_test") {
     "//third_party/abseil-cpp/absl/base:core_headers",
     "//third_party/abseil-cpp/absl/container:flat_hash_map",
     "//third_party/abseil-cpp/absl/log",
+    "//third_party/abseil-cpp/absl/numeric:int128",
     "//third_party/abseil-cpp/absl/random/internal:distribution_test_util",
     "//third_party/abseil-cpp/absl/random/internal:pcg_engine",
     "//third_party/abseil-cpp/absl/random/internal:sequence_urbg",

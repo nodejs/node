@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "experimental/redline/core/random.h"
 #include "experimental/redline/fast/ast.h"
@@ -20,6 +21,13 @@
 #include "experimental/redline/fast/tree.h"
 
 namespace redline {
+
+class Environment;
+struct ModuleIndex;
+
+struct ModuleIndexDeleter {
+  void operator()(ModuleIndex* index) const;
+};
 
 // Coarse value types used to pick plausible operands and methods. This is
 // not a type system; it is a guess derived from declarations.
@@ -71,6 +79,7 @@ struct Variable {
   JsType type = JsType::kUnknown;
   fast::Binding* binding = nullptr;  // nullptr for globals/builtins
   bool is_constant = false;
+  bool is_namespace = false;
 };
 
 // A property key that a value has, with what is known about its value.
@@ -120,7 +129,7 @@ struct PrivateName {
 // lazily after structural edits (Invalidate()).
 class Builder {
  public:
-  Builder(fast::Tree* tree, Random* rng);
+  Builder(fast::Tree* tree, Random* rng, const Environment* env = nullptr);
   ~Builder();
   Builder(const Builder&) = delete;
   Builder& operator=(const Builder&) = delete;
@@ -128,6 +137,8 @@ class Builder {
   fast::Tree* tree() { return tree_; }
   Random& rng() { return *rng_; }
   fast::Program* root() { return tree_->root(); }
+  void SetEnvironment(const Environment* env) { env_ = env; }
+  const Environment* env() const { return env_; }
 
   // Scope analysis and parent map, (re)computed on demand.
   fast::ScopeAnalysis& scopes();
@@ -135,6 +146,13 @@ class Builder {
   // Must be called after every structural edit done outside the Builder's
   // own primitives.
   void Invalidate();
+
+  // Restricts slot and node queries to `focus_root` when non-null.
+  // Pass nullptr to query the full tree.
+  void SetFocusSubtree(const fast::Node* focus_root) {
+    focus_root_ = focus_root;
+  }
+  const fast::Node* focus_subtree() const { return focus_root_; }
 
   // --- statement lists ------------------------------------------------------
 
@@ -217,6 +235,8 @@ class Builder {
     bool has_super_class = false;
     bool in_static_block = false;
     bool in_class_field = false;
+    bool in_module = false;            // inside an ES module
+    bool in_module_top_level = false;  // direct child of a module root
     bool has_this = true;        // `this` meaningful (always syntactically ok)
     bool has_arguments = false;  // inside a non-arrow function
     std::vector<std::string_view> labels;  // enclosing labels
@@ -237,14 +257,18 @@ class Builder {
 
   // --- variables ------------------------------------------------------------
 
+  // Converts `binding` into a `Variable` with its type guess and flags.
+  Variable ToVariable(fast::Binding* binding);
   // Bindings visible at `node`, innermost first, with type guesses.
   std::vector<Variable> VisibleAt(fast::Node* node);
   std::vector<Variable> VisibleAtSlot(const Slot& slot);
   // Variables of (roughly) the given type among `candidates`.
   static std::vector<Variable> OfType(const std::vector<Variable>& candidates,
                                       JsType type);
-  JsType GuessType(const fast::Binding* binding);
-  static JsType GuessType(const fast::Expression* expression);
+  JsType GuessType(const fast::Binding* binding, int depth = 0);
+  JsType GuessExpressionType(const fast::Expression* expression, int depth = 0);
+  static JsType GuessType(const fast::Expression* expression,
+                          const Environment* env = nullptr);
 
   // Bindings that are declared (only) inside `nodes` and referenced outside
   // them: removing the nodes, or moving them into a block, would turn those
@@ -257,14 +281,26 @@ class Builder {
   // --- facts about variables
   // --------------------------------------------------
 
+  // Most parameters that `InfoOf()` records for one function or constructor.
+  // Derived method arity uses the same bound.
+  static constexpr size_t kMaxRecordedParameters = 16;
+
   // The facts about the variable `name`. A generator records here what it
   // knows about a variable that it declares. If nothing is recorded for
   // `name` yet, the facts derived from the tree come first (see InfoOf).
   BindingInfo& RecordInfo(std::string_view name);
+  BindingInfo& RecordInfo(const Variable& var);
   // The facts about the variable `name`, or nullptr if nothing is known. If
   // no generator recorded facts for `name`, this function derives them
   // from the tree once, for the first binding with this name.
   const BindingInfo* InfoOf(std::string_view name);
+  // Binding-specific facts keyed by declaration identifier when `var.binding`
+  // or `binding` is non-null, avoiding cross-module name collisions.
+  const BindingInfo* InfoOf(const Variable& var);
+  const BindingInfo* InfoOf(const fast::Binding* binding);
+
+  // Epoch-cached bundle module path and export index (cleared on Invalidate).
+  ModuleIndex& module_index();
 
   // --- names ----------------------------------------------------------------
 
@@ -281,16 +317,27 @@ class Builder {
   void EnsureAnalysis();
   void BuildParentMap();
   void EnsureUsedNames();
-  // The entry of `name` in binding_info_, derived from the tree if new.
+  void EnsureFirstBindingByName();
+  // The entry of `name` or `binding` in the info cache, derived if new.
   BindingInfo& InfoEntry(std::string_view name);
-  Variable ToVariable(fast::Binding* binding);
+  BindingInfo& InfoEntry(const fast::Binding* binding);
+  JsType GuessBindingType(const fast::Binding* binding, int depth);
+  static JsType GuessExpression(Builder* builder, const Environment* env,
+                                const fast::Expression* expression, int depth);
+  static JsType GuessFunctionReturnType(Builder* builder,
+                                        const Environment* env,
+                                        const fast::FunctionData* fn,
+                                        int depth);
   static int LeadingDirectives(const std::vector<fast::Statement*>& list);
   fast::Node* AnchorNodeFor(const Slot& slot, int32_t* position);
+  fast::Node* ResolveFocusRoot();
   template <typename F>
-  void ForEachStatementList(F&& f);
+  void ForEachStatementList(fast::Node* start, F&& f);
 
   fast::Tree* tree_;
   Random* rng_;
+  const Environment* env_ = nullptr;
+  const fast::Node* focus_root_ = nullptr;
   std::unique_ptr<fast::ScopeAnalysis> scopes_;
   // Parent of each node, indexed by Node::id (nullptr for the root and for
   // nodes created after the map was built).
@@ -303,7 +350,16 @@ class Builder {
   // Facts about variables (RecordInfo, InfoOf). The keys are interned in
   // tree_. A node map keeps the values at their addresses when the map
   // grows.
+  struct NameBindingSlot {
+    const fast::Binding* first = nullptr;
+    bool unique = true;
+  };
   std::unordered_map<std::string_view, BindingInfo> binding_info_;
+  std::unordered_map<const fast::Identifier*, BindingInfo> decl_binding_info_;
+  absl::flat_hash_set<std::string_view> recorded_names_;
+  absl::flat_hash_map<std::string_view, NameBindingSlot> first_binding_by_name_;
+  bool first_binding_valid_ = false;
+  std::unique_ptr<ModuleIndex, ModuleIndexDeleter> module_index_;
 };
 
 }  // namespace redline

@@ -37,6 +37,7 @@
 #include "src/maglev/maglev-post-hoc-optimizations-processors.h"
 #include "src/maglev/maglev-pre-regalloc-codegen-processors.h"
 #include "src/maglev/maglev-regalloc.h"
+#include "src/maglev/maglev-representation-verifier.h"
 #include "src/maglev/maglev-truncation.h"
 #include "src/objects/code-inl.h"
 #include "src/objects/js-function.h"
@@ -73,9 +74,7 @@ void PrintGraph(Graph* graph, bool condition, MaglevPhase phase) {
 
 void VerifyGraph(Graph* graph, MaglevPhase phase) {
 #ifdef DEBUG
-  GraphProcessor<MaglevGraphVerifier> verifier(graph->compilation_info(),
-                                               phase);
-  verifier.ProcessGraph(graph);
+  MaglevGraphVerifier::Verify(graph->compilation_info(), graph, phase);
 #endif  // DEBUG
 }
 
@@ -85,6 +84,15 @@ void PrintAndVerify(Graph* graph, bool printing_condition, MaglevPhase phase) {
 }
 
 }  // namespace
+
+#ifdef DEBUG
+// static
+void MaglevGraphVerifier::Verify(MaglevCompilationInfo* compilation_info,
+                                 Graph* graph, MaglevPhase phase) {
+  GraphProcessor<MaglevGraphVerifier> verifier(compilation_info, phase);
+  verifier.ProcessGraph(graph);
+}
+#endif  // DEBUG
 
 // static
 bool MaglevCompiler::Compile(LocalIsolate* local_isolate,
@@ -222,14 +230,40 @@ bool MaglevCompiler::Compile(LocalIsolate* local_isolate,
     if (graph->may_have_unreachable_blocks()) {
       graph->RemoveUnreachableBlocks();
     }
-    graph->UnwrapDeoptFrames();
-    GraphMultiProcessor<ReturnedValueRepresentationSelector,
-                        AnyUseMarkingProcessor,
-                        RegallocNodeInfoAllocationProcessor>
-        processor;
-    processor.ProcessGraph(graph);
+    if (!graph->has_allocations()) {
+      GraphMultiProcessor<
+          ReturnedValueRepresentationSelector, DeoptCheckpointRemovalProcessor,
+          PhiInputTaggingSinkingProcessor, AnyUseMarkingProcessor>
+          processor;
+      processor.ProcessGraph(graph);
+    } else {
+      {
+        GraphMultiProcessor<ReturnedValueRepresentationSelector,
+                            DeoptCheckpointRemovalProcessor,
+                            PhiInputTaggingSinkingProcessor,
+                            AnyUseMarkingAndMaglevEscapeAnalysisProcessor>
+            processor;
+        processor.ProcessGraph(graph);
+      }
+      {
+        TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.compile"),
+                    "V8.Maglev.AllocationFolding");
+        SYNCHRONIZATION_POINT("MaglevAllocationFolding");
+        GraphProcessor<AllocationFoldingProcessor> processor;
+        processor.ProcessGraph(graph);
+      }
+    }
     PrintAndVerify(graph, v8_flags.print_maglev_graphs,
                    MaglevPhase::kAnyUseMarking);
+  }
+
+  if (v8_flags.verify_maglev_representation) {
+    TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.compile"),
+                "V8.Maglev.RepresentationVerification");
+    GraphProcessor<MaglevRepresentationVerifier> verifier(graph);
+    verifier.ProcessGraph(graph);
+    PrintAndVerify(graph, v8_flags.print_maglev_graphs,
+                   MaglevPhase::kRepresentationVerification);
   }
 
   {
@@ -245,10 +279,10 @@ bool MaglevCompiler::Compile(LocalIsolate* local_isolate,
                   "V8.Maglev.NodeProcessing");
       SYNCHRONIZATION_POINT("MaglevNodeProcessing");
       compiler::UnparkedScopeIfNeeded unparked_scope(local_isolate);
-      GraphMultiProcessor<DeadNodeSweepingProcessor,
-                          ValueLocationConstraintProcessor,
-                          MaxCallDepthProcessor, LiveRangeAndNextUseProcessor,
-                          DecompressedUseMarkingProcessor>
+      GraphMultiProcessor<
+          DeadNodeSweepingProcessor, RegallocNodeInfoAllocationProcessor,
+          ValueLocationConstraintProcessor, MaxCallDepthProcessor,
+          LiveRangeAndNextUseProcessor, DecompressedUseMarkingProcessor>
           processor(LiveRangeAndNextUseProcessor{compilation_info, graph,
                                                  &regalloc_info});
       processor.ProcessGraph(graph);

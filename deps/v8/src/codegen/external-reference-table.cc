@@ -82,12 +82,7 @@ const char* const
         "DefineOwn StubCache::secondary_->key",
         "DefineOwn StubCache::secondary_->value",
         "DefineOwn StubCache::secondary_->map",
-        "Has StubCache::primary_->key",
-        "Has StubCache::primary_->value",
-        "Has StubCache::primary_->map",
-        "Has StubCache::secondary_->key",
-        "Has StubCache::secondary_->value",
-        "Has StubCache::secondary_->map",
+        "PrototypeHasCache::entries_",
         // Native code counters:
         STATS_COUNTER_NATIVE_CODE_LIST(ADD_STATS_COUNTER_NAME)
 };
@@ -130,8 +125,8 @@ void ExternalReferenceTable::Init(Isolate* isolate) {
   CHECK_EQ(kSize, index);
 
 #ifdef DEBUG
-  // {ref_name_} is parallel to {ref_addr_}: an entry added without a matching
-  // name shifts every later name by one and may leave a nullptr at the end.
+  // Ensure every entry in ref_addr_ has a matching name in ref_name_, since a
+  // missing name shifts later entries and leaves a nullptr at the end.
   for (int i = 0; i < kSize; i++) DCHECK_NOT_NULL(name(i));
 #endif  // DEBUG
 
@@ -330,9 +325,9 @@ void ExternalReferenceTable::AddStubCache(Isolate* isolate, int* index) {
            *index);
 
   // Stub cache tables
-  std::array<StubCache*, 4> stub_caches{
-      isolate->load_stub_cache(), isolate->store_stub_cache(),
-      isolate->define_own_stub_cache(), isolate->has_stub_cache()};
+  std::array<StubCache*, 3> stub_caches{isolate->load_stub_cache(),
+                                        isolate->store_stub_cache(),
+                                        isolate->define_own_stub_cache()};
 
   for (StubCache* stub_cache : stub_caches) {
     Add(stub_cache->key_reference(StubCache::kPrimary).address(), index);
@@ -342,6 +337,7 @@ void ExternalReferenceTable::AddStubCache(Isolate* isolate, int* index) {
     Add(stub_cache->value_reference(StubCache::kSecondary).address(), index);
     Add(stub_cache->map_reference(StubCache::kSecondary).address(), index);
   }
+  Add(isolate->prototype_has_cache()->table_reference().address(), index);
 
   CHECK_EQ(kSizeIsolateIndependent + kExternalReferenceCountIsolateDependent +
                kIsolateFieldReferenceCount + kStubCacheReferenceCount,

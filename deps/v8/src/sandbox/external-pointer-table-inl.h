@@ -137,21 +137,11 @@ bool ExternalPointerTableEntry::HasEvacuationEntry() const {
   return payload.ContainsEvacuationEntry();
 }
 
-void ExternalPointerTableEntry::Evacuate(ExternalPointerTableEntry& dest,
-                                         EvacuateMarkMode mode) {
+void ExternalPointerTableEntry::Evacuate(ExternalPointerTableEntry& dest) {
   auto payload = payload_.load(std::memory_order_relaxed);
   // We expect to only evacuate entries containing external pointers.
   DCHECK(payload.ContainsPointer());
-
-  switch (mode) {
-    case EvacuateMarkMode::kLeaveUnmarked:
-      SBXCHECK(!payload.HasMarkBitSet());
-      break;
-    case EvacuateMarkMode::kClearMark:
-      DCHECK(payload.HasMarkBitSet());
-      payload.ClearMarkBit();
-      break;
-  }
+  SBXCHECK(!payload.HasMarkBitSet());
 
   dest.payload_.store(payload, std::memory_order_relaxed);
 #if defined(LEAK_SANITIZER)
@@ -282,8 +272,7 @@ void ExternalPointerTable::Mark(Space* space, ExternalPointerHandle handle,
 
 ExternalPointerHandle ExternalPointerTable::Evacuate(
     Space* from_space, Space* to_space, ExternalPointerHandle handle,
-    Address handle_location, EvacuateMarkMode mode,
-    ExternalPointerTagRange tag_range) {
+    Address handle_location, ExternalPointerTagRange tag_range) {
   DCHECK(from_space->BelongsTo(this));
   DCHECK(to_space->BelongsTo(this));
 
@@ -315,15 +304,7 @@ ExternalPointerHandle ExternalPointerTable::Evacuate(
   SBXCHECK(at(from_index)
                .payload_.compare_exchange_strong(old_payload, zapped_payload,
                                                  std::memory_order_acq_rel));
-  switch (mode) {
-    case EvacuateMarkMode::kLeaveUnmarked:
-      SBXCHECK(!old_payload.HasMarkBitSet());
-      break;
-    case EvacuateMarkMode::kClearMark:
-      DCHECK(old_payload.HasMarkBitSet());
-      old_payload.ClearMarkBit();
-      break;
-  }
+  SBXCHECK(!old_payload.HasMarkBitSet());
   at(to_index).SetRawPayload(old_payload);
 #if defined(LEAK_SANITIZER)
   at(to_index).raw_pointer_for_lsan_ = at(from_index).raw_pointer_for_lsan_;
@@ -372,12 +353,6 @@ ExternalPointerHandle ExternalPointerTable::IndexToHandle(uint32_t index) {
 #endif  // LEAK_SANITIZER
   DCHECK_NE(handle, kNullExternalPointerHandle);
   return handle;
-}
-
-bool ExternalPointerTable::Contains(Space* space,
-                                    ExternalPointerHandle handle) const {
-  DCHECK(space->BelongsTo(this));
-  return space->Contains(HandleToIndex(handle));
 }
 
 void ExternalPointerTable::Space::NotifyExternalPointerFieldInvalidated(

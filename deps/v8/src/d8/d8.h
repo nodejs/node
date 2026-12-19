@@ -6,6 +6,7 @@
 #define V8_D8_D8_H_
 
 #include <atomic>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -29,7 +30,9 @@
 #include "src/base/platform/time.h"
 #include "src/base/platform/wrappers.h"
 #include "src/base/unique-array.h"
+#ifdef V8_ENABLE_PROMISE_HOOKS
 #include "src/d8/async-hooks-wrapper.h"
+#endif
 // For V8_ENABLE_HARDWARE_WATCHPOINT_SUPPORT.
 #include "src/d8/hardware-watchpoints.h"
 #include "src/handles/global-handles.h"
@@ -435,7 +438,9 @@ class PerIsolateData {
     int previous_index_;
   };
 
+#ifdef V8_ENABLE_PROMISE_HOOKS
   AsyncHooks* GetAsyncHooks() { return async_hooks_wrapper_; }
+#endif
 
   void RemoveUnhandledPromise(Local<Promise> promise);
   void AddUnhandledPromise(Local<Promise> promise, Local<Message> message,
@@ -463,6 +468,17 @@ class PerIsolateData {
       const std::shared_ptr<Worker>& worker) const;
   void UnregisterWorker(const std::shared_ptr<Worker>& worker);
 
+  // Timers (setTimeout, setInterval, requestAnimationFrame) that are scheduled
+  // and have not been cleared, by id.
+  int AddTimer() {
+    active_timers_.insert(++last_timer_id_);
+    return last_timer_id_;
+  }
+  // Returns false if the timer was not active.
+  bool RemoveTimer(int id) { return active_timers_.erase(id) > 0; }
+  bool IsTimerActive(int id) const { return active_timers_.contains(id); }
+  bool HasActiveTimers() const { return !active_timers_.empty(); }
+
  private:
   friend class Shell;
   friend class RealmScope;
@@ -475,7 +491,9 @@ class PerIsolateData {
   std::vector<std::tuple<Global<Promise>, Global<Message>, Global<Value>>>
       unhandled_promises_;
   std::vector<int> realm_stack_;
+#ifdef V8_ENABLE_PROMISE_HOOKS
   AsyncHooks* async_hooks_wrapper_;
+#endif
   std::unordered_set<DynamicImportData*> import_data_;
   Global<FunctionTemplate> test_api_object_ctor_;
   Global<FunctionTemplate> dom_node_ctor_;
@@ -492,6 +510,9 @@ class PerIsolateData {
   std::map<std::shared_ptr<Worker>,
            std::pair<Global<Context>, Global<Function>>>
       worker_message_callbacks_;
+
+  std::set<int> active_timers_;
+  int last_timer_id_ = 0;
 
   PerformanceMarkMap performance_mark_map_;
 
@@ -575,6 +596,8 @@ class ShellOptions {
   int post_filtering_cwd_index = -1;
   DisallowReassignment<bool> fuzzilli_coverage_statistics = {
       "fuzzilli-coverage-statistics", false};
+  DisallowReassignment<bool> print_fuzzing_natives = {"print-fuzzing-natives",
+                                                      false};
   DisallowReassignment<bool> fuzzilli_enable_builtins_coverage = {
       "fuzzilli-enable-builtins-coverage",
 #ifdef V8_ENABLE_BUILTINS_PROFILING
@@ -602,10 +625,7 @@ class ShellOptions {
       "dump-system-memory-stats", false};
   DisallowReassignment<bool> ignore_unhandled_promises = {
       "ignore-unhandled-promises", false};
-  // This flag enables a bare-bones InspectorClient implementation in the shell.
-  // It is only a harness for basic tests in `test/debugger`, and not shipped
-  // in production. `test/inspector` uses the `inspector-test` binary instead.
-  DisallowReassignment<bool> enable_inspector = {"enable-inspector", false};
+  DisallowReassignment<bool> mock_dom = {"experimental-mock-dom", false};
   int num_isolates = 1;
   DisallowReassignment<v8::ScriptCompiler::CompileOptions, true>
       compile_options = {"cache", v8::ScriptCompiler::kNoCompileOptions};
@@ -718,8 +738,9 @@ class Shell : public i::AllStatic {
   static void ReportException(Isolate* isolate, const TryCatch& try_catch);
   static MaybeLocal<String> ReadFile(Isolate* isolate, const char* name,
                                      bool should_throw = true);
-  static std::unique_ptr<base::OS::MemoryMappedFile> ReadFileData(
-      Isolate* isolate, const char* name, bool should_throw = true);
+  static std::optional<std::string> ReadFileData(
+      Isolate* isolate, const char* name, bool should_throw = true,
+      std::optional<size_t> max_size = std::nullopt);
   // Returns std::nullopt if the file cannot be read.
   static std::optional<std::string> ReadFileToString(const char* name);
   static Local<String> WasmLoadSourceMapCallback(Isolate* isolate,
@@ -862,6 +883,17 @@ class Shell : public i::AllStatic {
   static void FreeUnicodeFilenameArgs();
 #endif
   static void SetTimeout(const v8::FunctionCallbackInfo<v8::Value>& info);
+  static void SetInterval(const v8::FunctionCallbackInfo<v8::Value>& info);
+  static void RequestAnimationFrame(
+      const v8::FunctionCallbackInfo<v8::Value>& info);
+  static void ClearTimeout(const v8::FunctionCallbackInfo<v8::Value>& info);
+  // --experimental-mock-dom support, see
+  // experimental/d8/mock-dom/mock-dom.h.
+  static bool UseMockDOM();
+  static void PostMockDOMTask(Isolate* isolate, std::function<void()> task,
+                              double delay_in_seconds);
+  // Whether timers or mock DOM tasks are still to run.
+  static bool HasPendingMockDOMWork(Isolate* isolate);
   // Returns false if any exception occurred. Otherwise returns true.
   static bool ReadCodeTypeAndArguments(
       const v8::FunctionCallbackInfo<v8::Value>& info, int index,
@@ -1110,20 +1142,6 @@ class Shell : public i::AllStatic {
   static base::LazyMutex cached_code_mutex_;
   static CodeCacheMap cached_code_map_;
   static std::atomic<int> unhandled_promise_rejections_;
-
-#if V8_ENABLE_WEBASSEMBLY
-  // The `d8.wasm.serializeModule` and `d8.wasm.deserializeModule` APIs are
-  // constrained to only allow deserializing bytes that were previously produced
-  // via serialization. This is how embedders will use the API as well, and
-  // deserialization can not safely handle manipulated bytes.
-  // This check prevents fuzzers from creating all kinds of crashes by
-  // manipulating serialized bytes.
-  // Note that this is prone to hash collisions; if we get occasional (maybe
-  // external) reports here, this is fine. It's not a vulnerability.
-  static base::LazyMutex wasm_serialized_bytes_mutex_;
-  // Stores a hash of concatenated wire bytes plus serialized bytes.
-  static std::unordered_set<size_t> wasm_serialized_bytes_hashes_;
-#endif  // V8_ENABLE_WEBASSEMBLY
 };
 
 class FuzzerMonitor : public i::AllStatic {

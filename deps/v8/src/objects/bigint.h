@@ -6,6 +6,7 @@
 #define V8_OBJECTS_BIGINT_H_
 
 #include <atomic>
+#include <iterator>
 
 #include "src/common/globals.h"
 #include "src/objects/objects.h"
@@ -189,7 +190,7 @@ V8_OBJECT class FreshlyAllocatedBigInt : public BigIntBase {
   // Clear uninitialized padding space.
   inline void clear_padding() {
 #ifdef BIGINT_NEEDS_PADDING
-    memset(padding_, 0, arraysize(padding_));
+    memset(padding_, 0, std::size(padding_));
 #endif
   }
 } V8_OBJECT_END;

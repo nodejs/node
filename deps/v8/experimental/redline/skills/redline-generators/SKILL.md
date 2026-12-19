@@ -43,7 +43,9 @@ that a change targets, the change is overfit.
    edge map of `tools/edge_map.py`.
 4. Work on the largest areas, with general program shapes or vocabulary.
 
-`replay` adds no prelude, so use this method for runs with `--prelude=none`.
+`replay` defaults to `--prelude=none`. Pass `--prelude=default` and the same
+`--tunable` flags for runs that use the default prelude. Also replay the empty
+program with the same `--prelude` and `--tunable` flags.
 To compare at equal time, use only the corpus files of the first hours.
 
 If a whole API family is missing, check the deny list of the introspection in
@@ -116,9 +118,10 @@ Rules for the checks:
 
 ## 5. Random d8 flags
 
-The random flags are in `engine/d8_flags.cc`. Each flag has one `flags.*`
-tunable for its probability. A `maglev` and a `turbolev` profile select the
-flags of each preset family.
+The random flags are in `engine/d8_flags.cc`. In the `maglev` and `turbolev`
+profiles, each flag has one `flags.*` tunable for its probability. The
+`fuzzilli` profile mirrors the V8 profile of Fuzzilli with fixed probabilities
+and value ranges instead of `flags.*` tunables.
 
 The fuzz flag configurations of V8 are in these files:
 
@@ -157,6 +160,11 @@ Rules:
   needs its own selftest check.
 - Measure the slowdown of expensive flags, for example verifiers.
 - Check what an agent says about a flag against `flag-definitions.h`.
+- Run `tools/d8_flag_sync.py` (with `--fuzzilli=PATH` and `--d8=D8`) to compare
+  the `flags.*` tunables with the V8 configurations and Fuzzilli.
+- Run `tools/d8_flag_effect.py` (with `--d8=D8`) to draw flag sets with
+  `redline flags` and check `d8 --print-flag-values` for contradictions, silent
+  changes and no-op flags.
 
 ## 6. Brief another agent
 

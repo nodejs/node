@@ -32,6 +32,7 @@
 #include "src/objects/js-interceptor-map-inl.h"
 #include "src/objects/keys.h"
 #include "src/objects/lookup-inl.h"
+#include "src/objects/map-inl.h"
 #include "src/objects/primitive-heap-object.h"
 #include "src/objects/property-array-inl.h"
 #include "src/objects/prototype-inl.h"
@@ -39,7 +40,6 @@
 #include "src/objects/slots.h"
 #include "src/objects/smi-inl.h"
 #include "src/objects/string.h"
-#include "src/objects/swiss-name-dictionary-inl.h"
 
 // Has to be the last include (doesn't have include guards):
 #include "src/objects/object-macros.h"
@@ -311,6 +311,23 @@ int JSObject::GetHeaderSize(Tagged<Map> map) {
   InstanceType instance_type = map->instance_type();
   return instance_type == JS_OBJECT_TYPE ? JSObject::kHeaderSize
                                          : GetHeaderSize(instance_type);
+}
+
+// static
+std::optional<int> JSObject::TryReadSizeFromMapConcurrently(
+    Tagged<HeapObject> object, Tagged<Map> map) {
+  DCHECK(IsJSObjectMap(map));
+  const int raw_size = map->instance_size(kAcquireLoad);
+  // Between loading `map` and reading its `instance_size` here, `object` may
+  // have migrated to a different map that keeps the full size while in-object
+  // slack tracking shrank `map` in-place. Because slack tracking updates
+  // `instance_size` with a release store and `raw_size` was read with an
+  // acquire load, a relaxed reload of `object->map()` here is guaranteed to
+  // observe any migration that happened before `map` shrank.
+  if (object->map() == map) [[likely]] {
+    return raw_size;
+  }
+  return std::nullopt;
 }
 
 // static
@@ -984,13 +1001,8 @@ void JSReceiver::initialize_properties(Isolate* isolate) {
   DCHECK(!HeapLayout::InYoungGeneration(
       roots.empty_ordered_property_dictionary()));
   if (map()->is_dictionary_map()) {
-    if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      properties_or_hash_.store_no_write_barrier(
-          roots.empty_swiss_property_dictionary());
-    } else {
-      properties_or_hash_.store_no_write_barrier(
-          roots.empty_property_dictionary());
-    }
+    properties_or_hash_.store_no_write_barrier(
+        roots.empty_property_dictionary());
   } else {
     properties_or_hash_.store_no_write_barrier(roots.empty_fixed_array());
   }
@@ -1001,7 +1013,7 @@ DEF_GETTER(JSReceiver, HasFastProperties, bool) {
       raw_properties_or_hash(kRelaxedLoad);
   DCHECK(IsSmi(properties_or_hash_obj) ||
          ((IsGlobalDictionary(properties_or_hash_obj) ||
-           IsPropertyDictionary(properties_or_hash_obj)) ==
+           IsNameDictionary(properties_or_hash_obj)) ==
           map()->is_dictionary_map()));
   USE(properties_or_hash_obj);
   return !map()->is_dictionary_map();
@@ -1010,25 +1022,12 @@ DEF_GETTER(JSReceiver, HasFastProperties, bool) {
 DEF_GETTER(JSReceiver, property_dictionary, Tagged<NameDictionary>) {
   DCHECK(!Is<JSGlobalObject>(this));
   DCHECK(!HasFastProperties());
-  DCHECK(!V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL);
 
   Tagged<JSReceiver::PropertiesOrHash> prop = raw_properties_or_hash();
   if (IsSmi(prop)) {
     return GetReadOnlyRoots().empty_property_dictionary();
   }
   return Cast<NameDictionary>(prop);
-}
-
-DEF_GETTER(JSReceiver, property_dictionary_swiss, Tagged<SwissNameDictionary>) {
-  DCHECK(!Is<JSGlobalObject>(this));
-  DCHECK(!HasFastProperties());
-  DCHECK(V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL);
-
-  Tagged<JSReceiver::PropertiesOrHash> prop = raw_properties_or_hash();
-  if (IsSmi(prop)) {
-    return GetReadOnlyRoots().empty_swiss_property_dictionary();
-  }
-  return Cast<SwissNameDictionary>(prop);
 }
 
 // TODO(gsathya): Pass isolate directly to this function and access

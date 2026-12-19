@@ -90,6 +90,10 @@ class V8_EXPORT_PRIVATE UnoptimizedCompilationInfo final {
   // The root AST node of the function literal being compiled.
   FunctionLiteral* literal_;
 
+  // Whether this function is compiled as part of compiling an enclosing
+  // function, as opposed to lazily on its first call.
+  bool compiled_with_outer_function_ = false;
+
   // Used when block coverage is enabled.
   SourceRangeMap* source_range_map_;
 

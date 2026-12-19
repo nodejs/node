@@ -96,7 +96,7 @@ using MallocFn = void* (*)(size_t);
 
 // Performs a malloc, with retry logic on failure. Returns nullptr on failure.
 // Call free to release memory allocated with this function.
-void* AllocWithRetry(size_t size, MallocFn = base::Malloc);
+V8_EXPORT_PRIVATE void* AllocWithRetry(size_t size, MallocFn = base::Malloc);
 
 // Performs a malloc, with retry logic on failure. Returns nullptr on failure.
 // Call free to release memory allocated with this function.
@@ -353,7 +353,7 @@ class VirtualMemory final {
 //   must be AllocatePageSize-aligned.
 // - The base alignment may be kAnyBaseAlignment to denote any alignment is
 //   acceptable. In this case the base bias size does not need to be aligned.
-class VirtualMemoryCage {
+class V8_EXPORT_PRIVATE VirtualMemoryCage {
  public:
   VirtualMemoryCage();
   virtual ~VirtualMemoryCage();
@@ -412,6 +412,10 @@ class VirtualMemoryCage {
   void Free();
 
  protected:
+  // Resets the cage without freeing the underlying virtual memory reservation
+  // (e.g. for sealed reservations that cannot be unmapped until process exit).
+  void Reset();
+
   Address base_ = kNullAddress;
   size_t size_ = 0;
   std::unique_ptr<base::BoundedPageAllocator> page_allocator_;

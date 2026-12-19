@@ -8,6 +8,7 @@
 #include <optional>
 #include <vector>
 
+#include "src/base/strong-alias.h"
 #include "src/builtins/builtins.h"
 #include "src/codegen/source-position.h"
 #include "src/deoptimizer/deoptimize-reason.h"
@@ -25,6 +26,7 @@ namespace v8 {
 namespace internal {
 
 namespace wasm {
+class NativeModule;
 class WasmCode;
 }
 
@@ -39,7 +41,9 @@ class Deoptimizer : public Malloced {
     kUnknown,
     kInvalidated,
     kInvalidatedOsr,
-    kUnaffected
+    kUnaffected,
+    // OSR code that deopted outside of its loop and remains cached.
+    kUnaffectedOsr
   };
 
   struct DeoptInfo {
@@ -56,6 +60,7 @@ class Deoptimizer : public Malloced {
   static DeoptInfo ComputeDeoptInfo(Tagged<Code> code, Address pc);
   DeoptInfo GetDeoptInfo() {
     if (deopt_info_.deopt_id == DeoptInfo::kUninitilizedDeoptId) {
+      DCHECK(!compiled_code_.is_null());
       deopt_info_ = ComputeDeoptInfo(compiled_code_, from_);
     }
     return deopt_info_;
@@ -111,6 +116,11 @@ class Deoptimizer : public Malloced {
                                  LazyDeoptimizeReason reason,
                                  Tagged<Code> code);
 
+  // If the topmost JavaScript frame on the stack is optimized, deoptimize it.
+  // The topmost optimized JS frame (if any) must be at a lazy-deopt safepoint
+  // (e.g. a stack check or JS/runtime call).
+  V8_EXPORT_PRIVATE static void DeoptimizeTopmostFrame(Isolate* isolate);
+
   // Deoptimize all code in the given isolate.
   V8_EXPORT_PRIVATE static void DeoptimizeAll(Isolate* isolate);
 
@@ -124,6 +134,14 @@ class Deoptimizer : public Malloced {
   static void DeoptimizeAllOptimizedCodeWithFunction(
       Isolate* isolate, DirectHandle<SharedFunctionInfo> function);
 
+#if V8_ENABLE_WEBASSEMBLY
+  // Deoptimizes all optimized code that inlines {func_index} (or any function
+  // if {func_index == -1}) from {native_module}.
+  static void DeoptimizeAllOptimizedCodeWithWasmFunction(
+      Isolate* isolate, const wasm::NativeModule* native_module,
+      int func_index = -1);
+#endif  // V8_ENABLE_WEBASSEMBLY
+
   // Check the given address against a list of allowed addresses, to prevent a
   // potential attacker from using the frame creation process in the
   // deoptimizer, in particular the signing process, to gain control over the
@@ -135,8 +153,7 @@ class Deoptimizer : public Malloced {
   ~Deoptimizer();
 
   void MaterializeHeapObjects();
-  void ProcessDeoptReason(DeoptimizeReason reason,
-                          DirectHandle<Code> optimized_code);
+  void ProcessDeoptReason(DeoptimizeReason reason);
 
   static void ComputeOutputFrames(Deoptimizer* deoptimizer);
 
@@ -212,8 +229,12 @@ class Deoptimizer : public Malloced {
                                        BytecodeOffset osr_offset,
                                        CodeKind code_kind);
 
+  using RequireHeapObject =
+      base::StrongAlias<struct RequireHeapObjectTag, bool>;
+
   void QueueValueForMaterialization(Address output_address, Tagged<Object> obj,
-                                    const TranslatedFrame::iterator& iterator);
+                                    const TranslatedFrame::iterator& iterator,
+                                    RequireHeapObject require_heap_object);
   void QueueFeedbackVectorForMaterialization(
       Address output_address, const TranslatedFrame::iterator& iterator);
 
@@ -283,6 +304,9 @@ class Deoptimizer : public Malloced {
   Isolate* isolate_;
   Tagged<JSFunction> function_;
   Tagged<Code> compiled_code_;
+  // compiled_code_ is not visited by the GC. Once GC is allowed again (see
+  // MaterializeHeapObjects), it is cleared and replaced by this handle.
+  IndirectHandle<Code> compiled_code_handle_;
 #if V8_ENABLE_WEBASSEMBLY
   wasm::WasmCode* compiled_optimized_wasm_code_ = nullptr;
 #endif
@@ -294,6 +318,8 @@ class Deoptimizer : public Malloced {
   bool deoptimizing_throw_;
   int catch_handler_data_;
   int catch_handler_pc_offset_;
+  // JS-frame index (matching FrameSummaries::GetJSFrameIndex) to restart, or -1
+  // if this deoptimization is not a debugger restart-frame request.
   int restart_frame_index_;
 
   // Input frame description.
@@ -322,6 +348,7 @@ class Deoptimizer : public Malloced {
   struct ValueToMaterialize {
     Address output_slot_address_;
     TranslatedFrame::iterator value_;
+    bool require_heap_object_ = false;
   };
   std::vector<ValueToMaterialize> values_to_materialize_;
   std::vector<ValueToMaterialize> feedback_vector_to_materialize_;

@@ -8,13 +8,16 @@
 #include <optional>
 
 #include "include/v8-internal.h"
+#include "src/base/container-utils.h"
 #include "src/base/iterator.h"
 #include "src/base/logging.h"
+#include "src/base/small-vector.h"
 #include "src/base/strong-alias.h"
 #include "src/codegen/interface-descriptors-inl.h"
 #include "src/codegen/machine-type.h"
 #include "src/codegen/tick-counter.h"
 #include "src/common/globals.h"
+#include "src/common/scoped-modification.h"
 #include "src/compiler/backend/instruction-selector-impl.h"
 #include "src/compiler/backend/instruction.h"
 #include "src/compiler/compiler-source-position-table.h"
@@ -65,9 +68,10 @@ InstructionSelector::InstructionSelector(
       schedule_(schedule),
       current_block_(nullptr),
       instructions_(zone),
-      continuation_inputs_(sequence->zone()),
-      continuation_outputs_(sequence->zone()),
-      continuation_temps_(sequence->zone()),
+      continuation_inputs_(zone),
+      continuation_outputs_(zone),
+      continuation_temps_(zone),
+      call_buffer_(zone),
       defined_(static_cast<int>(node_count), zone),
       used_(static_cast<int>(node_count), zone),
       effect_level_(node_count, 0, zone),
@@ -119,7 +123,7 @@ InstructionSelector::InstructionSelector(
 
 std::optional<BailoutReason> InstructionSelector::SelectInstructions() {
   // Mark the inputs of all phis in loop headers as used.
-  ZoneVector<Block*> blocks = rpo_order(schedule());
+  const ZoneVector<Block*>& blocks = rpo_order(schedule());
   for (const Block* block : blocks) {
     if (!IsLoopHeader(block)) continue;
     DCHECK_LE(2u, PredecessorCount(block));
@@ -309,83 +313,66 @@ Instruction* InstructionSelector::Emit(Instruction* instr) {
   return instr;
 }
 
-namespace {
-bool is_exclusive_user_of(const Graph* graph, OpIndex user, OpIndex value) {
-  DCHECK(user.valid());
-  DCHECK(value.valid());
-  const Operation& value_op = graph->Get(value);
-  const Operation& user_op = graph->Get(user);
-  size_t use_count = base::count_if(
-      user_op.inputs(), [value](OpIndex input) { return input == value; });
-  if (V8_UNLIKELY(use_count == 0)) {
-    // We have a special case here:
-    //
-    //         value
-    //           |
-    // TruncateWord64ToWord32
-    //           |
-    //         user
-    //
-    // If emitting user performs the truncation implicitly, we end up calling
-    // CanCover with value and user such that user might have no (direct) uses
-    // of value. There are cases of other unnecessary operations that can lead
-    // to the same situation (e.g. bitwise and, ...). In this case, we still
-    // cover if value has only a single use and this is one of the direct
-    // inputs of user, which also only has a single use (in user).
-    // TODO(nicohartmann@): We might generalize this further if we see use
-    // cases.
-    if (!value_op.saturated_use_count.Is(1)) return false;
-    for (auto input : user_op.inputs()) {
-      const Operation& input_op = graph->Get(input);
-      const size_t indirect_use_count = base::count_if(
-          input_op.inputs(), [value](OpIndex input) { return input == value; });
-      if (indirect_use_count > 0) {
-        return input_op.saturated_use_count.Is(1);
-      }
-    }
-    return false;
-  }
-  DCHECK_LE(use_count,
-            graph->Get(value).saturated_use_count.GetMaybeSaturated());
-  return value_op.saturated_use_count.Is(static_cast<int>(use_count));
-}
-}  // namespace
-
 bool InstructionSelector::InCurrentBlock(OpIndex node) const {
   return block(schedule(), node) == current_block_;
 }
 
 bool InstructionSelector::CanCover(OpIndex user, OpIndex node) const {
+  DCHECK(user.valid());
+  DCHECK(node.valid());
+
   // 1. Both {user} and {node} must be in the same basic block.
   if (!InCurrentBlock(node)) {
     return false;
   }
 
+  // 2. {node} must have a single static use edge in the graph and must not
+  // already be marked as used by a previously selected instruction (e.g. via
+  // address reassociation peeking through an intermediate operation). Check
+  // this even for pure nodes, since covering a pure node can in turn cover an
+  // effectful input such as a load.
   const Operation& op = Get(node);
-  // 2. If node does not produce anything, it can be covered.
-  if (op.Effects().produces.bits() == 0) {
-    return is_exclusive_user_of(schedule(), user, node);
-  }
-
-  // 3. Otherwise, the {node}'s effect level must match the {user}'s.
-  if (GetEffectLevel(node) != current_effect_level_) {
+  if (!op.saturated_use_count.Is(1) || IsReallyUsed(node)) {
     return false;
   }
 
-  // 4. Only {node} must have value edges pointing to {user}.
-  return is_exclusive_user_of(schedule(), user, node);
+  // 3. If {node} produces effects, its effect level must match {user}'s.
+  if (op.Effects().produces.bits() != 0 &&
+      GetEffectLevel(node) != current_effect_level_) {
+    return false;
+  }
+
+  // 4. {user} must hold that single use edge, either directly or through an
+  // implicitly folded intermediate operation (e.g. TruncateWord64ToWord32,
+  // bitwise and) that {user} can also cover.
+  const Operation& user_op = Get(user);
+  if (V8_LIKELY(base::contains(user_op.inputs(), node))) {
+    return true;
+  }
+  for (OpIndex input : user_op.inputs()) {
+    if (base::contains(Get(input).inputs(), node)) {
+      return CanCover(user, input);
+    }
+  }
+  return false;
 }
 
 bool InstructionSelector::CanCoverTrappingLoad(OpIndex user,
                                                OpIndex node) const {
   DCHECK(CanCover(user, node));
   const Graph* graph = this->turboshaft_graph();
+  OpEffects node_effects = graph->Get(node).Effects();
   for (OpIndex next = graph->NextIndex(node); next.valid();
        next = graph->NextIndex(next)) {
     if (next == user) break;
-    const Operation& op = graph->Get(next);
-    OpEffects effects = op.Effects();
-    if (effects.produces.control_flow || effects.required_when_unused) {
+    OpEffects effects = graph->Get(next).Effects();
+    // Moving a trapping load past {next} is unsound if {next} depends on
+    // effects produced by {node} (e.g. a non-trapping load whose null or bounds
+    // check was eliminated by {node}, which consumes control_flow), or if
+    // {next} can itself trap, change control flow, or has observable side
+    // effects.
+    if (CannotSwapOperations(node_effects, effects) ||
+        effects.produces.control_flow || effects.required_when_unused) {
       return false;
     }
   }
@@ -439,12 +426,6 @@ OptionalOpIndex InstructionSelector::FindProjection(OpIndex node,
   return OpIndex::Invalid();
 }
 
-void InstructionSelector::UpdateRenames(Instruction* instruction) {
-  for (size_t i = 0; i < instruction->InputCount(); i++) {
-    TryRename(instruction->InputAt(i));
-  }
-}
-
 void InstructionSelector::UpdateRenamesInPhi(PhiInstruction* phi) {
   for (size_t i = 0; i < phi->operands().size(); i++) {
     int vreg = phi->operands()[i];
@@ -468,14 +449,16 @@ int InstructionSelector::GetRename(int virtual_register) {
   return rename;
 }
 
-void InstructionSelector::TryRename(InstructionOperand* op) {
-  if (!op->IsUnallocated()) return;
+bool InstructionSelector::TryRename(InstructionOperand* op) {
+  if (!op->IsUnallocated()) return false;
   UnallocatedOperand* unalloc = UnallocatedOperand::cast(op);
   int vreg = unalloc->virtual_register();
   int rename = GetRename(vreg);
   if (rename != vreg) {
     *unalloc = UnallocatedOperand(*unalloc, rename);
+    return true;
   }
+  return false;
 }
 
 void InstructionSelector::SetRename(OpIndex node, OpIndex rename) {
@@ -594,73 +577,102 @@ void InstructionSelector::MarkAsRepresentation(MachineRepresentation rep,
 
 namespace {
 
+InstructionOperand ConstantOperandForDeopt(Isolate* isolate,
+                                           OperandGenerator* g,
+                                           const Constant& constant,
+                                           MachineType type) {
+  if (!RelocInfo::IsNoInfo(constant.rmode())) return InstructionOperand();
+  MachineRepresentation rep = type.representation();
+  switch (constant.type()) {
+    case Constant::kInt32:
+    case Constant::kInt64: {
+      int64_t value = constant.ToInt64();
+      if (rep == MachineRepresentation::kBit) {
+        return static_cast<uint32_t>(value) <= 1
+                   ? g->UseImmediate(static_cast<int32_t>(value))
+                   : InstructionOperand();
+      }
+      CHECK(rep != MachineRepresentation::kWord8 &&
+            rep != MachineRepresentation::kWord16);
+      if (rep == MachineRepresentation::kWord32) {
+        return g->UseImmediate(static_cast<int32_t>(value));
+      }
+      if (rep == MachineRepresentation::kWord64) {
+        DCHECK(Is64());
+        return g->UseImmediate64(value);
+      }
+      if (rep == MachineRepresentation::kTagged && HAS_SMI_TAG(value)) {
+        if constexpr (Is64()) {
+          return g->UseImmediate64(PointerCompressionIsEnabled()
+                                       ? int64_t{static_cast<uint32_t>(value)}
+                                       : value);
+        } else {
+          return g->UseImmediate(static_cast<int32_t>(value));
+        }
+      }
+      return InstructionOperand();
+    }
+    case Constant::kFloat32:
+      return (rep == MachineRepresentation::kFloat32 ||
+              rep == MachineRepresentation::kTagged)
+                 ? g->UseImmediate(constant)
+                 : InstructionOperand();
+    case Constant::kFloat64:
+      if (rep == MachineRepresentation::kFloat64 ||
+          rep == MachineRepresentation::kTagged) {
+        return g->UseImmediate(constant);
+      }
+      if (rep == MachineRepresentation::kWord32 ||
+          rep == MachineRepresentation::kWord64) {
+        // ConstantOp::Kind::kNumber is represented as Constant::kFloat64.
+        // When a Smi-valued Number constant is bitcast to Word32/Word64 (e.g.
+        // via TaggedBitcast[Smi] lowered as EmitIdentity), its raw Smi bits are
+        // Smi::FromInt(smi).ptr().
+        int smi;
+        if (DoubleToSmiInteger(constant.ToFloat64().value(), &smi)) {
+          Address smi_bits = Smi::FromInt(smi).ptr();
+          if (rep == MachineRepresentation::kWord32) {
+            return g->UseImmediate(static_cast<int32_t>(smi_bits));
+          }
+          DCHECK(Is64());
+          return g->UseImmediate64(static_cast<int64_t>(smi_bits));
+        }
+      }
+      return InstructionOperand();
+    case Constant::kHeapObject:
+    case Constant::kCompressedHeapObject: {
+      if (constant.type() == Constant::kCompressedHeapObject
+              ? type != MachineType::AnyTagged()
+              : rep != MachineRepresentation::kTagged) {
+        return InstructionOperand();
+      }
+      Handle<HeapObject> object = constant.ToHeapObject();
+      RootIndex root_index;
+      if (isolate->roots_table().IsRootHandle(object, &root_index) &&
+          root_index == RootIndex::kOptimizedOut) {
+        return InstructionOperand();
+      }
+      return g->UseImmediate(constant);
+    }
+    case Constant::kExternalReference:
+    case Constant::kRpoNumber:
+      return InstructionOperand();
+  }
+  UNREACHABLE();
+}
+
 InstructionOperand OperandForDeopt(Isolate* isolate, OperandGenerator* g,
                                    OpIndex input, FrameStateInputKind kind,
-                                   MachineRepresentation rep) {
-  if (rep == MachineRepresentation::kNone) {
+                                   MachineType type) {
+  if (type.representation() == MachineRepresentation::kNone) {
     return g->TempImmediate(FrameStateDescriptor::kImpossibleValue);
   }
 
-  const Operation& op = g->turboshaft_graph()->Get(input);
-  if (const ConstantOp* constant = op.TryCast<ConstantOp>()) {
-    using Kind = ConstantOp::Kind;
-    switch (constant->kind) {
-      case Kind::kWord32:
-      case Kind::kWord64:
-      case Kind::kSmi:
-      case Kind::kFloat32:
-      case Kind::kFloat64:
-        return g->UseImmediate(input);
-      case Kind::kNumber:
-        if (rep == MachineRepresentation::kWord32) {
-          const double d = constant->number().get_scalar();
-          Tagged<Smi> smi = Smi::FromInt(static_cast<int32_t>(d));
-          CHECK_EQ(smi.value(), d);
-          return g->UseImmediate(static_cast<int32_t>(smi.ptr()));
-        }
-        return g->UseImmediate(input);
-      case Kind::kHeapObject:
-      case Kind::kCompressedHeapObject:
-      case Kind::kTrustedHeapObject: {
-        if (!CanBeTaggedOrCompressedPointer(rep)) {
-          // If we have inconsistent static and dynamic types, e.g. if we
-          // smi-check a string, we can get here with a heap object that
-          // says it is a smi. In that case, we return an invalid instruction
-          // operand, which will be interpreted as an optimized-out value.
-
-          // TODO(jarin) Ideally, we should turn the current instruction
-          // into an abort (we should never execute it).
-          return InstructionOperand();
-        }
-
-        Handle<HeapObject> object = constant->handle();
-        RootIndex root_index;
-        if (isolate->roots_table().IsRootHandle(object, &root_index) &&
-            root_index == RootIndex::kOptimizedOut) {
-          // For an optimized-out object we return an invalid instruction
-          // operand, so that we take the fast path for optimized-out values.
-          return InstructionOperand();
-        }
-
-        return g->UseImmediate(input);
-      }
-      default:
-        UNIMPLEMENTED();
+  if (const ConstantOp* constant = g->Get(input).TryCast<ConstantOp>()) {
+    if (constant->kind == ConstantOp::Kind::kTaggedIndex) {
+      UNIMPLEMENTED();
     }
-  } else if (const TaggedBitcastOp* bitcast =
-                 op.TryCast<Opmask::kTaggedBitcastSmi>()) {
-    const Operation& bitcast_input = g->Get(bitcast->input());
-    if (const ConstantOp* cst =
-            bitcast_input.TryCast<Opmask::kWord32Constant>()) {
-      DCHECK(!Is64());
-      return g->UseImmediate(cst->word32());
-    } else if (Is64() && bitcast_input.Is<Opmask::kWord64Constant>()) {
-      if (rep == MachineRepresentation::kWord32) {
-        return g->UseImmediate(bitcast_input.Cast<ConstantOp>().word32());
-      } else {
-        return g->UseImmediate64(bitcast_input.Cast<ConstantOp>().word64());
-      }
-    }
+    return ConstantOperandForDeopt(isolate, g, g->ToConstant(input), type);
   }
 
   switch (kind) {
@@ -674,7 +686,79 @@ InstructionOperand OperandForDeopt(Isolate* isolate, OperandGenerator* g,
   UNREACHABLE();
 }
 
+std::optional<size_t> GetFrameStateInputOffset(const Instruction* instruction) {
+  if (instruction->arch_opcode() == kArchDeoptimize) return 0;
+  if (instruction->flags_mode() == kFlags_deoptimize) {
+    return DeoptFrameStateOffsetField::decode(instruction->opcode());
+  }
+  if (!instruction->IsTailCall() && instruction->IsCallWithDescriptorFlags() &&
+      instruction->HasCallDescriptorFlag(CallDescriptor::kNeedsFrameState)) {
+    // Frame state starts at input 1 (after the callee).
+    return 1;
+  }
+  return std::nullopt;
+}
+
 }  // namespace
+
+void InstructionSelector::UpdateRenames(Instruction* instruction) {
+  bool renamed = false;
+  for (size_t i = 0; i < instruction->InputCount(); i++) {
+    renamed |= TryRename(instruction->InputAt(i));
+  }
+  if (!renamed) return;
+
+  // Operations lowered via EmitIdentity (e.g. single-input phis or zero/sign
+  // extensions) may rename FrameState inputs to constants after OperandForDeopt
+  // has already emitted UnallocatedOperands. Convert those into
+  // ImmediateOperands so the register allocator does not materialize them into
+  // registers.
+  std::optional<size_t> frame_state_offset =
+      GetFrameStateInputOffset(instruction);
+  if (!frame_state_offset.has_value()) return;
+
+  ImmediateOperand* state_id_op =
+      ImmediateOperand::cast(instruction->InputAt(*frame_state_offset));
+  int state_id = sequence()->GetImmediate(state_id_op).ToInt32();
+  FrameStateDescriptor* descriptor =
+      sequence()->GetDeoptimizationEntry(state_id).descriptor();
+  size_t input_index = *frame_state_offset + 1;
+  UpdateDeoptFrameStateConstantInputs(instruction, descriptor, &input_index);
+}
+
+void InstructionSelector::UpdateDeoptFrameStateConstantInputs(
+    Instruction* instruction, FrameStateDescriptor* descriptor,
+    size_t* input_index) {
+  if (descriptor->outer_state() != nullptr) {
+    UpdateDeoptFrameStateConstantInputs(instruction, descriptor->outer_state(),
+                                        input_index);
+  }
+  UpdateDeoptStateValueConstantInputs(
+      instruction, descriptor->GetStateValueDescriptors(), input_index);
+}
+
+void InstructionSelector::UpdateDeoptStateValueConstantInputs(
+    Instruction* instruction, StateValueList* values, size_t* input_index) {
+  OperandGenerator g(this);
+  for (auto [desc, nested] : *values) {
+    if (desc->IsNested()) {
+      UpdateDeoptStateValueConstantInputs(instruction, nested, input_index);
+    } else if (desc->IsPlain()) {
+      InstructionOperand* op = instruction->InputAt((*input_index)++);
+      if (!op->IsUnallocated()) continue;
+      int vreg = UnallocatedOperand::cast(op)->virtual_register();
+      if (!sequence()->IsConstant(vreg)) continue;
+      InstructionOperand imm = ConstantOperandForDeopt(
+          isolate(), &g, sequence()->GetConstant(vreg), desc->type());
+      if (imm.IsInvalid()) {
+        *op = g.TempImmediate(FrameStateDescriptor::kImpossibleValue);
+        *desc = StateValueDescriptor::Plain(MachineType::None());
+      } else {
+        *op = imm;
+      }
+    }
+  }
+}
 
 enum class ObjectType { kRegularObject, kStringConcat };
 
@@ -755,8 +839,8 @@ size_t AddOperandToStateValueDescriptor(
         // TODO(nicohartmann@): Fix this once we have explicit truncations.
         UNIMPLEMENTED();
       }
-      InstructionOperand instr_op = OperandForDeopt(
-          selector->isolate(), g, input, kind, type.representation());
+      InstructionOperand instr_op =
+          OperandForDeopt(selector->isolate(), g, input, kind, type);
       if (instr_op.kind() == InstructionOperand::INVALID) {
         // Invalid operand means the value is impossible or optimized-out.
         values->PushOptimizedOut();
@@ -971,8 +1055,6 @@ Instruction* InstructionSelector::EmitWithContinuation(
     InstructionOperand* temps, FlagsContinuation* cont) {
   OperandGenerator g(this);
 
-  opcode = cont->Encode(opcode);
-
   continuation_inputs_.resize(0);
   for (size_t i = 0; i < input_count; i++) {
     continuation_inputs_.push_back(inputs[i]);
@@ -1002,19 +1084,23 @@ Instruction* InstructionSelector::EmitWithContinuation(
   } else if (cont->IsSet()) {
     continuation_outputs_.push_back(g.DefineAsRegister(cont->result()));
   } else if (cont->IsSelect()) {
+#if V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64
+    AddInputsToSelectContinuation(opcode, cont);
+#endif  // V8_TARGET_ARCH_X64 || V8_TARGET_ARCH_ARM64
     // The {Select} should put one of two values into the output register,
     // depending on the result of the condition. The two result values are in
-    // the last two input slots, the {false_value} in {input_count - 2}, and the
-    // true_value in {input_count - 1}. The other inputs are used for the
-    // condition.
-    AddOutputToSelectContinuation(&g, static_cast<int>(input_count) - 2,
-                                  cont->result());
+    // the last two input slots. The other inputs are used for the condition.
+    AddOutputToSelectContinuation(
+        &g, static_cast<int>(continuation_inputs_.size()) - 2, cont->result());
   } else if (cont->IsTrap() || cont->IsConditionalTrap()) {
     int trap_id = static_cast<int>(cont->trap_id());
     continuation_inputs_.push_back(g.UseImmediate(trap_id));
   } else {
     DCHECK(cont->IsNone());
   }
+
+  // Appending the select inputs may negate the condition.
+  opcode = cont->Encode(opcode);
 
   size_t const emit_inputs_size = continuation_inputs_.size();
   auto* emit_inputs =
@@ -1053,49 +1139,64 @@ void InstructionSelector::AppendDeoptimizeArguments(
   FrameStateDescriptor* const descriptor = GetFrameStateDescriptor(frame_state);
   int const state_id = sequence()->AddDeoptimizationEntry(
       descriptor, kind, reason, node_id, feedback);
+  args->reserve(args->size() + 1 + descriptor->GetTotalSize());
   args->push_back(g.TempImmediate(state_id));
-  StateObjectDeduplicator deduplicator(instruction_zone());
+  StateObjectDeduplicator deduplicator(zone());
   AddInputsToFrameStateDescriptor(descriptor, frame_state, &g, &deduplicator,
                                   args, FrameStateInputKind::kAny,
                                   instruction_zone());
 }
 
-// An internal helper class for generating the operands to calls.
-// TODO(bmeurer): Get rid of the CallBuffer business and make
-// InstructionSelector::VisitCall platform independent instead.
-struct CallBuffer {
-  CallBuffer(Zone* zone, const CallDescriptor* call_descriptor,
-             FrameStateDescriptor* frame_state)
-      : descriptor(call_descriptor),
-        frame_state_descriptor(frame_state),
-        output_nodes(zone),
-        outputs(zone),
-        instruction_args(zone),
-        pushed_nodes(zone) {
-    output_nodes.reserve(call_descriptor->ReturnCount());
-    outputs.reserve(call_descriptor->ReturnCount());
-    pushed_nodes.reserve(input_count());
-    instruction_args.reserve(input_count() + frame_state_value_count());
+InstructionSelector::CallBuffer::CallBuffer(Zone* zone)
+    : output_nodes(zone),
+      outputs(zone),
+      instruction_args(zone),
+      pushed_nodes(zone)
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+      ,
+      outputs_to_decompress(zone)
+#endif
+{
+}
+
+void InstructionSelector::CallBuffer::InitializeFor(
+    const CallDescriptor* call_descriptor, FrameStateDescriptor* frame_state,
+    bool is_tail_call) {
+  // Keep in sync with all fields of CallBuffer so newly added fields are not
+  // left stale across calls.
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+  static_assert(sizeof(CallBuffer) ==
+                sizeof(descriptor) + sizeof(frame_state_descriptor) +
+                    sizeof(output_nodes) + sizeof(outputs) +
+                    sizeof(instruction_args) + sizeof(pushed_nodes) +
+                    sizeof(outputs_to_decompress));
+#else
+  static_assert(sizeof(CallBuffer) ==
+                sizeof(descriptor) + sizeof(frame_state_descriptor) +
+                    sizeof(output_nodes) + sizeof(outputs) +
+                    sizeof(instruction_args) + sizeof(pushed_nodes));
+#endif
+  descriptor = call_descriptor;
+  frame_state_descriptor = frame_state;
+  output_nodes.clear();
+  outputs.clear();
+  instruction_args.clear();
+  pushed_nodes.clear();
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+  outputs_to_decompress.clear();
+#endif
+  output_nodes.reserve(call_descriptor->ReturnCount());
+  outputs.reserve(call_descriptor->ReturnCount());
+  if (!is_tail_call) {
+    pushed_nodes.reserve(call_descriptor->ParameterSlotCount());
   }
-
-  const CallDescriptor* descriptor;
-  FrameStateDescriptor* frame_state_descriptor;
-  ZoneVector<PushParameter> output_nodes;
-  InstructionOperandVector outputs;
-  InstructionOperandVector instruction_args;
-  ZoneVector<PushParameter> pushed_nodes;
-
-  size_t input_count() const { return descriptor->InputCount(); }
-
-  size_t frame_state_count() const { return descriptor->FrameStateCount(); }
-
-  size_t frame_state_value_count() const {
-    return (frame_state_descriptor == nullptr)
-               ? 0
-               : (frame_state_descriptor->GetTotalSize() +
-                  1);  // Include deopt id.
-  }
-};
+  // Reserve a small slack for extra call operands appended after
+  // InitializeCallBuffer (e.g., signature hash, tag/param count, exception
+  // handler, C-call or tail-call metadata).
+  constexpr size_t kExtraCallArgsReserveHint = 4;
+  instruction_args.reserve(input_count() + frame_state_value_count() +
+                           kExtraCallArgsReserveHint);
+}
 
 // TODO(bmeurer): Get rid of the CallBuffer business and make
 // InstructionSelector::VisitCall platform independent instead.
@@ -1176,7 +1277,6 @@ void InstructionSelector::InitializeCallBuffer(
               rep = MachineRepresentation::kCompressed;
             } else {
               DCHECK_EQ(out_rep, RegisterRepresentation::Tagged());
-              buffer->output_nodes[i].needs_decompression = true;
             }
           }
         }
@@ -1194,11 +1294,13 @@ void InstructionSelector::InitializeCallBuffer(
             InstructionOperand temp_op = g.TempLocation(location);
             MarkAsRepresentation(location.GetType().representation(), temp_op);
             buffer->outputs.push_back(temp_op);
-            buffer->output_nodes[i].op =
+            InstructionOperand use_op =
                 location.IsRegister()
                     ? g.UseRegisterForVreg(
                           UnallocatedOperand::cast(temp_op).virtual_register())
                     : temp_op;
+            buffer->outputs_to_decompress.push_back({use_op, output});
+            buffer->output_nodes[i].node = {};
             continue;
           }
 #endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
@@ -1320,7 +1422,7 @@ void InstructionSelector::InitializeCallBuffer(
         node.id(), FeedbackSource());
     buffer->instruction_args.push_back(g.TempImmediate(state_id));
 
-    StateObjectDeduplicator deduplicator(instruction_zone());
+    StateObjectDeduplicator deduplicator(zone());
 
     frame_state_entries =
         1 + AddInputsToFrameStateDescriptor(
@@ -1395,8 +1497,11 @@ bool InstructionSelector::IsSourcePositionUsed(OpIndex node) {
     return true;
   }
   const Operation& operation = this->Get(node);
-  // DidntThrow is where the actual call is generated.
-  if (operation.Is<DidntThrowOp>()) return true;
+  // DidntThrow (or CheckException when there is an exception or effect
+  // handler) is where the actual call is generated.
+  if (operation.Is<DidntThrowOp>() || operation.Is<CheckExceptionOp>()) {
+    return true;
+  }
   if (const LoadOp* load = operation.TryCast<LoadOp>()) {
     return load->kind.with_trap_handler;
   }
@@ -1480,6 +1585,7 @@ bool increment_effect_level_for_node(InstructionSelector* selector,
 void InstructionSelector::VisitBlock(const Block* block) {
   DCHECK(!current_block_);
   current_block_ = block;
+  seen_call_in_block_ = false;
   auto current_num_instructions = [&] {
     DCHECK_GE(kMaxInt, instructions_.size());
     return static_cast<int>(instructions_.size());
@@ -1506,6 +1612,14 @@ void InstructionSelector::VisitBlock(const Block* block) {
     if (current_num_instructions() == instruction_start) return true;
     std::reverse(instructions_.begin() + instruction_start,
                  instructions_.end());
+    if (!seen_call_in_block_) {
+      for (int i = instruction_start; i < current_num_instructions(); ++i) {
+        if (instructions_[i]->IsCall()) {
+          seen_call_in_block_ = true;
+          break;
+        }
+      }
+    }
     if (!node.valid()) return true;
     if (!source_positions_) return true;
 
@@ -1527,7 +1641,19 @@ void InstructionSelector::VisitBlock(const Block* block) {
 #endif  // V8_ENABLE_SIMD128 && V8_TARGET_ARCH_X64
     source_position = (*source_positions_)[node];
     if (source_position.IsKnown() && IsSourcePositionUsed(node)) {
-      sequence()->SetSourcePosition(instructions_.back(), source_position);
+      // {instructions_} is in reverse execution order here. Skip leading
+      // kArchNop instructions (e.g., constant definitions emitted before a
+      // call) because CodeGenerator::AssembleSourcePosition ignores redundant
+      // nops and would otherwise drop {source_position}.
+      Instruction* target = instructions_.back();
+      for (int i = current_num_instructions() - 1; i >= instruction_start;
+           --i) {
+        if (!instructions_[i]->IsNop()) {
+          target = instructions_[i];
+          break;
+        }
+      }
+      sequence()->SetSourcePosition(target, source_position);
     }
     return true;
   };
@@ -1582,7 +1708,7 @@ void InstructionSelector::VisitBlock(const Block* block) {
   if (!params_to_decompress_.empty()) {
     DCHECK_NE(param_instructions_start_, -1);
     OperandGenerator g(this);
-    ZoneVector<std::pair<OpIndex, InstructionOperand>> decompress_ops(zone());
+    base::SmallVector<std::pair<OpIndex, InstructionOperand>, 8> decompress_ops;
     decompress_ops.reserve(params_to_decompress_.size());
     for (auto [node, index] : params_to_decompress_) {
       LinkageLocation location = linkage()->GetParameterLocation(index);
@@ -1597,12 +1723,12 @@ void InstructionSelector::VisitBlock(const Block* block) {
     }
     int nop_instructions_end = current_num_instructions();
     for (auto [node, use_op] : decompress_ops) {
-      EmitDecompressTaggedParam(node, use_op);
+      EmitDecompressTaggedValue(node, use_op);
     }
     // `instructions_` is stored in reverse execution order (higher indices are
     // executed earlier in the block). Rotate so that all `kArchNop` parameter
     // definitions are at the highest indices (executed first on function
-    // entry), followed by all `EmitDecompressTaggedParam` instructions, before
+    // entry), followed by all `EmitDecompressTaggedValue` instructions, before
     // any physical parameter register can be reused as an output.
     std::rotate(instructions_.begin() + param_instructions_start_,
                 instructions_.begin() + nop_instructions_end,
@@ -1713,13 +1839,6 @@ void InstructionSelector::VisitLoadFramePointer(OpIndex node) {
 void InstructionSelector::VisitLoadStackPointer(OpIndex node) {
   OperandGenerator g(this);
   Emit(kArchStackPointer, g.DefineAsRegister(node));
-}
-
-void InstructionSelector::VisitWasmFXArgBuffer(OpIndex node) {
-  OperandGenerator g(this);
-  LinkageLocation arg_buffer = LinkageLocation::ForRegister(
-      WasmFXSuspendDescriptor::GetRegisterParameter(2).code());
-  Emit(kArchNop, g.DefineAsLocation(node, arg_buffer));
 }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
@@ -1853,25 +1972,24 @@ void InstructionSelector::EmitTableSwitch(
   OperandGenerator g(this);
   size_t input_count = 2 + sw.value_range();
   DCHECK_LE(sw.value_range(), std::numeric_limits<size_t>::max() - 2);
-  auto* inputs =
-      zone()->template AllocateArray<InstructionOperand>(input_count);
-  inputs[0] = index_operand;
   InstructionOperand default_operand = g.Label(sw.default_branch());
-  std::fill(&inputs[1], &inputs[input_count], default_operand);
-  for (const CaseInfo& c : sw.CasesUnsorted()) {
+  base::SmallVector<InstructionOperand, 16> inputs(input_count,
+                                                   default_operand);
+  inputs[0] = index_operand;
+  for (const SwitchOp::Case& c : sw.CasesUnsorted()) {
     size_t value = c.value - sw.min_value();
     DCHECK_LE(0u, value);
     DCHECK_LT(value + 2, input_count);
-    inputs[value + 2] = g.Label(c.branch);
-    MarkAsTableSwitchTarget(c.branch);
+    inputs[value + 2] = g.Label(c.destination);
+    MarkAsTableSwitchTarget(c.destination);
   }
   // If the default operand still exists in the cases, to fill gaps, then we
   // need to mark the default block as table switch target.
-  if (std::find(&inputs[2], &inputs[input_count], default_operand) !=
-      &inputs[input_count]) {
+  if (std::find(inputs.begin() + 2, inputs.end(), default_operand) !=
+      inputs.end()) {
     MarkAsTableSwitchTarget(sw.default_branch());
   }
-  Emit(kArchTableSwitch, 0, nullptr, input_count, inputs, 0, nullptr);
+  Emit(kArchTableSwitch, 0, nullptr, input_count, inputs.data(), 0, nullptr);
 }
 
 void InstructionSelector::EmitBinarySearchSwitch(
@@ -1879,21 +1997,75 @@ void InstructionSelector::EmitBinarySearchSwitch(
   OperandGenerator g(this);
   size_t input_count = 2 + sw.case_count() * 2;
   DCHECK_LE(sw.case_count(), (std::numeric_limits<size_t>::max() - 2) / 2);
-  auto* inputs =
-      zone()->template AllocateArray<InstructionOperand>(input_count);
+  base::SmallVector<InstructionOperand, 34> inputs;
+  inputs.resize_no_init(input_count);
   inputs[0] = value_operand;
   inputs[1] = g.Label(sw.default_branch());
-  std::vector<CaseInfo> cases = sw.CasesSortedByValue();
-  for (size_t index = 0; index < cases.size(); ++index) {
-    const CaseInfo& c = cases[index];
-    inputs[index * 2 + 2 + 0] = g.TempImmediate(c.value);
-    inputs[index * 2 + 2 + 1] = g.Label(c.branch);
+  base::Vector<const SwitchOp::Case> cases = sw.CasesUnsorted();
+  base::SmallVector<SwitchOp::Case, 16> sorted_cases;
+  if (!std::is_sorted(cases.begin(), cases.end(),
+                      [](const SwitchOp::Case& a, const SwitchOp::Case& b) {
+                        return a.value < b.value;
+                      })) {
+    sorted_cases = sw.CasesSortedByValue();
+    cases = base::VectorOf(sorted_cases);
   }
-  Emit(kArchBinarySearchSwitch, 0, nullptr, input_count, inputs, 0, nullptr);
+  for (size_t index = 0; index < cases.size(); ++index) {
+    const SwitchOp::Case& c = cases[index];
+    inputs[index * 2 + 2 + 0] = g.TempImmediate(c.value);
+    inputs[index * 2 + 2 + 1] = g.Label(c.destination);
+  }
+  Emit(kArchBinarySearchSwitch, 0, nullptr, input_count, inputs.data(), 0,
+       nullptr);
+}
+
+bool InstructionSelector::CanEmitIdentityForTaggedBitcast(OpIndex node) {
+  // HeapObject bitcasts are only used for raw pointer access across regions
+  // where GC cannot happen.
+  if (this->Get(node).Cast<TaggedBitcastOp>().kind ==
+      TaggedBitcastOp::Kind::kHeapObject) {
+    return true;
+  }
+  // Because instructions are selected bottom-up within {current_block_},
+  // EmitIdentity is safe if no call has been emitted later in {current_block_}
+  // and nothing in {node}'s forward IR slice escapes {current_block_} (so no
+  // successor block, Phi, or look-through matcher can consume {node} across a
+  // safepoint).
+  //
+  // This is intentionally conservative in two ways:
+  //  - We bail out whenever any call has already been seen in {current_block_},
+  //    rather than tracking exact per-register safepoint lifetimes; this is
+  //    acceptable because calls are relatively rare and throwing calls already
+  //    terminate the block.
+  //  - We bail out if any transitive IR use escapes {current_block_} (or
+  //    exceeds the small visit budget), even if the escaping value no longer
+  //    depends on {node}'s register; this is acceptable because the main cases
+  //    where EmitIdentity matters for code size (e.g., TaggedIsSmi / map
+  //    checks feeding a Branch or DeoptimizeIf) terminate within the current
+  //    block.
+  if (seen_call_in_block_) return false;
+  int budget = 16;  // Cap the transitive walk to 16.
+  auto CheckUse = [&](auto& self, OpIndex use) -> bool {
+    if (--budget < 0) return false;
+    if (!InCurrentBlock(use) || Is<PhiOp>(use)) return false;
+    for (OpIndex transitive_use : turboshaft_uses(use)) {
+      if (!self(self, transitive_use)) return false;
+    }
+    return true;
+  };
+  for (OpIndex use : turboshaft_uses(node)) {
+    if (!CheckUse(CheckUse, use)) return false;
+  }
+  return true;
 }
 
 void InstructionSelector::VisitBitcastTaggedToWord(OpIndex node) {
-  EmitIdentity(node);
+  if (CanEmitIdentityForTaggedBitcast(node)) {
+    return EmitIdentity(node);
+  }
+  OperandGenerator g(this);
+  Emit(kArchNop, g.DefineSameAsFirst(node),
+       g.Use(this->Get(node).Cast<TaggedBitcastOp>().input()));
 }
 
 void InstructionSelector::VisitBitcastWordToTagged(OpIndex node) {
@@ -1903,24 +2075,14 @@ void InstructionSelector::VisitBitcastWordToTagged(OpIndex node) {
 }
 
 void InstructionSelector::VisitBitcastSmiToWord(OpIndex node) {
-  // TODO(dmercadier): using EmitIdentity here is not ideal, because users of
-  // {node} will then use its input, which may not have the Word32
-  // representation. This might in turn lead to the register allocator wrongly
-  // tracking Tagged values that are in fact just Smis. However, using
-  // Emit(kArchNop) hurts performance because it inserts a gap move which cannot
-  // always be eliminated because the operands may have different sizes (and the
-  // move is then truncating or extending). As a temporary work-around until the
-  // register allocator is fixed, we use Emit(kArchNop) in DEBUG mode to silence
-  // the register allocator verifier.
   // Loong64/RISCV64 port needs this gap move to sign-extend the Smis in 64-bit
   // registers.
-#if defined(DEBUG) || defined(V8_TARGET_ARCH_LOONG64) || \
-    defined(V8_TARGET_ARCH_RISCV64)
+#if defined(V8_TARGET_ARCH_LOONG64) || defined(V8_TARGET_ARCH_RISCV64)
   OperandGenerator g(this);
   Emit(kArchNop, g.DefineSameAsFirst(node),
        g.Use(this->Get(node).Cast<TaggedBitcastOp>().input()));
 #else
-  EmitIdentity(node);
+  VisitBitcastTaggedToWord(node);
 #endif
 }
 
@@ -2089,6 +2251,9 @@ IF_WASM(VISIT_UNSUPPORTED_OP, MemoryFill)
 
 IF_SIMD128(VISIT_UNSUPPORTED_OP, I32x4AddPairwise)
 IF_SIMD128(VISIT_UNSUPPORTED_OP, I32x4DotI8x16S)
+IF_SIMD128(VISIT_UNSUPPORTED_OP, I32x4DotI8x16U)
+IF_SIMD128(VISIT_UNSUPPORTED_OP, I8x16TruncateI16x8)
+IF_SIMD128(VISIT_UNSUPPORTED_OP, I16x8TruncateI32x4)
 #endif  // !V8_TARGET_ARCH_ARM64
 
 #if !V8_TARGET_ARCH_ARM64 && !V8_TARGET_ARCH_LOONG64
@@ -2330,7 +2495,13 @@ void InstructionSelector::VisitCall(
         GetFrameStateDescriptor(call_op.frame_state().value());
   }
 
-  CallBuffer buffer(zone(), call_descriptor, frame_state_descriptor);
+#ifdef DEBUG
+  DCHECK(!call_buffer_in_use_);
+  ScopedModification<bool> call_buffer_in_use(&call_buffer_in_use_, true);
+#endif
+  call_buffer_.InitializeFor(call_descriptor, frame_state_descriptor,
+                             /*is_tail_call=*/false);
+  CallBuffer& buffer = call_buffer_;
   CallDescriptor::Flags flags = call_descriptor->flags();
 
   // Compute InstructionOperands for inputs and outputs.
@@ -2348,8 +2519,6 @@ void InstructionSelector::VisitCall(
 
   EmitPrepareArguments(&buffer.pushed_nodes, call_descriptor, node);
   UpdateMaxPushedArgumentCount(buffer.pushed_nodes.size());
-
-  InstructionOperandVector temps(zone());
 
 #if V8_ENABLE_WEBASSEMBLY
   if (call_descriptor->IsIndirectWasmFunctionCall()) {
@@ -2383,11 +2552,48 @@ void InstructionSelector::VisitCall(
   }
   if (!effect_handlers.empty()) {
 #if V8_ENABLE_WEBASSEMBLY
+    uint32_t entry_index = next_effect_handler_entry_index_;
+    next_effect_handler_entry_index_ +=
+        base::checked_cast<uint32_t>(effect_handlers.size());
+    // Replace the placeholder 0 passed for the trailing effect_handlers
+    // parameter of WasmFXResume* with a fresh relocatable constant holding
+    // this site's starting slice index in WasmCode::effect_handlers().
+    DCHECK(buffer.frame_state_descriptor == nullptr);
+    DCHECK(buffer.pushed_nodes.empty());
+    DCHECK_EQ(call_descriptor->kind(), CallDescriptor::kCallWasmFunction);
+    DCHECK(this->MatchIntegralZero(call_op.arguments().back()));
+#ifdef DEBUG
+    const ConstantOp& callee_const = Cast<ConstantOp>(call_op.callee());
+    DCHECK_EQ(callee_const.kind, ConstantOp::Kind::kRelocatableWasmStubCall);
+    Builtin callee_builtin = static_cast<Builtin>(callee_const.integral());
+    DCHECK(callee_builtin == Builtin::kWasmFXResume ||
+           callee_builtin == Builtin::kWasmFXResumeThrow ||
+           callee_builtin == Builtin::kWasmFXResumeThrowRef);
+#endif
+    // Index 0 in instruction_args is the callee and there is no frame state or
+    // stack arguments, so the trailing argument sits at arguments().size().
+    const size_t effect_handlers_arg_index = call_op.arguments().size();
+    UnallocatedOperand* effect_handlers_op = UnallocatedOperand::cast(
+        &buffer.instruction_args[effect_handlers_arg_index]);
+    DCHECK(effect_handlers_op->HasFixedRegisterPolicy());
+    int slice_vreg = sequence()->NextVirtualRegister();
+    using constant_type = std::conditional_t<Is64(), int64_t, int32_t>;
+    sequence()->AddConstant(slice_vreg,
+                            Constant(RelocatablePtrConstantInfo(
+                                base::checked_cast<constant_type>(entry_index),
+                                RelocInfo::WASM_EFFECT_HANDLER_SLICE)));
+    // Emit a defining kArchNop for the register allocator (like VisitConstant).
+    Emit(kArchNop, ConstantOperand(slice_vreg));
+    *effect_handlers_op = UnallocatedOperand(*effect_handlers_op, slice_vreg);
+
     flags |= CallDescriptor::kHasEffectHandler;
+    buffer.instruction_args.reserve(buffer.instruction_args.size() +
+                                    3 * effect_handlers.size() + 2);
     for (auto& handler : effect_handlers) {
       if (!handler.is_switch()) {
         buffer.instruction_args.push_back(g.Label(handler.block));
-        buffer.instruction_args.push_back(g.UseImmediate(handler.sig.index));
+        buffer.instruction_args.push_back(
+            g.UseImmediate(handler.cont_sig.index));
       } else {
         buffer.instruction_args.push_back(g.UseImmediate(0));
         buffer.instruction_args.push_back(g.UseImmediate(0));
@@ -2398,6 +2604,8 @@ void InstructionSelector::VisitCall(
     }
     buffer.instruction_args.push_back(
         g.UseImmediate(static_cast<int>(effect_handlers.size())));
+    buffer.instruction_args.push_back(
+        g.UseImmediate(base::checked_cast<int>(entry_index)));
 #endif
   } else {
     // This bit had a different meaning before isel, so ensure that it is
@@ -2464,6 +2672,13 @@ void InstructionSelector::VisitCall(
   if (instruction_selection_failed()) return;
   call_instr->MarkAsCall();
 
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+  for (const CallBuffer::DecompressOutput& decompress :
+       buffer.outputs_to_decompress) {
+    EmitDecompressTaggedValue(decompress.node, decompress.src_op);
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+
   EmitPrepareResults(&(buffer.output_nodes), call_descriptor, node);
 
   if (call_descriptor->NeedsCallerSavedRegisters()) {
@@ -2481,7 +2696,12 @@ void InstructionSelector::VisitTailCall(OpIndex node) {
   auto callee = call_op.descriptor->descriptor;
   DCHECK(caller->CanTailCall(callee));
   const int stack_param_delta = callee->GetStackParameterDelta(caller);
-  CallBuffer buffer(zone(), callee, nullptr);
+#ifdef DEBUG
+  DCHECK(!call_buffer_in_use_);
+  ScopedModification<bool> call_buffer_in_use(&call_buffer_in_use_, true);
+#endif
+  call_buffer_.InitializeFor(callee, nullptr, /*is_tail_call=*/true);
+  CallBuffer& buffer = call_buffer_;
 
   // Compute InstructionOperands for inputs and outputs.
   CallBufferFlags flags(kCallCodeImmediate | kCallTail);
@@ -2501,7 +2721,6 @@ void InstructionSelector::VisitTailCall(OpIndex node) {
 
   // Select the appropriate opcode based on the call type.
   InstructionCode opcode;
-  InstructionOperandVector temps(zone());
   switch (callee->kind()) {
     case CallDescriptor::kCallCodeObject:
       opcode = kArchTailCallCodeObject;
@@ -2555,8 +2774,7 @@ void InstructionSelector::VisitTailCall(OpIndex node) {
 
   // Emit the tailcall instruction.
   Emit(opcode, 0, nullptr, buffer.instruction_args.size(),
-       &buffer.instruction_args.front(), temps.size(),
-       temps.empty() ? nullptr : &temps.front());
+       &buffer.instruction_args.front());
 }
 
 void InstructionSelector::VisitGoto(Block* target) {
@@ -2575,8 +2793,8 @@ void InstructionSelector::VisitReturn(OpIndex node) {
                         : (1 + static_cast<int>(ret.return_values().size()));
   DCHECK_GE(input_count, 1);
 
-  auto value_locations =
-      zone()->template AllocateArray<InstructionOperand>(input_count);
+  base::SmallVector<InstructionOperand, 8> value_locations;
+  value_locations.resize_no_init(input_count);
   const Operation& pop_count = schedule()->Get(ret.pop_count());
   if (pop_count.Is<Opmask::kWord32Constant>() ||
       pop_count.Is<Opmask::kWord64Constant>()) {
@@ -2588,7 +2806,7 @@ void InstructionSelector::VisitReturn(OpIndex node) {
     LinkageLocation loc = linkage()->GetReturnLocation(i);
     value_locations[i + 1] = g.UseLocation(ret.return_values()[i], loc);
   }
-  Emit(kArchRet, 0, nullptr, input_count, value_locations);
+  Emit(kArchRet, 0, nullptr, input_count, value_locations.data());
 }
 
 void InstructionSelector::VisitBranch(OpIndex branch_node, Block* tbranch,
@@ -2750,9 +2968,11 @@ void InstructionSelector::VisitDeoptimize(DeoptimizeReason reason,
                                           uint32_t node_id,
                                           FeedbackSource const& feedback,
                                           OpIndex frame_state) {
-  InstructionOperandVector args(instruction_zone());
-  AppendDeoptimizeArguments(&args, reason, node_id, feedback, frame_state);
-  Emit(kArchDeoptimize, 0, nullptr, args.size(), &args.front(), 0, nullptr);
+  continuation_inputs_.clear();
+  AppendDeoptimizeArguments(&continuation_inputs_, reason, node_id, feedback,
+                            frame_state);
+  Emit(kArchDeoptimize, 0, nullptr, continuation_inputs_.size(),
+       continuation_inputs_.data(), 0, nullptr);
 }
 
 void InstructionSelector::VisitDebugBreak(OpIndex node) {
@@ -3031,14 +3251,11 @@ void InstructionSelector::VisitControl(const Block* block) {
       int32_t min_value = std::numeric_limits<int32_t>::max();
       int32_t max_value = std::numeric_limits<int32_t>::min();
 
-      ZoneVector<CaseInfo> cases(swtch.cases.size(), zone());
-      for (size_t i = 0; i < swtch.cases.size(); ++i) {
-        const SwitchOp::Case& c = swtch.cases[i];
-        cases[i] = CaseInfo{c.value, 0, c.destination};
+      for (const SwitchOp::Case& c : swtch.cases) {
         if (min_value > c.value) min_value = c.value;
         if (max_value < c.value) max_value = c.value;
       }
-      SwitchInfo sw(std::move(cases), min_value, max_value, swtch.default_case);
+      SwitchInfo sw(swtch.cases, min_value, max_value, swtch.default_case);
       return VisitSwitch(node, sw);
     }
     case Opcode::kCheckException: {
@@ -3297,7 +3514,6 @@ void InstructionSelector::VisitNode(OpIndex node) {
         case ConstantOp::Kind::kRelocatableWasmStubCall:
         case ConstantOp::Kind::kRelocatableWasmCanonicalSignatureId:
         case ConstantOp::Kind::kRelocatableWasmIndirectCallTarget:
-        case ConstantOp::Kind::kRelocatableWasmCodePointer:
           break;
       }
       VisitConstant(node);
@@ -3749,7 +3965,7 @@ void InstructionSelector::VisitNode(OpIndex node) {
       MarkAsRepresentation(loaded_type.representation(), node);
       if (load.kind.maybe_unaligned) {
         DCHECK(!load.kind.with_trap_handler);
-        DCHECK(!load.kind.is_atomic);
+        DCHECK(!load.kind.is_atomic());
         if (loaded_type.representation() == MachineRepresentation::kWord8 ||
             InstructionSelector::AlignmentRequirements()
                 .IsUnalignedLoadSupported(loaded_type.representation())) {
@@ -3757,7 +3973,7 @@ void InstructionSelector::VisitNode(OpIndex node) {
         } else {
           return VisitUnalignedLoad(node);
         }
-      } else if (load.kind.is_atomic) {
+      } else if (load.kind.is_atomic()) {
         if (load.result_rep == Rep::Word32()) {
           return VisitWord32AtomicLoad(node);
         } else if (load.result_rep == Rep::Word64()) {
@@ -3794,7 +4010,7 @@ void InstructionSelector::VisitNode(OpIndex node) {
         } else {
           return VisitUnalignedStore(node);
         }
-      } else if (store.kind.is_atomic) {
+      } else if (store.kind.is_atomic()) {
         if (store.stored_rep.SizeInBytes() == 8) {
           return VisitWord64AtomicStore(node);
         } else {
@@ -3865,8 +4081,6 @@ void InstructionSelector::VisitNode(OpIndex node) {
 #if V8_ENABLE_WEBASSEMBLY
     case Opcode::kTrapIf:
       return VisitTrapIf(node);
-    case Opcode::kWasmFXArgBuffer:
-      return VisitWasmFXArgBuffer(node);
 #endif  // V8_ENABLE_WEBASSEMBLY
     case Opcode::kCatchBlockBegin:
       MarkAsTagged(node);
@@ -4389,7 +4603,7 @@ bool InstructionSelector::ZeroExtendsWord32ToWord64(OpIndex node,
 void InstructionSelector::MarkNodeAsNotZeroExtended(OpIndex node) {
   if (phi_states_[node.id()] == Upper32BitsState::kMayBeNonZero) return;
   phi_states_[node.id()] = Upper32BitsState::kMayBeNonZero;
-  ZoneVector<OpIndex> worklist(zone_);
+  base::SmallVector<OpIndex, 16> worklist;
   worklist.push_back(node);
   while (!worklist.empty()) {
     node = worklist.back();

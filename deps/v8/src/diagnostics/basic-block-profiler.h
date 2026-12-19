@@ -120,7 +120,7 @@ using BuiltinCallees = std::unordered_map<int32_t, BlockCallees>;
 // This struct describes a map for all builtins which will call other builtin.
 using BuiltinCallMap = std::unordered_map<Builtin, BuiltinCallees>;
 
-class BuiltinsCallGraph {
+class V8_EXPORT_PRIVATE BuiltinsCallGraph {
  public:
   BuiltinsCallGraph();
   ~BuiltinsCallGraph() = default;

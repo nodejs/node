@@ -4,6 +4,7 @@
 
 #include "src/codegen/macro-assembler.h"
 #include "src/codegen/s390/assembler-s390-inl.h"
+#include "src/deoptimizer/deoptimizer.h"
 #include "src/execution/simulator.h"
 #include "test/common/assembler-tester.h"
 #include "test/common/flag-utils.h"
@@ -47,28 +48,42 @@ TEST_F(MacroAssemblerTest, TestHardAbort) {
 }
 
 TEST_F(MacroAssemblerTest, TestCheck) {
-  auto buffer = AllocateAssemblerBuffer();
-  MacroAssembler masm(isolate(), AssemblerOptions{}, CodeObjectRequired{false},
-                      buffer->CreateView());
-  __ set_root_array_available(false);
-  __ set_abort_hard(true);
+  struct {
+    Condition cond;
+    int pass_val;
+    int fail_val;
+  } test_cases[] = {
+      {Condition::eq, 42, 41},
+      {Condition::ne, 41, 42},
+      {Condition::lt, 41, 42},
+      {Condition::le, 42, 43},
+      {Condition::gt, 43, 42},
+      {Condition::ge, 42, 41},
+  };
 
-  // Fail if the first parameter is 17.
-  __ lgfi(r3, Operand(17));
-  __ CmpS64(r2, r3);  // 1st parameter is in {r2}.
-  __ Check(Condition::ne, AbortReason::kNoReason);
-  __ Ret();
+  for (const auto& tc : test_cases) {
+    auto buffer = AllocateAssemblerBuffer();
+    MacroAssembler masm(isolate(), AssemblerOptions{},
+                        CodeObjectRequired{false}, buffer->CreateView());
+    __ set_root_array_available(false);
+    __ set_abort_hard(true);
 
-  CodeDesc desc;
-  masm.GetCode(isolate(), &desc);
-  buffer->MakeExecutable();
-  // We need an isolate here to execute in the simulator.
-  auto f = GeneratedCode<void, int>::FromBuffer(isolate(), buffer->start());
+    __ lgfi(r3, Operand(42));
+    __ CmpS64(r2, r3);  // 1st parameter is in {r2}.
+    __ Check(tc.cond, AbortReason::kNoReason);
+    __ Ret();
 
-  f.Call(0);
-  f.Call(18);
-  ASSERT_DEATH_IF_SUPPORTED(
-      { f.Call(17); }, v8_flags.debug_code ? "abort: no reason" : "");
+    CodeDesc desc;
+    masm.GetCode(isolate(), &desc);
+    buffer->MakeExecutable();
+    // We need an isolate here to execute in the simulator.
+    auto f = GeneratedCode<void, int>::FromBuffer(isolate(), buffer->start());
+
+    f.Call(tc.pass_val);
+    ASSERT_DEATH_IF_SUPPORTED(
+        { f.Call(tc.fail_val); },
+        v8_flags.debug_code ? "abort: no reason" : "");
+  }
 }
 
 #ifdef V8_ENABLE_DEBUG_CODE
@@ -106,6 +121,26 @@ TEST_F(MacroAssemblerTest, TestAssertZeroExtended) {
       ErrorMessage("abort: 32 bit value in register is not zero-extended"));
 }
 #endif  // V8_ENABLE_DEBUG_CODE
+
+TEST_F(MacroAssemblerTest, DeoptExitSizeIsFixed) {
+  Isolate* isolate = i_isolate();
+  HandleScope handles(isolate);
+  auto buffer = AllocateAssemblerBuffer();
+  MacroAssembler masm(isolate, v8::internal::CodeObjectRequired{true},
+                      buffer->CreateView());
+  static_assert(static_cast<int>(kFirstDeoptimizeKind) == 0);
+  for (int i = 0; i < kDeoptimizeKindCount; i++) {
+    DeoptimizeKind kind = static_cast<DeoptimizeKind>(i);
+    Label before_exit;
+    masm.bind(&before_exit);
+    Builtin target = Deoptimizer::GetDeoptimizationEntry(kind);
+    masm.CallForDeoptimization(target, 42, &before_exit, kind, &before_exit,
+                               &before_exit);
+    CHECK_EQ(masm.SizeOfCodeGeneratedSince(&before_exit),
+             kind == DeoptimizeKind::kLazy ? Deoptimizer::kLazyDeoptExitSize
+                                           : Deoptimizer::kEagerDeoptExitSize);
+  }
+}
 
 #undef __
 

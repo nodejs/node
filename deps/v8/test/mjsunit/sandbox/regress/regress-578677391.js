@@ -17,7 +17,15 @@ const kFeedbackCellValueOffset = Sandbox.getFieldOffset(
     Sandbox.getInstanceTypeIdFor('FEEDBACK_CELL_TYPE'), 'value');
 const kElementsOffset = Sandbox.getFieldOffset(
     Sandbox.getInstanceTypeIdFor('JS_ARRAY_TYPE'), 'elements');
-const kFeedbackMetadataOffset = 16;
+const kFeedbackMetadataOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO_TYPE'),
+    'outer_scope_info_or_feedback_metadata');
+const kFeedbackMetadataType =
+    Sandbox.getInstanceTypeIdFor('FEEDBACK_METADATA_TYPE');
+const kFeedbackMetadataSlotCountOffset =
+    Sandbox.getFieldOffset(kFeedbackMetadataType, 'slot_count');
+const kFeedbackMetadataCreateClosureSlotCountOffset =
+    Sandbox.getFieldOffset(kFeedbackMetadataType, 'create_closure_slot_count');
 
 const params = Array.from({length: 0x4140}, (_, i) => 'a' + i).join(',');
 // Give t1 a large enough bytecode body to exceed the Sparkplug batch budget
@@ -63,9 +71,12 @@ const elementsAddr =
     sbx.getUint32(Sandbox.getAddressOf(bigArr) + kElementsOffset, true) - 1;
 
 sbx.setUint32(elementsAddr, sbx.getUint32(meta, true), true);
-sbx.setUint32(elementsAddr + 4, 0, true);
-sbx.setUint32(elementsAddr + 8, 60000, true);
-for (let i = 3; i < 30003; i++) {
+sbx.setUint32(elementsAddr + kFeedbackMetadataSlotCountOffset, 0, true);
+sbx.setUint32(
+    elementsAddr + kFeedbackMetadataCreateClosureSlotCountOffset, 60000, true);
+const kFirstSlotKindWord =
+    (kFeedbackMetadataCreateClosureSlotCountOffset + 4) / 4;
+for (let i = kFirstSlotKindWord; i < kFirstSlotKindWord + 30000; i++) {
   sbx.setUint32(elementsAddr + i * 4, 0x00010001, true);
 }
 

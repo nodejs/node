@@ -140,7 +140,6 @@ inline SectionCode IdentifyUnknownSectionInternal(Decoder* decoder,
   static constexpr SpecialSectionPair kSpecialSections[]{
       {kNameString, kNameSectionCode},
       {kSourceMappingURLString, kSourceMappingURLSectionCode},
-      {kInstTraceString, kInstTraceSectionCode},
       {kBranchHintsString, kBranchHintsSectionCode},
       {kCompilationPriorityString, kCompilationPrioritySectionCode},
       {kInstructionFrequenciesString, kInstFrequenciesSectionCode},
@@ -473,15 +472,6 @@ class ModuleDecoderImpl : public Decoder {
         break;
       case kBuildIdSectionCode:
         DecodeBuildIdSection();
-        break;
-      case kInstTraceSectionCode:
-        if (enabled_features_.has_instruction_tracing()) {
-          DecodeInstTraceSection();
-        } else {
-          // Ignore this section when feature is disabled. It is an optional
-          // custom section anyways.
-          consume_bytes(static_cast<uint32_t>(end_ - start_), nullptr);
-        }
         break;
       case kBranchHintsSectionCode:
         DecodeBranchHintsSection();
@@ -1229,7 +1219,7 @@ class ModuleDecoderImpl : public Decoder {
     uint32_t total_function_count =
         module_->num_imported_functions + functions_count;
     module_->functions.resize(total_function_count);
-    module_->num_declared_functions = functions_count;
+    module_->num_defined_functions = functions_count;
 
     for (uint32_t func_index = module_->num_imported_functions;
          func_index < total_function_count; ++func_index) {
@@ -1417,8 +1407,8 @@ class ModuleDecoderImpl : public Decoder {
 
           module_->num_exported_functions++;
           func->exported = true;
-          // Exported functions are considered "declared".
-          func->declared = true;
+          // Exported functions are considered declared for `ref.func`.
+          func->declared_for_ref = true;
           break;
         }
         case kExternalTable: {
@@ -1539,9 +1529,6 @@ class ModuleDecoderImpl : public Decoder {
     }
     CheckFunctionsCount(functions_count, code_section_start);
 
-    auto inst_traces_it = this->inst_traces_.begin();
-    std::vector<std::pair<uint32_t, uint32_t>> inst_traces;
-
     for (uint32_t i = 0; ok() && i < functions_count; ++i) {
       int function_index = module_->num_imported_functions + i;
       if (tracer_) {
@@ -1564,26 +1551,6 @@ class ModuleDecoderImpl : public Decoder {
       consume_bytes(size, "function body");
       if (V8_UNLIKELY(failed())) break;
       DecodeFunctionBody(function_index, size, offset);
-
-      // Now that the function has been decoded, we can compute module offsets.
-      for (; inst_traces_it != this->inst_traces_.end() &&
-             std::get<0>(*inst_traces_it) == i;
-           ++inst_traces_it) {
-        uint32_t trace_offset = offset + std::get<1>(*inst_traces_it);
-        uint32_t mark_id = std::get<2>(*inst_traces_it);
-        std::pair<uint32_t, uint32_t> trace_mark = {trace_offset, mark_id};
-        inst_traces.push_back(trace_mark);
-      }
-    }
-    // If we have actually decoded traces and they were all decoded without
-    // error, then we can move them to the module. If any errors are found, it
-    // is safe to throw away all traces.
-    if (V8_UNLIKELY(!inst_traces.empty() &&
-                    inst_traces_it == this->inst_traces_.end())) {
-      // This adds an invalid entry at the end of the traces. An invalid entry
-      // is defined as having an module offset of 0 and a markid of 0.
-      inst_traces.push_back({0, 0});
-      this->module_->inst_traces = std::move(inst_traces);
     }
     DCHECK_GE(pc_offset(), code_section_start);
     module_->code = {code_section_start, pc_offset() - code_section_start};
@@ -1598,9 +1565,9 @@ class ModuleDecoderImpl : public Decoder {
   }
 
   bool CheckFunctionsCount(uint32_t functions_count, uint32_t error_offset) {
-    if (V8_UNLIKELY(functions_count != module_->num_declared_functions)) {
+    if (V8_UNLIKELY(functions_count != module_->num_defined_functions)) {
       errorf(error_offset, "function body count %u mismatch (%u expected)",
-             functions_count, module_->num_declared_functions);
+             functions_count, module_->num_defined_functions);
       return false;
     }
     return true;
@@ -1745,71 +1712,6 @@ class ModuleDecoderImpl : public Decoder {
       module_->build_id = build_id;
       set_seen_unordered_section(kBuildIdSectionCode);
     }
-    consume_bytes(static_cast<uint32_t>(end_ - start_), nullptr);
-  }
-
-  void DecodeInstTraceSection() {
-    TRACE("DecodeInstTrace module+%d\n", static_cast<int>(pc_ - start_));
-    if (!has_seen_unordered_section(kInstTraceSectionCode)) {
-      set_seen_unordered_section(kInstTraceSectionCode);
-
-      // Use an inner decoder so that errors don't fail the outer decoder.
-      Decoder inner(start_, pc_, end_, buffer_offset_);
-
-      std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> inst_traces;
-
-      uint32_t func_count = inner.consume_u32v("number of functions");
-      // Keep track of the previous function index to validate the ordering.
-      int64_t last_func_idx = -1;
-      for (uint32_t i = 0; i < func_count; i++) {
-        uint32_t func_idx = inner.consume_u32v("function index");
-        if (V8_UNLIKELY(int64_t{func_idx} <= last_func_idx)) {
-          inner.errorf("Invalid function index: %d", func_idx);
-          break;
-        }
-        last_func_idx = func_idx;
-
-        uint32_t num_traces = inner.consume_u32v("number of trace marks");
-        TRACE("DecodeInstTrace[%d] module+%d\n", func_idx,
-              static_cast<int>(inner.pc() - inner.start()));
-        // Keep track of the previous offset to validate the ordering.
-        int64_t last_func_off = -1;
-        for (uint32_t j = 0; j < num_traces; ++j) {
-          uint32_t func_off = inner.consume_u32v("function offset");
-
-          uint32_t mark_size = inner.consume_u32v("mark size");
-          uint32_t trace_mark_id = 0;
-          // Build the mark id from the individual bytes.
-          for (uint32_t k = 0; k < mark_size; k++) {
-            trace_mark_id |= inner.consume_u8("trace mark id") << k * 8;
-          }
-          if (V8_UNLIKELY(int64_t{func_off} <= last_func_off)) {
-            inner.errorf("Invalid branch offset: %d", func_off);
-            break;
-          }
-          last_func_off = func_off;
-          TRACE("DecodeInstTrace[%d][%d] module+%d\n", func_idx, func_off,
-                static_cast<int>(inner.pc() - inner.start()));
-          // Store the function index, function offset, and mark id into a
-          // temporary 3-tuple. This will later be translated to a module
-          // offset and  mark id.
-          std::tuple<uint32_t, uint32_t, uint32_t> mark_tuple = {
-              func_idx, func_off, trace_mark_id};
-          inst_traces.push_back(mark_tuple);
-        }
-      }
-      // Extra unexpected bytes are an error.
-      if (V8_UNLIKELY(inner.more())) {
-        inner.errorf("Unexpected extra bytes: %d\n",
-                     static_cast<int>(inner.pc() - inner.start()));
-      }
-      // If everything went well, accept the traces for the module.
-      if (inner.ok()) {
-        this->inst_traces_ = std::move(inst_traces);
-      }
-    }
-
-    // Skip the whole instruction trace section in the outer decoder.
     consume_bytes(static_cast<uint32_t>(end_ - start_), nullptr);
   }
 
@@ -2219,14 +2121,14 @@ class ModuleDecoderImpl : public Decoder {
     // The declared vs. defined function count is normally checked when
     // decoding the code section, but we have to check it here too in case the
     // code section is absent.
-    if (module_->num_declared_functions != 0) {
+    if (module_->num_defined_functions != 0) {
       DCHECK_LT(module_->num_imported_functions, module_->functions.size());
       // We know that the code section has been decoded if the first
       // non-imported function has its code set.
       if (V8_UNLIKELY(!module_->functions[module_->num_imported_functions]
                            .code.is_set())) {
         errorf(pc(), "function count is %u, but code section is absent",
-               module_->num_declared_functions);
+               module_->num_defined_functions);
         return false;
       }
     }
@@ -2297,6 +2199,9 @@ class ModuleDecoderImpl : public Decoder {
               ValidateFunctions(module_.get(), enabled_features_, wire_bytes,
                                 detected_features_)) {
         result = ModuleResult{validation_error};
+      } else if (WasmError feature_error =
+                     ValidateDetectedFeatures(*detected_features_)) {
+        result = ModuleResult{feature_error};
       }
     }
 
@@ -2683,7 +2588,8 @@ class ModuleDecoderImpl : public Decoder {
             type = type.AsExact();
           }
           TYPE_CHECK(type)
-          module->functions[index].declared = true;
+          DCHECK_LE(next_ordered_section_, kCodeSectionCode);
+          module->functions[index].declared_for_ref = true;
           if (tracer_) {
             tracer_->InitializerExpression(pc_, pc_ + length + 2, type);
           }
@@ -2718,15 +2624,19 @@ class ModuleDecoderImpl : public Decoder {
 
     auto sig = FixedSizeSignature<ValueType>::Returns(expected);
     FunctionBody body(&sig, this->pc_offset(), pc_, end_);
-    WasmDetectedFeatures detected;
     ConstantExpression result;
     {
       // We need a scope for the decoder because its destructor resets some Zone
       // elements, which has to be done before we reset the Zone afterwards.
+      // Only record `ref.func` declarations before the Code section; in later
+      // sections (Data), background streaming threads already read
+      // `declared_for_ref` concurrently.
+      WasmModule* module_for_declarations =
+          next_ordered_section_ <= kCodeSectionCode ? module : nullptr;
       WasmFullDecoder<Decoder::FullValidationTag, ConstantExpressionInterface,
                       kConstantExpression>
-          decoder(&init_expr_zone_, module, enabled_features_, &detected, body,
-                  module);
+          decoder(&init_expr_zone_, module, enabled_features_,
+                  detected_features_, body, module_for_declarations);
 
       uint32_t offset = this->pc_offset();
 
@@ -3006,8 +2916,14 @@ class ModuleDecoderImpl : public Decoder {
         type = kWasmFuncRef;
       } else {
         if (tracer_) tracer_->Description(" element type:");
+        const uint8_t* type_position = pc();
         type = consume_value_type(module_.get());
         if (V8_UNLIKELY(failed())) return {};
+        if (V8_UNLIKELY(!type.is_ref())) {
+          error(type_position,
+                "Only reference types can be used as element segment types");
+          return {};
+        }
       }
     } else {
       if (!backwards_compatible_mode) {
@@ -3144,7 +3060,7 @@ class ModuleDecoderImpl : public Decoder {
              expected.name().c_str(), entry_type.name().c_str());
       return index;
     }
-    func->declared = true;
+    func->declared_for_ref = true;
     return index;
   }
 
@@ -3173,12 +3089,6 @@ class ModuleDecoderImpl : public Decoder {
   // has been found to improve performance a bit over allocating a new {Zone}
   // each time.
   Zone init_expr_zone_{&allocator_, "constant expr. zone"};
-
-  // Instruction traces are decoded in DecodeInstTraceSection as a 3-tuple
-  // of the function index, function offset, and mark_id. In DecodeCodeSection,
-  // after the functions have been decoded this is translated to pairs of module
-  // offsets and mark ids.
-  std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> inst_traces_;
 };
 
 }  // namespace v8::internal::wasm

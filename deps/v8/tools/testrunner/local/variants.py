@@ -45,7 +45,6 @@ ALL_VARIANT_FLAGS = {
         "--no-fail",
     ],
     "sparkplug": ["--sparkplug"],
-    "maglev": ["--maglev"],
     "maglev_future": ["--maglev", "--maglev-future"],
     "maglev_no_turbofan": [
         "--maglev", "--no-turbofan",
@@ -99,7 +98,6 @@ ALL_VARIANT_FLAGS = {
         "--precise-object-pinning", "--scavenger-precise-object-pinning"
     ],
     # Turboshaft with Maglev as a frontend
-    "turbolev": ["--turbolev"],
     "turbolev_future": ["--turbolev-future"],
     "stress_turbolev_future": [
         "--turbolev-future",
@@ -107,6 +105,12 @@ ALL_VARIANT_FLAGS = {
     ],
     "concurrent_sparkplug": ["--concurrent-sparkplug", "--sparkplug"],
     "always_sparkplug": ["--always-sparkplug", "--sparkplug"],
+    # Sparkplug bytecode-register cache (x64/ARM64; inert elsewhere).
+    "sparkplug_reg_cache": [
+        "--sparkplug",
+        "--always-sparkplug",
+        "--sparkplug-reg-cache",
+    ],
     # This combines two orthogonal variants always_sparkplug and
     # stress_regexp_jit to use bot resources more effectively.
     "always_sparkplug_and_stress_regexp_jit": [
@@ -114,7 +118,6 @@ ALL_VARIANT_FLAGS = {
         "--sparkplug",
         "--regexp-tier-up-ticks=0",
     ],
-    "minor_ms": ["--minor-ms"],
     "no_lfa": ["--no-lazy-feedback-allocation"],
     "no_memory_protection_keys": ["--no-memory-protection-keys"],
     # No optimization means disable all optimizations. OptimizeFunctionOnNextCall
@@ -256,7 +259,6 @@ INCOMPATIBLE_FLAGS_PER_VARIANT = {
         kIncompatibleFlagsForNoLiftoff,
     "sparkplug": ["--jitless"],
     "concurrent_sparkplug": ["--jitless"],
-    "maglev": ["--jitless"],
     "maglev_future": ["--jitless"],
     "maglev_no_turbofan": [
         "--jitless",
@@ -277,10 +279,11 @@ INCOMPATIBLE_FLAGS_PER_VARIANT = {
         "--stress-concurrent-inlining",
     ],
     "stress_maglev_tests_with_turbofan": ["--jitless"],
-    "turbolev_future": ["--no-turbolev",],
-    "stress_turbolev_future": ["--no-turbolev",],
+    "turbolev_future": ["--jitless", "--no-turbolev"],
+    "stress_turbolev_future": ["--jitless", "--no-turbolev"],
     "always_sparkplug": ["--jitless"],
     "always_sparkplug_and_stress_regexp_jit": ["--jitless"],
+    "sparkplug_reg_cache": ["--jitless"],
     "code_serializer": [
         "--cache=after-execute", "--cache=full-code-cache", "--cache=none"
     ],
@@ -291,7 +294,8 @@ INCOMPATIBLE_FLAGS_PER_VARIANT = {
         "--no-regexp-tier-up", "--regexp-interpret-all", "--jitless"
     ],
     "assert_types": [
-        "--concurrent-recompilation", "--stress_concurrent_inlining"
+        "--concurrent-recompilation",
+        "--stress_concurrent_inlining",
     ],
     "wasm_assert_types": [
         # 'wasm_assert_types' disables Liftoff, which conflicts with flags that
@@ -392,7 +396,7 @@ INCOMPATIBLE_FLAGS_PER_BUILD_VARIABLE = {
         "--stress-concurrent-allocation", "--stress-concurrent-inlining",
         "--wasm-test-streaming"
     ],
-    "dict_property_const_tracking": ["--stress-concurrent-inlining"],
+    "dict_prototypes": ["--stress-concurrent-inlining"],
 }
 
 # Flags that lead to a contradiction when a certain extra-flag is present.
@@ -404,6 +408,11 @@ INCOMPATIBLE_FLAGS_PER_EXTRA_FLAG = {
     "--concurrent-recompilation": [
         "--predictable", "--assert-types", "--turboshaft-assert-types",
         "--single-threaded"
+    ],
+    # Conflicts when extra-flags (e.g. --gc-stress) and a test specify
+    # different values.
+    "--concurrent-recompilation-delay=*": [
+        "--concurrent-recompilation-delay=*"
     ],
     "--parallel-compile-tasks-for-eager-toplevel": ["--predictable"],
     "--parallel-compile-tasks-for-lazy": ["--predictable"],
@@ -417,6 +426,7 @@ INCOMPATIBLE_FLAGS_PER_EXTRA_FLAG = {
     ],
     "--wasm-generate-compilation-hints": ["--single-threaded"],
     "--trace-wasm-generate-compilation-hints": ["--single-threaded"],
+    "--no-turbo-fast-api-calls": ["--expose-fast-api"],
 }
 
 SLOW_VARIANTS = set([

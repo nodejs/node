@@ -527,7 +527,7 @@ std::ostream& operator<<(std::ostream& os, TruncateKind kind) {
   IF_SIMD128(V, I16x8ExtMulHighI8x16U, Operator::kCommutative, 2, 0, 1)        \
   IF_SIMD128(V, I16x8ExtAddPairwiseI8x16S, Operator::kNoProperties, 1, 0, 1)   \
   IF_SIMD128(V, I16x8ExtAddPairwiseI8x16U, Operator::kNoProperties, 1, 0, 1)   \
-  V(I8x16Splat, Operator::kNoProperties, 1, 0, 1)                              \
+  IF_SIMD128(V, I8x16Splat, Operator::kNoProperties, 1, 0, 1)                  \
   IF_SIMD128(V, I8x16Neg, Operator::kNoProperties, 1, 0, 1)                    \
   IF_SIMD128(V, I8x16Shl, Operator::kNoProperties, 2, 0, 1)                    \
   IF_SIMD128(V, I8x16ShrS, Operator::kNoProperties, 2, 0, 1)                   \
@@ -538,7 +538,7 @@ std::ostream& operator<<(std::ostream& os, TruncateKind kind) {
   IF_SIMD128(V, I8x16SubSatS, Operator::kNoProperties, 2, 0, 1)                \
   IF_SIMD128(V, I8x16MinS, Operator::kCommutative, 2, 0, 1)                    \
   IF_SIMD128(V, I8x16MaxS, Operator::kCommutative, 2, 0, 1)                    \
-  V(I8x16Eq, Operator::kCommutative, 2, 0, 1)                                  \
+  IF_SIMD128(V, I8x16Eq, Operator::kCommutative, 2, 0, 1)                      \
   IF_SIMD128(V, I8x16Ne, Operator::kCommutative, 2, 0, 1)                      \
   IF_SIMD128(V, I8x16GtS, Operator::kNoProperties, 2, 0, 1)                    \
   IF_SIMD128(V, I8x16GeS, Operator::kNoProperties, 2, 0, 1)                    \
@@ -553,7 +553,7 @@ std::ostream& operator<<(std::ostream& os, TruncateKind kind) {
   IF_SIMD128(V, I8x16RoundingAverageU, Operator::kCommutative, 2, 0, 1)        \
   IF_SIMD128(V, I8x16Popcnt, Operator::kNoProperties, 1, 0, 1)                 \
   IF_SIMD128(V, I8x16Abs, Operator::kNoProperties, 1, 0, 1)                    \
-  V(I8x16BitMask, Operator::kNoProperties, 1, 0, 1)                            \
+  IF_SIMD128(V, I8x16BitMask, Operator::kNoProperties, 1, 0, 1)                \
   IF_SIMD128(V, S128Zero, Operator::kNoProperties, 0, 0, 1)                    \
   IF_SIMD128(V, S128And, Operator::kAssociative | Operator::kCommutative, 2,   \
              0, 1)                                                             \
@@ -1787,12 +1787,6 @@ const OptionalOperator MachineOperatorBuilder::ChangeFloat16RawBitsToFloat64() {
   const Operator* MachineOperatorBuilder::Name() { return &cache_.k##Name; }
 OVERFLOW_OP_LIST(OVERFLOW_OP)
 #undef OVERFLOW_OP
-
-const Operator* MachineOperatorBuilder::TraceInstruction(uint32_t markid) {
-  return zone_->New<Operator1<uint32_t>>(
-      IrOpcode::kTraceInstruction, Operator::kNoDeopt | Operator::kNoThrow,
-      "TraceInstruction", 0, 1, 1, 0, 1, 0, markid);
-}
 
 const Operator* MachineOperatorBuilder::Load(LoadRepresentation rep) {
   DCHECK(!rep.IsMapWord());

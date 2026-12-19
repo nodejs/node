@@ -8,12 +8,14 @@
 #include <stddef.h>
 
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 
 #include "cppgc/common.h"
 #include "v8-data.h"          // NOLINT(build/include_directory)
 #include "v8-local-handle.h"  // NOLINT(build/include_directory)
+#include "v8-maybe.h"         // NOLINT(build/include_directory)
 #include "v8-promise.h"       // NOLINT(build/include_directory)
 #include "v8config.h"         // NOLINT(build/include_directory)
 
@@ -196,6 +198,12 @@ using InterruptCallback = void (*)(Isolate* isolate, void* data);
 using PrintCurrentStackTraceFilterCallback =
     bool (*)(Isolate* isolate, Local<String> script_name);
 
+// Returns true to print a stack frame, or false to print "<redacted>" instead.
+// See the origin-aware overload of Message::PrintCurrentStackTrace for which
+// script is passed in.
+using PrintCurrentStackTraceWithOriginFilterCallback = bool (*)(
+    Isolate* isolate, Local<String> script_name, bool is_shared_cross_origin);
+
 /**
  * This callback is invoked when the heap size is close to the heap limit and
  * V8 is likely to abort with out-of-memory error.
@@ -248,11 +256,10 @@ using LogEventCallback = void (*)(const char* name,
                                   int /* LogEventStatus */ status);
 
 // --- Crashkeys Callback ---
-// Deprecated: use V8::SetCrashKeyCallbacks instead.
-enum class CrashKeyId {
+enum class V8_DEPRECATED("Use V8::SetCrashKeyCallbacks instead") CrashKeyId {
   kIsolateAddress,
   kReadonlySpaceFirstPageAddress,
-  kMapSpaceFirstPageAddress V8_ENUM_DEPRECATE_SOON("Map space got removed"),
+  kMapSpaceFirstPageAddress V8_ENUM_DEPRECATED("Map space got removed"),
   kOldSpaceFirstPageAddress,
   kCodeRangeBaseAddress,
   kCodeSpaceFirstPageAddress,
@@ -261,7 +268,11 @@ enum class CrashKeyId {
   kSnapshotChecksumExpected,
 };
 
-using AddCrashKeyCallback = void (*)(CrashKeyId id, const std::string& value);
+START_ALLOW_USE_DEPRECATED()
+using AddCrashKeyCallback V8_DEPRECATED(
+    "Use V8::SetCrashKeyCallbacks instead") =
+    void (*)(CrashKeyId id, const std::string& value);
+END_ALLOW_USE_DEPRECATED()
 
 // --- CrashKey Callbacks ---
 using CrashKey = void*;
@@ -275,11 +286,11 @@ using AllocateCrashKeyCallback = CrashKey (*)(const char key[],
                                               CrashKeySize size);
 using SetCrashKeyCallback = void (*)(CrashKey key, std::string_view value);
 
-// Deprecated: use AllocateCrashKeyCallback / SetCrashKeyCallback with
-// V8::SetCrashKeyCallbacks instead.
-using AllocateCrashKeyStringCallback =
+using AllocateCrashKeyStringCallback V8_DEPRECATED(
+    "Use AllocateCrashKeyCallback with V8::SetCrashKeyCallbacks instead") =
     std::function<CrashKey(const char key[], CrashKeySize size)>;
-using SetCrashKeyStringCallback =
+using SetCrashKeyStringCallback V8_DEPRECATED(
+    "Use SetCrashKeyCallback with V8::SetCrashKeyCallbacks instead") =
     std::function<void(CrashKey key, const std::string_view value)>;
 
 // --- Enter/Leave Script Callback ---
@@ -300,13 +311,61 @@ struct ModifyCodeGenerationFromStringsResult {
  * Callback to check if codegen is allowed from a source object, and convert
  * the source to string if necessary. See: ModifyCodeGenerationFromStrings.
  */
-using ModifyCodeGenerationFromStringsCallback =
+using ModifyCodeGenerationFromStringsCallback V8_DEPRECATE_SOON(
+    "Use HostEnsureCanCompileStringsCallback and HostGetCodeForEvalCallback "
+    "instead.") =
     ModifyCodeGenerationFromStringsResult (*)(Local<Context> context,
                                               Local<Value> source);
-using ModifyCodeGenerationFromStringsCallback2 =
+using ModifyCodeGenerationFromStringsCallback2 V8_DEPRECATE_SOON(
+    "Use HostEnsureCanCompileStringsCallback and HostGetCodeForEvalCallback "
+    "instead.") =
     ModifyCodeGenerationFromStringsResult (*)(Local<Context> context,
                                               Local<Value> source,
                                               bool is_code_like);
+
+// --- Dynamic Code Compilation Callbacks ---
+
+/**
+ * Identifies the ECMAScript operation triggering dynamic code compilation
+ * in HostEnsureCanCompileStringsCallback.
+ */
+enum class CodeCompilationType {
+  kDirectEval,
+  kIndirectEval,
+  kFunction,
+};
+
+/**
+ * Callback corresponding to ECMA-262 HostGetCodeForEval(argument) (section
+ * 19.2.1.3).
+ *
+ * Invoked for Object arguments passed to eval() and dynamic Function
+ * constructors (CreateDynamicFunction). Implementations must only inspect
+ * |argument| and extract the underlying code string from host-defined
+ * "code-like" objects (such as TrustedScript), returning MaybeLocal<String>()
+ * (i.e. IsEmpty() == true, distinct from an empty string "") to represent
+ * ~no-code~. Implementations must not perform policy checks or throw
+ * exceptions.
+ */
+using HostGetCodeForEvalCallback =
+    MaybeLocal<String> (*)(Local<Context> context, Local<Object> argument);
+
+/**
+ * Callback corresponding to ECMA-262 HostEnsureCanCompileStrings (section
+ * 19.2.1.2).
+ *
+ * Invoked before compiling dynamically supplied code strings when code
+ * generation from strings is disallowed for |callee_context|.
+ *
+ * Returns true to allow compilation, or false to disallow compilation (causing
+ * V8 to throw an EvalError with the context's error message, unless the
+ * embedder threw a custom exception on the isolate, which V8 propagates).
+ */
+using HostEnsureCanCompileStringsCallback = bool (*)(
+    Local<Context> callee_context,
+    std::span<const Local<String>> parameter_strings, Local<String> body_string,
+    Local<String> code_string, CodeCompilationType compilation_type,
+    std::span<const Local<Value>> parameter_args, Local<Value> body_arg);
 
 // --- Failed Access Check Callback ---
 
@@ -325,7 +384,6 @@ using FailedAccessCheckCallback = void (*)(Local<Object> target,
                                            AccessType type, Local<Value> data);
 
 // --- WebAssembly compilation callbacks ---
-using ExtensionCallback = bool (*)(const FunctionCallbackInfo<Value>&);
 using WasmModuleCallback = bool (*)(Isolate* isolate, Local<Value> source);
 using WasmInstanceCallback = bool (*)(Isolate* isolate, Local<Value> source);
 

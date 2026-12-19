@@ -672,6 +672,47 @@ def _CheckDepsGitignored(input_api, output_api):
   ])
 
 
+def _CheckSecurityTriagingDocSync(input_api, output_api):
+  """Checks hotlist/component IDs match docs/security/triaging.md."""
+  triaging_doc = 'docs/security/triaging.md'
+  triage_script = 'agents/skills/v8-security-triaging/scripts/triage_report.py'
+  affected = {
+      f.UnixLocalPath() for f in input_api.AffectedFiles(include_deletes=False)
+  }
+  if affected.isdisjoint({triaging_doc, triage_script}):
+    return []
+
+  root = input_api.PresubmitLocalPath()
+  doc_path = input_api.os_path.join(root, 'docs', 'security', 'triaging.md')
+  script_path = input_api.os_path.join(root, 'agents', 'skills',
+                                       'v8-security-triaging', 'scripts',
+                                       'triage_report.py')
+  if not (input_api.os_path.isfile(doc_path) and
+          input_api.os_path.isfile(script_path)):
+    return []
+
+  import importlib.util
+  module_name = '_v8_security_triage_report_presubmit'
+  spec = importlib.util.spec_from_file_location(module_name, script_path)
+  module = importlib.util.module_from_spec(spec)
+  sys.modules[module_name] = module
+  try:
+    spec.loader.exec_module(module)
+  finally:
+    sys.modules.pop(module_name, None)
+
+  with open(doc_path, encoding='utf-8') as f:
+    missing = module.find_missing_triaging_doc_ids(f.read())
+  if not missing:
+    return []
+  return [
+      output_api.PresubmitError(
+          f'{triage_script} IDs are out of sync with {triaging_doc}:',
+          missing,
+      )
+  ]
+
+
 def _CommonChecks(input_api, output_api):
   """Checks common to both upload and commit."""
   # TODO(machenbach): Replace some of those checks, e.g. owners and copyright,
@@ -704,6 +745,7 @@ def _CommonChecks(input_api, output_api):
       _CheckMultiLineIfBraces,
       _CheckDepsGitignored,
       _CheckMarkdown,
+      _CheckSecurityTriagingDocSync,
   ]
 
   return sum([check(input_api, output_api) for check in checks], [])
@@ -721,6 +763,8 @@ def _SkipTreeCheck(input_api, output_api):
 
 def _CheckCommitMessageBugEntry(input_api, output_api):
   """Check that bug entries are well-formed in commit message."""
+  if not _HasUpstreamDescription(input_api):
+    return []
   bogus_bug_msg = (
       'Bogus BUG entry: {}. Please specify prefix:number for v8 or chromium '
       '(e.g. chromium:12345) or b/number for buganizer.')
@@ -746,24 +790,28 @@ def _CheckCommitMessageBugEntry(input_api, output_api):
   return [output_api.PresubmitError(r) for r in results]
 
 
-def _CheckLandOnChromiumBranch(input_api, output_api):
-  """Check that CLs landing on chromium branches have a reason."""
-  if not input_api.gerrit:
-    return []
-
+def _GetTargetBranch(input_api):
+  """Returns the normalized Gerrit target ref (e.g. 'refs/heads/main')."""
+  if not getattr(input_api, 'gerrit', None):
+    return None
   try:
     if input_api.change.issue and hasattr(input_api.gerrit, 'GetDestRef'):
       target_branch = input_api.gerrit.GetDestRef(input_api.change.issue)
     else:
       target_branch = input_api.gerrit.branch
   except Exception:
-    return []
-
+    return None
   if not target_branch:
-    return []
+    return None
   if not target_branch.startswith('refs/'):
     target_branch = 'refs/heads/%s' % target_branch
-  if not target_branch.startswith('refs/heads/chromium/'):
+  return target_branch
+
+
+def _CheckLandOnChromiumBranch(input_api, output_api):
+  """Check that CLs landing on chromium branches have a reason."""
+  target_branch = _GetTargetBranch(input_api)
+  if not target_branch or not target_branch.startswith('refs/heads/chromium/'):
     return []
   if '_' in target_branch:  # Allow merges to mini branches.
     return []
@@ -867,32 +915,23 @@ def _CheckNoexceptAnnotations(input_api, output_api):
 def _CheckMetagenHeaders(input_api, output_api):
   """Check that src/objects/all-objects.h includes every heap object header.
 
-  tools/metagen/metagen.py harvests the InstanceType enum from the class
-  declarations included by all-objects.h. A header with a V8_OBJECT /
-  V8_IT_ class that all-objects.h does not include is skipped without
-  error and its class gets no instance type, so check at upload time.
+  tools/metagen/metagen.py generates the InstanceType enum from the classes
+  in the headers that all-objects.h includes. A V8_OBJECT class in a header
+  that is not included gets no instance type, without an error.
 
-  The check requires direct inclusion because BUILD.gn declares only
-  all-objects.h as an input of the harvest. A header included through an
-  intermediate header is still harvested, but the intermediate is in
-  neither the action's inputs nor the depfile, so an incremental build
-  keeps a stale instance-types.h.
-
-  Includes are read textually, not by preprocessing, and conditional ones
-  count regardless of their guard: the harvest runs per build
-  configuration, so a header included only under V8_INTL_SUPPORT is
-  harvested in the configurations that enable it.
+  Includes are matched as text in all-objects.h only, so a header has to
+  be included there directly, and an include under an #if counts. metagen
+  runs per build configuration and parses a header included only under
+  V8_INTL_SUPPORT in the configurations that define it.
   """
   import subprocess
   v8_root = input_api.PresubmitLocalPath()
   join = input_api.os_path.join
 
-  # A header takes part in the harvest if it declares a V8_OBJECT /
-  # V8_ABSTRACT_OBJECT class or carries a `V8_IT_<name>` marker, which is
-  # a member of the class body. Leading whitespace is allowed for both;
-  # requiring the marker at the start of its line is what keeps a
-  # comment that mentions a marker out. object-macros.h matches
-  # structurally because it defines the markers themselves; exclude it.
+  # Find the headers with a V8_OBJECT or V8_ABSTRACT_OBJECT class or a
+  # V8_IT_ marker. The match is anchored at the start of the line so that
+  # comments mentioning a marker do not match. object-macros.h defines the
+  # markers and is excluded.
   marker_regex = (
       r"^[[:space:]]*V8_(ABSTRACT_)?OBJECT|^[[:space:]]*V8_IT_[A-Z_]+")
   try:
@@ -928,9 +967,8 @@ def _CheckMetagenHeaders(input_api, output_api):
   return [
       output_api.PresubmitError("\n".join([
           f"{aggregate} no longer includes every heap object header.",
-          "These headers carry a V8_OBJECT/V8_IT_ marker but are not "
-          "included there, so metagen either misses their classes or "
-          "harvests them through a header the build does not depend on:",
+          "These headers have a V8_OBJECT/V8_IT_ marker but are not "
+          "included there directly, so metagen may miss their classes:",
       ] + [f"    {h}" for h in missing] + [
           f"Add them to {aggregate}.",
       ]))
@@ -1011,21 +1049,34 @@ def _CheckBannedCpp(input_api, output_api):
 
 def _CheckPublicApiHeaders(input_api, output_api):
   """Checks public API headers under include/ for banned patterns."""
+  # Each entry is (regex_pattern, message, optional_files_to_skip_tuple).
   bad_public_api = [
       (
           r'^\s*#\s*(?:ifdef\s+DEBUG\b|if\s+defined\s*\(\s*DEBUG\s*\))',
           'Use #ifdef V8_ENABLE_CHECKS instead of #ifdef DEBUG in public API '
           'headers.',
+          (r'^include[\\\/]v8config\.h$',),
+      ),
+      (
+          r'^\s*#\s*include\s*(?:<(?:fstream|iostream|regex|sstream)>|'
+          r'"(?:fstream|iostream|regex|sstream)")',
+          'Heavyweight C++ standard library headers (<fstream>, <iostream>, '
+          '<regex>, <sstream>) are banned in public API headers.',
+          (),
       ),
   ]
 
-  compiled_checks = [(pattern, input_api.re.compile(pattern), message)
-                     for pattern, message in bad_public_api]
+  compiled_checks = [(
+      pattern,
+      input_api.re.compile(pattern),
+      message,
+      [input_api.re.compile(skip) for skip in skips],
+  ) for pattern, message, skips in bad_public_api]
 
   def file_filter(x):
     return input_api.FilterSourceFile(
         x,
-        files_to_skip=_EXCLUDED_PATHS + (r'^include[\\\/]v8config\.h$',),
+        files_to_skip=_EXCLUDED_PATHS,
         files_to_check=[r'^include[\\\/].*\.h$'])
 
   errors = []
@@ -1035,7 +1086,9 @@ def _CheckPublicApiHeaders(input_api, output_api):
       code_line = line.split('//', 1)[0]
       if not code_line.strip():
         continue
-      for raw_pattern, compiled_regex, message in compiled_checks:
+      for raw_pattern, compiled_regex, message, skip_regexes in compiled_checks:
+        if any(skip_re.search(local_path) for skip_re in skip_regexes):
+          continue
         if compiled_regex.search(code_line):
           errors.append(
               output_api.PresubmitError(
@@ -1082,7 +1135,7 @@ _MAX_COMMIT_LINE_LENGTH = 72
 _PRIORITY_PREFIX_RE = re.compile(r'^\[P([0-4])\]\s*')
 
 _COMMIT_FOOTER_RE = re.compile(
-    r'^(?:[A-Z][A-Za-z0-9]*-[A-Za-z0-9-]+:|(?:Bug|Fixed|Test):|[A-Z][A-Z0-9_]*=)'
+    r'^(?:[A-Z][A-Za-z0-9]*-[A-Za-z0-9-]+:|(?:Bug|Fixed|Test):|[A-Z][A-Z0-9_]*=\S+$)'
 )
 
 _LOCAL_PATH_RE = re.compile(
@@ -1100,8 +1153,42 @@ def _IsAiAgent(input_api):
       str(input_api.environ.get(var, '')).lower() not in ('', '0', 'false')
       for var in _AI_AGENT_ENV_VARS):
     return True
+  return False
+
+
+def _HasUpstreamDescription(input_api):
+  """Returns True when FullDescriptionText() is the upstream CL description.
+
+  On initial human uploads (`not input_api.change.issue`), `git cl upload` runs
+  presubmit hooks on the raw local commit log before opening the interactive
+  editor for the user to write the CL description.
+  """
+  return bool(
+      input_api.change.issue or getattr(input_api, 'is_committing', False) or
+      _IsAiAgent(input_api))
+
+
+def _IsMergeOrRevert(input_api):
+  """Returns True for release-branch merges, cherry-picks, and reverts."""
+  target_branch = _GetTargetBranch(input_api)
+  if target_branch and target_branch not in ('refs/heads/main',
+                                             'refs/heads/master'):
+    return True
   desc = input_api.change.FullDescriptionText() or ''
-  return bool(input_api.re.search(r'^TAG=agy\b', desc, input_api.re.MULTILINE))
+  if input_api.re.search(
+      r'^(?:\(cherry picked from commit [0-9a-f]+\)|'
+      r"Original change's description:|"
+      r'This reverts commit [0-9a-f]+)', desc, input_api.re.MULTILINE):
+    return True
+  for line in desc.splitlines():
+    stripped = line.strip()
+    if stripped and not stripped.startswith('#'):
+      return bool(
+          input_api.re.match(
+              r'^(?:\[(?:merge|M\d+(?:-[A-Za-z0-9]+)?)\]\s*|'
+              r'Merged:\s+|(?:Merge|Revert)\s+)', stripped,
+              input_api.re.IGNORECASE))
+  return False
 
 
 def _IsPriorityPrefixEnabled(input_api):
@@ -1123,7 +1210,8 @@ def _IsPriorityPrefixEnabled(input_api):
 
 def _CheckPriorityPrefix(input_api, output_api):
   """Requires a [P0]-[P4] title prefix on upload and strips it before commit."""
-  if getattr(input_api, 'no_diffs', False):
+  if getattr(input_api, 'no_diffs',
+             False) or not _HasUpstreamDescription(input_api):
     return []
   desc = input_api.change.FullDescriptionText() or ''
   lines = [
@@ -1170,6 +1258,8 @@ def _CheckPriorityPrefix(input_api, output_api):
 
 def _CheckNoLocalPathsInDescription(input_api, output_api):
   """Rejects local workstation paths in the CL description."""
+  if not _HasUpstreamDescription(input_api) or _IsMergeOrRevert(input_api):
+    return []
   desc = input_api.change.FullDescriptionText() or ''
   hits = [
       f'  Line {i}: "{m.group(0)}"'
@@ -1188,6 +1278,8 @@ def _CheckNoLocalPathsInDescription(input_api, output_api):
 
 def _CheckDescriptionFooters(input_api, output_api):
   """Checks footer placement and single Change-Id for all CLs."""
+  if not _HasUpstreamDescription(input_api):
+    return []
   desc = input_api.change.FullDescriptionText() or ''
   lines = [
       l.strip()
@@ -1195,15 +1287,16 @@ def _CheckDescriptionFooters(input_api, output_api):
       if l.strip() and not l.lstrip().startswith('#')
   ]
   errors = []
-  in_tags = False
-  for line in lines[1:]:
-    if line.startswith(('TAG=', 'CONV=')):
-      in_tags = True
-    elif in_tags and not _COMMIT_FOOTER_RE.match(line):
-      errors.append(
-          'TAG= and CONV= lines must be placed at the bottom of the commit '
-          'description.')
-      break
+  if not _IsMergeOrRevert(input_api):
+    in_tags = False
+    for line in lines[1:]:
+      if input_api.re.match(r'^(?:TAG|CONV)=\S+$', line):
+        in_tags = True
+      elif in_tags and not _COMMIT_FOOTER_RE.match(line):
+        errors.append(
+            'TAG= and CONV= lines must be placed at the bottom of the commit '
+            'description.')
+        break
   if sum(1 for l in lines if l.startswith('Change-Id:')) > 1:
     errors.append('Multiple Change-Id lines detected in commit description.')
   return [output_api.PresubmitError(e) for e in errors]
@@ -1274,6 +1367,8 @@ def _CheckAgentDescription(input_api, output_api):
 
 def _CheckRegressionTest(input_api, output_api):
   """Requires a test/ modification when Fixed: is present and src/ is modified."""
+  if not _HasUpstreamDescription(input_api) or _IsMergeOrRevert(input_api):
+    return []
   desc = input_api.change.FullDescriptionText() or ''
   if not input_api.re.search(r'^Fixed:[ \t]*\S+', desc, input_api.re.MULTILINE):
     return []

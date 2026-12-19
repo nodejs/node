@@ -9,6 +9,7 @@
 // Include the non-inl header before the rest of the headers.
 
 #include <algorithm>
+#include <optional>
 #include <type_traits>
 
 #include "src/base/bits.h"
@@ -346,6 +347,16 @@ inline void MaglevAssembler::StoreTaggedFieldNoWriteBarrier(
 #endif  // !V8_TARGET_ARCH_X64 && !V8_TARGET_ARCH_ARM64 &&
         // !V8_TARGET_ARCH_LOONG64
 
+#if !V8_TARGET_ARCH_ARM64
+inline void MaglevAssembler::JumpIfInt32IndexOutOfBounds(Register index,
+                                                         Register length,
+                                                         Label* target) {
+  // This also handles negative indices.
+  SignExtend32To64Bits(index, index);
+  CompareIntPtrAndJumpIf(index, length, kUnsignedGreaterThanEqual, target);
+}
+#endif  // !V8_TARGET_ARCH_ARM64
+
 #if !defined(V8_TARGET_ARCH_RISCV64) && !defined(V8_TARGET_ARCH_LOONG64)
 
 inline void MaglevAssembler::CompareInstanceTypeAndJumpIf(
@@ -392,8 +403,8 @@ template <typename NodeT>
 inline void MaglevAssembler::CompareUInt32AndEmitEagerDeoptIf(
     Register reg, int imm, Condition cond, DeoptimizeReason reason,
     NodeT* node) {
-  Cmp(reg, imm);
-  EmitEagerDeoptIf(cond, reason, node);
+  RecordComment("-- Jump to eager deopt");
+  CompareInt32AndJumpIf(reg, imm, cond, GetDeoptLabel(node, reason));
 }
 #endif
 
@@ -417,6 +428,66 @@ inline void MaglevAssembler::CompareInt32AndBranch(Register r1, Register r2,
                         if_false == next_block);
 }
 
+// static
+inline std::optional<int32_t> MaglevAssembler::TryGetInt32Immediate(
+    Input input) {
+  ValueNode* node = input.node();
+  if (auto* constant = node->TryCast<Int32Constant>()) {
+    return constant->value();
+  }
+  if (auto* constant = node->TryCast<Uint32Constant>()) {
+    // The bits the register would hold: above INT32_MAX they are a negative
+    // immediate, which an unsigned condition reads as the constant's value.
+    return static_cast<int32_t>(constant->value());
+  }
+  return std::nullopt;
+}
+
+// static
+inline std::optional<MaglevAssembler::ImmediateCompare>
+MaglevAssembler::TryGetImmediateCompare(Input left, Input right,
+                                        Condition cond) {
+  // A Uint32Constant is only ordered unsigned, which keeps the value of its
+  // bits above INT32_MAX. An Int32Constant is ordered either way: a bounds
+  // check compares its index unsigned against the length.
+  DCHECK_IMPLIES(
+      left.node()->Is<Uint32Constant>() || right.node()->Is<Uint32Constant>(),
+      !IsSignedCondition(cond));
+  if (auto value = TryGetInt32Immediate(right)) {
+    return ImmediateCompare{ToRegister(left), *value, cond};
+  }
+  if (auto value = TryGetInt32Immediate(left)) {
+    return ImmediateCompare{ToRegister(right), *value, CommuteCondition(cond)};
+  }
+  return std::nullopt;
+}
+
+inline void MaglevAssembler::CompareInt32AndJumpIf(Input left, Input right,
+                                                   Condition cond,
+                                                   Label* target,
+                                                   Label::Distance distance) {
+  if (auto imm = TryGetImmediateCompare(left, right, cond)) {
+    CompareInt32AndJumpIf(imm->reg, imm->value, imm->cond, target, distance);
+  } else {
+    CompareInt32AndJumpIf(ToRegister(left), ToRegister(right), cond, target,
+                          distance);
+  }
+}
+
+inline void MaglevAssembler::CompareInt32AndBranch(Input left, Input right,
+                                                   Condition cond,
+                                                   BasicBlock* if_true,
+                                                   BasicBlock* if_false,
+                                                   BasicBlock* next_block) {
+  if (auto imm = TryGetImmediateCompare(left, right, cond)) {
+    CompareInt32AndBranch(imm->reg, imm->value, imm->cond, if_true, if_false,
+                          next_block);
+  } else {
+    CompareInt32AndBranch(ToRegister(left), ToRegister(right), cond, if_true,
+                          if_false, next_block);
+  }
+}
+
 inline void MaglevAssembler::CompareIntPtrAndBranch(Register r1, int32_t value,
                                                     Condition cond,
                                                     BasicBlock* if_true,
@@ -425,6 +496,28 @@ inline void MaglevAssembler::CompareIntPtrAndBranch(Register r1, int32_t value,
   CompareIntPtrAndBranch(r1, value, cond, if_true->label(), Label::kFar,
                          if_true == next_block, if_false->label(), Label::kFar,
                          if_false == next_block);
+}
+
+inline void MaglevAssembler::CompareTaggedAndBranch(
+    Register r1, Tagged<Smi> value, Condition cond, BasicBlock* if_true,
+    BasicBlock* if_false, BasicBlock* next_block) {
+  // Branch's fallthrough resolution, around CompareTaggedAndJumpIf.
+  if (if_false == next_block) {
+    if (if_true == next_block) {
+      // If both paths are a fallthrough, do nothing.
+      DCHECK_EQ(if_true, if_false);
+      return;
+    }
+    // Jump over the false block if true, otherwise fall through into it.
+    CompareTaggedAndJumpIf(r1, value, cond, if_true->label());
+  } else {
+    // Jump to the false block if true.
+    CompareTaggedAndJumpIf(r1, value, NegateCondition(cond), if_false->label());
+    // Jump to the true block if it's not the next block.
+    if (if_true != next_block) {
+      Jump(if_true->label());
+    }
+  }
 }
 
 inline void MaglevAssembler::Branch(Condition condition, BasicBlock* if_true,
@@ -455,6 +548,24 @@ inline void MaglevAssembler::Branch(Condition condition, Label* if_true,
       Jump(if_true, true_distance);
     }
   }
+}
+
+inline std::optional<bool> MaglevAssembler::TryEvaluateIsRootConstant(
+    Input input, RootIndex root_index) {
+  DCHECK(RootsTable::IsImmortalImmovable(root_index));
+  ValueNode* node = input.node();
+  if (!IsConstantNode(node->opcode())) {
+    DCHECK(!input.operand().IsConstant());
+    return std::nullopt;
+  }
+  if (auto* constant = node->TryCast<RootConstant>()) {
+    if (constant->index() == root_index) return true;
+    DCHECK(RootsTable::IsImmortalImmovable(constant->index()));
+    return isolate()->root(constant->index()) == isolate()->root(root_index);
+  }
+  // Immortal-immovable roots are canonicalized to RootConstant by
+  // Graph::GetConstant.
+  return false;
 }
 
 inline void MaglevAssembler::LoadTaggedField(Register result,
@@ -905,7 +1016,7 @@ inline void MaglevAssembler::SmiTagInt32AndJumpIfSuccess(
     JumpIf(cond, success, distance);
   } else {
     SmiTag(dst, src);
-    jmp(success);
+    Jump(success);
   }
 }
 
@@ -1116,6 +1227,9 @@ inline void MaglevAssembler::DefineLazyDeoptPoint(LazyDeoptInfo* info) {
 
 inline void MaglevAssembler::DefineExceptionHandlerPoint(NodeBase* node) {
   ExceptionHandlerInfo* info = node->exception_handler_info();
+#ifdef DEBUG
+  info->mark_codegen_registered();
+#endif
   if (!info->HasExceptionHandler()) return;
   info->set_pc_offset(pc_offset_for_safepoint());
   code_gen_state()->PushHandlerInfo(node);
@@ -1246,6 +1360,68 @@ inline void MaglevAssembler::AssertElidedWriteBarrier(
   Jump(deferred_write_barrier_check);
   bind(*ok);
 #endif  // V8_VERIFY_WRITE_BARRIERS
+}
+
+inline void MaglevAssembler::LoadFloatDataViewElement(DoubleRegister result,
+                                                      Register data_pointer,
+                                                      Register index,
+                                                      ExternalArrayType type,
+                                                      bool reverse_byte_order) {
+  switch (type) {
+    case ExternalArrayType::kExternalFloat16Array:
+      if (reverse_byte_order) {
+        LoadUnalignedFloat16AndReverseByteOrder(result, data_pointer, index);
+      } else {
+        LoadUnalignedFloat16(result, data_pointer, index);
+      }
+      break;
+    case ExternalArrayType::kExternalFloat32Array:
+      if (reverse_byte_order) {
+        LoadUnalignedFloat32AndReverseByteOrder(result, data_pointer, index);
+      } else {
+        LoadUnalignedFloat32(result, data_pointer, index);
+      }
+      break;
+    case ExternalArrayType::kExternalFloat64Array:
+      if (reverse_byte_order) {
+        LoadUnalignedFloat64AndReverseByteOrder(result, data_pointer, index);
+      } else {
+        LoadUnalignedFloat64(result, data_pointer, index);
+      }
+      break;
+    default:
+      UNREACHABLE();
+  }
+}
+
+inline void MaglevAssembler::StoreFloatDataViewElement(
+    DoubleRegister value, Register data_pointer, Register index,
+    ExternalArrayType type, bool reverse_byte_order) {
+  switch (type) {
+    case ExternalArrayType::kExternalFloat16Array:
+      if (reverse_byte_order) {
+        ReverseByteOrderAndStoreUnalignedFloat16(data_pointer, index, value);
+      } else {
+        StoreUnalignedFloat16(data_pointer, index, value);
+      }
+      break;
+    case ExternalArrayType::kExternalFloat32Array:
+      if (reverse_byte_order) {
+        ReverseByteOrderAndStoreUnalignedFloat32(data_pointer, index, value);
+      } else {
+        StoreUnalignedFloat32(data_pointer, index, value);
+      }
+      break;
+    case ExternalArrayType::kExternalFloat64Array:
+      if (reverse_byte_order) {
+        ReverseByteOrderAndStoreUnalignedFloat64(data_pointer, index, value);
+      } else {
+        StoreUnalignedFloat64(data_pointer, index, value);
+      }
+      break;
+    default:
+      UNREACHABLE();
+  }
 }
 
 }  // namespace maglev

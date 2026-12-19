@@ -471,6 +471,16 @@ void RawMachineAssembler::MarkControlDeferred(Node* control_node) {
         return;
       case IrOpcode::kIfTrue: {
         Node* branch = NodeProperties::GetControlInput(control_node);
+        Node* cond = NodeProperties::GetValueInput(branch, 0);
+        if (cond->opcode() == IrOpcode::kInt32Constant) {
+          if (OpParameter<int32_t>(cond->op()) == 0) {
+            // Unreachable edge of a constant-condition branch.
+            return;
+          }
+          // Always-taken edge: walk past to the real controlling branch.
+          control_node = NodeProperties::GetControlInput(branch);
+          continue;
+        }
         BranchHint hint = BranchHintOf(branch->op());
         if (hint == BranchHint::kTrue) {
           // The other possibility is also deferred, so the responsible branch
@@ -484,6 +494,16 @@ void RawMachineAssembler::MarkControlDeferred(Node* control_node) {
       }
       case IrOpcode::kIfFalse: {
         Node* branch = NodeProperties::GetControlInput(control_node);
+        Node* cond = NodeProperties::GetValueInput(branch, 0);
+        if (cond->opcode() == IrOpcode::kInt32Constant) {
+          if (OpParameter<int32_t>(cond->op()) != 0) {
+            // Unreachable edge of a constant-condition branch.
+            return;
+          }
+          // Always-taken edge: walk past to the real controlling branch.
+          control_node = NodeProperties::GetControlInput(branch);
+          continue;
+        }
         BranchHint hint = BranchHintOf(branch->op());
         if (hint == BranchHint::kFalse) {
           // The other possibility is also deferred, so the responsible branch

@@ -57,7 +57,7 @@ transitioning javascript builtin FastFunctionPrototypeBind(
         // AccessorInfo objects. If so, their value can be recomputed even if
         // the actual value on the object changes.
 
-        if (fn.map.bit_field3.number_of_own_descriptors <
+        if (LoadNumberOfOwnDescriptors(fn.map) <
             kMinDescriptorsForFastBindAndWrap) {
           goto Slow;
         }

@@ -341,6 +341,31 @@ TEST_F(DebugTest, DebugInfo) {
   CHECK(!HasBreakInfo(bar));
 }
 
+// DebugInfos are looked up by SharedFunctionInfo::unique_id. Copying a
+// SharedFunctionInfo must not copy the id.
+TEST_F(DebugTest, DebugInfoOfCopiedSharedFunctionInfo) {
+  LocalContext env;
+  v8::HandleScope scope(env.isolate());
+  v8::Local<v8::Function> foo =
+      CompileFunction(&env, "function foo(){}", "foo");
+  i::DirectHandle<i::SharedFunctionInfo> shared(
+      i::Cast<i::JSFunction>(v8::Utils::OpenDirectHandle(*foo))->shared(),
+      i_isolate());
+
+  i::DirectHandle<i::SharedFunctionInfo> clone =
+      i_isolate()->factory()->CloneSharedFunctionInfo(shared);
+  i::DirectHandle<i::SharedFunctionInfo> other =
+      i_isolate()->factory()->CloneSharedFunctionInfo(shared);
+  i_isolate()->debug()->GetOrCreateDebugInfo(shared);
+  CHECK(shared->HasDebugInfo(i_isolate()));
+  CHECK(!clone->HasDebugInfo(i_isolate()));
+
+  other->CopyFrom(*shared, i_isolate());
+  CHECK(!other->HasDebugInfo(i_isolate()));
+  shared->CopyFrom(*clone, i_isolate());
+  CHECK(shared->HasDebugInfo(i_isolate()));
+}
+
 // Test that a break point can be set at an IC store location.
 TEST_F(DebugTest, BreakPointICStore) {
   break_point_hit_count = 0;
@@ -3609,11 +3634,8 @@ TEST_F(DebugTest, ContextData) {
   // Set and check different data values.
   v8::Local<v8::String> data_1 = v8_str(isolate, "1");
   v8::Local<v8::String> data_2 = v8_str(isolate, "2");
-  START_ALLOW_USE_DEPRECATED()
-  // TODO(b/570436596): Migrate to V3.
-  context_1->SetEmbedderDataV2(0, data_1);
-  context_2->SetEmbedderDataV2(0, data_2);
-  END_ALLOW_USE_DEPRECATED()
+  context_1->SetEmbedderDataV3(0, data_1);
+  context_2->SetEmbedderDataV3(0, data_2);
   CHECK(v8::Local<v8::Value>::Cast(context_1->GetEmbedderDataV2(0))
             ->StrictEquals(data_1));
   CHECK(v8::Local<v8::Value>::Cast(context_2->GetEmbedderDataV2(0))
@@ -4310,6 +4332,7 @@ TEST_F(DebugTest, DebugBreakOffThreadTerminate) {
   env.isolate()->RequestInterrupt(BreakRightNow, nullptr);
   CompileRun("while (true);");
   CHECK(try_catch.HasTerminated());
+  env.isolate()->CancelTerminateExecution();
 }
 
 // This tag value has been picked arbitrarily between 0 and
@@ -4335,7 +4358,7 @@ class ArchiveRestoreThread : public v8::internal::SandboxableThread,
       v8::Local<v8::Context> context = v8::Context::New(isolate_);
       v8::Context::Scope context_scope(context);
       auto callback = [](const v8::FunctionCallbackInfo<v8::Value>& info) {
-        v8::Local<v8::Value> value = info.DataV2().As<v8::Value>();
+        v8::Local<v8::Value> value = info.Data().As<v8::Value>();
         CHECK(value->IsExternal());
         auto art = static_cast<ArchiveRestoreThread*>(
             v8::Local<v8::External>::Cast(value)->Value(
@@ -4644,10 +4667,9 @@ TEST_F(DebugTest, BreakLocationIterator) {
   Handle<i::SharedFunctionInfo> shared(function->shared(), i_isolate);
 
   EnableDebugger(isolate);
-  CHECK(i_isolate->debug()->EnsureBreakInfo(shared));
-  i_isolate->debug()->PrepareFunctionForDebugExecution(shared);
-
-  Handle<i::DebugInfo> debug_info(shared->GetDebugInfo(i_isolate), i_isolate);
+  Handle<i::DebugInfo> debug_info;
+  CHECK(i_isolate->debug()->EnsureBreakInfo(shared).ToHandle(&debug_info));
+  i_isolate->debug()->PrepareFunctionForDebugExecution(debug_info);
 
   {
     i::BreakIterator iterator(debug_info);
@@ -4699,7 +4721,7 @@ TEST_F(DebugTest, EnsureBreakInfoFailedSourcePositions) {
   EnableDebugger(isolate);
   // EnsureBreakInfo fails because source position collection fails due to
   // exhausted stack.
-  CHECK(!i_isolate->debug()->EnsureBreakInfo(shared));
+  CHECK(i_isolate->debug()->EnsureBreakInfo(shared).is_null());
   CHECK(!shared->HasBreakInfo(i_isolate));
 
   // Verify SetBreakpoint also fails gracefully when stack is exhausted.
@@ -4712,7 +4734,7 @@ TEST_F(DebugTest, EnsureBreakInfoFailedSourcePositions) {
   i_isolate->stack_guard()->SetStackLimit(original_limit);
 
   // When conditions are right, EnsureBreakInfo can be retried successfully.
-  CHECK(i_isolate->debug()->EnsureBreakInfo(shared));
+  CHECK(!i_isolate->debug()->EnsureBreakInfo(shared).is_null());
   CHECK(shared->HasBreakInfo(i_isolate));
   CHECK(shared->GetBytecodeArray(i_isolate)->HasSourcePositionTable());
 
@@ -4992,6 +5014,59 @@ TEST_F(DebugTest, DebugEvaluateNoSideEffect) {
     if (failed) isolate->clear_exception();
   }
   DisableDebugger(env.isolate());
+}
+
+TEST_F(DebugTest, OsrWithInstrumentedDebugBytecode) {
+  i::v8_flags.allow_natives_syntax.Set(true);
+  LocalContext env;
+  v8::Isolate* isolate = env.isolate();
+  v8::HandleScope scope(isolate);
+  EnableDebugger(isolate);
+
+  CompileRun(
+      "let holder = {x: 0};\n"
+      "function hot(n, mutate) {\n"
+      "  let s = 0;\n"
+      "  if (mutate) holder.x = n;\n"
+      "  for (let i = 0; i < n; i++) {\n"
+      "    if (i === 50) %OptimizeOsr();\n"
+      "    s += i;\n"
+      "  }\n"
+      "  return s;\n"
+      "}\n"
+      "%PrepareFunctionForOptimization(hot);\n"
+      "hot(1, false);\n");
+
+  // Side-effect-free evaluation leaves `hot` in kRequiresRuntimeChecks with an
+  // instrumented DebugBytecodeArray installed even though HasBreakInfo() is
+  // false.
+  v8::MaybeLocal<v8::Value> eval_res = v8::debug::EvaluateGlobal(
+      isolate, v8_str(isolate, "hot(1, false)"),
+      v8::debug::EvaluateGlobalMode::kDisableBreaksAndThrowOnSideEffect);
+  CHECK(!eval_res.IsEmpty());
+
+  i::DirectHandle<i::JSFunction> hot =
+      i::Cast<i::JSFunction>(v8::Utils::OpenDirectHandle(*CompileRun("hot")));
+  std::optional<i::Tagged<i::DebugInfo>> debug_info =
+      hot->shared()->TryGetDebugInfo(i_isolate());
+  CHECK(debug_info.has_value());
+  CHECK(!hot->shared()->HasBreakInfo(i_isolate()));
+  CHECK(debug_info.value()->HasInstrumentedBytecodeArray());
+
+  // Triggering OSR (both concurrently and synchronously) while the frame runs
+  // the instrumented debug bytecode must skip OSR instead of failing the
+  // BytecodeArray check in OnStackReplacement.
+  v8::Local<v8::Value> res = CompileRun("hot(100, false)");
+  CHECK_EQ(4950, res->Int32Value(env.local()).FromJust());
+  {
+    bool prev_concurrent_osr = i::v8_flags.concurrent_osr;
+    i::v8_flags.concurrent_osr.Set(false);
+    v8::Local<v8::Value> sync_res = CompileRun("hot(100, false)");
+    CHECK_EQ(4950, sync_res->Int32Value(env.local()).FromJust());
+    i::v8_flags.concurrent_osr.Set(prev_concurrent_osr);
+  }
+
+  DisableDebugger(isolate);
 }
 
 TEST_F(DebugTest, DebugEvaluateGlobalSharedCrossOrigin) {
@@ -6208,8 +6283,9 @@ TEST_F(DebugTest, TerminateOnResumeAtBreakpoint) {
     CHECK(val.IsEmpty());
     CHECK(try_catch.HasTerminated());
     CHECK_EQ(delegate.break_count(), 1);
+    env.isolate()->CancelTerminateExecution();
   }
-  // Exiting the TryCatch brought the isolate back to a state where JavaScript
+  // Canceling termination brought the isolate back to a state where JavaScript
   // can be executed.
   ExpectInt32("1 + 1", 2);
   v8::debug::SetDebugDelegate(env.isolate(), nullptr);
@@ -6262,8 +6338,9 @@ TEST_F(DebugTest, TerminateOnResumeRunMicrotaskAtBreakpoint) {
     CHECK(try_catch.HasTerminated());
     CHECK_EQ(delegate.break_count(), 1);
     CHECK(microtask_one_ran);
+    env.isolate()->CancelTerminateExecution();
   }
-  // Exiting the TryCatch brought the isolate back to a state where JavaScript
+  // Canceling termination brought the isolate back to a state where JavaScript
   // can be executed.
   ExpectInt32("1 + 1", 2);
   v8::debug::SetDebugDelegate(env.isolate(), nullptr);
@@ -6298,8 +6375,9 @@ TEST_F(DebugTest, TerminateOnResumeRunJavaScriptAtBreakpoint) {
     CHECK(val.IsEmpty());
     CHECK(try_catch.HasTerminated());
     CHECK_EQ(delegate.break_count(), 1);
+    env.isolate()->CancelTerminateExecution();
   }
-  // Exiting the TryCatch brought the isolate back to a state where JavaScript
+  // Canceling termination brought the isolate back to a state where JavaScript
   // can be executed.
   ExpectInt32("1 + 1", 2);
   ExpectInt32("globalVariable", 1);
@@ -6329,8 +6407,9 @@ TEST_F(DebugTest, TerminateOnResumeAtException) {
     CHECK(try_catch.HasTerminated());
     CHECK_EQ(delegate.break_count(), 0);
     CHECK_EQ(delegate.exception_thrown_count(), 1);
+    env.isolate()->CancelTerminateExecution();
   }
-  // Exiting the TryCatch brought the isolate back to a state where JavaScript
+  // Canceling termination brought the isolate back to a state where JavaScript
   // can be executed.
   ExpectInt32("1 + 1", 2);
   v8::debug::SetDebugDelegate(env.isolate(), nullptr);
@@ -6353,8 +6432,9 @@ TEST_F(DebugTest, TerminateOnResumeAtBreakOnEntry) {
     CHECK(val.IsEmpty());
     CHECK(try_catch.HasTerminated());
     CHECK_EQ(delegate.exception_thrown_count(), 0);
+    env.isolate()->CancelTerminateExecution();
   }
-  // Exiting the TryCatch brought the isolate back to a state where JavaScript
+  // Canceling termination brought the isolate back to a state where JavaScript
   // can be executed.
   ExpectInt32("1 + 1", 2);
   v8::debug::SetDebugDelegate(env.isolate(), nullptr);
@@ -6381,8 +6461,9 @@ TEST_F(DebugTest, TerminateOnResumeAtBreakOnEntryUserDefinedFunction) {
     CHECK(val.IsEmpty());
     CHECK(try_catch.HasTerminated());
     CHECK_EQ(delegate.exception_thrown_count(), 0);
+    env.isolate()->CancelTerminateExecution();
   }
-  // Exiting the TryCatch brought the isolate back to a state where JavaScript
+  // Canceling termination brought the isolate back to a state where JavaScript
   // can be executed.
   ExpectInt32("1 + 1", 2);
   v8::debug::SetDebugDelegate(env.isolate(), nullptr);
@@ -6408,8 +6489,9 @@ TEST_F(DebugTest, TerminateOnResumeAtUnhandledRejection) {
     CHECK(try_catch.HasTerminated());
     CHECK_EQ(delegate.break_count(), 0);
     CHECK_EQ(delegate.exception_thrown_count(), 1);
+    env.isolate()->CancelTerminateExecution();
   }
-  // Exiting the TryCatch brought the isolate back to a state where JavaScript
+  // Canceling termination brought the isolate back to a state where JavaScript
   // can be executed.
   ExpectInt32("1 + 1", 2);
   v8::debug::SetDebugDelegate(env.isolate(), nullptr);
@@ -6425,7 +6507,7 @@ void RejectPromiseThroughCppInternal(
     const v8::FunctionCallbackInfo<v8::Value>& info, bool silent) {
   CHECK(i::ValidateCallbackInfo(info));
   auto data = reinterpret_cast<std::pair<v8::Isolate*, LocalContext*>*>(
-      info.DataV2().As<v8::External>()->Value(kDataTag));
+      info.Data().As<v8::External>()->Value(kDataTag));
 
   v8::Local<v8::String> value1 =
       v8::String::NewFromUtf8Literal(data->first, "foo");
@@ -6546,6 +6628,7 @@ TEST_F(DebugTest, TerminateOnResumeFromMicrotask) {
     CHECK(try_catch.HasTerminated());
     CHECK_EQ(delegate.break_count(), 0);
     CHECK_EQ(delegate.exception_thrown_count(), 1);
+    env.isolate()->CancelTerminateExecution();
   }
   ExpectInt32("1 + 1", 2);
   v8::debug::SetDebugDelegate(env.isolate(), nullptr);
@@ -6624,8 +6707,9 @@ TEST_F(DebugTest, TerminateOnResumeFromOtherThread) {
     CHECK(val.IsEmpty());
     CHECK(try_catch.HasTerminated());
     CHECK_EQ(delegate.break_count(), 1);
+    env.isolate()->CancelTerminateExecution();
   }
-  // Exiting the TryCatch brought the isolate back to a state where JavaScript
+  // Canceling termination brought the isolate back to a state where JavaScript
   // can be executed.
   ExpectInt32("1 + 1", 2);
   v8::debug::SetDebugDelegate(env.isolate(), nullptr);
@@ -6679,8 +6763,9 @@ TEST_F(DebugTest, TerminateOnResumeAtInterruptFromOtherThread) {
     CHECK(val.IsEmpty());
     CHECK(try_catch.HasTerminated());
     CHECK_EQ(delegate.break_count(), 1);
+    env.isolate()->CancelTerminateExecution();
   }
-  // Exiting the TryCatch brought the isolate back to a state where JavaScript
+  // Canceling termination brought the isolate back to a state where JavaScript
   // can be executed.
   ExpectInt32("1 + 1", 2);
   v8::debug::SetDebugDelegate(env.isolate(), nullptr);
@@ -7395,8 +7480,8 @@ class PromiseAllExceptionDelegate : public v8::debug::DebugDelegate {
 static void EmptyPromiseCatchHandler(
     const v8::FunctionCallbackInfo<v8::Value>&) {}
 
-// This is the C++ equivalent of test/debugger/debug/es6/debug-promises/
-// promise-all-uncaught.js.
+// This is the C++ equivalent of
+// test/inspector/debugger/es6/debug-promises/promise-all-uncaught.js.
 TEST_F(DebugTest, PerformPromiseAllUncaughtDebug) {
   LocalContext env;
   v8::Isolate* isolate = env.isolate();
@@ -7439,8 +7524,8 @@ TEST_F(DebugTest, PerformPromiseAllUncaughtDebug) {
   v8::debug::SetDebugDelegate(isolate, nullptr);
 }
 
-// This is the C++ equivalent of test/debugger/debug/es6/debug-promises/
-// promise-all-caught.js.
+// This is the C++ equivalent of
+// test/inspector/debugger/es6/debug-promises/promise-all-caught.js.
 TEST_F(DebugTest, PerformPromiseAllCaughtDebug) {
   LocalContext env;
   v8::Isolate* isolate = env.isolate();
@@ -7621,6 +7706,230 @@ std::string RunStepOverEnterFunctionsGenerator() {
 TEST_F(DebugTest, StepOverEnterFunctionsGenerator) {
   CHECK_EQ("G:4:2 G:5:2 G:6:2 G:6:11 F:12:2 F:12:11 :0:3 ",
            RunStepOverEnterFunctionsGenerator());
+}
+
+std::string RunStepOverEnterFunctionsGeneratorThrow() {
+  LocalContext env;
+  v8::Isolate* isolate = env.isolate();
+  v8::HandleScope scope(isolate);
+  StepOverEnterFunctionsDelegate delegate(isolate, true);
+  v8::debug::SetDebugDelegate(isolate, &delegate);
+  CompileRun(
+      "function* T() {\n"    // 0: Entered.
+      "  try {\n"            // 1
+      "    yield 1;\n"       // 2
+      "  } catch (e) {\n"    // 3
+      "    return e;\n"      // 4
+      "  }\n"                // 5
+      "}\n"                  // 6
+      "function F() {\n"     // 7
+      "  var g = T();\n"     // 8
+      "  g.next();\n"        // 9
+      "  debugger;\n"        // 10
+      "  g.throw('err');\n"  // 11
+      "  return 0;\n"        // 12
+      "}\n");                // 13
+  CompileRun("F()");
+  v8::debug::SetDebugDelegate(isolate, nullptr);
+  CheckDebuggerUnloaded();
+  return delegate.pauses();
+}
+
+TEST_F(DebugTest, StepOverEnterFunctionsGeneratorThrow) {
+  CHECK_EQ("F:10:2 F:11:4 T:4:4 T:4:13 F:12:2 F:12:11 :0:3 ",
+           RunStepOverEnterFunctionsGeneratorThrow());
+}
+
+TEST_F(DebugTest, CachedRecursiveStrictDirectEvalContextSync) {
+  LocalContext env;
+  v8::Isolate* isolate = env.isolate();
+  v8::HandleScope scope(isolate);
+
+  class RecursiveEvalListener : public v8::debug::DebugDelegate {
+   public:
+    explicit RecursiveEvalListener(v8::Isolate* isolate) : isolate_(isolate) {}
+
+    void BreakProgramRequested(v8::Local<v8::Context> paused_context,
+                               const std::vector<v8::debug::BreakpointId>&,
+                               v8::debug::BreakReasons) override {
+      hit_count_++;
+      auto it = v8::debug::StackTraceIterator::Create(isolate_);
+      // [0] static block or helper (n=0)
+      ASSERT_FALSE(it->Done());
+      it->Advance();
+      // [1] eval frame (n=0)
+      ASSERT_FALSE(it->Done());
+      v8::Local<v8::Function> inner_eval_fn = it->GetFunction();
+      ASSERT_FALSE(inner_eval_fn.IsEmpty());
+
+      // Advance past outer(n=0) and inner call (n=1) to eval frame (n=1).
+      it->Advance();  // [2] outer (n=0)
+      ASSERT_FALSE(it->Done());
+      if (skip_intermediate_frame_) {
+        it->Advance();  // [3] static block (n=1)
+        ASSERT_FALSE(it->Done());
+      }
+      it->Advance();  // eval frame (n=1)
+      ASSERT_FALSE(it->Done());
+
+      v8::Local<v8::Function> outer_eval_fn = it->GetFunction();
+      ASSERT_FALSE(outer_eval_fn.IsEmpty());
+      // Verify the compilation cache reused the exact same eval JSFunction
+      // (whose context slot was overwritten by the n=0 activation).
+      if (i::v8_flags.compilation_cache) {
+        EXPECT_TRUE(inner_eval_fn->SameValue(outer_eval_fn));
+      }
+
+      bool saw_v_equals_1 = false;
+      bool saw_unavailable_x = false;
+      for (auto scopes = it->GetScopeIterator(); !scopes->Done();
+           scopes->Advance()) {
+        v8::Local<v8::Object> obj = scopes->GetObject();
+        ASSERT_FALSE(obj.IsEmpty());
+        v8::Local<v8::String> v_key =
+            v8::String::NewFromUtf8Literal(isolate_, "v");
+        if (obj->HasOwnProperty(paused_context, v_key).FromMaybe(false)) {
+          v8::Local<v8::Value> v_prop;
+          ASSERT_TRUE(obj->Get(paused_context, v_key).ToLocal(&v_prop));
+          EXPECT_EQ(1, v_prop->Int32Value(paused_context).FromJust());
+          saw_v_equals_1 = true;
+        }
+        v8::Local<v8::String> x_key =
+            v8::String::NewFromUtf8Literal(isolate_, "x");
+        if (obj->HasOwnProperty(paused_context, x_key).FromMaybe(false)) {
+          // `for (let x of ...)` has not pushed its BlockContext yet; reading
+          // `x` must hit the value-unavailable accessor instead of reading
+          // from the offset-colliding outer BlockContext.
+          v8::TryCatch try_catch(isolate_);
+          v8::Local<v8::Value> x_prop;
+          EXPECT_FALSE(obj->Get(paused_context, x_key).ToLocal(&x_prop));
+          EXPECT_TRUE(try_catch.HasCaught());
+          saw_unavailable_x = true;
+        }
+      }
+      EXPECT_TRUE(saw_v_equals_1);
+
+      if (expect_unavailable_x_) {
+        EXPECT_TRUE(saw_unavailable_x);
+      }
+      if (evaluate_v_) {
+        v8::Local<v8::Value> v_val;
+        ASSERT_TRUE(
+            it->Evaluate(v8::String::NewFromUtf8Literal(isolate_, "v"), false)
+                .ToLocal(&v_val));
+        EXPECT_EQ(1, v_val->Int32Value(paused_context).FromJust());
+      }
+    }
+
+    int hit_count() const { return hit_count_; }
+    void set_skip_intermediate_frame(bool skip) {
+      skip_intermediate_frame_ = skip;
+    }
+    void set_expect_unavailable_x(bool expect) {
+      expect_unavailable_x_ = expect;
+    }
+    void set_evaluate_v(bool evaluate_v) { evaluate_v_ = evaluate_v; }
+
+   private:
+    v8::Isolate* isolate_;
+    int hit_count_ = 0;
+    bool skip_intermediate_frame_ = true;
+    bool expect_unavailable_x_ = false;
+    bool evaluate_v_ = true;
+  };
+
+  RecursiveEvalListener delegate(isolate);
+
+  // Install a native callback that attaches the debug delegate ONLY after both
+  // recursive direct-eval calls have executed with the eval compilation cache
+  // enabled, so the inner activation overwrites the shared eval JSFunction's
+  // context before debugging begins.
+  v8::Local<v8::Function> attach_fn =
+      v8::Function::New(
+          env.local(),
+          [](const v8::FunctionCallbackInfo<v8::Value>& info) {
+            auto* d = reinterpret_cast<RecursiveEvalListener*>(
+                info.Data().As<v8::External>()->Value(kDataTag));
+            v8::debug::SetDebugDelegate(info.GetIsolate(), d);
+          },
+          v8::External::New(isolate, &delegate, kDataTag))
+          .ToLocalChecked();
+  ASSERT_TRUE(env.local()
+                  ->Global()
+                  ->Set(env.local(),
+                        v8::String::NewFromUtf8Literal(isolate, "attachDebug"),
+                        attach_fn)
+                  .FromJust());
+
+  // Case 1: Strict direct eval with `#p = 1` forcing a CLASS_SCOPE
+  // BlockContext. UnwindToCurrentScopeContext() must unwind CLASS_SCOPE to
+  // activation n=1's own FunctionContext via ScopeInfo matching even though
+  // the shared eval JSFunction's context was overwritten by n=0.
+  delegate.set_skip_intermediate_frame(true);
+  delegate.set_expect_unavailable_x(false);
+  delegate.set_evaluate_v(true);
+  CompileRun(
+      "function runRecursiveEval(n) {\n"
+      "  'use strict';\n"
+      "  let v = n;\n"
+      "  (() => v)();\n"
+      "  return eval('new class { #p = 1; static { if (v > 0) "
+      "runRecursiveEval(v - 1); else { attachDebug(); debugger; } } }();');\n"
+      "}\n"
+      "runRecursiveEval(1);\n");
+  EXPECT_EQ(1, delegate.hit_count());
+
+  v8::debug::SetDebugDelegate(isolate, nullptr);
+  CheckDebuggerUnloaded();
+
+  // Case 2: Strict direct eval pausing in a `for (let x of ...)` header whose
+  // unpushed BLOCK_SCOPE start offset (20) matches the caller's enclosing
+  // BLOCK_SCOPE offset (20), while the shared eval JSFunction's context was
+  // overwritten by activation m=0. Exercises ContextBelongsToCurrentScript()
+  // falling through to `eval_from_scope_info()` while InPausedFunctionScopes()
+  // is true.
+  delegate.set_skip_intermediate_frame(false);
+  delegate.set_expect_unavailable_x(true);
+  delegate.set_evaluate_v(false);
+  CompileRun(
+      "function runRecursiveForOfEval(n) {\n"
+      "  'use strict';\n"
+      "  eval('function step(m) {  { let v = m; (() => v)(); ' +\n"
+      "       'eval(\"                    for (let x of ' +\n"
+      "       '(m > 0 ? (step(m - 1), [1]) : ' +\n"
+      "       '(attachDebug(), (function h() { debugger; })(), [1]))) ' +\n"
+      "       '{ (() => x)(); }\"); } } step(n);');\n"
+      "}\n"
+      "runRecursiveForOfEval(1);\n");
+  EXPECT_EQ(2, delegate.hit_count());
+
+  v8::debug::SetDebugDelegate(isolate, nullptr);
+  CheckDebuggerUnloaded();
+
+  // Case 3: Cached recursive strict direct eval declaring an uncaptured local
+  // variable (`localInEval = 42`), so EVAL_SCOPE is not skipped by
+  // ScopeIterator::ShouldIgnore() and InInnerScope() is initially true during
+  // DebugEvaluate::ContextBuilder, pausing in a helper before recursing.
+  // Evaluating `v` on the outer eval(n=1) frame must resolve against activation
+  // n=1's context (v === 1), not the cached eval JSFunction's overwritten
+  // context (v === 0).
+  delegate.set_skip_intermediate_frame(false);
+  delegate.set_expect_unavailable_x(false);
+  delegate.set_evaluate_v(true);
+  CompileRun(
+      "function runRecursiveLocalEval(n) {\n"
+      "  'use strict';\n"
+      "  let v = n;\n"
+      "  (() => v)();\n"
+      "  return eval('let localInEval = 42; ' +\n"
+      "              '(v > 0 ? runRecursiveLocalEval(v - 1) : ' +\n"
+      "              '(attachDebug(), (function h() { debugger; })()));');\n"
+      "}\n"
+      "runRecursiveLocalEval(1);\n");
+  EXPECT_EQ(3, delegate.hit_count());
+
+  v8::debug::SetDebugDelegate(isolate, nullptr);
+  CheckDebuggerUnloaded();
 }
 
 }  // namespace

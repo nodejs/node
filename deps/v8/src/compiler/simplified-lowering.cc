@@ -1131,6 +1131,20 @@ class RepresentationSelector {
     ProcessRemainingInputs<T>(node, first_effect_index);
 
     if (lower<T>()) {
+      if (NodeProperties::IsTyped(node) && TypeOf(node).IsNone()) {
+        // Nodes with Type::None() may still be referenced by DeadValue nodes
+        // during lowering even if their truncation is unused (e.g., when a
+        // downstream user propagated UseInfo::None() based on static types and
+        // later turned into DeadValue(node)). Turn effectful dead nodes into
+        // DeadValue(Unreachable) instead of replacing them with Plug, which
+        // would sever DeadValue's dependency on the deopting/unreachable
+        // origin and let Plug survive into scheduling.
+        DCHECK_GT(node->op()->EffectInputCount(), 0);
+        DCHECK_GT(node->op()->ControlInputCount(), 0);
+        ChangeToDeadValue(node, NodeProperties::GetEffectInput(node),
+                          NodeProperties::GetControlInput(node));
+        return;
+      }
       TRACE("disconnecting unused #%d:%s\n", node->id(),
             node->op()->mnemonic());
       DisconnectFromEffectAndControl(node);
@@ -1423,6 +1437,12 @@ class RepresentationSelector {
 
       DCHECK(type.Is(TypeCache::Get()->kSafeInteger));
       return MachineType(rep, MachineSemantic::kInt64);
+    }
+    if (rep == MachineRepresentation::kWord8 ||
+        rep == MachineRepresentation::kWord16) {
+      // Sub-word loads always sign- or zero-extend to 32 bits in registers,
+      // and Turboshaft has no Word8/Word16 RegisterRepresentation.
+      rep = MachineRepresentation::kWord32;
     }
     MachineType machine_type(rep, DeoptValueSemanticOf(type));
     DCHECK_IMPLIES(
@@ -1958,7 +1978,7 @@ class RepresentationSelector {
          NodeProperties::GetType(node).Is(Type::Unsigned32()))) {
       // => unsigned Uint32Mod
       VisitWord32TruncatingBinop<T>(node);
-      if (lower<T>()) DeferReplacement(node, lowering->Uint32Mod(node));
+      if (lower<T>()) ReplaceWithValueNode(node, lowering->Uint32Mod(node));
       return;
     }
     if (BothInputsAre(node, Type::Signed32OrMinusZeroOrNaN()) &&
@@ -1966,7 +1986,7 @@ class RepresentationSelector {
          NodeProperties::GetType(node).Is(Type::Signed32()))) {
       // => signed Int32Mod
       VisitWord32TruncatingBinop<T>(node);
-      if (lower<T>()) DeferReplacement(node, lowering->Int32Mod(node));
+      if (lower<T>()) ReplaceWithValueNode(node, lowering->Int32Mod(node));
       return;
     }
 
@@ -2037,7 +2057,7 @@ class RepresentationSelector {
          NodeProperties::GetType(node).Is(Type::Unsigned32()))) {
       VisitBinop<T>(node, UseInfo::TruncatingWord32(),
                     MachineRepresentation::kWord32, Type::Number());
-      if (lower<T>()) DeferReplacement(node, lowering->Uint32Mod(node));
+      if (lower<T>()) ReplaceWithValueNode(node, lowering->Uint32Mod(node));
       return;
     }
     if (TypeOf(node->InputAt(0)).Is(Type::Signed32()) &&
@@ -2046,7 +2066,7 @@ class RepresentationSelector {
          NodeProperties::GetType(node).Is(Type::Signed32()))) {
       VisitBinop<T>(node, UseInfo::TruncatingWord32(),
                     MachineRepresentation::kWord32, Type::Number());
-      if (lower<T>()) DeferReplacement(node, lowering->Int32Mod(node));
+      if (lower<T>()) ReplaceWithValueNode(node, lowering->Int32Mod(node));
       return;
     }
 
@@ -2168,14 +2188,12 @@ class RepresentationSelector {
                                         CFunctionInfo::Int64Representation repr,
                                         FeedbackSource const& feedback) {
     uint8_t flags = uint8_t(type.GetFlags());
-    if (flags & uint8_t(CTypeInfo::Flags::kEnforceRangeBit) ||
-        flags & uint8_t(CTypeInfo::Flags::kClampBit)) {
+    if (flags & uint8_t(CTypeInfo::Flags::kClampBit)) {
       DCHECK(repr != CFunctionInfo::Int64Representation::kBigInt);
-      // If the parameter is marked as `kEnforceRange` or `kClampBit`, then
-      // special type conversion gets added explicitly to the generated
-      // code. Therefore it is sufficient here to only require here that the
-      // value is a Float64, even though the C++ signature actually asks for
-      // an `int32_t`.
+      // If the parameter is marked as `kClampBit`, then special type conversion
+      // gets added explicitly to the generated code. Therefore it is sufficient
+      // here to only require that the value is a Float64, even though the C++
+      // signature actually asks for an `int32_t`.
       return UseInfo::CheckedNumberAsFloat64(kIdentifyZeros, feedback);
     }
     switch (type.GetType()) {
@@ -2233,13 +2251,8 @@ class RepresentationSelector {
     // UseInfo::AnyTagged(). All the other argument types must match.
     const CFunctionInfo* c_signature = op_params.c_function().signature;
     const int c_arg_count = c_signature->ArgumentCount();
-    CallDescriptor* call_descriptor = op_params.descriptor();
-    // Arguments for CallApiCallbackOptimizedXXX builtin (including context)
-    // plus JS arguments (including receiver).
-    int slow_arg_count = static_cast<int>(call_descriptor->ParameterCount());
     const int value_input_count = node->op()->ValueInputCount();
-    CHECK_EQ(FastApiCallNode::ArityForArgc(c_arg_count, slow_arg_count),
-             value_input_count);
+    CHECK_EQ(FastApiCallNode::ArityForArgc(c_arg_count), value_input_count);
 
     FastApiCallNode n(node);
 
@@ -2254,16 +2267,9 @@ class RepresentationSelector {
     // Callback data for fast call.
     DCHECK_EQ(n.CallbackDataIndex(), cursor);
     ProcessInput<T>(node, cursor++, UseInfo::AnyTagged());
-
-    // The call code for the slow call.
+    // Context for fast call.
+    DCHECK_EQ(n.ContextIndex(), cursor);
     ProcessInput<T>(node, cursor++, UseInfo::AnyTagged());
-    // For the slow builtin parameters (indexes [1, ..., params]), propagate
-    // representation information from call descriptor.
-    for (int i = 1; i <= slow_arg_count; i++) {
-      ProcessInput<T>(node, cursor++,
-                      TruncatingUseInfoFromRepresentation(
-                          call_descriptor->GetInputType(i).representation()));
-    }
     // Visit frame state input as tagged.
     DCHECK_EQ(n.FrameStateIndex(), cursor);
     ProcessInput<T>(node, cursor++, UseInfo::AnyTagged());
@@ -2359,7 +2365,7 @@ class RepresentationSelector {
                     UseInfo::Any(), MachineRepresentation::kWord64);
       if (lower<T>()) {
         if (shift_amount > 63) {
-          DeferReplacement(node, jsgraph_->Int64Constant(0));
+          ReplaceWithPureNode(node, jsgraph_->Int64Constant(0));
         } else if (shift_amount == 0) {
           DeferReplacement(node, node->InputAt(0));
         } else {
@@ -2400,7 +2406,7 @@ class RepresentationSelector {
                     UseInfo::Any(), MachineRepresentation::kWord64);
       if (lower<T>()) {
         if (shift_amount > 63) {
-          DeferReplacement(node, jsgraph_->Int64Constant(0));
+          ReplaceWithPureNode(node, jsgraph_->Int64Constant(0));
         } else if (shift_amount == 0) {
           DeferReplacement(node, node->InputAt(0));
         } else {
@@ -2614,8 +2620,13 @@ class RepresentationSelector {
     // uses with Dead), but at that point some node lowering might have
     // already taken the constant {node} from the cache (while it was not
     // yet killed) and we would afterwards replace that use with Dead as well.
+    // We also must not replace DeadValue or a Phi of Type::None() with Plug,
+    // because downstream users can become DeadValue(node) during lowering and
+    // depend on them.
     if (node->op()->ValueInputCount() > 0 &&
-        node->op()->HasProperty(Operator::kPure) && truncation.IsUnused()) {
+        node->op()->HasProperty(Operator::kPure) && truncation.IsUnused() &&
+        node->opcode() != IrOpcode::kDeadValue &&
+        (node->opcode() != IrOpcode::kPhi || !TypeOf(node).IsNone())) {
       return VisitUnused<T>(node);
     }
 
@@ -3073,20 +3084,24 @@ class RepresentationSelector {
             !truncation.check_safe_integer()) {
           // => unsigned Uint32Div
           VisitWord32TruncatingBinop<T>(node);
-          if (lower<T>()) DeferReplacement(node, lowering->Uint32Div(node));
+          if (lower<T>()) ReplaceWithValueNode(node, lowering->Uint32Div(node));
           return;
         }
         if (BothInputsAreSigned32(node)) {
           if (NodeProperties::GetType(node).Is(Type::Signed32())) {
             // => signed Int32Div
             VisitWord32TruncatingBinop<T>(node);
-            if (lower<T>()) DeferReplacement(node, lowering->Int32Div(node));
+            if (lower<T>()) {
+              ReplaceWithValueNode(node, lowering->Int32Div(node));
+            }
             return;
           }
           if (truncation.IsUsedAsWord32() && !truncation.check_safe_integer()) {
             // => signed Int32Div
             VisitWord32TruncatingBinop<T>(node);
-            if (lower<T>()) DeferReplacement(node, lowering->Int32Div(node));
+            if (lower<T>()) {
+              ReplaceWithValueNode(node, lowering->Int32Div(node));
+            }
             return;
           }
         }
@@ -3583,9 +3598,9 @@ class RepresentationSelector {
             is_asuintn ? Type::UnsignedBigInt64() : Type::SignedBigInt64());
         if (lower<T>()) {
           if (p.bits() == 0) {
-            DeferReplacement(node, InsertTypeOverrideForVerifier(
-                                       Type::UnsignedBigInt63(),
-                                       jsgraph_->Int64Constant(0)));
+            ReplaceWithValueNode(node, InsertTypeOverrideForVerifier(
+                                           Type::UnsignedBigInt63(),
+                                           jsgraph_->Int64Constant(0)));
           } else if (p.bits() == 64) {
             DeferReplacement(node, InsertTypeOverrideForVerifier(
                                        is_asuintn ? Type::UnsignedBigInt64()
@@ -3755,9 +3770,8 @@ class RepresentationSelector {
         VisitUnop<T>(node, UseInfo::Word64(kIdentifyZeros),
                      MachineRepresentation::kWord64);
         if (lower<T>()) {
-          DeferReplacement(
-              node, InsertTypeOverrideForVerifier(NodeProperties::GetType(node),
-                                                  node->InputAt(0)));
+          DeferReplacement(node, InsertTypeOverrideForVerifier(
+                                     TypeOf(node), node->InputAt(0)));
         }
         return;
       }
@@ -3842,10 +3856,7 @@ class RepresentationSelector {
       }
       case IrOpcode::kSpeculativeBigIntDivide:
       case IrOpcode::kSpeculativeBigIntModulus: {
-        if (truncation.IsUnused() && BothInputsAre(node, Type::BigInt())) {
-          VisitUnused<T>(node);
-          return;
-        }
+        // A zero divisor must still throw if the result is unused.
         BigIntOperationHint hint = BigIntOperationHintOf(node->op());
         switch (hint) {
           case BigIntOperationHint::kBigInt64: {
@@ -5031,6 +5042,9 @@ class RepresentationSelector {
       case IrOpcode::kMajorGCForCompilerTesting:
         ProcessRemainingInputs<T>(node, 0);
         return SetOutput<T>(node, MachineRepresentation::kTagged);
+      case IrOpcode::kRetain:
+        return VisitUnop<T>(node, UseInfo::AnyTagged(),
+                            MachineRepresentation::kNone);
       case IrOpcode::kStaticAssert:
         DCHECK(TypeOf(node->InputAt(0)).Is(Type::Boolean()));
         return VisitUnop<T>(node, UseInfo::Bool(),
@@ -5490,7 +5504,8 @@ void SimplifiedLowering::DoJSToNumberOrNumericTruncatesToFloat64(
   Node* etrue0 = effect;
   Node* vtrue0;
   {
-    vtrue0 = graph()->NewNode(simplified()->ChangeTaggedSignedToInt32(), value);
+    vtrue0 = graph()->NewNode(simplified()->ChangeTaggedSignedToInt32(), value,
+                              if_true0);
     vtrue0 = graph()->NewNode(machine()->ChangeInt32ToFloat64(), vtrue0);
   }
 
@@ -5530,8 +5545,8 @@ void SimplifiedLowering::DoJSToNumberOrNumericTruncatesToFloat64(
     Node* etrue1 = efalse0;
     Node* vtrue1;
     {
-      vtrue1 =
-          graph()->NewNode(simplified()->ChangeTaggedSignedToInt32(), vfalse0);
+      vtrue1 = graph()->NewNode(simplified()->ChangeTaggedSignedToInt32(),
+                                vfalse0, if_true1);
       vtrue1 = graph()->NewNode(machine()->ChangeInt32ToFloat64(), vtrue1);
     }
 
@@ -5593,8 +5608,8 @@ void SimplifiedLowering::DoJSToNumberOrNumericTruncatesToWord32(
 
   Node* if_true0 = graph()->NewNode(common()->IfTrue(), branch0);
   Node* etrue0 = effect;
-  Node* vtrue0 =
-      graph()->NewNode(simplified()->ChangeTaggedSignedToInt32(), value);
+  Node* vtrue0 = graph()->NewNode(simplified()->ChangeTaggedSignedToInt32(),
+                                  value, if_true0);
 
   Node* if_false0 = graph()->NewNode(common()->IfFalse(), branch0);
   Node* efalse0 = effect;
@@ -5630,8 +5645,8 @@ void SimplifiedLowering::DoJSToNumberOrNumericTruncatesToWord32(
 
     Node* if_true1 = graph()->NewNode(common()->IfTrue(), branch1);
     Node* etrue1 = efalse0;
-    Node* vtrue1 =
-        graph()->NewNode(simplified()->ChangeTaggedSignedToInt32(), vfalse0);
+    Node* vtrue1 = graph()->NewNode(simplified()->ChangeTaggedSignedToInt32(),
+                                    vfalse0, if_true1);
 
     Node* if_false1 = graph()->NewNode(common()->IfFalse(), branch1);
     Node* efalse1 = efalse0;

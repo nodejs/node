@@ -98,7 +98,8 @@ class V8_EXPORT_PRIVATE AccessorAssembler : public CodeStubAssembler {
                          TNode<JSAny> lookup_start_object,
                          TNode<Map> lookup_start_object_map, TNode<Name> name,
                          Label* if_handler, TVariable<MaybeObject>* var_handler,
-                         Label* if_miss);
+                         Label* if_miss, Label* if_inline_value = nullptr,
+                         TVariable<JSAnyNotSmi>* var_inline_value = nullptr);
 
   TNode<IntPtrT> StubCachePrimaryOffsetForTesting(TNode<Name> name,
                                                   TNode<Map> map) {
@@ -443,7 +444,7 @@ class V8_EXPORT_PRIVATE AccessorAssembler : public CodeStubAssembler {
                                              StoreTransitionMapFlags flags);
 
   // Updates flags on |dict| if |name| is an interesting property.
-  void UpdateMayHaveInterestingProperty(TNode<PropertyDictionary> dict,
+  void UpdateMayHaveInterestingProperty(TNode<NameDictionary> dict,
                                         TNode<Name> name);
 
   void JumpIfDataProperty(TNode<Uint32T> details, Label* writable,
@@ -536,13 +537,6 @@ class V8_EXPORT_PRIVATE AccessorAssembler : public CodeStubAssembler {
                           TNode<Map> lookup_start_object_map, TNode<Name> name,
                           TNode<Object> vector, TNode<TaggedIndex> slot,
                           Label* miss, ExitPoint* exit_point);
-
-  void TryMegaDOMCase(TNode<Context> caller_context,
-                      TNode<Object> lookup_start_object,
-                      TNode<Map> lookup_start_object_map,
-                      TVariable<MaybeObject>* var_handler, TNode<Object> vector,
-                      TNode<TaggedIndex> slot, Label* miss,
-                      ExitPoint* exit_point);
 
   void TryEnumeratedKeyedLoad(const LoadICParameters* p,
                               TNode<Map> lookup_start_object_map,
@@ -681,7 +675,7 @@ class V8_EXPORT_PRIVATE AccessorAssembler : public CodeStubAssembler {
 
   using OnCodeHandler = std::function<void(TNode<Code> code_handler)>;
   using OnFoundOnLookupStartObject = std::function<void(
-      TNode<PropertyDictionary> properties, TNode<IntPtrT> name_index)>;
+      TNode<NameDictionary> properties, TNode<IntPtrT> name_index)>;
 
   template <typename ICHandler, typename ICParameters>
   TNode<Object> HandleProtoHandler(
@@ -720,18 +714,12 @@ class V8_EXPORT_PRIVATE AccessorAssembler : public CodeStubAssembler {
 
   // Stub cache access helpers.
 
-  // This enum is used here as a replacement for StubCache::Table to avoid
-  // including stub cache header.
-  enum StubCacheTable : int;
-
-  TNode<IntPtrT> StubCachePrimaryOffset(TNode<Name> name, TNode<Map> map);
+  // {map} can also be a validity cell, see GenerateKeyedHasIC_Megamorphic.
+  TNode<IntPtrT> StubCachePrimaryOffset(TNode<Name> name,
+                                        TNode<HeapObject> map);
+  TNode<IntPtrT> StubCachePrimaryOffset(TNode<Name> name, TNode<HeapObject> map,
+                                        int table_bits);
   TNode<IntPtrT> StubCacheSecondaryOffset(TNode<Name> name, TNode<Map> map);
-
-  void TryProbeStubCacheTable(StubCache* stub_cache, StubCacheTable table_id,
-                              TNode<IntPtrT> entry_offset, TNode<Object> name,
-                              TNode<Map> map, Label* if_handler,
-                              TVariable<MaybeObject>* var_handler,
-                              Label* if_miss);
 
   void BranchIfPrototypesHaveNoElements(TNode<Map> receiver_map,
                                         Label* definitely_no_elements,

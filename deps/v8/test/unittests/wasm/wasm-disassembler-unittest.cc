@@ -2,8 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include <regex>
+#include "src/wasm/wasm-disassembler.h"
+
+#include <regex>  // NOLINT(build/c++11)
 #include <string>
+#include <string_view>
 
 #include "src/base/vector.h"
 #include "src/wasm/module-decoder.h"
@@ -85,15 +88,68 @@ TEST_F(WasmDisassemblerTest, Mvp) {
   CheckDisassemblerOutput(base::ArrayVector(module_bytes), expected);
 }
 
-TEST_F(WasmDisassemblerTest, Names) {
-  // You can create a binary with a custom name section from the text format via
-  // `wat2wasm --debug-names`.
-  constexpr uint8_t module_bytes[] = {
+namespace {
+// You can create a binary with a custom name section from the text format via
+// `wat2wasm --debug-names`.
+constexpr uint8_t kNamesModuleBytes[] = {
 #include "wasm-disassembler-unittest-names.wasm.inc"
-  };
+};
+}  // namespace
+
+TEST_F(WasmDisassemblerTest, Names) {
   std::string expected;
 #include "wasm-disassembler-unittest-names.wat.inc"
-  CheckDisassemblerOutput(base::ArrayVector(module_bytes), expected);
+  CheckDisassemblerOutput(base::ArrayVector(kNamesModuleBytes), expected);
+}
+
+TEST_F(WasmDisassemblerTest, DisassembleFunctionWithoutWireBytes) {
+  base::Vector<const uint8_t> wire_bytes = base::ArrayVector(kNamesModuleBytes);
+  ModuleResult module_result =
+      DecodeWasmModuleForDisassembler(wire_bytes, ITracer::NoTrace);
+  ASSERT_TRUE(module_result.ok());
+  const WasmModule* module = module_result.value().get();
+  ASSERT_FALSE(module->name_section.is_empty());
+
+  auto disassemble_all_without_wire_bytes = [&]() {
+    for (uint32_t i = module->num_imported_functions;
+         i < module->functions.size(); ++i) {
+      const WasmFunction& func = module->functions[i];
+      base::Vector<const uint8_t> func_bytes =
+          wire_bytes.SubVector(func.code.offset(), func.code.end_offset());
+      std::ostringstream output;
+      DisassembleFunction(module, i, func_bytes, /*maybe_wire_bytes=*/{},
+                          func.code.offset(), output);
+      EXPECT_NE(output.str().find("$func" + std::to_string(i)),
+                std::string::npos);
+    }
+  };
+
+  // Disassembling or looking up function names without wire bytes (as during
+  // streaming compilation with --trace-turbo or --print-wasm-code) must not
+  // crash on the name section or poison {lazily_generated_names}.
+  disassemble_all_without_wire_bytes();
+  EXPECT_FALSE(
+      module->lazily_generated_names
+          .LookupFunctionName(ModuleWireBytes(base::Vector<const uint8_t>{}), 1)
+          .is_set());
+
+  // Function names must still be decodable once wire bytes become available.
+  ModuleWireBytes full_bytes(wire_bytes);
+  WasmName name1 = full_bytes.GetNameOrNull(1, module);
+  EXPECT_EQ("function_with_name",
+            std::string_view(name1.begin(), name1.size()));
+  WasmName name2 = full_bytes.GetNameOrNull(2, module);
+  EXPECT_EQ("exported_function_with_name",
+            std::string_view(name2.begin(), name2.size()));
+
+  // Looking up function names or disassembling with empty wire bytes after
+  // {lazily_generated_names} was already populated (e.g. racing with streaming
+  // SetWireBytes) must not dereference nullptr.
+  EXPECT_FALSE(
+      module->lazily_generated_names
+          .LookupFunctionName(ModuleWireBytes(base::Vector<const uint8_t>{}), 1)
+          .is_set());
+  disassemble_all_without_wire_bytes();
 }
 
 TEST_F(WasmDisassemblerTest, InvalidNameSection) {

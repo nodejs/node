@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include <functional>
+#include <span>
 
 #include "v8-local-handle.h"  // NOLINT(build/include_directory)
 #include "v8-object.h"        // NOLINT(build/include_directory)
@@ -87,6 +88,31 @@ class V8_EXPORT Array : public Object {
    */
   Maybe<void> Iterate(Local<Context> context, IterationCallback callback,
                       void* callback_data);
+
+  /**
+   * Attempts to copy all elements of this array into `dst`, converting each
+   * element using standard ECMAScript numeric conversion rules (`ToInt32` for
+   * `int32_t`, `ToUint32` for `uint32_t`, `Math.fround` for `float`, and
+   * `ToNumber` for `double`). Holes are treated as `undefined` (converted to
+   * `0` for integer types and `NaN` for floating-point types).
+   *
+   * Precondition: `dst.size() == Length()`.
+   *
+   * This is a fast path that never executes JavaScript or allocates on the V8
+   * heap. It returns `false` (leaving `dst` in an unspecified state) if:
+   *  - iteration may have observable side effects (e.g. a modified prototype,
+   *    custom `Symbol.iterator`, or elements on the prototype chain for holey
+   *    arrays), or
+   *  - the array is non-empty and its backing store is not a fast Smi or double
+   *    elements kind (e.g. it contains objects/strings or uses dictionary
+   *    elements).
+   *
+   * Returns `true` if all elements were copied into `dst`.
+   */
+  V8_WARN_UNUSED_RESULT bool TryCopyElements(std::span<int32_t> dst) const;
+  V8_WARN_UNUSED_RESULT bool TryCopyElements(std::span<uint32_t> dst) const;
+  V8_WARN_UNUSED_RESULT bool TryCopyElements(std::span<float> dst) const;
+  V8_WARN_UNUSED_RESULT bool TryCopyElements(std::span<double> dst) const;
 
  private:
   Array();

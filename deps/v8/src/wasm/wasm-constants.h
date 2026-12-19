@@ -140,7 +140,6 @@ enum SectionCode : int8_t {
   kDebugInfoSectionCode,            // DWARF section .debug_info
   kExternalDebugInfoSectionCode,    // Section encoding the external symbol path
   kBuildIdSectionCode,              // Unique build id to match the symbol file
-  kInstTraceSectionCode,            // Instruction trace section
   kBranchHintsSectionCode,          // Branch hints section
   kCompilationPrioritySectionCode,  // Compilation priority section
   kInstFrequenciesSectionCode,      // Instruction frequencies section
@@ -156,7 +155,6 @@ enum SectionCode : int8_t {
 // Names of custom sections.
 constexpr char kNameString[] = "name";
 constexpr char kSourceMappingURLString[] = "sourceMappingURL";
-constexpr char kInstTraceString[] = "metadata.code.trace_inst";
 constexpr char kBranchHintsString[] = "metadata.code.branch_hint";
 #if V8_CC_GNU
 // TODO(miladfarca): remove once switched to using Clang.

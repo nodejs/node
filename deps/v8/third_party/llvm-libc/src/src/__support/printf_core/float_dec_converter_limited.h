@@ -1,41 +1,44 @@
-//===-- Decimal Float Converter for printf (320-bit float) ------*- C++ -*-===//
+//===----------------------------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
-//
-// This file implements an alternative to the Ryū printf algorithm in
-// float_dec_converter.h. Instead of generating output digits 9 at a time on
-// demand, in this implementation, a float is converted to decimal by computing
-// just one power of 10 and multiplying/dividing the entire input by it,
-// generating the whole string of decimal output digits in one go.
-//
-// This avoids the large constant lookup table of Ryū, making it more suitable
-// for low-memory embedded contexts; but it's also faster than the fallback
-// version of Ryū which computes table entries on demand using DyadicFloat,
-// because those must calculate a potentially large power of 10 per 9-digit
-// output block, whereas this computes just one, which does the whole job.
-//
-// The calculation is done in 320-bit DyadicFloat, which provides enough
-// precision to generate 39 correct digits of output from any floating-point
-// size up to and including 128-bit long double, because the rounding errors in
-// computing the largest necessary power of 10 are still smaller than the
-// distance (in the 320-bit float format) between adjacent 39-decimal-digit
-// outputs.
-//
-// No further digits beyond the 39th are generated: if the printf format string
-// asks for more precision than that, the answer is padded with 0s. This is a
-// permitted option in IEEE 754-2019 (section 5.12.2): you're allowed to define
-// a limit H on the number of decimal digits you can generate, and pad with 0s
-// if asked for more than that, subject to the constraint that H must be
-// consistent across all float formats you support (you can't use a smaller H
-// for single precision than double or long double), and must be large enough
-// that even in the largest supported precision the only numbers misrounded are
-// ones extremely close to a rounding boundary. 39 digits is the smallest
-// permitted value for an implementation supporting binary128.
-//
+///
+/// \file
+/// Decimal floating-point converter for printf (320-bit float).
+///
+/// This file implements an alternative to the Ryū printf algorithm in
+/// float_dec_converter.h. Instead of generating output digits 9 at a time on
+/// demand, in this implementation, a float is converted to decimal by computing
+/// just one power of 10 and multiplying/dividing the entire input by it,
+/// generating the whole string of decimal output digits in one go.
+///
+/// This avoids the large constant lookup table of Ryū, making it more suitable
+/// for low-memory embedded contexts; but it's also faster than the fallback
+/// version of Ryū which computes table entries on demand using DyadicFloat,
+/// because those must calculate a potentially large power of 10 per 9-digit
+/// output block, whereas this computes just one, which does the whole job.
+///
+/// The calculation is done in 320-bit DyadicFloat, which provides enough
+/// precision to generate 39 correct digits of output from any floating-point
+/// size up to and including 128-bit long double, because the rounding errors in
+/// computing the largest necessary power of 10 are still smaller than the
+/// distance (in the 320-bit float format) between adjacent 39-decimal-digit
+/// outputs.
+///
+/// No further digits beyond the 39th are generated: if the printf format string
+/// asks for more precision than that, the answer is padded with 0s. This is a
+/// permitted option in IEEE 754-2019 (section 5.12.2): you're allowed to define
+/// a limit H on the number of decimal digits you can generate, and pad with 0s
+/// if asked for more than that, subject to the constraint that H must be
+/// consistent across all float formats you support (you can't use a smaller H
+/// for single precision than double or long double), and must be large enough
+/// that even in the largest supported precision the only numbers misrounded are
+/// ones extremely close to a rounding boundary. 39 digits is the smallest
+/// permitted value for an implementation supporting binary128.
+///
 //===----------------------------------------------------------------------===//
 
 #ifndef LLVM_LIBC_SRC___SUPPORT_PRINTF_CORE_FLOAT_DEC_CONVERTER_LIMITED_H
@@ -654,7 +657,7 @@ LIBC_INLINE int convert_float_outer(Writer<mode, CharT> *writer,
                                                   ctype);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   } else
 #endif // LIBC_INTERNAL_PRINTF_CONVERT_FLOAT128
 #ifndef LIBC_TYPES_LONG_DOUBLE_IS_DOUBLE_DOUBLE
@@ -667,7 +670,7 @@ LIBC_INLINE int convert_float_outer(Writer<mode, CharT> *writer,
                                                      float_bits, ctype);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   } else
 #endif // !LIBC_TYPES_LONG_DOUBLE_IS_DOUBLE_DOUBLE
   {
@@ -679,7 +682,7 @@ LIBC_INLINE int convert_float_outer(Writer<mode, CharT> *writer,
                                                 ctype);
     }
     inf_nan_properties = {.is_negative = float_bits.is_neg(),
-                          .mantissa_is_zero = float_bits.get_mantissa() == 0};
+                          .is_inf = float_bits.is_inf()};
   }
 
   return convert_inf_nan(writer, inf_nan_properties, to_conv);

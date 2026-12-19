@@ -31,6 +31,7 @@ if (!is_win || v8_target_cpu != "arm64") {
     sources = [
       "../../testing/gmock-support.h",
       "../../testing/gtest-support.h",
+      "c-api-test.cc",
       "callbacks.cc",
       "finalize.cc",
       "globals.cc",

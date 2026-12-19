@@ -296,12 +296,11 @@ class PromiseHandlerTracker {
   void operator=(const PromiseHandlerTracker&) = delete;
   ~PromiseHandlerTracker();
 
-  // Any reason other then kFulfilled will send a CDP error response as to
-  // not keep the request pending forever. Depending on when the
-  // {PromiseHandlerTracker} is destructed, the {EvaluateCallback} might
-  // already be dead and we can't send the error response (but that's fine).
+  // Discarding a handler sends a CDP error response so the request does not
+  // stay pending forever. Depending on when the {PromiseHandlerTracker} is
+  // destructed, the {EvaluateCallback} might already be dead and we can't
+  // send the error response (but that's fine).
   enum class DiscardReason {
-    kFulfilled,
     kPromiseCollected,
     kTearDown,
   };
@@ -310,7 +309,7 @@ class PromiseHandlerTracker {
   template <typename... Args>
   Id create(Args&&... args);
   void discard(Id id, DiscardReason reason);
-  InjectedScript::ProtocolPromiseHandler* get(Id id) const;
+  std::unique_ptr<InjectedScript::ProtocolPromiseHandler> take(Id id);
   void makeWeakForContext(int executionContextId);
   void makeWeakForObjectGroup(int sessionId, const String16& objectGroup);
   void makeWeakForSession(int sessionId);
@@ -320,6 +319,11 @@ class PromiseHandlerTracker {
                    const protocol::DispatchResponse& response) const;
   void discardAll();
 
+  // Guards deferred collected-promise tasks against inspector destruction or
+  // recreation on the same isolate (where m_lastUsedId restarts at 1), and
+  // avoids storing a raw v8::Isolate* when the task runner outlives the
+  // isolate.
+  std::shared_ptr<PromiseHandlerTracker*> m_self;
   std::map<Id, std::unique_ptr<InjectedScript::ProtocolPromiseHandler>>
       m_promiseHandlers;
   Id m_lastUsedId = 1;

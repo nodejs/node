@@ -2,6 +2,7 @@ header: sys/uio.h
 standards:
   - posix
 types:
+  - type_name: off_t
   - type_name: struct_iovec
   - type_name: ssize_t
   - type_name: pid_t
@@ -44,3 +45,21 @@ functions:
       - type: const struct iovec *
       - type: unsigned long
       - type: unsigned long
+  - name: preadv
+    standards:
+      - linux
+    return_type: ssize_t
+    arguments:
+      - type: int
+      - type: const struct iovec *
+      - type: int
+      - type: off_t
+  - name: pwritev
+    standards:
+      - linux
+    return_type: ssize_t
+    arguments:
+      - type: int
+      - type: const struct iovec *
+      - type: int
+      - type: off_t

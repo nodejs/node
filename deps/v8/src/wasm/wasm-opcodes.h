@@ -31,6 +31,8 @@ V8_EXPORT_PRIVATE bool IsJSCompatibleSignature(const CanonicalSig* sig);
 // Format of all opcode macros: kExprName, binary, signature, wat name
 
 // Control expressions and blocks.
+// Note: Any new control, branching, or catchable-throwing opcode must also be
+// classified in `src/wasm/local-liveness.cc`.
 #define FOREACH_CONTROL_OPCODE(V)           \
   V(Unreachable, 0x00, _, "unreachable")    \
   V(Nop, 0x01, _, "nop")                    \
@@ -56,6 +58,8 @@ V8_EXPORT_PRIVATE bool IsJSCompatibleSignature(const CanonicalSig* sig);
   V(NopForTestingUnsupportedInLiftoff, 0x16, _, "nop_for_testing")
 
 // Constants, locals, globals, calls, etc.
+// Note: Any new local-access or call opcode must also be classified in
+// `src/wasm/local-liveness.cc`.
 #define FOREACH_MISC_OPCODE(V)                           \
   V(CallFunction, 0x10, _, "call")                       \
   V(CallIndirect, 0x11, _, "call_indirect")              \
@@ -257,6 +261,8 @@ V8_EXPORT_PRIVATE bool IsJSCompatibleSignature(const CanonicalSig* sig);
   V(I64SExtendI16, 0xc3, l_l, "i64.extend16_s") \
   V(I64SExtendI32, 0xc4, l_l, "i64.extend32_s")
 
+// Note: Any new WasmFX opcode must also be classified in
+// `src/wasm/local-liveness.cc`.
 #define FOREACH_WASMFX_OPCODE(V)                 \
   V(ContNew, 0xe0, _, "cont.new")                \
   V(ContBind, 0xe1, _, "cont.bind")              \
@@ -734,6 +740,8 @@ V8_EXPORT_PRIVATE bool IsJSCompatibleSignature(const CanonicalSig* sig);
   V(RefTestNull, 0xfb15, _, "ref.test null")                                   \
   V(RefCast, 0xfb16, _, "ref.cast")                                            \
   V(RefCastNull, 0xfb17, _, "ref.cast null")                                   \
+  /* Note: New `br_on_*` GC opcodes must also be handled in */                 \
+  /* `src/wasm/local-liveness.cc`. */                                          \
   V(BrOnCast, 0xfb18, _, "br_on_cast")                                         \
   V(BrOnCastFail, 0xfb19, _, "br_on_cast_fail")                                \
   V(AnyConvertExtern, 0xfb1a, _, "any.convert_extern")                         \
@@ -959,7 +967,16 @@ class V8_EXPORT_PRIVATE WasmOpcodes {
   static constexpr const FunctionSig* Signature(WasmOpcode);
   static constexpr const FunctionSig* SignatureForAtomicOp(WasmOpcode opcode,
                                                            bool is_memory64);
-  static constexpr bool IsPrefixOpcode(WasmOpcode);
+  static constexpr bool IsPrefixOpcode(WasmOpcode opcode) {
+    switch (opcode) {
+#define CHECK_PREFIX(name, opcode) case k##name##Prefix:
+      FOREACH_PREFIX(CHECK_PREFIX)
+#undef CHECK_PREFIX
+      return true;
+      default:
+        return false;
+    }
+  }
   static constexpr bool IsRelaxedSimdOpcode(WasmOpcode);
   static constexpr bool IsFP16SimdOpcode(WasmOpcode);
   static constexpr bool IsAtomicRmwOpcode(WasmOpcode);

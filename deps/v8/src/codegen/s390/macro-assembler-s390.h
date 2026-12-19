@@ -213,7 +213,16 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void RotateInsertSelectBits(Register dst, Register src,
                               const Operand& startBit, const Operand& endBit,
-                              const Operand& shiftAmt, bool zeroBits);
+                              const Operand& shiftAmt, bool zeroBits,
+                              RCBit rc = SetRC);
+
+  void RotateLeft(Register dst, Register src, Register shiftReg,
+                  const Operand& shiftAmt = Operand::Zero());
+  void RotateLeft(Register dst, Register src, const Operand& shiftAmt);
+
+  void RotateRight(Register dst, Register src, Register shiftReg,
+                   const Operand& shiftAmt = Operand::Zero());
+  void RotateRight(Register dst, Register src, const Operand& shiftAmt);
 
   void BranchRelativeOnIdxHighP(Register dst, Register inc, Label* L);
 
@@ -1092,10 +1101,10 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
   void SmiUntag(Register dst, Register src) {
     if (SmiValuesAre31Bits()) {
       ShiftRightS32(dst, src, Operand(kSmiShift));
+      lgfr(dst, dst);
     } else {
       ShiftRightS64(dst, src, Operand(kSmiShift));
     }
-    lgfr(dst, dst);
   }
   void SmiToInt32(Register smi) {
     if (v8_flags.enable_slow_asserts) {
@@ -1140,6 +1149,8 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   void CheckPageFlag(Register object, Register scratch, int mask, Condition cc,
                      Label* condition_met);
+
+  void JumpIfMarking(Label* is_marking);
 
   void PreCheckSkippedWriteBarrier(Register object, Register value,
                                    Register scratch, Label* ok);
@@ -1832,13 +1843,14 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
 
   template <typename Field>
   void DecodeField(Register dst, Register src) {
-    int shift = Field::kShift;
-    int mask = Field::kMask >> Field::kShift;
-    if (base::bits::IsPowerOfTwo(mask + 1)) {
-      ExtractBitRange(dst, src, Field::kShift + Field::kSize - 1,
-                      Field::kShift);
-    } else if (shift != 0) {
-      ShiftLeftU64(dst, src, Operand(shift));
+    static constexpr int shift = Field::kShift;
+    static constexpr int mask = Field::kMask >> Field::kShift;
+    if constexpr ((mask & (mask + 1)) == 0) {
+      static constexpr int setbits =
+          base::bits::CountPopulation(static_cast<uint32_t>(mask));
+      ExtractBitRange(dst, src, shift + setbits - 1, shift);
+    } else if constexpr (shift != 0) {
+      ShiftRightU64(dst, src, Operand(shift));
       AndP(dst, Operand(mask));
     } else {
       AndP(dst, src, Operand(mask));

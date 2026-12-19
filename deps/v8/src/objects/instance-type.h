@@ -81,7 +81,7 @@ const uint32_t kUncachedExternalStringTag = 1 << 4;
 // Runtime code that shares strings with other threads directly need to manually
 // set this bit.
 //
-// TODO(v8:12007): External strings cannot be shared yet.
+// External strings cannot be shared.
 //
 // TODO(v8:12007): This bit is currently ignored on internalized strings, which
 // are either always shared or always not shared depending on
@@ -159,14 +159,6 @@ enum InstanceType : uint16_t {
       kOneByteStringTag | kThinStringTag | kNotInternalizedTag,
   SHARED_SEQ_TWO_BYTE_STRING_TYPE = SEQ_TWO_BYTE_STRING_TYPE | kSharedStringTag,
   SHARED_SEQ_ONE_BYTE_STRING_TYPE = SEQ_ONE_BYTE_STRING_TYPE | kSharedStringTag,
-  SHARED_EXTERNAL_TWO_BYTE_STRING_TYPE =
-      EXTERNAL_TWO_BYTE_STRING_TYPE | kSharedStringTag,
-  SHARED_EXTERNAL_ONE_BYTE_STRING_TYPE =
-      EXTERNAL_ONE_BYTE_STRING_TYPE | kSharedStringTag,
-  SHARED_UNCACHED_EXTERNAL_TWO_BYTE_STRING_TYPE =
-      UNCACHED_EXTERNAL_TWO_BYTE_STRING_TYPE | kSharedStringTag,
-  SHARED_UNCACHED_EXTERNAL_ONE_BYTE_STRING_TYPE =
-      UNCACHED_EXTERNAL_ONE_BYTE_STRING_TYPE | kSharedStringTag,
 
 // Most instance types are defined in Torque, with the exception of the string
 // types above. They are ordered by inheritance hierarchy so that we can easily
@@ -182,13 +174,9 @@ enum InstanceType : uint16_t {
   TORQUE_ASSIGNED_INSTANCE_TYPES(MAKE_TORQUE_INSTANCE_TYPE)
 #undef MAKE_TORQUE_INSTANCE_TYPE
 
-// During the metagen libclang harvest's bootstrap parse, the generated
-// IT symbols (SYMBOL_TYPE, FIRST_JS_FUNCTION_TYPE, ...) do not yet
-// exist -- metagen is parsing this file to produce them. Skip
-// file-scope references to those symbols so the parse succeeds; the
-// harvest only needs class declarations, not IT-value relationships.
-// Function-body uses of the same symbols are unaffected because the
-// harvest uses PARSE_SKIP_FUNCTION_BODIES.
+// When metagen parses this file, the generated instance types (SYMBOL_TYPE,
+// FIRST_JS_FUNCTION_TYPE, ...) do not exist yet. Skip the code that uses
+// them outside of function bodies. metagen does not parse function bodies.
 #ifndef V8_METAGEN_GENERATION_PASS
   // Pseudo-types
   FIRST_UNIQUE_NAME_TYPE = INTERNALIZED_TWO_BYTE_STRING_TYPE,
@@ -219,9 +207,7 @@ enum InstanceType : uint16_t {
 #endif  // V8_METAGEN_GENERATION_PASS
 };
 
-// See the comment on the matching guard inside the enum above. Same
-// rationale: file-scope references to symbols the harvest hasn't
-// emitted yet are skipped during metagen's bootstrap parse.
+// See the comment on the same guard in the enum above.
 #ifndef V8_METAGEN_GENERATION_PASS
 // This constant is defined outside of the InstanceType enum because the
 // string instance types are sparse and there's no such string instance type.
@@ -323,7 +309,6 @@ V8_EXPORT_PRIVATE std::string ToString(InstanceType instance_type);
   V(_, FunctionTemplateInfoMap, function_template_info_map,                    \
     FunctionTemplateInfo)                                                      \
   V(_, InterpreterDataMap, interpreter_data_map, InterpreterData)              \
-  V(_, MegaDomHandlerMap, mega_dom_handler_map, MegaDomHandler)                \
   V(_, ObjectTemplateInfoMap, object_template_info_map, ObjectTemplateInfo)    \
   V(_, PreparseDataMap, preparse_data_map, PreparseData)                       \
   V(_, PropertyArrayMap, property_array_map, PropertyArray)                    \
@@ -335,7 +320,6 @@ V8_EXPORT_PRIVATE std::string ToString(InstanceType instance_type);
     SmallOrderedHashMap)                                                       \
   V(_, SmallOrderedNameDictionaryMap, small_ordered_name_dictionary_map,       \
     SmallOrderedNameDictionary)                                                \
-  V(_, SwissNameDictionaryMap, swiss_name_dictionary_map, SwissNameDictionary) \
   V(_, SymbolMap, symbol_map, Symbol)                                          \
   V(_, TransitionArrayMap, transition_array_map, TransitionArray)              \
   V(_, Tuple2Map, tuple2_map, Tuple2)
@@ -388,15 +372,6 @@ V8_EXPORT_PRIVATE std::string ToString(InstanceType instance_type);
           WasmFastApiCallData)                                                 \
   IF_WASM(V, _, WasmStringViewIterMap, wasm_string_view_iter_map,              \
           WasmStringViewIter)
-
-#ifndef V8_METAGEN_GENERATION_PASS
-#ifdef V8_ENABLE_SWISS_NAME_DICTIONARY
-static constexpr InstanceType PROPERTY_DICTIONARY_TYPE =
-    SWISS_NAME_DICTIONARY_TYPE;
-#else
-static constexpr InstanceType PROPERTY_DICTIONARY_TYPE = NAME_DICTIONARY_TYPE;
-#endif
-#endif  // V8_METAGEN_GENERATION_PASS
 
 namespace InstanceTypeChecker {
 V8_INLINE bool IsSeqString(Tagged<Map>);

@@ -6,15 +6,12 @@
 
 #include <optional>
 
-#include "src/codegen/compiler.h"
-#include "src/codegen/optimized-compilation-info.h"
 #include "src/compiler/turboshaft/wasm-turboshaft-compiler.h"
 #include "src/compiler/wasm-compiler.h"
 #include "src/handles/handles-inl.h"
 #include "src/logging/counters-scopes.h"
 #include "src/logging/log.h"
 #include "src/objects/code-inl.h"
-#include "src/tracing/trace-event.h"
 #include "src/wasm/baseline/liftoff-compiler.h"
 #include "src/wasm/compilation-environment-inl.h"
 #include "src/wasm/turboshaft-graph-interface.h"
@@ -22,12 +19,14 @@
 #include "src/wasm/wasm-debug.h"
 #include "src/wasm/wasm-engine.h"
 #include "src/wasm/wasm-export-wrapper-cache.h"
+#include "src/wasm/wasm-objects.h"
 
 namespace v8::internal::wasm {
 
 WasmCompilationResult WasmCompilationUnit::ExecuteCompilation(
     CompilationEnv* env, const WireBytesStorage* wire_bytes_storage,
-    DelayedCounterUpdates* counter_updates, WasmDetectedFeatures* detected) {
+    DelayedCounterUpdates* counter_updates, WasmDetectedFeatures* detected,
+    LiftoffCompilationContext* liftoff_context) {
   DCHECK_GE(func_index_, static_cast<int>(env->module->num_imported_functions));
   const WasmFunction* func = &env->module->functions[func_index_];
   base::Vector<const uint8_t> code = wire_bytes_storage->GetCode(func->code);
@@ -49,15 +48,17 @@ WasmCompilationResult WasmCompilationUnit::ExecuteCompilation(
   // in production.
   if (validation_ == kMustValidate) {
     Zone validation_zone{GetWasmEngine()->allocator(), ZONE_NAME};
+    FunctionBodyHints hints;
     if (ValidateFunctionBody(&validation_zone, env->enabled_features,
-                             env->module, detected, func_body)
+                             env->module, detected, func_body, &hints)
             .failed()) {
-      return {};
+      return {.bailout_reason = kDecodeError};
     }
+    func->set_hints(hints);
   }
 
   WasmCompilationResult result;
-  int declared_index = declared_function_index(env->module, func_index_);
+  int defined_index = defined_function_index(env->module, func_index_);
 
   switch (tier_) {
     case ExecutionTier::kNone:
@@ -79,8 +80,8 @@ WasmCompilationResult WasmCompilationUnit::ExecuteCompilation(
             v8_flags.liftoff_only ||
             for_debugging_ != ForDebugging::kNotForDebugging;
         bool tiering_requested =
-            declared_index < 32 &&
-            (v8_flags.wasm_tier_mask_for_testing & (1 << declared_index));
+            defined_index < 32 &&
+            (v8_flags.wasm_tier_mask_for_testing & (1 << defined_index));
         if (!must_use_liftoff && tiering_requested) try_liftoff = false;
       }
 
@@ -88,13 +89,14 @@ WasmCompilationResult WasmCompilationUnit::ExecuteCompilation(
         LiftoffOptions options{.func_index = func_index_,
                                .for_debugging = for_debugging_,
                                .counter_updates = counter_updates,
-                               .detected_features = detected};
+                               .detected_features = detected,
+                               .context = liftoff_context};
         // We do not use the debug side table, we only (optionally) pass it to
         // cover different code paths in Liftoff for testing.
         std::unique_ptr<DebugSideTable> unused_debug_sidetable;
-        if (V8_UNLIKELY(declared_index < 32 &&
+        if (V8_UNLIKELY(defined_index < 32 &&
                         (v8_flags.wasm_debug_mask_for_testing &
-                         (1 << declared_index)) != 0)) {
+                         (1 << defined_index)) != 0)) {
           options.debug_sidetable = &unused_debug_sidetable;
           if (!for_debugging_) options.for_debugging = kForDebugging;
         }
@@ -102,18 +104,17 @@ WasmCompilationResult WasmCompilationUnit::ExecuteCompilation(
             options.for_debugging == kNotForDebugging) {
           options.for_debugging = kForDebugging;
         }
+        if (options.for_debugging == kNotForDebugging &&
+            v8_flags.enable_lazy_source_positions) {
+          options.generate_source_positions = false;
+        }
         result = ExecuteLiftoffCompilation(env, func_body, options);
         if (result.succeeded()) break;
+      } else {
+        result.bailout_reason = kOtherReason;
       }
 
-      // If --liftoff-only, do not fall back to turbofan, even if compilation
-      // failed.
-      if (v8_flags.liftoff_only) break;
-
-      // If Liftoff failed, fall back to TurboFan.
-      // TODO(wasm): We could actually stop or remove the tiering unit for this
-      // function to avoid compiling it twice with TurboFan.
-      [[fallthrough]];
+      return result;
     }
     case ExecutionTier::kTurbofan: {
 #ifdef V8_ENABLE_TURBOFAN
@@ -147,17 +148,14 @@ WasmCompilationResult WasmCompilationUnit::ExecuteCompilation(
   if (compile_timer.IsStarted()) {
     base::TimeDelta compile_time = compile_timer.Elapsed();
     if (func_body.end - func_body.start >= 100 * KB) {
-      DelayedCounterUpdates::GetHistogramFn huge_size_histogram =
-          &Counters::wasm_wasm_huge_function_size_bytes;
       counter_updates->AddSample(
-          huge_size_histogram,
+          &Counters::wasm_huge_function_size_bytes,
           static_cast<int>(func_body.end - func_body.start));
       counter_updates->AddTimedSample(
           &Counters::wasm_compile_huge_function_time, compile_time);
     }
-    DelayedCounterUpdates::GetTimedHistogramFn compile_time_histogram =
-        &Counters::wasm_compile_wasm_function_time;
-    counter_updates->AddTimedSample(compile_time_histogram, compile_time);
+    counter_updates->AddTimedSample(&Counters::wasm_compile_wasm_function_time,
+                                    compile_time);
   }
   return result;
 }
@@ -167,11 +165,6 @@ void WasmCompilationUnit::CompileWasmFunction(NativeModule* native_module,
                                               WasmDetectedFeatures* detected,
                                               const WasmFunction* function,
                                               ExecutionTier tier) {
-  ModuleWireBytes wire_bytes(native_module->wire_bytes());
-  FunctionBody function_body{function->sig, function->code.offset(),
-                             wire_bytes.start() + function->code.offset(),
-                             wire_bytes.start() + function->code.end_offset()};
-
   DCHECK_LE(native_module->num_imported_functions(), function->func_index);
   DCHECK_LT(function->func_index, native_module->num_functions());
   WasmCompilationUnit unit(function->func_index, tier, kNotForDebugging,
@@ -180,6 +173,15 @@ void WasmCompilationUnit::CompileWasmFunction(NativeModule* native_module,
   WasmCompilationResult result = unit.ExecuteCompilation(
       &env, native_module->compilation_state()->GetWireBytesStorage().get(),
       native_module->counter_updates(), detected);
+  if (!result.succeeded() && tier == ExecutionTier::kLiftoff &&
+      !v8_flags.liftoff_only) {
+    WasmCompilationUnit turbofan_unit(function->func_index,
+                                      ExecutionTier::kTurbofan,
+                                      kNotForDebugging, kAlreadyValidated);
+    result = turbofan_unit.ExecuteCompilation(
+        &env, native_module->compilation_state()->GetWireBytesStorage().get(),
+        native_module->counter_updates(), detected);
+  }
   if (result.succeeded()) {
     WasmCodeRefScope code_ref_scope;
     native_module->PublishCode(native_module->AddCompiledCode(result));
@@ -188,72 +190,27 @@ void WasmCompilationUnit::CompileWasmFunction(NativeModule* native_module,
   }
 }
 
-JSToWasmWrapperCompilationUnit::JSToWasmWrapperCompilationUnit(
-    Isolate* isolate, const CanonicalSig* sig)
-    : isolate_(isolate),
-      sig_(sig),
-      job_(v8_flags.wasm_jitless
-               ? nullptr
-               : compiler::NewJSToWasmCompilationJob(isolate, sig)) {
-  if (!v8_flags.wasm_jitless) {
-    OptimizedCompilationInfo* info =
-        static_cast<compiler::turboshaft::TurboshaftCompilationJob*>(job_.get())
-            ->compilation_info();
-    if (info->trace_turbo_graph()) {
-      // Make sure that code tracer is initialized on the main thread if tracing
-      // is enabled.
-      isolate->GetCodeTracer();
-    }
-  }
-}
-
-JSToWasmWrapperCompilationUnit::~JSToWasmWrapperCompilationUnit() = default;
-
-void JSToWasmWrapperCompilationUnit::Execute() {
-  TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.wasm.detailed"),
-              "wasm.CompileJSToWasmWrapper");
-  if (!v8_flags.wasm_jitless) {
-    CompilationJob::Status status = job_->ExecuteJob(nullptr);
-    CHECK_EQ(status, CompilationJob::SUCCEEDED);
-  }
-}
-
-DirectHandle<Code> JSToWasmWrapperCompilationUnit::Finalize() {
-#if V8_ENABLE_DRUMBRAKE
-  if (v8_flags.wasm_jitless) {
-    return isolate_->builtins()->code_handle(
-        Builtin::kJSToWasmInterpreterWrapper);
-  }
-#endif  // V8_ENABLE_DRUMBRAKE
-
-  CompilationJob::Status status = job_->FinalizeJob(isolate_);
-  CHECK_EQ(status, CompilationJob::SUCCEEDED);
-  OptimizedCompilationInfo* info =
-      static_cast<compiler::turboshaft::TurboshaftCompilationJob*>(job_.get())
-          ->compilation_info();
-  DirectHandle<Code> code = info->code();
-  if (isolate_->IsLoggingCodeCreation()) {
-    DirectHandle<String> name = isolate_->factory()->NewStringFromAsciiChecked(
-        info->GetDebugName().get());
-    PROFILE(isolate_, CodeCreateEvent(LogEventListener::CodeTag::kStub,
-                                      Cast<AbstractCode>(code), name));
+DirectHandle<Code> CompileJSToWasmWrapper(Isolate* isolate,
+                                          const CanonicalSig* sig) {
+  DCHECK(!v8_flags.wasm_jitless);
+#ifdef V8_ENABLE_TURBOFAN
+  DirectHandle<Code> code = compiler::CompileJSToWasmWrapper(isolate, sig);
+  if (isolate->IsLoggingCodeCreation()) {
+    DirectHandle<String> name = isolate->factory()->NewStringFromAsciiChecked(
+        WasmExportedFunction::GetDebugName(sig).get());
+    PROFILE(isolate, CodeCreateEvent(LogEventListener::CodeTag::kStub,
+                                     Cast<AbstractCode>(code), name));
   }
   // Install the compiled wrapper in the cache now.
-  WasmExportWrapperCache::Put(isolate_, sig_->index(), code);
-  Counters* counters = isolate_->counters();
+  WasmExportWrapperCache::Put(isolate, sig->index(), code);
+  Counters* counters = isolate->counters();
   counters->wasm_generated_code_size()->Increment(code->body_size());
   counters->wasm_reloc_size()->Increment(code->relocation_size());
   counters->wasm_compiled_export_wrapper()->Increment(1);
   return code;
-}
-
-// static
-DirectHandle<Code> JSToWasmWrapperCompilationUnit::CompileJSToWasmWrapper(
-    Isolate* isolate, const CanonicalSig* sig) {
-  // Run the compilation unit synchronously.
-  JSToWasmWrapperCompilationUnit unit(isolate, sig);
-  unit.Execute();
-  return unit.Finalize();
+#else
+  UNREACHABLE();
+#endif
 }
 
 }  // namespace v8::internal::wasm

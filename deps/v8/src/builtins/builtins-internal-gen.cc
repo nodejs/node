@@ -133,14 +133,22 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
     return Word32NotEqual(Load<Uint8T>(is_marking_addr), Int32Constant(0));
   }
 
-  TNode<BoolT> IsMinorMarking() {
+  TNode<BoolT> IsLocalMarking() {
     TNode<ExternalReference> is_marking_addr = ExternalConstant(
         ExternalReference::heap_is_marking_flag_address(this->isolate()));
-    return Word32NotEqual(
-        Word32And(Load<Uint8T>(is_marking_addr),
-                  Int32Constant(static_cast<uint8_t>(
-                      IsolateMarkingFlag::kLocalMinorMarking))),
-        Int32Constant(0));
+    return Word32NotEqual(Word32And(Load<Uint8T>(is_marking_addr),
+                                    Int32Constant(static_cast<uint8_t>(
+                                        IsolateMarkingFlag::kLocalMarking))),
+                          Int32Constant(0));
+  }
+
+  TNode<BoolT> IsSharedMarking() {
+    TNode<ExternalReference> is_marking_addr = ExternalConstant(
+        ExternalReference::heap_is_marking_flag_address(this->isolate()));
+    return Word32NotEqual(Word32And(Load<Uint8T>(is_marking_addr),
+                                    Int32Constant(static_cast<uint8_t>(
+                                        IsolateMarkingFlag::kSharedMarking))),
+                          Int32Constant(0));
   }
 
   TNode<BoolT> IsSharedSpaceIsolate() {
@@ -156,6 +164,13 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
         IsolateField(IsolateFieldId::kUsesSharedHeapFlag);
     return Word32NotEqual(Load<Uint8T>(uses_shared_heap_addr),
                           Int32Constant(0));
+  }
+
+  // The address of the current isolate, computed off the root register. Passed
+  // to the C++ barriers such that they do not need to look up the isolate via
+  // TLS.
+  TNode<ExternalReference> IsolateAddress() {
+    return IsolateField(IsolateFieldId::kIsolateAddress);
   }
 
   TNode<BoolT> IsUnmarked(TNode<IntPtrT> object) {
@@ -265,6 +280,9 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
   void TrustedPointerWriteBarrier(SaveFPRegsMode fp_mode) {
     CSA_DCHECK(this, IsMarking());
 
+    Label next(this);
+    GotoIfNot(IsLocalMarking(), &next);
+
     // For this barrier, the slot contains an index into a pointer table and not
     // directly a pointer to a HeapObject. Further, the slot address is tagged
     // with the indirect pointer tag of the slot, so it cannot directly be
@@ -281,9 +299,14 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
             write_barrier_trusted_pointer_marking_from_code_function());
     CallCFunctionWithCallerSavedRegisters(
         function, MachineTypeOf<Int32T>::value, fp_mode,
+        std::make_pair(MachineTypeOf<ExternalReference>::value,
+                       IsolateAddress()),
         std::make_pair(MachineTypeOf<IntPtrT>::value, object),
         std::make_pair(MachineTypeOf<IntPtrT>::value, slot),
         std::make_pair(MachineTypeOf<IntPtrT>::value, tag));
+    Goto(&next);
+
+    BIND(&next);
   }
 
   void GenerationalOrSharedBarrierSlow(TNode<IntPtrT> slot, Label* next,
@@ -293,20 +316,15 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
     // or shared barrier slow path.
     Label generational_barrier(this), shared_barrier(this);
 
-    TNode<IntPtrT> value = BitcastTaggedToWord(Load<HeapObject>(slot));
+    TNode<IntPtrT> value = LoadHeapObjectValue(slot, next);
 
     InYoungGeneration(value, &generational_barrier, &shared_barrier);
 
     BIND(&generational_barrier);
-    if (!v8_flags.sticky_mark_bits) {
-      CSA_DCHECK(this,
-                 IsPageFlagSet(value, MemoryChunk::kIsInYoungGenerationMask));
-    }
+    CSA_DCHECK(this,
+               IsPageFlagSet(value, MemoryChunk::kIsInYoungGenerationMask));
     GenerationalBarrierSlow(slot, next, fp_mode);
 
-    // TODO(333906585): With sticky-mark bits and without the shared barrier
-    // support, we actually never jump here. Don't put it under the flag though,
-    // since the assert below has been useful.
     BIND(&shared_barrier);
     CSA_DCHECK(this, IsPageFlagSet(value, MemoryChunk::kInSharedHeap));
     SharedBarrierSlow(slot, next, fp_mode);
@@ -328,6 +346,8 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
         UncheckedParameter<Object>(WriteBarrierDescriptor::kObject));
     CallCFunctionWithCallerSavedRegisters(
         function, MachineTypeOf<Int32T>::value, fp_mode,
+        std::make_pair(MachineTypeOf<ExternalReference>::value,
+                       IsolateAddress()),
         std::make_pair(MachineTypeOf<IntPtrT>::value, object),
         std::make_pair(MachineTypeOf<IntPtrT>::value, slot));
     Goto(next);
@@ -358,29 +378,18 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
     TNode<IntPtrT> object = BitcastTaggedToWord(
         UncheckedParameter<Object>(WriteBarrierDescriptor::kObject));
 
-    if (!v8_flags.sticky_mark_bits) {
-      // With sticky markbits we know everything will be old after the GC so no
-      // need to check the age.
-      InYoungGenerationOrSharedHeap(object, next, &generational_barrier_check);
-    } else {
-      InSharedHeap(object, next, &generational_barrier_check);
-    }
+    InYoungGenerationOrSharedHeap(object, next, &generational_barrier_check);
 
     BIND(&generational_barrier_check);
 
-    TNode<IntPtrT> value = BitcastTaggedToWord(Load<HeapObject>(slot));
+    TNode<IntPtrT> value = LoadHeapObjectValue(slot, next);
 
-    if (!v8_flags.sticky_mark_bits) {
-      // With sticky markbits we know everything will be old after the GC so no
-      // need to track old-to-new references.
-      InYoungGeneration(value, &generational_barrier_slow,
-                        &shared_barrier_check);
+    InYoungGeneration(value, &generational_barrier_slow, &shared_barrier_check);
 
-      BIND(&generational_barrier_slow);
-      GenerationalBarrierSlow(slot, next, fp_mode);
+    BIND(&generational_barrier_slow);
+    GenerationalBarrierSlow(slot, next, fp_mode);
 
-      BIND(&shared_barrier_check);
-    }
+    BIND(&shared_barrier_check);
 
     InSharedHeap(value, &shared_barrier_slow, next);
 
@@ -391,31 +400,13 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
 
   void InYoungGeneration(TNode<IntPtrT> object, Label* true_label,
                          Label* false_label) {
-    if constexpr (v8_flags.sticky_mark_bits.value()) {
-#if V8_ENABLE_STICKY_MARK_BITS_BOOL
-      // This method is currently only used when marking is disabled. Checking
-      // markbits while marking is active may result in unexpected results.
-      CSA_DCHECK(this, Word32Equal(IsMarking(), BoolConstant(false)));
-
-      Label not_read_only(this);
-
-      TNode<BoolT> is_read_only_page =
-          IsPageFlagSet(object, MemoryChunk::kIsOnlyOldOrMajorGCInProgressMask);
-      Branch(is_read_only_page, false_label, &not_read_only);
-
-      BIND(&not_read_only);
-      Branch(IsUnmarked(object), true_label, false_label);
-#endif
-    } else {
-      TNode<BoolT> object_is_young =
-          IsPageFlagSet(object, MemoryChunk::kIsInYoungGenerationMask);
-      Branch(object_is_young, true_label, false_label);
-    }
+    TNode<BoolT> object_is_young =
+        IsPageFlagSet(object, MemoryChunk::kIsInYoungGenerationMask);
+    Branch(object_is_young, true_label, false_label);
   }
 
   void InYoungGenerationOrSharedHeap(TNode<IntPtrT> object, Label* true_label,
                                      Label* false_label) {
-    DCHECK(!v8_flags.sticky_mark_bits);
     TNode<BoolT> object_is_young_or_shared =
         IsPageFlagSet(object, MemoryChunk::kIsInYoungGenerationMask |
                                   MemoryChunk::kInSharedHeap);
@@ -430,34 +421,57 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
     Branch(object_is_shared, true_label, false_label);
   }
 
-  void IncrementalWriteBarrierMinor(TNode<IntPtrT> slot, TNode<IntPtrT> value,
-                                    SaveFPRegsMode fp_mode, Label* next) {
-    Label check_is_unmarked(this, Label::kDeferred);
-
-    if (!v8_flags.sticky_mark_bits) {
-      // With sticky markbits, InYoungGeneration and IsUnmarked below are
-      // equivalent.
-      InYoungGeneration(value, &check_is_unmarked, next);
-
-      BIND(&check_is_unmarked);
-    }
-
-    GotoIfNot(IsUnmarked(value), next);
-
-    {
-      TNode<ExternalReference> function = ExternalConstant(
-          ExternalReference::write_barrier_marking_from_code_function());
-      TNode<IntPtrT> object = BitcastTaggedToWord(
-          UncheckedParameter<Object>(WriteBarrierDescriptor::kObject));
-      CallCFunctionWithCallerSavedRegisters(
-          function, MachineTypeOf<Int32T>::value, fp_mode,
-          std::make_pair(MachineTypeOf<IntPtrT>::value, object),
-          std::make_pair(MachineTypeOf<IntPtrT>::value, slot));
-      Goto(next);
-    }
+  TNode<BoolT> InReadOnlySpace(TNode<IntPtrT> object) {
+#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+    static_assert(kContiguousReadOnlySpaceMask <= kMaxUInt32);
+    static_assert(
+        (kClearedWeakHeapObjectLower32 & kContiguousReadOnlySpaceMask) == 0);
+    return IsClearWord32(TruncateIntPtrToInt32(object),
+                         static_cast<uint32_t>(kContiguousReadOnlySpaceMask));
+#else   // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+    return IsPageFlagSet(object, MemoryChunk::kIsInReadOnlyHeapMask);
+#endif  // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
   }
 
-  void IncrementalWriteBarrierMajor(TNode<IntPtrT> slot, TNode<IntPtrT> value,
+  TNode<IntPtrT> LoadHeapObjectValue(TNode<IntPtrT> slot, Label* bailout) {
+    // Although generated code filters out Smis and read-only objects before
+    // calling the write barrier, *slot may have been concurrently overwritten
+    // on shared objects.
+    TNode<MaybeObject> maybe_value = Load<MaybeObject>(slot);
+#ifdef V8_MAP_PACKING
+    {
+      TVARIABLE(MaybeObject, var_maybe_value, maybe_value);
+      Label done_unpack(this);
+      TNode<IntPtrT> object = BitcastTaggedToWord(
+          UncheckedParameter<Object>(WriteBarrierDescriptor::kObject));
+      GotoIfNot(
+          WordEqual(slot, IntPtrSub(object, IntPtrConstant(kHeapObjectTag))),
+          &done_unpack);
+      TNode<IntPtrT> raw_word = BitcastMaybeObjectToWord(maybe_value);
+      GotoIfNot(WordEqual(WordAnd(raw_word,
+                                  IntPtrConstant(Internals::kMapWordXorMask)),
+                          IntPtrConstant(Internals::kMapWordSignature)),
+                &done_unpack);
+      TNode<IntPtrT> unpacked = WordOr(
+          WordAnd(raw_word, IntPtrConstant(~Internals::kMapWordMetadataMask &
+                                           ~Internals::kMapWordXorMask)),
+          IntPtrConstant(kHeapObjectTag));
+      var_maybe_value = BitcastWordToTagged(unpacked);
+      Goto(&done_unpack);
+      BIND(&done_unpack);
+      maybe_value = var_maybe_value.value();
+    }
+#endif  // V8_MAP_PACKING
+    GotoIf(TaggedIsSmi(maybe_value), bailout);
+#if !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+    GotoIf(IsCleared(maybe_value), bailout);
+#endif  // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+    TNode<IntPtrT> value = BitcastMaybeObjectToWord(maybe_value);
+    GotoIf(InReadOnlySpace(value), bailout);
+    return value;
+  }
+
+  void IncrementalWriteBarrierLocal(TNode<IntPtrT> slot, TNode<IntPtrT> value,
                                     SaveFPRegsMode fp_mode, Label* next) {
     Label marking_cpp_slow_path(this);
 
@@ -471,6 +485,8 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
           UncheckedParameter<Object>(WriteBarrierDescriptor::kObject));
       CallCFunctionWithCallerSavedRegisters(
           function, MachineTypeOf<Int32T>::value, fp_mode,
+          std::make_pair(MachineTypeOf<ExternalReference>::value,
+                         IsolateAddress()),
           std::make_pair(MachineTypeOf<IntPtrT>::value, object),
           std::make_pair(MachineTypeOf<IntPtrT>::value, slot));
       Goto(next);
@@ -508,7 +524,7 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
 
     TNode<IntPtrT> object = BitcastTaggedToWord(
         UncheckedParameter<Object>(WriteBarrierDescriptor::kObject));
-    TNode<IntPtrT> value = BitcastTaggedToWord(Load<HeapObject>(slot));
+    TNode<IntPtrT> value = LoadHeapObjectValue(slot, &next);
 
     // Without a shared heap, all objects are local. This is the fast path
     // always used when no shared heap exists.
@@ -519,21 +535,20 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
     GotoIf(IsSharedSpaceIsolate(), &local_object_and_value);
 
     // These checks here are now only reached by client isolates (= worker
-    // isolates). Now first check whether incremental marking is activated for
-    // that particular object's space. Incrementally marking might only be
-    // enabled for either local or shared objects on client isolates.
-    GotoIfNot(IsPageFlagSet(object, MemoryChunk::kIncrementalMarking), &next);
-
-    // We now know that incremental marking is enabled for the given object.
-    // Decide whether to run the shared or local incremental marking barrier.
+    // isolates). Decide whether to run the shared or local incremental marking
+    // barrier, and check whether incremental marking is enabled for that
+    // particular object's space. Incremental marking might only be enabled for
+    // either local or shared objects on client isolates.
     InSharedHeap(object, &write_into_shared_object, &write_into_local_object);
 
     BIND(&write_into_shared_object);
+    GotoIfNot(IsSharedMarking(), &next);
 
     // Run the shared incremental marking barrier.
     IncrementalWriteBarrierShared(object, slot, value, fp_mode, &next);
 
     BIND(&write_into_local_object);
+    GotoIfNot(IsLocalMarking(), &next);
 
     // When writing into a local object we can ignore stores of shared object
     // values since for those no slot recording or marking is required.
@@ -560,23 +575,13 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
           ExternalReference::write_barrier_shared_marking_from_code_function());
       CallCFunctionWithCallerSavedRegisters(
           function, MachineTypeOf<Int32T>::value, fp_mode,
+          std::make_pair(MachineTypeOf<ExternalReference>::value,
+                         IsolateAddress()),
           std::make_pair(MachineTypeOf<IntPtrT>::value, object),
           std::make_pair(MachineTypeOf<IntPtrT>::value, slot));
 
       Goto(next);
     }
-  }
-
-  void IncrementalWriteBarrierLocal(TNode<IntPtrT> slot, TNode<IntPtrT> value,
-                                    SaveFPRegsMode fp_mode, Label* next) {
-    Label is_minor(this), is_major(this);
-    Branch(IsMinorMarking(), &is_minor, &is_major);
-
-    BIND(&is_minor);
-    IncrementalWriteBarrierMinor(slot, value, fp_mode, next);
-
-    BIND(&is_major);
-    IncrementalWriteBarrierMajor(slot, value, fp_mode, next);
   }
 
   void GenerateRecordWrite(SaveFPRegsMode fp_mode) {
@@ -628,6 +633,43 @@ class WriteBarrierCodeStubAssembler : public CodeStubAssembler {
 
     IncrementCounter(isolate()->counters()->write_barriers(), 1);
     Return(TrueConstant());
+  }
+
+ private:
+  void GetMarkBit(TNode<IntPtrT> object, TNode<IntPtrT>* cell,
+                  TNode<IntPtrT>* mask) {
+    TNode<IntPtrT> page = BasePageFromAddress(object);
+    CSA_DCHECK(this,
+               IsClearWord32(UncheckedCast<Uint32T>(
+                                 Load(MachineType::Uint32(), page,
+                                      IntPtrConstant(BasePage::FlagsOffset()))),
+                             BasePage::IsReadOnlyPageField::kMask));
+    TNode<IntPtrT> bitmap =
+        IntPtrAdd(page, IntPtrConstant(MutablePage::MarkingBitmapOffset()));
+
+    {
+      // Temp variable to calculate cell offset in bitmap.
+      TNode<WordT> r0;
+      int shift = MarkingBitmap::kBitsPerCellLog2 + kTaggedSizeLog2 -
+                  MarkingBitmap::kBytesPerCellLog2;
+      r0 = WordShr(object, IntPtrConstant(shift));
+      r0 = WordAnd(r0,
+                   IntPtrConstant(
+                       (MemoryChunk::GetAlignmentMaskForAssembler() >> shift) &
+                       ~(MarkingBitmap::kBytesPerCell - 1)));
+      *cell = IntPtrAdd(bitmap, Signed(r0));
+    }
+    {
+      // Temp variable to calculate bit offset in cell.
+      TNode<WordT> r1;
+      r1 = WordShr(object, IntPtrConstant(kTaggedSizeLog2));
+      r1 = WordAnd(r1,
+                   IntPtrConstant((1 << MarkingBitmap::kBitsPerCellLog2) - 1));
+      // It seems that LSB(e.g. cl) is automatically used, so no manual masking
+      // is needed. Uncomment the following line otherwise.
+      // WordAnd(r1, IntPtrConstant((1 << kBitsPerByte) - 1)));
+      *mask = WordShl(IntPtrConstant(1), r1);
+    }
   }
 };
 
@@ -950,31 +992,14 @@ class DeletePropertyBaseAssembler : public AccessorAssembler {
     BIND(&shrinking_done);
   }
 
-  void DictionarySpecificDelete(TNode<JSReceiver> receiver,
-                                TNode<SwissNameDictionary> properties,
-                                TNode<IntPtrT> key_index,
-                                TNode<Context> context) {
-    Label shrunk(this), done(this);
-    TVARIABLE(SwissNameDictionary, shrunk_table);
-
-    SwissNameDictionaryDelete(properties, key_index, &shrunk, &shrunk_table);
-    Goto(&done);
-    BIND(&shrunk);
-    StoreJSReceiverPropertiesOrHash(receiver, shrunk_table.value());
-    Goto(&done);
-
-    BIND(&done);
-  }
-
-  template <typename Dictionary>
   void DeleteDictionaryProperty(TNode<JSReceiver> receiver,
-                                TNode<Dictionary> properties, TNode<Name> name,
-                                TNode<Context> context, Label* dont_delete,
-                                Label* notfound) {
+                                TNode<NameDictionary> properties,
+                                TNode<Name> name, TNode<Context> context,
+                                Label* dont_delete, Label* notfound) {
     TVARIABLE(IntPtrT, var_name_index);
     Label dictionary_found(this, &var_name_index);
-    NameDictionaryLookup<Dictionary>(properties, name, &dictionary_found,
-                                     &var_name_index, notfound);
+    NameDictionaryLookup<NameDictionary>(properties, name, &dictionary_found,
+                                         &var_name_index, notfound);
 
     BIND(&dictionary_found);
     TNode<IntPtrT> key_index = var_name_index.value();
@@ -1029,7 +1054,7 @@ TF_BUILTIN(DeleteProperty, DeletePropertyBaseAssembler) {
     {
       InvalidateValidityCellIfPrototype(receiver_map);
 
-      TNode<PropertyDictionary> properties =
+      TNode<NameDictionary> properties =
           CAST(LoadSlowProperties(CAST(receiver)));
       DeleteDictionaryProperty(CAST(receiver), properties, var_unique.value(),
                                context, &dont_delete, &if_notfound);
@@ -1445,39 +1470,51 @@ TF_BUILTIN(NewHeapNumber, CodeStubAssembler) {
 
 TF_BUILTIN(AllocateInYoungGeneration, CodeStubAssembler) {
   auto requested_size = UncheckedParameter<IntPtrT>(Descriptor::kRequestedSize);
-  CSA_CHECK(this, IsValidPositiveSmi(requested_size));
+  CSA_DCHECK(this, WordIsAligned(requested_size, kTaggedSize));
+  CSA_CHECK(this,
+            UintPtrLessThanOrEqual(requested_size, IntPtrConstant(kMaxInt)));
 
   TNode<Smi> allocation_flags = SmiConstant(Smi::FromInt(kTaggedAligned));
   TailCallRuntime(Runtime::kAllocateInYoungGeneration, NoContextConstant(),
-                  SmiFromIntPtr(requested_size), allocation_flags);
+                  SmiFromIntPtr(WordShr(requested_size, kTaggedSizeLog2)),
+                  allocation_flags);
 }
 
 TF_BUILTIN(AllocateInOldGeneration, CodeStubAssembler) {
   auto requested_size = UncheckedParameter<IntPtrT>(Descriptor::kRequestedSize);
-  CSA_CHECK(this, IsValidPositiveSmi(requested_size));
+  CSA_DCHECK(this, WordIsAligned(requested_size, kTaggedSize));
+  CSA_CHECK(this,
+            UintPtrLessThanOrEqual(requested_size, IntPtrConstant(kMaxInt)));
 
   TNode<Smi> runtime_flags = SmiConstant(Smi::FromInt(kTaggedAligned));
   TailCallRuntime(Runtime::kAllocateInOldGeneration, NoContextConstant(),
-                  SmiFromIntPtr(requested_size), runtime_flags);
+                  SmiFromIntPtr(WordShr(requested_size, kTaggedSizeLog2)),
+                  runtime_flags);
 }
 
 #if V8_ENABLE_WEBASSEMBLY
 TF_BUILTIN(WasmAllocateInYoungGeneration, CodeStubAssembler) {
   auto requested_size = UncheckedParameter<IntPtrT>(Descriptor::kRequestedSize);
-  CSA_CHECK(this, IsValidPositiveSmi(requested_size));
+  CSA_DCHECK(this, WordIsAligned(requested_size, kTaggedSize));
+  CSA_CHECK(this,
+            UintPtrLessThanOrEqual(requested_size, IntPtrConstant(kMaxInt)));
 
   TNode<Smi> allocation_flags = SmiConstant(Smi::FromInt(kTaggedAligned));
   TailCallRuntime(Runtime::kAllocateInYoungGeneration, NoContextConstant(),
-                  SmiFromIntPtr(requested_size), allocation_flags);
+                  SmiFromIntPtr(WordShr(requested_size, kTaggedSizeLog2)),
+                  allocation_flags);
 }
 
 TF_BUILTIN(WasmAllocateInOldGeneration, CodeStubAssembler) {
   auto requested_size = UncheckedParameter<IntPtrT>(Descriptor::kRequestedSize);
-  CSA_CHECK(this, IsValidPositiveSmi(requested_size));
+  CSA_DCHECK(this, WordIsAligned(requested_size, kTaggedSize));
+  CSA_CHECK(this,
+            UintPtrLessThanOrEqual(requested_size, IntPtrConstant(kMaxInt)));
 
   TNode<Smi> runtime_flags = SmiConstant(Smi::FromInt(kTaggedAligned));
   TailCallRuntime(Runtime::kAllocateInOldGeneration, NoContextConstant(),
-                  SmiFromIntPtr(requested_size), runtime_flags);
+                  SmiFromIntPtr(WordShr(requested_size, kTaggedSizeLog2)),
+                  runtime_flags);
 }
 
 TF_BUILTIN(WasmAllocateInSharedHeap, CodeStubAssembler) {
@@ -1647,9 +1684,36 @@ TF_BUILTIN(GetPropertyWithReceiver, CodeStubAssembler) {
       [=, this](TNode<JSAnyNotSmi> receiver, TNode<JSAnyNotSmi> holder,
                 TNode<Map> holder_map, TNode<Int32T> holder_instance_type,
                 TNode<IntPtrT> index, Label* next_holder, Label* if_bailout) {
-        // Not supported yet.
-        Use(next_holder);
-        Goto(if_bailout);
+        GotoIf(IsCustomElementsReceiverInstanceType(holder_instance_type),
+               if_bailout);
+        // Fast, nonextensible, sealed and frozen elements are plain data
+        // properties, so the receiver is irrelevant.
+        TNode<Int32T> elements_kind = LoadMapElementsKind(holder_map);
+        GotoIfNot(IsElementsKindLessThanOrEqual(
+                      elements_kind, LAST_ANY_NONEXTENSIBLE_ELEMENTS_KIND),
+                  if_bailout);
+        TNode<FixedArrayBase> elements = LoadElements(CAST(holder));
+        TVARIABLE(IntPtrT, var_length, LoadFixedArrayBaseLength(elements));
+        Label if_inbounds(this), if_outofbounds(this), length_loaded(this);
+        GotoIfNot(IsJSArrayInstanceType(holder_instance_type), &length_loaded);
+        var_length = PositiveSmiUntag(LoadFastJSArrayLength(CAST(holder)));
+        Goto(&length_loaded);
+        BIND(&length_loaded);
+        Branch(UintPtrLessThan(index, var_length.value()), &if_inbounds,
+               &if_outofbounds);
+        BIND(&if_outofbounds);
+        // Negative and too-large keys are named properties.
+        if (Is64()) {
+          Branch(UintPtrLessThanOrEqual(
+                     index, UintPtrConstant(JSObject::kMaxElementIndex)),
+                 next_holder, if_bailout);
+        } else {
+          Branch(IntPtrLessThan(index, IntPtrConstant(0)), if_bailout,
+                 next_holder);
+        }
+        BIND(&if_inbounds);
+        Return(LoadFixedArrayBaseElementAsTagged(elements, index, elements_kind,
+                                                 if_bailout, next_holder));
       };
 
   TryPrototypeChainLookup(receiver, object, key, lookup_property_in_holder,
@@ -1714,19 +1778,26 @@ TF_BUILTIN(CreateDataProperty, CodeStubAssembler) {
 }
 
 TF_BUILTIN(FindNonDefaultConstructorOrConstruct, CodeStubAssembler) {
-  auto this_function = Parameter<JSFunction>(Descriptor::kThisFunction);
-  auto new_target = Parameter<Object>(Descriptor::kNewTarget);
+  auto super_constructor = Parameter<Object>(Descriptor::kSuperConstructor);
+  auto new_target = Parameter<JSReceiver>(Descriptor::kNewTarget);
   auto context = Parameter<Context>(Descriptor::kContext);
 
   TVARIABLE(Object, constructor);
   Label found_default_base_ctor(this, &constructor),
       found_something_else(this, &constructor);
 
-  FindNonDefaultConstructor(this_function, constructor,
+  FindNonDefaultConstructor(super_constructor, constructor,
                             &found_default_base_ctor, &found_something_else);
 
   BIND(&found_default_base_ctor);
   {
+    // Creating the instance reads new_target.prototype, which can run user
+    // code unless new_target is a JSFunction with a prototype slot (e.g. if
+    // it's a Proxy or a bound function). In that case, don't create the
+    // instance here; the regular Construct path will do it. Callers such as
+    // Sparkplug rely on this builtin never running user code.
+    GotoIfNot(IsJSFunctionWithPrototype(new_target), &found_something_else);
+
     // Create an object directly, without calling the default base ctor.
     TNode<Object> instance = CallBuiltin(Builtin::kFastNewObject, context,
                                          constructor.value(), new_target);
@@ -1781,6 +1852,9 @@ TF_BUILTIN(CheckMaglevType, CodeStubAssembler) {
 
   GotoIf(Word32Equal(instance_type, Int32Constant(HEAP_NUMBER_TYPE)),
          &is_heap_number);
+  GotoIf(
+      Word32Equal(instance_type, Int32Constant(UNINITIALIZED_HEAP_NUMBER_TYPE)),
+      &is_heap_number);
   GotoIf(Int32LessThan(instance_type, Int32Constant(FIRST_NONSTRING_TYPE)),
          &is_string);
   GotoIf(Word32Equal(instance_type, Int32Constant(SYMBOL_TYPE)), &is_symbol);

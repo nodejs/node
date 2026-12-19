@@ -20,7 +20,20 @@ namespace v8::internal::maglev {
 
 class RegallocNodeInfoAllocationProcessor {
  public:
-  void PreProcessGraph(Graph* graph) { zone_ = graph->zone(); }
+  void PreProcessGraph(Graph* graph) {
+    zone_ = graph->zone();
+    // Pre-allocate regalloc info for live Phis so forward jumps can access
+    // target phi input locations in LiveRangeAndNextUseProcessor before
+    // visiting the target block.
+    for (BasicBlock* block : graph->blocks()) {
+      if (block->is_dead() || !block->has_phi()) continue;
+      for (Phi* phi : *block->phis()) {
+        if (!phi->is_used()) continue;
+        phi->set_regalloc_info(zone_->New<RegallocValueNodeInfo>(
+            zone_, phi->input_count(), phi->GetMachineRepresentation()));
+      }
+    }
+  }
   void PostProcessGraph(Graph* graph) {}
   BlockProcessResult PostProcessBasicBlock(BasicBlock* block) {
     return BlockProcessResult::kContinue;
@@ -30,21 +43,27 @@ class RegallocNodeInfoAllocationProcessor {
   }
   void PostPhiProcessing() {}
 
-  ProcessResult Process(ValueNode* node, const ProcessingState& state) {
-    node->set_regalloc_info(zone_->New<RegallocValueNodeInfo>(
-        zone_, node->input_count(), node->GetMachineRepresentation()));
-    return ProcessResult::kContinue;
-  }
-
   ProcessResult Process(NodeBase* node, const ProcessingState& state) {
-    node->set_regalloc_info(
-        zone_->New<RegallocNodeInfo>(zone_, node->input_count()));
+    if (node->Is<Phi>()) {
+      DCHECK(node->Cast<Phi>()->is_used());
+      return ProcessResult::kContinue;
+    }
+    if (ValueNode* val = node->TryCast<ValueNode>()) {
+      val->set_regalloc_info(zone_->New<RegallocValueNodeInfo>(
+          zone_, val->input_count(), val->GetMachineRepresentation()));
+    } else {
+      node->set_regalloc_info(
+          zone_->New<RegallocNodeInfo>(zone_, node->input_count()));
+    }
     return ProcessResult::kContinue;
   }
 
  private:
   Zone* zone_;
 };
+
+static_assert(
+    detail::HasOnlyNodeBaseProcess<RegallocNodeInfoAllocationProcessor>);
 
 class ValueLocationConstraintProcessor {
  public:
@@ -211,47 +230,68 @@ class LiveRangeAndNextUseProcessor {
   }
   void PostPhiProcessing() {}
 
-  template <typename NodeT>
-  ProcessResult Process(NodeT* node, const ProcessingState& state) {
+  ProcessResult Process(Phi* node, const ProcessingState& state) {
     node->regalloc_info()->set_id(next_node_id_++);
-    LoopUsedNodes* loop_used_nodes = GetCurrentLoopUsedNodes();
-    if (loop_used_nodes && node->properties().is_call() &&
-        loop_used_nodes->header->has_state()) {
-      if (loop_used_nodes->first_call == kInvalidNodeId) {
-        loop_used_nodes->first_call = node->id();
-      }
-      loop_used_nodes->last_call = node->id();
-    }
-    MarkInputUses(node, state);
-    return ProcessResult::kContinue;
-  }
-
-  template <typename NodeT>
-  void MarkInputUses(NodeT* node, const ProcessingState& state) {
-    LoopUsedNodes* loop_used_nodes = GetCurrentLoopUsedNodes();
-    // Mark input uses in the same order as inputs are assigned in the register
-    // allocator (see StraightForwardRegisterAllocator::AssignInputs).
-    node->ForAllInputsInRegallocAssignmentOrder(
-        [&](NodeBase::InputAllocationPolicy, Input input) {
-          MarkUse(input.node(), node->id(), input.location(), loop_used_nodes);
-        });
-    if constexpr (NodeT::kProperties.can_eager_deopt()) {
-      MarkCheckpointNodes(node, node->eager_deopt_info(), loop_used_nodes,
-                          state);
-    }
-    if constexpr (NodeT::kProperties.can_lazy_deopt()) {
-      MarkCheckpointNodes(node, node->lazy_deopt_info(), loop_used_nodes,
-                          state);
-    }
-  }
-
-  void MarkInputUses(Phi* node, const ProcessingState& state) {
     // Don't mark Phi uses when visiting the node, because of loop phis.
     // Instead, they'll be visited while processing Jump/JumpLoop.
+    return ProcessResult::kContinue;
   }
 
   // Specialize the two unconditional jumps to extend their Phis' inputs' live
   // ranges.
+  ProcessResult Process(JumpLoop* node, const ProcessingState& state) {
+    node->regalloc_info()->set_id(next_node_id_++);
+    MarkInputUses(node, state);
+    return ProcessResult::kContinue;
+  }
+
+  ProcessResult Process(Jump* node, const ProcessingState& state) {
+    NodeIdT id = next_node_id_++;
+    node->regalloc_info()->set_id(id);
+    MarkJumpInputUses(id, node->target(), state);
+    return ProcessResult::kContinue;
+  }
+
+  ProcessResult Process(CheckpointedJump* node, const ProcessingState& state) {
+    UNREACHABLE();
+  }
+
+  // Non-templated fallback so detail::DispatchNodeBase does not instantiate
+  // Process and the ForAllInputsInRegallocAssignmentOrder lambda for every
+  // opcode in NODE_BASE_LIST.
+  ProcessResult Process(NodeBase* node, const ProcessingState& state) {
+    DCHECK(!node->Is<Phi>() && !node->Is<JumpLoop>() && !node->Is<Jump>() &&
+           !node->Is<CheckpointedJump>());
+    NodeIdT id = next_node_id_++;
+    node->regalloc_info()->set_id(id);
+    LoopUsedNodes* loop_used_nodes = GetCurrentLoopUsedNodes();
+    OpProperties properties = node->properties();
+    if (loop_used_nodes && properties.is_call() &&
+        loop_used_nodes->header->has_state()) {
+      if (loop_used_nodes->first_call == kInvalidNodeId) {
+        loop_used_nodes->first_call = id;
+      }
+      loop_used_nodes->last_call = id;
+    }
+    if (node->has_inputs()) {
+      // Mark input uses in the same order as inputs are assigned in the
+      // register allocator (see
+      // StraightForwardRegisterAllocator::AssignInputs).
+      node->ForAllInputsInRegallocAssignmentOrder(
+          [&](NodeBase::InputAllocationPolicy, Input input) {
+            MarkUse(input.node(), id, input.location(), loop_used_nodes);
+          });
+    }
+    if (properties.can_eager_deopt()) {
+      MarkCheckpointNodes(node, node->eager_deopt_info(), loop_used_nodes,
+                          state);
+    }
+    if (properties.can_lazy_deopt()) {
+      MarkCheckpointNodes(node, node->lazy_deopt_info(), loop_used_nodes,
+                          state);
+    }
+    return ProcessResult::kContinue;
+  }
 
   void MarkInputUses(JumpLoop* node, const ProcessingState& state) {
     int predecessor_id = state.block()->predecessor_id();
@@ -317,12 +357,6 @@ class LiveRangeAndNextUseProcessor {
       }
       node->set_used_nodes(used_node_inputs);
     }
-  }
-  void MarkInputUses(Jump* node, const ProcessingState& state) {
-    MarkJumpInputUses(node->id(), node->target(), state);
-  }
-  void MarkInputUses(CheckpointedJump* node, const ProcessingState& state) {
-    MarkJumpInputUses(node->id(), node->target(), state);
   }
   void MarkJumpInputUses(uint32_t use, BasicBlock* target,
                          const ProcessingState& state) {

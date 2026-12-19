@@ -17,6 +17,7 @@
 #include "src/heap/marking-state-inl.h"
 #include "src/heap/marking-worklist-inl.h"
 #include "src/heap/marking.h"
+#include "src/heap/memory-chunk-layout.h"
 #include "src/heap/spaces.h"
 #include "src/objects/casting.h"
 #include "src/objects/compressed-slots.h"
@@ -59,9 +60,9 @@ bool MarkingVisitorBase<ConcreteVisitor>::MarkObject(
 
 template <typename ConcreteVisitor>
 template <typename THeapObjectSlot>
-void MarkingVisitorBase<ConcreteVisitor>::ProcessStrongHeapObject(
-    Tagged<HeapObject> host, THeapObjectSlot slot,
-    Tagged<HeapObject> heap_object) {
+void MarkingVisitorBase<ConcreteVisitor>::ProcessStrongHeapObjectImpl(
+    Tagged<HeapObject> host, MemoryChunk* host_chunk, bool record_slots,
+    THeapObjectSlot slot, Tagged<HeapObject> heap_object) {
   // The general sequence for making sure that only published objects are
   // accessed for marking is as follows:
   // 0. Smi check and HeapObject cast (done by the caller of this method)
@@ -81,30 +82,32 @@ void MarkingVisitorBase<ConcreteVisitor>::ProcessStrongHeapObject(
   if (!target_worklist) {
     return;
   }
-  // TODO(chromium:1495151): Remove after diagnosing.
-  if (V8_UNLIKELY(!MemoryChunk::FromHeapObject(heap_object)->IsMarking() &&
-                  IsFreeSpaceOrFiller(heap_object))) {
-    heap_->isolate()->PushParamsAndDie(
-        "marking non-marking free space or filler",
-        reinterpret_cast<void*>(host->map().ptr()),
-        reinterpret_cast<void*>(host->address()),
-        reinterpret_cast<void*>(slot.address()),
-        reinterpret_cast<void*>(
-            BasePage::FromHeapObject(heap_->isolate(), heap_object)
-                ->owner()
-                ->identity()));
-  }
   MarkObject(host, heap_object, target_worklist.value());
-  concrete_visitor()->RecordSlot(host, slot, heap_object);
+  if (record_slots) {
+    concrete_visitor()->RecordSlot(host_chunk, slot, heap_object);
+  }
+}
+
+template <typename ConcreteVisitor>
+template <typename THeapObjectSlot>
+void MarkingVisitorBase<ConcreteVisitor>::ProcessStrongHeapObject(
+    Tagged<HeapObject> host, THeapObjectSlot slot,
+    Tagged<HeapObject> heap_object) {
+  MemoryChunk* const host_chunk = MemoryChunk::FromHeapObject(host);
+  ProcessStrongHeapObjectImpl<THeapObjectSlot>(
+      host, host_chunk, !host_chunk->ShouldSkipEvacuationSlotRecording(), slot,
+      heap_object);
 }
 
 // static
 template <typename ConcreteVisitor>
-V8_INLINE constexpr bool
-MarkingVisitorBase<ConcreteVisitor>::IsTrivialWeakReferenceValue(
-    Tagged<HeapObject> host, Tagged<HeapObject> heap_object) {
-  return !IsMap(heap_object) ||
-         !(IsMap(host) || IsTransitionArray(host) || IsDescriptorArray(host));
+V8_INLINE bool
+MarkingVisitorBase<ConcreteVisitor>::MayHaveNonTrivialWeakReferences(
+    Tagged<HeapObject> host) {
+  Tagged<Map> map = host->map(kAcquireLoad);
+  return InstanceTypeChecker::IsMap(map) ||
+         InstanceTypeChecker::IsTransitionArray(map) ||
+         InstanceTypeChecker::IsDescriptorArray(map);
 }
 
 // class template arguments
@@ -130,17 +133,18 @@ void MarkingVisitorBase<ConcreteVisitor>::ProcessWeakHeapObject(
     // If we do not know about liveness of the value, we have to process
     // the reference when we know the liveness of the whole transitive
     // closure.
-    // Distinguish trivial cases (non involving custom weakness) from
-    // non-trivial ones. The latter are maps in host objects of type Map,
-    // TransitionArray and DescriptorArray.
+    // Distinguish trivial cases (not involving custom weakness) from
+    // potentially non-trivial ones (Map, TransitionArray, DescriptorArray
+    // hosts). Do not dereference `heap_object` here during concurrent marking
+    // because it lacks synchronization or in-construction bailouts.
     if constexpr (SlotHoldsTrustedPointerV<THeapObjectSlot>) {
       local_weak_objects_->weak_references_trusted_local.Push(
           TrustedObjectAndSlot{host, slot});
-    } else if (V8_LIKELY(IsTrivialWeakReferenceValue(host, heap_object))) {
-      local_weak_objects_->weak_references_trivial_local.Push(
+    } else if (MayHaveNonTrivialWeakReferences(host)) [[unlikely]] {
+      local_weak_objects_->weak_references_non_trivial_local.Push(
           HeapObjectAndSlot{host, slot});
     } else {
-      local_weak_objects_->weak_references_non_trivial_local.Push(
+      local_weak_objects_->weak_references_trivial_local.Push(
           HeapObjectAndSlot{host, slot});
     }
   }
@@ -152,7 +156,11 @@ template <typename ConcreteVisitor>
 template <typename TSlot>
 void MarkingVisitorBase<ConcreteVisitor>::VisitPointersImpl(
     Tagged<HeapObject> host, TSlot start, TSlot end) {
+  if (start >= end) return;
   using THeapObjectSlot = typename TSlot::THeapObjectSlot;
+  MemoryChunk* const host_chunk = MemoryChunk::FromHeapObject(host);
+  const bool record_slots = !host_chunk->ShouldSkipEvacuationSlotRecording();
+
   for (TSlot slot = start; slot < end; ++slot) {
     typename TSlot::TObject object;
     if constexpr (SlotHoldsTrustedPointerV<TSlot>) {
@@ -171,7 +179,8 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitPointersImpl(
       // If the reference changes concurrently from strong to weak, the write
       // barrier will treat the weak reference as strong, so we won't miss the
       // weak reference.
-      ProcessStrongHeapObject(host, THeapObjectSlot(slot), heap_object);
+      ProcessStrongHeapObjectImpl<THeapObjectSlot>(
+          host, host_chunk, record_slots, THeapObjectSlot(slot), heap_object);
     } else if (TSlot::kCanBeWeak && object.GetHeapObjectIfWeak(&heap_object)) {
       ProcessWeakHeapObject(host, THeapObjectSlot(slot), heap_object);
     }
@@ -240,26 +249,15 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitExternalPointer(
   ExternalPointerTable* table;
   ExternalPointerTable::Space* space;
   if (IsSharedExternalPointerType(slot.tag_range())) {
+    DCHECK(heap_->isolate()->owns_shareable_data());
+    DCHECK(HeapLayout::InWritableSharedSpace(host));
     table = shared_external_pointer_table_;
     space = shared_external_pointer_space_;
   } else {
     table = external_pointer_table_;
-    if constexpr (v8_flags.sticky_mark_bits.value()) {
-      // Everything is considered old during major GC.
-      DCHECK(!HeapLayout::InYoungGeneration(host));
-      if (handle == kNullExternalPointerHandle) return;
-      // The object may either be in young or old EPT.
-      if (table->Contains(heap_->young_external_pointer_space(), handle)) {
-        space = heap_->young_external_pointer_space();
-      } else {
-        DCHECK(table->Contains(heap_->old_external_pointer_space(), handle));
-        space = heap_->old_external_pointer_space();
-      }
-    } else {
-      space = HeapLayout::InYoungGeneration(host)
-                  ? heap_->young_external_pointer_space()
-                  : heap_->old_external_pointer_space();
-    }
+    space = HeapLayout::InYoungGeneration(host)
+                ? heap_->young_external_pointer_space()
+                : heap_->old_external_pointer_space();
   }
   table->Mark(space, handle, slot.address(), slot.tag_range());
   if (slot.tag_range() != kArrayBufferExtensionTag) {
@@ -303,8 +301,15 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitCppHeapPointer(
   Address cpp_heap_pointer = slot.load();
 #endif  // !V8_COMPRESS_POINTERS
   if (cpp_heap_pointer) {
-    local_marking_worklists_->cpp_marking_state()->MarkAndPush(
-        reinterpret_cast<void*>(cpp_heap_pointer));
+    if (local_marking_worklists_->cpp_marking_state()) {
+      local_marking_worklists_->cpp_marking_state()->MarkAndPush(
+          reinterpret_cast<void*>(cpp_heap_pointer));
+    } else {
+      // CppHeap is not participating in this major GC (JS-only major GC with
+      // stack when conservative stack scanning is unsupported). The CHPT entry
+      // was still marked above.
+      DCHECK(!heap_->CanCollectCppHeapWithStack());
+    }
   }
 }
 
@@ -378,7 +383,7 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitJSDispatchTableEntry(
   }
 
   Tagged<Code> code = UncheckedCast<Code>(host->raw_code(kAcquireLoad));
-  if (code->IsWeakObjectInOptimizedCode(handle)) {
+  if (code->IsWeakObject(handle)) {
     local_weak_objects_->weak_dispatch_handles_in_code_local.Push(
         DispatchHandleAndCode{handle, code});
     return;
@@ -403,7 +408,7 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitJSFunction(
   // We're not flushing the Code, so mark it as alive.
   // Here we can see JSFunctions that aren't fully initialized (e.g. during
   // deserialization) so we need to check for the null handle.
-  JSDispatchHandle handle(js_function->dispatch_handle());
+  JSDispatchHandle handle = js_function->dispatch_handle(kAcquireLoad);
   if (handle != kNullJSDispatchHandle) {
     // See `ProcessStrongHeapObject()` for synchronization details.
     Tagged<Code> code = heap_->isolate()->js_dispatch_table().GetCode(handle);
@@ -414,38 +419,28 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitJSFunction(
       DCHECK(IsCode(code));
       MarkObject(js_function, code, target_worklist.value());
     }
-  }
 
-  // TODO(mythria): Consider updating the check for ShouldFlushBaselineCode to
-  // also include cases where there is old bytecode even when there is no
-  // baseline code and remove this check here.
-  if (IsByteCodeFlushingEnabled(code_flush_mode_)) {
-    // At this point the JSFunction is fully initialized which is guaranteed by
-    // the marking protocol. However, due to deserialization we may observe
-    // fields still as `Smi::uninitialized_deserialization_value()` which is not
-    // a valid bailout condition for the `TrustedCast()`.
+    // TODO(mythria): Consider updating the check for ShouldFlushBaselineCode to
+    // also include cases where there is old bytecode even when there is no
+    // baseline code and remove this check here.
+    if (IsByteCodeFlushingEnabled(code_flush_mode_)) {
+      // At this point the JSFunction is fully initialized which is guaranteed
+      // by the marking protocol. However, due to deserialization we may observe
+      // fields still as `Smi::uninitialized_deserialization_value()` which is
+      // not a valid bailout condition for the `TrustedCast()`.
 
-    // The SFI itself is synchronized via acq/rel pair here.
-    Tagged<Object> maybe_sfi =
-        js_function->shared_function_info_.Acquire_Load();
-    Tagged<SharedFunctionInfo> sfi;
-    if (!TryCast(maybe_sfi, &sfi)) {
-      DCHECK_EQ(maybe_sfi,
-                Tagged<Smi>(Smi::uninitialized_deserialization_value()));
-    }
-    // Code is synchronized via acq/release pair here and in the dispatch table
-    // if enabled.
-    Tagged<Union<Smi, Code>> maybe_code =
-        js_function->raw_code(heap_->isolate(), kAcquireLoad);
-    Tagged<Code> code;
-    if (!TryCast(maybe_code, &code)) {
-      DCHECK_EQ(maybe_code,
-                Tagged<Smi>(Smi::uninitialized_deserialization_value()));
-    }
-    if (!sfi.is_null() && !code.is_null() &&
-        js_function->NeedsResetDueToFlushedBytecode(heap_->isolate(), sfi,
-                                                    code)) {
-      local_weak_objects_->flushed_js_functions_local.Push(js_function);
+      // The SFI itself is synchronized via acq/rel pair here.
+      Tagged<Object> maybe_sfi =
+          js_function->shared_function_info_.Acquire_Load();
+      Tagged<SharedFunctionInfo> sfi;
+      if (!TryCast(maybe_sfi, &sfi)) {
+        DCHECK_EQ(maybe_sfi,
+                  Tagged<Smi>(Smi::uninitialized_deserialization_value()));
+      }
+      if (!sfi.is_null() && JSFunction::NeedsResetDueToFlushedBytecode(
+                                heap_->isolate(), sfi, code, handle)) {
+        local_weak_objects_->flushed_js_functions_local.Push(js_function);
+      }
     }
   }
 
@@ -464,14 +459,15 @@ template <typename ConcreteVisitor>
 size_t MarkingVisitorBase<ConcreteVisitor>::VisitSharedFunctionInfo(
     Tagged<Map> map, Tagged<SharedFunctionInfo> shared_info,
     MaybeObjectSize maybe_object_size) {
-  const bool can_flush_bytecode = HasBytecodeArrayForFlushing(shared_info);
+  Tagged<UnionOf<BytecodeArray, Code>> flushable_data =
+      GetDataForFlushing(shared_info);
 
   // We found a BytecodeArray that can be flushed. Increment the age of the SFI.
-  if (can_flush_bytecode && !should_keep_ages_unchanged_) {
+  if (!flushable_data.is_null() && !should_keep_ages_unchanged_) {
     MakeOlder(shared_info);
   }
 
-  if (!can_flush_bytecode || !ShouldFlushCode(shared_info)) {
+  if (flushable_data.is_null() || !ShouldFlushCode(shared_info)) {
     // If the SharedFunctionInfo doesn't have old bytecode visit the function
     // data strongly.
 #ifdef V8_ENABLE_SANDBOX
@@ -492,7 +488,7 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitSharedFunctionInfo(
     // If bytecode flushing is disabled but baseline code flushing is enabled
     // then we have to visit the bytecode but not the baseline code.
     DCHECK(IsBaselineCodeFlushingEnabled(code_flush_mode_));
-    Tagged<Code> baseline_code = shared_info->baseline_code(kAcquireLoad);
+    Tagged<Code> baseline_code = TrustedCast<Code>(flushable_data);
     // Visit the bytecode hanging off baseline code.
     VisitProtectedPointer(
         baseline_code, baseline_code->RawProtectedPointerField(
@@ -507,37 +503,46 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitSharedFunctionInfo(
 }
 
 template <typename ConcreteVisitor>
-bool MarkingVisitorBase<ConcreteVisitor>::HasBytecodeArrayForFlushing(
+Tagged<UnionOf<BytecodeArray, Code>>
+MarkingVisitorBase<ConcreteVisitor>::GetDataForFlushing(
     Tagged<SharedFunctionInfo> sfi) const {
-  if (HeapLayout::InReadOnlySpace(sfi)) return false;
-  if (IsFlushingDisabled(code_flush_mode_)) return false;
+  if (HeapLayout::InReadOnlySpace(sfi)) return {};
+  if (IsFlushingDisabled(code_flush_mode_)) return {};
 
   // TODO(rmcilroy): Enable bytecode flushing for resumable functions.
   if (IsResumableFunction(sfi->kind()) || !sfi->allows_lazy_compilation()) {
-    return false;
+    return {};
   }
 
   // Get a snapshot of the function data field if it is discardable. Note, this
   // is done this way since this function can be called by the concurrent
   // marker.
   Tagged<SharedFunctionInfo::DiscardableData> data;
-  if (!sfi->CanDiscardCompiled(&data)) return false;
+  if (!sfi->CanDiscardCompiled(&data)) return {};
 
-  if (Is<Code>(data)) {
-    Tagged<Code> baseline_code = TrustedCast<Code>(data);
+  if (Tagged<Code> baseline_code; TryCast<Code>(data, &baseline_code)) {
     DCHECK_EQ(baseline_code->kind(), CodeKind::BASELINE);
     // If baseline code flushing isn't enabled and we have baseline data on SFI
     // we cannot flush baseline / bytecode.
-    if (!IsBaselineCodeFlushingEnabled(code_flush_mode_)) return false;
-    data = baseline_code->bytecode_or_interpreter_data();
-  } else if (!IsByteCodeFlushingEnabled(code_flush_mode_)) {
+    if (!IsBaselineCodeFlushingEnabled(code_flush_mode_)) return {};
+    // TODO(leszeks): Support flushing of InterpreterData.
+    if (!IsBytecodeArray(baseline_code->bytecode_or_interpreter_data())) {
+      return {};
+    }
+    return baseline_code;
+  }
+
+  if (!IsByteCodeFlushingEnabled(code_flush_mode_)) {
     // If bytecode flushing isn't enabled and there is no baseline code there is
     // nothing to flush.
-    return false;
+    return {};
   }
 
   // TODO(leszeks): Support flushing of InterpreterData.
-  return IsBytecodeArray(data);
+  if (Tagged<BytecodeArray> bytecode; TryCast<BytecodeArray>(data, &bytecode)) {
+    return bytecode;
+  }
+  return {};
 }
 
 template <typename ConcreteVisitor>
@@ -607,7 +612,7 @@ bool MarkingVisitorBase<ConcreteVisitor>::ShouldFlushBaselineCode(
   if (code->kind() != CodeKind::BASELINE) return false;
 
   Tagged<SharedFunctionInfo> shared = Cast<SharedFunctionInfo>(maybe_shared);
-  return HasBytecodeArrayForFlushing(shared) && ShouldFlushCode(shared);
+  return !GetDataForFlushing(shared).is_null() && ShouldFlushCode(shared);
 }
 
 // ===========================================================================
@@ -647,7 +652,8 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitFixedArrayWithProgressTracker(
       }
     }
     concrete_visitor()
-        ->template VisitMapPointerIfNeeded<VisitorId::kVisitFixedArray>(object);
+        ->template VisitMapPointerIfNeeded<VisitorId::kVisitFixedArray>(object,
+                                                                        map);
     start = FixedArray::BodyDescriptor::kStartOffset;
     end = std::min(size, MarkingProgressTracker::kChunkSize);
   } else {
@@ -668,22 +674,34 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitFixedArrayWithProgressTracker(
     VisitPointers(object,
                   Cast<HeapObject>(object)->RawField(static_cast<int>(start)),
                   Cast<HeapObject>(object)->RawField(static_cast<int>(end)));
+    return end - start;
   }
 
-  return end - start;
+  return 0;
 }
 
 template <typename ConcreteVisitor>
 size_t MarkingVisitorBase<ConcreteVisitor>::VisitFixedArray(
     Tagged<Map> map, Tagged<FixedArray> object,
     MaybeObjectSize maybe_object_size) {
-  MarkingProgressTracker& progress_tracker =
-      MutablePage::FromHeapObject(heap_->isolate(), object)
-          ->marking_progress_tracker();
-  return concrete_visitor()->CanUpdateValuesInHeap() &&
-                 progress_tracker.IsEnabled()
-             ? VisitFixedArrayWithProgressTracker(map, object, progress_tracker)
-             : Base::VisitFixedArray(map, object, maybe_object_size);
+  if constexpr (ConcreteVisitor::CanUpdateValuesInHeap()) {
+    const bool maybe_large_object =
+        MemoryChunkLayout::MaybeIsLargeDataObject(object);
+    DCHECK_IMPLIES(!maybe_large_object,
+                   !MutablePage::FromHeapObject(heap_->isolate(), object)
+                        ->marking_progress_tracker()
+                        .IsEnabled());
+    if (maybe_large_object) [[unlikely]] {
+      MarkingProgressTracker& progress_tracker =
+          MutablePage::FromHeapObject(heap_->isolate(), object)
+              ->marking_progress_tracker();
+      if (progress_tracker.IsEnabled()) {
+        return VisitFixedArrayWithProgressTracker(map, object,
+                                                  progress_tracker);
+      }
+    }
+  }
+  return Base::VisitFixedArray(map, object, maybe_object_size);
 }
 
 // ===========================================================================
@@ -812,7 +830,7 @@ template <typename ConcreteVisitor>
 size_t MarkingVisitorBase<ConcreteVisitor>::VisitDescriptorArray(
     Tagged<Map> map, Tagged<DescriptorArray> array, MaybeObjectSize) {
   this->template VisitMapPointerIfNeeded<VisitorId::kVisitDescriptorArray>(
-      array);
+      array, map);
   const int size = DescriptorArray::BodyDescriptor::SizeOf(map, array);
   VisitPointers(array, array->GetFirstPointerSlot(),
                 array->GetDescriptorSlot(0));
@@ -820,15 +838,6 @@ size_t MarkingVisitorBase<ConcreteVisitor>::VisitDescriptorArray(
                 MaybeObjectSlot(array->GetDescriptorSlot(
                     array->number_of_all_descriptors())));
   return size;
-}
-
-template <typename ConcreteVisitor>
-size_t MarkingVisitorBase<ConcreteVisitor>::VisitMap(
-    Tagged<Map> meta_map, Tagged<Map> map, MaybeObjectSize maybe_object_size) {
-  // Mark the pointer fields of the Map. If there is a transitions array, it has
-  // been marked already, so it is fine that one of these fields contains a
-  // pointer to it.
-  return Base::VisitMap(meta_map, map, maybe_object_size);
 }
 
 template <typename ConcreteVisitor>

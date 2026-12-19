@@ -5,8 +5,10 @@
 #include "src/base/overflowing-math.h"
 #include "src/base/utils/random-number-generator.h"
 #include "src/codegen/assembler-inl.h"
+#include "src/codegen/cpu-features.h"
 #include "src/numbers/conversions.h"
 #include "src/wasm/wasm-opcodes.h"
+#include "test/common/flag-utils.h"
 #include "test/common/wasm/test-signatures.h"
 #include "test/common/wasm/wasm-macro-gen.h"
 #include "test/unittests/wasm/wasm-runner.h"
@@ -1449,6 +1451,111 @@ WASM_EXEC_TEST(F16x8Qfms) {
     }
   }
 }
+
+#ifdef V8_TARGET_ARCH_X64
+TEST_F(RunWasmF16Test, VZeroUpper) {
+  FLAG_VALUE_SCOPE(wasm_fp16, true);
+#ifdef V8_ENABLE_DEBUG_CODE
+  // Disable debug_code so extra debug/abort calls do not emit additional
+  // vzeroupper instructions and skew the exact count assertions below.
+  FLAG_VALUE_SCOPE(debug_code, false);
+#endif
+  if (!CpuFeatures::IsSupported(F16C)) return;
+
+  auto check_count = [](TestExecutionTier tier, int expected_count,
+                        int actual_count) {
+#ifdef V8_IS_TSAN
+    // Under TSAN, TurboFan loads from WasmTrustedInstanceData emit
+    // out-of-line TSAN stubs that also emit vzeroupper when YMM registers are
+    // used.
+    if (tier == TestExecutionTier::kTurbofan && expected_count > 0) {
+      CHECK_GE(actual_count, expected_count);
+      return;
+    }
+#endif
+    CHECK_EQ(expected_count, actual_count);
+  };
+
+  auto check_unop = [&](TestExecutionTier tier, WasmOpcode op,
+                        int expected_count) {
+    WasmRunner<int32_t> r(tier);
+    r.builder().AddMemoryElems<uint16_t>(16);
+    r.Build(
+        {WASM_SIMD_STORE_MEM_OFFSET(
+             16, WASM_ZERO, WASM_SIMD_UNOP(op, WASM_SIMD_LOAD_MEM(WASM_ZERO))),
+         WASM_ONE});
+    CHECK_EQ(1, r.Call());
+    check_count(
+        tier, expected_count,
+        CountVZeroUpper(r.builder().GetFunctionCode(r.function_index())));
+  };
+
+  auto check_binop = [&](TestExecutionTier tier, WasmOpcode op,
+                         int expected_count) {
+    WasmRunner<int32_t> r(tier);
+    r.builder().AddMemoryElems<uint16_t>(24);
+    r.Build({WASM_SIMD_STORE_MEM_OFFSET(
+                 32, WASM_ZERO,
+                 WASM_SIMD_BINOP(op, WASM_SIMD_LOAD_MEM(WASM_ZERO),
+                                 WASM_SIMD_LOAD_MEM_OFFSET(16, WASM_ZERO))),
+             WASM_ONE});
+    CHECK_EQ(1, r.Call());
+    check_count(
+        tier, expected_count,
+        CountVZeroUpper(r.builder().GetFunctionCode(r.function_index())));
+  };
+
+  auto check_ternary = [&](TestExecutionTier tier, WasmOpcode op,
+                           int expected_count) {
+    WasmRunner<int32_t> r(tier);
+    r.builder().AddMemoryElems<uint16_t>(32);
+    r.Build({WASM_SIMD_STORE_MEM_OFFSET(
+                 48, WASM_ZERO,
+                 WASM_SIMD_TERNOP(op, WASM_SIMD_LOAD_MEM(WASM_ZERO),
+                                  WASM_SIMD_LOAD_MEM_OFFSET(16, WASM_ZERO),
+                                  WASM_SIMD_LOAD_MEM_OFFSET(32, WASM_ZERO))),
+             WASM_ONE});
+    CHECK_EQ(1, r.Call());
+    check_count(
+        tier, expected_count,
+        CountVZeroUpper(r.builder().GetFunctionCode(r.function_index())));
+  };
+
+  const int emulated_count = UseAvx10_1() ? 0 : 1;
+
+  for (TestExecutionTier tier :
+       {TestExecutionTier::kLiftoff, TestExecutionTier::kTurbofan}) {
+    // 128-bit XMM-only FP16 op must not emit vzeroupper.
+    check_unop(tier, kExprF16x8Abs, 0);
+
+    // Conversions and comparisons always use 256-bit YMM on x64.
+    check_unop(tier, kExprI16x8SConvertF16x8, 1);
+    check_unop(tier, kExprI16x8UConvertF16x8, 1);
+    check_unop(tier, kExprF16x8SConvertI16x8, 1);
+    check_unop(tier, kExprF16x8UConvertI16x8, 1);
+    check_binop(tier, kExprF16x8Eq, 1);
+
+    // Sqrt, rounding, arithmetic, pmin/pmax, and FMA use YMM when
+    // !UseAvx10_1().
+    check_unop(tier, kExprF16x8Sqrt, emulated_count);
+    check_unop(tier, kExprF16x8Ceil, emulated_count);
+    check_unop(tier, kExprF16x8Floor, emulated_count);
+    check_unop(tier, kExprF16x8Trunc, emulated_count);
+    check_unop(tier, kExprF16x8NearestInt, emulated_count);
+    check_binop(tier, kExprF16x8Add, emulated_count);
+    check_binop(tier, kExprF16x8Pmin, emulated_count);
+    check_ternary(tier, kExprF16x8Qfma, emulated_count);
+    check_ternary(tier, kExprF16x8Qfms, emulated_count);
+  }
+
+  // Liftoff F16x8Min/Max only use YMM when !UseAvx10_1(), whereas TurboFan
+  // unconditionally allocates Simd256 temps in VISIT_SIMD_F16x8_BINOP.
+  check_binop(TestExecutionTier::kLiftoff, kExprF16x8Min, emulated_count);
+  check_binop(TestExecutionTier::kLiftoff, kExprF16x8Max, emulated_count);
+  check_binop(TestExecutionTier::kTurbofan, kExprF16x8Min, 1);
+  check_binop(TestExecutionTier::kTurbofan, kExprF16x8Max, 1);
+}
+#endif  // V8_TARGET_ARCH_X64
 
 #undef WASM_EXEC_TEST_SUITE
 

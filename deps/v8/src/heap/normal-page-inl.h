@@ -26,7 +26,7 @@ NormalPage* NormalPage::FromAddress(const Isolate* isolate, Address addr) {
 
 // static
 NormalPage* NormalPage::FromHeapObject(Tagged<HeapObject> o) {
-  return FromAddress(o.ptr());
+  return SbxCast<NormalPage>(MemoryChunk::FromHeapObject(o)->Metadata());
 }
 
 // static

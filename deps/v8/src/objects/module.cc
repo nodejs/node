@@ -164,7 +164,7 @@ void Module::ResetGraph(Isolate* isolate, Handle<Module> module) {
         Reset(isolate, m);
 
         const uint32_t requested_modules_len =
-            requested_modules->ulength().value();
+            requested_modules->length().value();
         for (uint32_t i = 0; i < requested_modules_len; ++i) {
           Handle<Object> descendant(requested_modules->get(i), isolate);
           if (Handle<Module> requested_module;
@@ -192,13 +192,13 @@ void Module::Reset(
   if (!TryCast(module, &stm)) {
     DirectHandle<ObjectHashTable> exports = ObjectHashTable::New(
         isolate,
-        Cast<SyntheticModule>(*module)->export_names()->ulength().value());
+        Cast<SyntheticModule>(*module)->export_names()->length().value());
     module->set_exports(*exports);
     TransitionStatus<kUnlinked>(module);
     return;
   }
   DirectHandle<ObjectHashTable> exports =
-      ObjectHashTable::New(isolate, stm->regular_exports()->ulength().value());
+      ObjectHashTable::New(isolate, stm->regular_exports()->length().value());
   SourceTextModule::Reset(isolate, stm);
   module->set_exports(*exports);
   TransitionStatus<kUnlinked>(module);
@@ -272,7 +272,7 @@ bool Module::PrepareInstantiate(Isolate* isolate, Handle<Module> module,
       [&](Handle<InState<Module, kUnlinked>> unlinked) {
         Handle<InState<Module, kPreLinking>> pre_linking =
             TransitionStatus<kPreLinking>(unlinked);
-        STACK_CHECK(isolate, false);
+        STACK_CHECK_VALUE(isolate, false);
         if (Handle<InState<SourceTextModule, kPreLinking>> stm;
             TryCast(pre_linking, &stm)) {
           return SourceTextModule::PrepareInstantiate(isolate, stm, context,
@@ -295,7 +295,7 @@ bool Module::FinishInstantiate(
       [](DirectHandle<InState<Module, kLinking, kLinked, kEvaluatingAsync,
                               kEvaluated, kEvaluatedError>>) { return true; },
       [&](Handle<InState<Module, kPreLinking>> pre_linking) {
-        STACK_CHECK(isolate, false);
+        STACK_CHECK_VALUE(isolate, false);
         if (Handle<InState<SourceTextModule, kPreLinking>> stm;
             TryCast(pre_linking, &stm)) {
           return SourceTextModule::FinishInstantiate(
@@ -516,10 +516,11 @@ Handle<Cell> Module::GetModuleNamespaceCell(Isolate* isolate,
     return handle(Cast<Cell>(maybe_cell), isolate);
   }
   Handle<Cell> cell = isolate->factory()->NewCell();
+  // Background compiler threads read the cell (see ExportsFinalized).
   if (phase == ModuleImportPhase::kEvaluation) {
-    module->set_module_namespace(*cell);
+    module->set_module_namespace(*cell, kReleaseStore);
   } else {
-    module->set_deferred_module_namespace(*cell);
+    module->set_deferred_module_namespace(*cell, kReleaseStore);
   }
   return cell;
 }
@@ -581,7 +582,10 @@ DirectHandle<JSModuleNamespace> Module::GetModuleNamespace(
           ? isolate->factory()->NewJSModuleNamespace()
           : isolate->factory()->NewJSDeferredModuleNamespace();
   ns->set_module(*module);
-  ns_cell->set_value(*ns);
+  // This finalizes the exports (see ExportsFinalized): the star exports were
+  // fetched above, and the release store publishes the table to background
+  // compiler threads.
+  ns_cell->set_value(*ns, kReleaseStore);
 
   // Create the properties in the namespace object. Transition the object
   // to dictionary mode so that property addition is faster.
@@ -617,7 +621,7 @@ DirectHandle<JSModuleNamespace> Module::GetModuleNamespace(
 
   DirectHandle<PrototypeInfo> proto_info =
       Map::GetOrCreatePrototypeInfo(ns, isolate);
-  proto_info->set_module_namespace(*ns);
+  proto_info->set_module_namespace(*ns, kReleaseStore);
   return ns;
 }
 
@@ -717,7 +721,11 @@ bool JSDeferredModuleNamespace::TriggersEvaluation(LookupIterator* it) {
     if (*name == ReadOnlyRoots(isolate).then_string() || IsSymbol(*name)) {
       return false;
     }
-    return ns->module()->status() != Module::kEvaluated;
+    // Evaluation can only be skipped once the module's whole strongly
+    // connected component evaluated successfully. Until then
+    // EvaluateModuleSync has to run, as it throws if the cycle root of an
+    // already evaluated module is still evaluating asynchronously or failed.
+    return !ns->module()->IsSCCEvaluatedSuccessfully();
   }
 
   return false;
@@ -764,6 +772,31 @@ Maybe<bool> JSModuleNamespace::DefineOwnProperty(
   return Just(true);
 }
 
+bool Module::IsSCCEvaluatedSuccessfully() const {
+  DisallowGarbageCollection no_gc;
+  if (status(kRelaxedLoad) != kEvaluated) return false;
+  // A synthetic module has no dependencies, so it is its own cycle root.
+  Tagged<SourceTextModule> source_text_module;
+  if (!TryCast(Tagged<Module>(this), &source_text_module)) return true;
+  // On the main thread an evaluated module always has a cycle root. A
+  // background thread can still observe the hole here, as the relaxed status
+  // load above is not ordered with the store to the cycle root.
+  Tagged<SourceTextModule> cycle_root;
+  if (!TryCast(source_text_module->cycle_root(kAcquireLoad), &cycle_root)) {
+    return false;
+  }
+  return cycle_root->status(kRelaxedLoad) == kEvaluated;
+}
+
+Module::Status Module::GetCycleRootStatus() const {
+  DisallowGarbageCollection no_gc;
+  Tagged<SourceTextModule> source_text_module;
+  if (!TryCast(Tagged<Module>(this), &source_text_module)) return status();
+  Tagged<SourceTextModule> cycle_root;
+  if (!TryCast(source_text_module->cycle_root(), &cycle_root)) return status();
+  return cycle_root->status();
+}
+
 bool Module::IsGraphAsync(Isolate* isolate) const {
   DisallowGarbageCollection no_gc;
 
@@ -787,7 +820,7 @@ bool Module::IsGraphAsync(Isolate* isolate) const {
 
     if (current->has_toplevel_await()) return true;
     Tagged<FixedArray> requested_modules = current->requested_modules();
-    const uint32_t requested_modules_len = requested_modules->ulength().value();
+    const uint32_t requested_modules_len = requested_modules->length().value();
     for (uint32_t i = 0; i < requested_modules_len; ++i) {
       Tagged<Object> raw_descendant = requested_modules->get(i);
       // The current module must have been linked as the root has been linked.

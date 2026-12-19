@@ -9,3 +9,11 @@
 monorail {
   component: "Platform>DevTools>JavaScript"
 }
+agentic_review {
+  capability_groups {
+    path_expression: "test/inspector/.*\\.js"
+    path_expression: "test/inspector/.*-expected\\.txt"
+    path_expression_exclusion: "test/inspector/[^/]*-test\\.js"
+    rules: "knowledge_base/rules/inspector/tests.md"
+  }
+}

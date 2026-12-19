@@ -2,7 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-load("//lib/builders.star", "presubmit_builder", "try_builder", "v8_builder")
+load("//lib/builders.star", "infra_location_filters", "presubmit_builder", "try_builder", "v8_builder")
 load("//lib/gclient.star", "GCLIENT_VARS")
 load("//lib/lib.star", "CQ")
 load("//lib/siso.star", "SISO")
@@ -52,10 +52,13 @@ try_builder(
     properties = {"target_platform": "fuchsia"},
 )
 
+# Runs whole-tree checks, e.g. Python tests in tools/ and markdown links. Hence
+# only infra changes skip it.
 try_builder(
     name = "v8_full_presubmit",
-    cq_properties = CQ.BLOCK,
-    cq_branch_properties = CQ.BLOCK,
+    cq_properties = dict(CQ.BLOCK, location_filters = infra_location_filters()),
+    cq_branch_properties = dict(CQ.BLOCK, location_filters = infra_location_filters()),
+    add_default_filters = False,
     executable = "recipe:v8/presubmit",
     dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
 )
@@ -81,11 +84,15 @@ try_builder(
     executable = "recipe:v8/bazel",
     dimensions = {"host_class": "bazel", "os": "Ubuntu", "cpu": "x86-64"},
     execution_timeout = 3600,
+    properties = {"incremental_cache": True},
 )
 
 try_builder(
     name = "v8_linux64_bigsleep",
-    cq_properties = CQ.OPTIONAL,
+    # tools/bigsleep is skipped by all default CQ builders and by the
+    # filtered CI trigger of the big sleep builder.
+    cq_properties = CQ.on_files("tools/bigsleep/.+"),
+    add_default_filters = False,
     executable = "recipe:v8/bigsleep",
     dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
     gclient_vars = [GCLIENT_VARS.NO_BENCHMARKS],
@@ -203,15 +210,6 @@ try_builder(
 )
 
 try_builder(
-    name = "v8_linux64_fuzzilli_imports_compile_rel",
-    cq_properties = CQ.OPTIONAL,
-    cq_branch_properties = CQ.OPTIONAL,
-    executable = "recipe:v8/compilator",
-    properties = {"default_targets": ["d8"]},
-    dimensions = {"os": "Ubuntu-22.04"},
-)
-
-try_builder(
     name = "v8_linux64_fuzzilli_sandbox_testing_compile_rel",
     cq_properties = CQ.OPTIONAL,
     dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
@@ -313,6 +311,7 @@ try_builder(
     executable = "recipe:v8/verify_flakes",
     execution_timeout = 16200,
     schedule = "with 3h interval",
+    priority = 50,
 )
 
 try_builder(

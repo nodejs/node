@@ -568,7 +568,7 @@ TEST_F(WeakReferencesTest, Regress7768) {
 
   // Make sure the memory where it's stored is invalidated, so that we'll crash
   // if we try to access it.
-  if (!v8_flags.minor_ms) heap()->ReduceNewSpaceSizeForTesting();
+  heap()->ReduceNewSpaceSizeForTesting();
   heap()->memory_allocator()->ReleasePooledChunksImmediately();
 
   // This used to crash when processing the dead weak reference.

@@ -4,7 +4,7 @@
 
 load("//lib/builders.star", "v8_builder")
 load("//lib/gclient.star", "GCLIENT_VARS")
-load("//lib/lib.star", "BARRIER", "ci_pair_factory", "in_console", "parallel_3_greedy_batching_of_1")
+load("//lib/lib.star", "BARRIER", "TRIGGER", "ci_pair_factory", "in_console", "parallel_3_greedy_batching_of_1")
 load("//lib/siso.star", "SISO")
 
 builder_pair = ci_pair_factory(v8_builder)
@@ -17,11 +17,36 @@ def clusterfuzz_builder(properties = None, barrier = BARRIER.TREE_CLOSER, defaul
         bucket = "ci",
         barrier = barrier,
         properties = properties,
-        triggered_by = ["v8-trigger"],
+        triggered_by = [TRIGGER.ALL],
         triggering_policy = parallel_3_greedy_batching_of_1,
         use_siso = SISO.CHROMIUM_TRUSTED,
         experiments = {"v8.resultdb": 100},
         **kwargs
+    )
+
+def redline_builder(name, archive_path, clobber = False):
+    properties = {
+        "builder_group": "client.v8.clusterfuzz",
+        "clusterfuzz_archive": {
+            "archive_path": archive_path,
+            "bucket": "v8-asan",
+        },
+        "default_targets": ["d8"],
+    }
+    if clobber:
+        properties["clobber"] = True
+    return v8_builder(
+        name = name,
+        bucket = "ci.experimental",
+        barrier = BARRIER.NONE,
+        priority = 35,
+        dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
+        properties = properties,
+        triggered_by = [TRIGGER.REDLINE],
+        use_siso = SISO.CHROMIUM_TRUSTED,
+        gclient_vars = [GCLIENT_VARS.NO_BENCHMARKS],
+        notifies = ["Redline maintainer"],
+        disable_resultdb_exports = True,
     )
 
 in_category = in_console("clusterfuzz")
@@ -203,12 +228,41 @@ in_category(
     builder_pair(
         name = "V8 Linux64 - Fuzzilli",
         bucket = "ci",
-        triggered_by = ["v8-trigger"],
+        triggered_by = [TRIGGER.FILTERED],
         dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
         properties = {"builder_group": "client.v8"},
         disable_resultdb_exports = True,
         use_siso = SISO.CHROMIUM_TRUSTED,
         barrier = BARRIER.TREE_CLOSER,
+    ),
+)
+
+in_category(
+    "Redline",
+    redline_builder(
+        name = "V8 Clusterfuzz Linux64 redline - dcheck builder",
+        archive_path = "linux-release/d8-redline-dcheck-linux-release-v8-component",
+    ),
+    redline_builder(
+        name = "V8 Clusterfuzz Linux64 ASAN redline - dcheck builder",
+        archive_path = "linux-release/d8-asan-redline-dcheck-linux-release-v8-component",
+        clobber = True,
+    ),
+    redline_builder(
+        name = "V8 Clusterfuzz Linux64 redline - slow dchecks builder",
+        archive_path = "linux-release/d8-redline-slow-dchecks-linux-release-v8-component",
+    ),
+    redline_builder(
+        name = "V8 Clusterfuzz Linux64 redline - verif builder",
+        archive_path = "linux-release/d8-redline-verif-linux-release-v8-component",
+    ),
+    redline_builder(
+        name = "V8 Clusterfuzz Linux64 arm64 redline - dcheck builder",
+        archive_path = "linux-release/d8-arm64-redline-dcheck-linux-release-v8-component",
+    ),
+    redline_builder(
+        name = "V8 Clusterfuzz Linux64 redline - counters builder",
+        archive_path = "linux-release/d8-redline-counters-linux-release-v8-component",
     ),
 )
 
@@ -237,7 +291,7 @@ in_category(
     v8_builder(
         name = "V8 Linux64 - big sleep",
         bucket = "ci",
-        triggered_by = ["v8-trigger"],
+        triggered_by = [TRIGGER.FILTERED],
         executable = "recipe:v8/bigsleep",
         dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
         properties = {"builder_group": "client.v8"},
@@ -253,10 +307,12 @@ in_category(
     v8_builder(
         name = "V8 NumFuzz",
         parent_builder = "V8 Clusterfuzz Linux64 - release builder",
-        bucket = "ci",
+        bucket = "ci.experimental",
+        parent_bucket = "ci",
         execution_timeout = 19800,
         properties = {"builder_group": "client.v8.clusterfuzz", "disable_auto_bisect": True},
         barrier = BARRIER.NONE,
+        priority = 35,
         experiments = {"v8.resultdb": 100},
         notifies = ["NumFuzz maintainer"],
         disable_resultdb_exports = True,
@@ -264,10 +320,12 @@ in_category(
     v8_builder(
         name = "V8 NumFuzz - debug",
         parent_builder = "V8 Clusterfuzz Linux64 - debug builder",
-        bucket = "ci",
+        bucket = "ci.experimental",
+        parent_bucket = "ci",
         execution_timeout = 19800,
         properties = {"builder_group": "client.v8.clusterfuzz", "disable_auto_bisect": True},
         barrier = BARRIER.NONE,
+        priority = 35,
         experiments = {"v8.resultdb": 100},
         notifies = ["NumFuzz maintainer"],
         disable_resultdb_exports = True,
@@ -275,10 +333,12 @@ in_category(
     v8_builder(
         name = "V8 NumFuzz - TSAN",
         parent_builder = "V8 Clusterfuzz Linux64 TSAN - release builder",
-        bucket = "ci",
+        bucket = "ci.experimental",
+        parent_bucket = "ci",
         execution_timeout = 19800,
         properties = {"builder_group": "client.v8.clusterfuzz", "disable_auto_bisect": True},
         barrier = BARRIER.NONE,
+        priority = 35,
         experiments = {"v8.resultdb": 100},
         notifies = ["NumFuzz maintainer"],
         disable_resultdb_exports = True,

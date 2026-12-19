@@ -22,6 +22,8 @@ absl_cc_library(
     "btree_set.h"
     "internal/btree.h"
     "internal/btree_container.h"
+  SRCS
+    "internal/btree.cc"
   COPTS
     ${ABSL_DEFAULT_COPTS}
   LINKOPTS
@@ -29,7 +31,6 @@ absl_cc_library(
   DEPS
     absl::common_policy_traits
     absl::compare
-    absl::compressed_tuple
     absl::config
     absl::container_common
     absl::container_memory
@@ -37,12 +38,12 @@ absl_cc_library(
     absl::core_headers
     absl::hardening
     absl::layout
-    absl::memory
     absl::raw_logging_internal
     absl::string_view
     absl::throw_delegate
     absl::type_traits
     absl::weakly_mixed_integer
+  PUBLIC
 )
 
 # Internal-only target, do not depend on directly.
@@ -77,11 +78,9 @@ absl_cc_test(
     absl::btree
     absl::btree_test_common
     absl::compare
-    absl::core_headers
     absl::flags
     absl::hash_testing
     absl::random_random
-    absl::raw_logging_internal
     absl::string_view
     absl::strings
     absl::test_allocator
@@ -336,6 +335,7 @@ absl_cc_test(
     absl::check
     absl::config
     absl::flat_hash_map
+    absl::hash
     absl::hash_generator_testing
     absl::hash_policy_testing
     absl::test_allocator
@@ -376,6 +376,7 @@ absl_cc_test(
     absl::check
     absl::config
     absl::container_memory
+    absl::core_headers
     absl::flat_hash_set
     absl::hash
     absl::hash_container_defaults
@@ -418,6 +419,7 @@ absl_cc_test(
     ${ABSL_TEST_COPTS}
   DEPS
     absl::config
+    absl::hash
     absl::hash_policy_testing
     absl::node_hash_map
     absl::tracked
@@ -489,6 +491,7 @@ absl_cc_library(
   COPTS
     ${ABSL_DEFAULT_COPTS}
   DEPS
+    absl::canonical_hash
     absl::config
     absl::core_headers
     absl::hash
@@ -508,6 +511,7 @@ absl_cc_test(
   DEPS
     absl::config
     absl::container_memory
+    absl::hash
     absl::no_destructor
     absl::overload
     absl::string_view
@@ -830,13 +834,13 @@ absl_cc_library(
     absl::hashtable_control_bytes
     absl::hashtable_debug_hooks
     absl::hashtablez_sampler
+    absl::int128
     absl::iterator_traits_internal
     absl::memory
     absl::meta
     absl::optional
     absl::prefetch
     absl::raw_logging_internal
-    absl::string_view
     absl::utility
     absl::weakly_mixed_integer
   PUBLIC
@@ -851,6 +855,7 @@ absl_cc_test(
     ${ABSL_TEST_COPTS}
   DEPS
     absl::base
+    absl::bits
     absl::check
     absl::config
     absl::container_memory
@@ -1151,6 +1156,24 @@ absl_cc_library(
   TESTONLY
 )
 
+# Internal-only target, do not depend on directly.
+absl_cc_library(
+  NAME
+    raw_linked_hash_set
+  HDRS
+    "internal/raw_linked_hash_set.h"
+  COPTS
+    ${ABSL_DEFAULT_COPTS}
+  LINKOPTS
+    ${ABSL_DEFAULT_LINKOPTS}
+  DEPS
+    absl::config
+    absl::container_common
+    absl::core_headers
+    absl::flat_hash_set
+  PUBLIC
+)
+
 absl_cc_library(
   NAME
     linked_hash_set
@@ -1162,9 +1185,8 @@ absl_cc_library(
     ${ABSL_DEFAULT_LINKOPTS}
   DEPS
      absl::config
-     absl::container_common
-     absl::core_headers
-     absl::flat_hash_set
+     absl::hash_container_defaults
+     absl::raw_linked_hash_set
 )
 
 absl_cc_test(
@@ -1203,9 +1225,9 @@ absl_cc_library(
     ${ABSL_DEFAULT_LINKOPTS}
   DEPS
      absl::config
-     absl::container_common
      absl::core_headers
-     absl::flat_hash_set
+     absl::hash_container_defaults
+     absl::raw_linked_hash_set
      absl::throw_delegate
 )
 

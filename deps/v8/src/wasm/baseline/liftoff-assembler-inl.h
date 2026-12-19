@@ -56,6 +56,7 @@ int LiftoffAssembler::TopSpillOffset() const {
 
 void LiftoffAssembler::PushRegister(ValueKind kind, LiftoffRegister reg) {
   DCHECK_EQ(reg_class_for(kind), reg.reg_class());
+  if (is_reference(kind)) has_ref_values_ = true;
   cache_state_.inc_used(reg);
   cache_state_.stack_state.emplace_back(kind, reg, NextSpillOffset(kind));
 }
@@ -66,6 +67,7 @@ void LiftoffAssembler::PushException() {
   LiftoffRegister reg{kReturnRegister0};
   // This is used after a call, so {kReturnRegister0} is not used yet.
   DCHECK(cache_state_.is_free(reg));
+  has_ref_values_ = true;
   cache_state_.inc_used(reg);
   cache_state_.stack_state.emplace_back(kRef, reg, NextSpillOffset(kRef));
 }
@@ -76,6 +78,7 @@ void LiftoffAssembler::PushConstant(ValueKind kind, int32_t i32_const) {
 }
 
 void LiftoffAssembler::PushStack(ValueKind kind) {
+  if (is_reference(kind)) has_ref_values_ = true;
   cache_state_.stack_state.emplace_back(kind, NextSpillOffset(kind));
 }
 
@@ -141,16 +144,6 @@ void LiftoffAssembler::emit_ptrsize_sub(Register dst, Register lhs,
                  LiftoffRegister(rhs));
   } else {
     emit_i32_sub(dst, lhs, rhs);
-  }
-}
-
-void LiftoffAssembler::emit_ptrsize_and(Register dst, Register lhs,
-                                        Register rhs) {
-  if constexpr (kSystemPointerSize == 8) {
-    emit_i64_and(LiftoffRegister(dst), LiftoffRegister(lhs),
-                 LiftoffRegister(rhs));
-  } else {
-    emit_i32_and(dst, lhs, rhs);
   }
 }
 
@@ -309,6 +302,16 @@ void LiftoffAssembler::emit_u32_to_uintptr(Register dst, Register src) {
 void LiftoffAssembler::clear_i32_upper_half(Register dst) { UNREACHABLE(); }
 
 #endif  // V8_TARGET_ARCH_32_BIT
+
+#if !V8_TARGET_ARCH_ARM64
+void LiftoffAssembler::emit_u32_index_bounds_check(
+    Register index, Register size, Label* label,
+    const FreezeCacheState& frozen) {
+  emit_u32_to_uintptr(index, index);
+  emit_cond_jump(kUnsignedGreaterThanEqual, label, kIntPtrKind, index, size,
+                 frozen);
+}
+#endif  // !V8_TARGET_ARCH_ARM64
 
 void LiftoffAssembler::LoadMemoryStart(Register dst, Register instance_data,
                                        int mem_index) {

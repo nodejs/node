@@ -14,6 +14,7 @@
 
 #include "absl/base/internal/spinlock.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 
@@ -22,6 +23,7 @@
 #include "absl/base/config.h"
 #include "absl/base/internal/atomic_hook.h"
 #include "absl/base/internal/cycleclock.h"
+#include "absl/base/internal/raw_logging.h"
 #include "absl/base/internal/scheduling_mode.h"
 #include "absl/base/internal/spinlock_wait.h"
 #include "absl/base/internal/sysinfo.h" /* For NumCPUs() */
@@ -110,6 +112,61 @@ static void ReportLockWait(SpinLock& lock, int64_t wait_start_time,
   ABSL_TSAN_MUTEX_POST_DIVERT(&lock, 0);
 }
 
+// Calibration times `kProbeReadings` runs of `kProbeIterations` iterations.
+static constexpr int kProbeIterations = 4096;
+static constexpr int kProbeReadings = 4;
+
+static constexpr double kNanosecondsPerSecond = 1e9;
+
+// Spins up to `iterations` times until `kSpinLockHeld` clears, returning the
+// last value read. Noinline so ProbeSpinLockLoop() times the same loop.
+ABSL_ATTRIBUTE_NOINLINE uint32_t SpinLock::SpinLockLoop(
+    const std::atomic<uint32_t>* absl_nonnull lockword, int iterations) {
+  uint32_t lock_value;
+  do {
+    lock_value = lockword->load(std::memory_order_relaxed);
+  } while ((lock_value & kSpinLockHeld) != 0 && --iterations > 0);
+  return lock_value;
+}
+
+// Runs SpinLockLoop() for `iterations` on a lock word that stays held. The
+// check gives this a side effect and noinline keeps it opaque, so readings
+// can't be elided, merged, or moved outside the timed region.
+ABSL_ATTRIBUTE_NOINLINE void SpinLock::ProbeSpinLockLoop(int iterations) {
+  std::atomic<uint32_t> lockword{kSpinLockHeld};
+  ABSL_RAW_CHECK(SpinLockLoop(&lockword, iterations) == kSpinLockHeld,
+                 "SpinLockLoop cleared held lockword");
+}
+
+// Minimum spin count on multi-CPU hosts, also used if calibration fails.
+static constexpr int kMinSpinIterations = 500;
+// Maximum spin count, which bounds the spin if CycleClock::Frequency() is
+// wrong.
+static constexpr int kMaxSpinIterations = 12000;
+
+int CalibrateSpinIterations(void (*absl_nonnull probe_fn)(int iterations),
+                            int64_t target_ns) {
+  // Keep the fastest of a few readings to filter out preemption.
+  int64_t min_cycles = 0;
+  for (int reading = 0; reading < kProbeReadings; ++reading) {
+    const int64_t start = CycleClock::Now();
+    probe_fn(kProbeIterations);
+    const int64_t elapsed = CycleClock::Now() - start;
+    if (elapsed > 0 && (min_cycles == 0 || elapsed < min_cycles)) {
+      min_cycles = elapsed;
+    }
+  }
+  if (min_cycles <= 0) {
+    // CycleClock failed to advance across all readings.
+    return kMinSpinIterations;
+  }
+  const double iterations = target_ns / kNanosecondsPerSecond *
+                            CycleClock::Frequency() * kProbeIterations /
+                            static_cast<double>(min_cycles);
+  return static_cast<int>(
+      std::clamp<double>(iterations, kMinSpinIterations, kMaxSpinIterations));
+}
+
 // Monitor the lock to see if its value changes within some time period
 // (adaptive_spin_count_ loop iterations). The last value read from the lock
 // is returned from the method.
@@ -119,7 +176,10 @@ uint32_t SpinLock::SpinLoop() {
   // adaptive_spin_count here.
   if (adaptive_spin_count_.load(std::memory_order_relaxed) == 0) {
     int current_spin_count = 0;
-    int new_spin_count = NumCPUs() > 1 ? 1000 : 1;
+    int new_spin_count =
+        NumCPUs() > 1
+            ? CalibrateSpinIterations(&ProbeSpinLockLoop, kSpinNanoseconds)
+            : 1;
     // If this fails, the value will remain unchanged. We may not spin for the
     // intended duration, but that is still safe. We will try again on the next
     // call to SpinLoop.
@@ -128,11 +188,7 @@ uint32_t SpinLock::SpinLoop() {
         std::memory_order_relaxed);
   }
   int c = adaptive_spin_count_.load(std::memory_order_relaxed);
-  uint32_t lock_value;
-  do {
-    lock_value = lockword_.load(std::memory_order_relaxed);
-  } while ((lock_value & kSpinLockHeld) != 0 && --c > 0);
-  return lock_value;
+  return SpinLockLoop(&lockword_, c);
 }
 
 void SpinLock::SlowLock() {

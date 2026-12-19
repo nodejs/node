@@ -27,6 +27,8 @@
 
 #include "src/diagnostics/perf-jit.h"
 
+#include <iterator>
+
 #include "src/common/assert-scope.h"
 #include "src/flags/flags.h"
 
@@ -305,7 +307,7 @@ namespace {
 
 constexpr char kUnknownScriptNameString[] = "<unknown>";
 constexpr size_t kUnknownScriptNameStringLen =
-    arraysize(kUnknownScriptNameString) - 1;
+    std::size(kUnknownScriptNameString) - 1;
 
 namespace {
 base::Vector<const char> GetScriptName(
@@ -354,7 +356,7 @@ void PerfJitLogger::LogWriteDebugInfo(Tagged<Code> code,
   uint32_t size = sizeof(debug_info);
 
   Tagged<TrustedByteArray> source_position_table =
-      code->SourcePositionTable(isolate_, raw_shared);
+      code->SourcePositionTable(isolate_);
   // Compute the entry count and get the names of all scripts.
   // Avoid additional work if the script name is repeated. Multiple script
   // names only occur for cross-script inlining.

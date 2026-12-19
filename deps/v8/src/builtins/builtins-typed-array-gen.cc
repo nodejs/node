@@ -4,6 +4,8 @@
 
 #include "src/builtins/builtins-typed-array-gen.h"
 
+#include <iterator>
+
 #include "src/builtins/builtins-constructor-gen.h"
 #include "src/builtins/builtins-utils-gen.h"
 #include "src/builtins/builtins.h"
@@ -455,10 +457,10 @@ void TypedArrayBuiltinsAssembler::DispatchTypedArrayByElementsKind(
       TYPED_ARRAYS(TYPED_ARRAY_CASE) RAB_GSAB_TYPED_ARRAYS(TYPED_ARRAY_CASE)
 #undef TYPED_ARRAY_CASE
   };
-  static_assert(arraysize(elements_kinds) == arraysize(elements_kind_labels));
+  static_assert(std::size(elements_kinds) == std::size(elements_kind_labels));
 
   Switch(elements_kind, &if_unknown_type, elements_kinds, elements_kind_labels,
-         arraysize(elements_kinds));
+         std::size(elements_kinds));
 
 #define TYPED_ARRAY_CASE(Type, type, TYPE, ctype)   \
   BIND(&if_##type##array);                          \

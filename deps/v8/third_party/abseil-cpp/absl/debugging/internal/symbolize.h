@@ -143,6 +143,11 @@ bool RegisterFileMappingHint(const void* start, const void* end,
 bool GetFileMappingHint(const void** start, const void** end, uint64_t* offset,
                         const char** filename);
 
+// Flushes the cached address-to-object-file mapping (e.g. /proc/self/maps on
+// ELF platforms) and symbol cache so subsequent Symbolize() lookups re-read
+// current mappings and file mapping hints. Useful for testing.
+void FlushSymbolizeAddressMap();
+
 }  // namespace debugging_internal
 ABSL_NAMESPACE_END
 }  // namespace absl

@@ -232,7 +232,7 @@ int LiftoffAssembler::PrepareStackFrame() {
   return offset;
 }
 
-void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
+void LiftoffAssembler::CallFrameSetupStub(int defined_function_index) {
 // The standard library used by gcc tryjobs does not consider `std::find` to be
 // `constexpr`, so wrap it in a `#ifdef __clang__` block.
 #ifdef __clang__
@@ -243,7 +243,7 @@ void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
 #endif
 
   LoadConstant(LiftoffRegister(kLiftoffFrameSetupFunctionReg),
-               WasmValue(declared_function_index));
+               WasmValue(defined_function_index));
   CallBuiltin(Builtin::kWasmLiftoffFrameSetup);
 }
 
@@ -396,7 +396,7 @@ bool LiftoffAssembler::NeedsAlignment(ValueKind kind) {
   return is_reference(kind);
 }
 
-void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
+void LiftoffAssembler::CheckTierUp(int defined_func_index, int budget_used,
                                    Label* ool_label,
                                    const FreezeCacheState& frozen) {
   {
@@ -413,7 +413,7 @@ void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
         FieldOperand(instance_data,
                      WasmTrustedInstanceData::kTieringBudgetArrayOffset));
 
-    int array_offset = kInt32Size * declared_func_index;
+    int array_offset = kInt32Size * defined_func_index;
     sub(Operand{budget_array, array_offset}, Immediate(budget_used));
   }
   j(negative, ool_label);
@@ -5296,6 +5296,7 @@ void LiftoffAssembler::TailCallIndirect(
 }
 
 void LiftoffAssembler::CallBuiltin(Builtin builtin) {
+  DCHECK(!Builtins::BypassesReturnAddressPrediction(builtin));
   // A direct call to a builtin. Just encode the builtin index. This will be
   // patched at relocation.
   wasm_call(static_cast<Address>(builtin), RelocInfo::WASM_STUB_CALL);

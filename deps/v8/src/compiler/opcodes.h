@@ -228,38 +228,38 @@
   V(JSConstructWithArrayLike)   \
   V(JSConstructWithSpread)
 
-#define JS_OTHER_OP_LIST(V)            \
-  JS_CALL_OP_LIST(V)                   \
-  JS_CONSTRUCT_OP_LIST(V)              \
-  V(JSAsyncFunctionAwait)              \
-  V(JSAsyncFunctionEnter)              \
-  V(JSAsyncFunctionReject)             \
-  V(JSAsyncFunctionResolve)            \
-  V(JSCallRuntime)                     \
-  V(JSDetachContextCell)               \
-  V(JSForInEnumerate)                  \
-  V(JSForInNext)                       \
-  V(JSForInPrepare)                    \
-  V(JSGetIterator)                     \
-  V(JSForOfNext)                       \
-  V(JSLoadMessage)                     \
-  V(JSStoreMessage)                    \
-  V(JSLoadModule)                      \
-  V(JSStoreModule)                     \
-  V(JSGetImportMeta)                   \
-  V(JSGeneratorStore)                  \
-  V(JSGeneratorRestoreContinuation)    \
-  V(JSGeneratorRestoreContextNoCell)   \
-  V(JSGeneratorRestoreRegister)        \
-  V(JSGeneratorRestoreInputOrDebugPos) \
-  V(JSFulfillPromise)                  \
-  V(JSPerformPromiseThen)              \
-  V(JSPromiseResolve)                  \
-  V(JSRejectPromise)                   \
-  V(JSResolvePromise)                  \
-  V(JSStackCheck)                      \
-  V(JSObjectIsArray)                   \
-  V(JSRegExpTest)                      \
+#define JS_OTHER_OP_LIST(V)          \
+  JS_CALL_OP_LIST(V)                 \
+  JS_CONSTRUCT_OP_LIST(V)            \
+  V(JSAsyncFunctionAwait)            \
+  V(JSAsyncFunctionEnter)            \
+  V(JSAsyncFunctionReject)           \
+  V(JSAsyncFunctionResolve)          \
+  V(JSCallRuntime)                   \
+  V(JSDetachContextCell)             \
+  V(JSForInEnumerate)                \
+  V(JSForInNext)                     \
+  V(JSForInPrepare)                  \
+  V(JSGetIterator)                   \
+  V(JSForOfNext)                     \
+  V(JSLoadMessage)                   \
+  V(JSStoreMessage)                  \
+  V(JSLoadModule)                    \
+  V(JSStoreModule)                   \
+  V(JSGetImportMeta)                 \
+  V(JSGeneratorStore)                \
+  V(JSGeneratorRestoreContinuation)  \
+  V(JSGeneratorRestoreContextNoCell) \
+  V(JSGeneratorRestoreRegister)      \
+  V(JSGeneratorRestoreInput)         \
+  V(JSFulfillPromise)                \
+  V(JSPerformPromiseThen)            \
+  V(JSPromiseResolve)                \
+  V(JSRejectPromise)                 \
+  V(JSResolvePromise)                \
+  V(JSStackCheck)                    \
+  V(JSObjectIsArray)                 \
+  V(JSRegExpTest)                    \
   V(JSDebugger)
 
 #define JS_OP_LIST(V)     \
@@ -607,23 +607,17 @@
 #define SIMPLIFIED_WASM_OP_LIST(V) \
   V(AssertNotNull)                 \
   V(IsNull)                        \
-  V(IsNotNull)                     \
   V(Null)                          \
   V(RttCanon)                      \
   V(WasmTypeCast)                  \
   V(WasmTypeCastAbstract)          \
-  V(WasmTypeCheck)                 \
-  V(WasmTypeCheckAbstract)         \
   V(WasmAnyConvertExtern)          \
   V(WasmExternConvertAny)          \
   V(WasmStructGet)                 \
   V(WasmStructSet)                 \
   V(WasmArrayGet)                  \
   V(WasmArraySet)                  \
-  V(WasmArrayLength)               \
-  V(WasmArrayInitializeLength)     \
-  V(StringAsWtf16)                 \
-  V(StringPrepareForGetCodeunit)
+  V(WasmArrayLength)
 
 #define SIMPLIFIED_OP_LIST(V)                 \
   SIMPLIFIED_CHANGE_OP_LIST(V)                \
@@ -798,111 +792,110 @@
   V(Word64AtomicExchange)            \
   V(Word64AtomicCompareExchange)
 
-#define MACHINE_OP_LIST(V)               \
-  MACHINE_UNOP_32_LIST(V)                \
-  MACHINE_BINOP_32_LIST(V)               \
-  MACHINE_BINOP_64_LIST(V)               \
-  MACHINE_COMPARE_BINOP_LIST(V)          \
-  MACHINE_FLOAT32_BINOP_LIST(V)          \
-  MACHINE_FLOAT32_UNOP_LIST(V)           \
-  MACHINE_FLOAT64_BINOP_LIST(V)          \
-  MACHINE_FLOAT64_UNOP_LIST(V)           \
-  MACHINE_ATOMIC_OP_LIST(V)              \
-  V(AbortCSADcheck)                      \
-  V(DebugBreak)                          \
-  V(Comment)                             \
-  V(Load)                                \
-  V(LoadImmutable)                       \
-  V(Store)                               \
-  V(StorePair)                           \
-  V(StoreTrustedPointer)                 \
-  V(StackSlot)                           \
-  V(Word32Popcnt)                        \
-  V(Word64Popcnt)                        \
-  V(Word64Clz)                           \
-  V(Word64Ctz)                           \
-  V(Word64ClzLowerable)                  \
-  V(Word64CtzLowerable)                  \
-  V(Word64ReverseBits)                   \
-  V(Word64ReverseBytes)                  \
-  V(Simd128ReverseBytes)                 \
-  V(Int64AbsWithOverflow)                \
-  V(BitcastTaggedToWord)                 \
-  V(BitcastTaggedToWordForTagAndSmiBits) \
-  V(BitcastWordToTagged)                 \
-  V(BitcastWordToTaggedSigned)           \
-  V(TruncateFloat64ToWord32)             \
-  V(ChangeFloat32ToFloat64)              \
-  V(ChangeFloat64ToInt32)                \
-  V(ChangeFloat64ToInt64)                \
-  V(ChangeFloat64ToUint32)               \
-  V(ChangeFloat64ToUint64)               \
-  V(Float64SilenceNaN)                   \
-  V(TruncateFloat64ToInt64)              \
-  V(TruncateFloat64ToUint32)             \
-  V(TruncateFloat32ToInt32)              \
-  V(TruncateFloat32ToUint32)             \
-  V(TryTruncateFloat32ToInt64)           \
-  V(TryTruncateFloat64ToInt64)           \
-  V(TryTruncateFloat32ToUint64)          \
-  V(TryTruncateFloat64ToUint64)          \
-  V(TryTruncateFloat64ToInt32)           \
-  V(TryTruncateFloat64ToUint32)          \
-  V(ChangeInt32ToFloat64)                \
-  V(ChangeInt32ToInt64)                  \
-  V(ChangeInt64ToFloat64)                \
-  V(ChangeUint32ToFloat64)               \
-  V(ChangeUint32ToUint64)                \
-  V(ChangeFloat16RawBitsToFloat64)       \
-  V(TruncateFloat64ToFloat32)            \
-  V(TruncateFloat64ToFloat16RawBits)     \
-  V(TruncateInt64ToInt32)                \
-  V(RoundFloat64ToInt32)                 \
-  V(RoundInt32ToFloat32)                 \
-  V(RoundInt64ToFloat32)                 \
-  V(RoundInt64ToFloat64)                 \
-  V(RoundUint32ToFloat32)                \
-  V(RoundUint64ToFloat32)                \
-  V(RoundUint64ToFloat64)                \
-  V(BitcastFloat32ToInt32)               \
-  V(BitcastFloat64ToInt64)               \
-  V(BitcastInt32ToFloat32)               \
-  V(BitcastInt64ToFloat64)               \
-  V(Float64ExtractLowWord32)             \
-  V(Float64ExtractHighWord32)            \
-  V(Float64InsertLowWord32)              \
-  V(Float64InsertHighWord32)             \
-  V(Word32Select)                        \
-  V(Word64Select)                        \
-  V(Float32Select)                       \
-  V(Float64Select)                       \
-  V(LoadStackCheckOffset)                \
-  V(LoadFramePointer)                    \
-  IF_WASM(V, LoadStackPointer)           \
-  IF_WASM(V, SetStackPointer)            \
-  V(LoadParentFramePointer)              \
-  V(LoadRootRegister)                    \
-  V(UnalignedLoad)                       \
-  V(UnalignedStore)                      \
-  V(Int32PairAdd)                        \
-  V(Int32PairSub)                        \
-  V(Int32PairMul)                        \
-  V(Word32PairShl)                       \
-  V(Word32PairShr)                       \
-  V(Word32PairSar)                       \
-  V(TrappingLoad)                        \
-  V(TrappingStore)                       \
-  V(LoadTrapOnNull)                      \
-  V(StoreTrapOnNull)                     \
-  V(MemoryBarrier)                       \
-  V(SignExtendWord8ToInt32)              \
-  V(SignExtendWord16ToInt32)             \
-  V(SignExtendWord8ToInt64)              \
-  V(SignExtendWord16ToInt64)             \
-  V(SignExtendWord32ToInt64)             \
-  V(StackPointerGreaterThan)             \
-  V(TraceInstruction)                    \
-  IF_HARDWARE_SANDBOX(V, SwitchSandboxMode)
+#define MACHINE_OP_LIST(V)                  \
+  MACHINE_UNOP_32_LIST(V)                   \
+  MACHINE_BINOP_32_LIST(V)                  \
+  MACHINE_BINOP_64_LIST(V)                  \
+  MACHINE_COMPARE_BINOP_LIST(V)             \
+  MACHINE_FLOAT32_BINOP_LIST(V)             \
+  MACHINE_FLOAT32_UNOP_LIST(V)              \
+  MACHINE_FLOAT64_BINOP_LIST(V)             \
+  MACHINE_FLOAT64_UNOP_LIST(V)              \
+  MACHINE_ATOMIC_OP_LIST(V)                 \
+  V(AbortCSADcheck)                         \
+  V(DebugBreak)                             \
+  V(Comment)                                \
+  V(Load)                                   \
+  V(LoadImmutable)                          \
+  V(Store)                                  \
+  V(StorePair)                              \
+  V(StoreTrustedPointer)                    \
+  V(StackSlot)                              \
+  V(Word32Popcnt)                           \
+  V(Word64Popcnt)                           \
+  V(Word64Clz)                              \
+  V(Word64Ctz)                              \
+  V(Word64ClzLowerable)                     \
+  V(Word64CtzLowerable)                     \
+  V(Word64ReverseBits)                      \
+  V(Word64ReverseBytes)                     \
+  V(Simd128ReverseBytes)                    \
+  V(Int64AbsWithOverflow)                   \
+  V(BitcastTaggedToWord)                    \
+  V(BitcastTaggedToWordForTagAndSmiBits)    \
+  V(BitcastWordToTagged)                    \
+  V(BitcastWordToTaggedSigned)              \
+  V(TruncateFloat64ToWord32)                \
+  V(ChangeFloat32ToFloat64)                 \
+  V(ChangeFloat64ToInt32)                   \
+  V(ChangeFloat64ToInt64)                   \
+  V(ChangeFloat64ToUint32)                  \
+  V(ChangeFloat64ToUint64)                  \
+  V(Float64SilenceNaN)                      \
+  V(TruncateFloat64ToInt64)                 \
+  V(TruncateFloat64ToUint32)                \
+  V(TruncateFloat32ToInt32)                 \
+  V(TruncateFloat32ToUint32)                \
+  V(TryTruncateFloat32ToInt64)              \
+  V(TryTruncateFloat64ToInt64)              \
+  V(TryTruncateFloat32ToUint64)             \
+  V(TryTruncateFloat64ToUint64)             \
+  V(TryTruncateFloat64ToInt32)              \
+  V(TryTruncateFloat64ToUint32)             \
+  V(ChangeInt32ToFloat64)                   \
+  V(ChangeInt32ToInt64)                     \
+  V(ChangeInt64ToFloat64)                   \
+  V(ChangeUint32ToFloat64)                  \
+  V(ChangeUint32ToUint64)                   \
+  V(ChangeFloat16RawBitsToFloat64)          \
+  V(TruncateFloat64ToFloat32)               \
+  V(TruncateFloat64ToFloat16RawBits)        \
+  V(TruncateInt64ToInt32)                   \
+  V(RoundFloat64ToInt32)                    \
+  V(RoundInt32ToFloat32)                    \
+  V(RoundInt64ToFloat32)                    \
+  V(RoundInt64ToFloat64)                    \
+  V(RoundUint32ToFloat32)                   \
+  V(RoundUint64ToFloat32)                   \
+  V(RoundUint64ToFloat64)                   \
+  V(BitcastFloat32ToInt32)                  \
+  V(BitcastFloat64ToInt64)                  \
+  V(BitcastInt32ToFloat32)                  \
+  V(BitcastInt64ToFloat64)                  \
+  V(Float64ExtractLowWord32)                \
+  V(Float64ExtractHighWord32)               \
+  V(Float64InsertLowWord32)                 \
+  V(Float64InsertHighWord32)                \
+  V(Word32Select)                           \
+  V(Word64Select)                           \
+  V(Float32Select)                          \
+  V(Float64Select)                          \
+  V(LoadStackCheckOffset)                   \
+  V(LoadFramePointer)                       \
+  IF_WASM(V, LoadStackPointer)              \
+  IF_WASM(V, SetStackPointer)               \
+  V(LoadParentFramePointer)                 \
+  V(LoadRootRegister)                       \
+  V(UnalignedLoad)                          \
+  V(UnalignedStore)                         \
+  V(Int32PairAdd)                           \
+  V(Int32PairSub)                           \
+  V(Int32PairMul)                           \
+  V(Word32PairShl)                          \
+  V(Word32PairShr)                          \
+  V(Word32PairSar)                          \
+  V(TrappingLoad)                           \
+  V(TrappingStore)                          \
+  V(LoadTrapOnNull)                         \
+  V(StoreTrapOnNull)                        \
+  V(MemoryBarrier)                          \
+  V(SignExtendWord8ToInt32)                 \
+  V(SignExtendWord16ToInt32)                \
+  V(SignExtendWord8ToInt64)                 \
+  V(SignExtendWord16ToInt64)                \
+  V(SignExtendWord32ToInt64)                \
+  IF_HARDWARE_SANDBOX(V, SwitchSandboxMode) \
+  V(StackPointerGreaterThan)
 
 #define MACHINE_SIMD128_OP_LIST(V)           \
   IF_SIMD128(V, F64x2Splat)                  \
@@ -1059,6 +1052,7 @@
   IF_SIMD128(V, I32x4BitMask)                \
   IF_SIMD128(V, I32x4DotI16x8S)              \
   IF_SIMD128(V, I32x4DotI8x16S)              \
+  IF_SIMD128(V, I32x4DotI8x16U)              \
   IF_SIMD128(V, I32x4AddPairwise)            \
   IF_SIMD128(V, I32x4ExtMulLowI16x8S)        \
   IF_SIMD128(V, I32x4ExtMulHighI16x8S)       \
@@ -1114,7 +1108,7 @@
   IF_SIMD128(V, I16x8ExtMulHighI8x16U)       \
   IF_SIMD128(V, I16x8ExtAddPairwiseI8x16S)   \
   IF_SIMD128(V, I16x8ExtAddPairwiseI8x16U)   \
-  V(I8x16Splat)                              \
+  IF_SIMD128(V, I8x16Splat)                  \
   IF_SIMD128(V, I8x16ExtractLaneU)           \
   IF_SIMD128(V, I8x16ExtractLaneS)           \
   IF_SIMD128(V, I8x16ReplaceLane)            \
@@ -1129,7 +1123,7 @@
   IF_SIMD128(V, I8x16SubSatS)                \
   IF_SIMD128(V, I8x16MinS)                   \
   IF_SIMD128(V, I8x16MaxS)                   \
-  V(I8x16Eq)                                 \
+  IF_SIMD128(V, I8x16Eq)                     \
   IF_SIMD128(V, I8x16Ne)                     \
   IF_SIMD128(V, I8x16LtS)                    \
   IF_SIMD128(V, I8x16LeS)                    \
@@ -1148,7 +1142,7 @@
   IF_SIMD128(V, I8x16RoundingAverageU)       \
   IF_SIMD128(V, I8x16Popcnt)                 \
   IF_SIMD128(V, I8x16Abs)                    \
-  V(I8x16BitMask)                            \
+  IF_SIMD128(V, I8x16BitMask)                \
   IF_SIMD128(V, S128Zero)                    \
   IF_SIMD128(V, S128Const)                   \
   IF_SIMD128(V, S128Not)                     \
@@ -1406,7 +1400,7 @@ class V8_EXPORT_PRIVATE IrOpcode {
 
   // Returns true if opcode for machine operator.
   static bool IsMachineOpcode(Value value) {
-    return kWord32Clz <= value && value <= kTraceInstruction;
+    return kWord32Clz <= value && value <= kStackPointerGreaterThan;
   }
 
   // Returns true iff opcode is a machine-level constant.

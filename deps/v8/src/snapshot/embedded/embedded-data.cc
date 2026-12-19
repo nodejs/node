@@ -4,6 +4,8 @@
 
 #include "src/snapshot/embedded/embedded-data.h"
 
+#include <vector>
+
 #include "src/codegen/assembler-inl.h"
 #include "src/codegen/callable.h"
 #include "src/snapshot/embedded/embedded-data-inl.h"
@@ -174,17 +176,20 @@ void OffHeapInstructionStream::FreeOffHeapOffHeapInstructionStream(
 
 namespace {
 
-void FinalizeEmbeddedCodeTargets(Isolate* isolate, EmbeddedData* blob) {
-  static const int kRelocMask =
-      RelocInfo::ModeMask(RelocInfo::CODE_TARGET) |
-      RelocInfo::ModeMask(RelocInfo::RELATIVE_CODE_TARGET);
+// Relocation modes for builtin-to-builtin calls/jumps whose targets depend on
+// builtin layout and must be patched during embedded blob creation and
+// reshuffling.
+constexpr int kBuiltinCodeTargetRelocMask =
+    RelocInfo::ModeMask(RelocInfo::CODE_TARGET) |
+    RelocInfo::ModeMask(RelocInfo::RELATIVE_CODE_TARGET);
 
+void FinalizeEmbeddedCodeTargets(Isolate* isolate, EmbeddedData* blob) {
   static_assert(Builtins::kAllBuiltinsAreIsolateIndependent);
   for (Builtin builtin = Builtins::kFirst; builtin <= Builtins::kLast;
        ++builtin) {
     Tagged<Code> code = isolate->builtins()->code(builtin);
-    RelocIterator on_heap_it(code, kRelocMask);
-    RelocIterator off_heap_it(blob, code, kRelocMask);
+    RelocIterator on_heap_it(code, kBuiltinCodeTargetRelocMask);
+    RelocIterator off_heap_it(blob, code, kBuiltinCodeTargetRelocMask);
 
 #if defined(V8_TARGET_ARCH_X64) || defined(V8_TARGET_ARCH_ARM64) ||     \
     defined(V8_TARGET_ARCH_ARM) || defined(V8_TARGET_ARCH_IA32) ||      \
@@ -237,15 +242,72 @@ void EnsureRelocatable(Tagged<Code> code) {
 }  // namespace
 
 // static
+uint32_t EmbeddedData::ComputeCodeLayout(
+    base::Vector<const Builtin> reordered_builtins,
+    base::Vector<struct LayoutDescription> layout_descriptions,
+    base::Vector<struct BuiltinLookupEntry> offset_descriptions) {
+  DCHECK_EQ(layout_descriptions.size(), Builtins::kBuiltinCount);
+  DCHECK_EQ(offset_descriptions.size(), Builtins::kBuiltinCount);
+  DCHECK_IMPLIES(!reordered_builtins.empty(),
+                 reordered_builtins.size() == Builtins::kBuiltinCount);
+#ifdef DEBUG
+  std::vector<bool> seen(Builtins::kBuiltinCount, false);
+#endif
+  uint32_t raw_code_size = 0;
+  for (ReorderedBuiltinIndex embedded_index = 0;
+       embedded_index < Builtins::kBuiltinCount; embedded_index++) {
+    Builtin builtin = reordered_builtins.empty()
+                          ? Builtins::FromInt(embedded_index)
+                          : reordered_builtins[embedded_index];
+    const int builtin_id = static_cast<int>(builtin);
+#ifdef DEBUG
+    DCHECK(Builtins::IsBuiltinId(builtin));
+    DCHECK(!seen[builtin_id]);
+    seen[builtin_id] = true;
+#endif
+    DCHECK_EQ(0, raw_code_size % kCodeAlignment);
+    struct LayoutDescription& layout_desc = layout_descriptions[builtin_id];
+    layout_desc.instruction_offset = raw_code_size;
+    raw_code_size += PadAndAlignCode(layout_desc.instruction_length);
+
+    struct BuiltinLookupEntry& offset_desc =
+        offset_descriptions[embedded_index];
+    offset_desc.end_offset = raw_code_size;
+    offset_desc.builtin_id = static_cast<uint32_t>(builtin);
+  }
+  return raw_code_size;
+}
+
+void EmbeddedData::WriteHashes(uint8_t* blob_data) const {
+  DCHECK_EQ(blob_data, data_);
+  static_assert(EmbeddedBlobDataHashSize() == kSizetSize);
+  const size_t data_hash = CreateEmbeddedBlobDataHash();
+  std::memcpy(blob_data + EmbeddedBlobDataHashOffset(), &data_hash,
+              EmbeddedBlobDataHashSize());
+  DCHECK_EQ(data_hash, CreateEmbeddedBlobDataHash());
+  DCHECK_EQ(data_hash, EmbeddedBlobDataHash());
+
+  static_assert(EmbeddedBlobCodeHashSize() == kSizetSize);
+  const size_t code_hash = CreateEmbeddedBlobCodeHash();
+  std::memcpy(blob_data + EmbeddedBlobCodeHashOffset(), &code_hash,
+              EmbeddedBlobCodeHashSize());
+  DCHECK_EQ(code_hash, CreateEmbeddedBlobCodeHash());
+  DCHECK_EQ(code_hash, EmbeddedBlobCodeHash());
+}
+
+// static
 EmbeddedData EmbeddedData::NewFromIsolate(Isolate* isolate) {
   Builtins* builtins = isolate->builtins();
 
   // Store instruction stream lengths and offsets.
   std::vector<struct LayoutDescription> layout_descriptions(kTableSize);
   std::vector<struct BuiltinLookupEntry> offset_descriptions(kTableSize);
+#ifdef V8_ENABLE_BUILTINS_RESHUFFLING
+  std::vector<uint8_t> filtered_relocs;
+  std::vector<uint8_t> reloc_scratch;
+#endif  // V8_ENABLE_BUILTINS_RESHUFFLING
 
   bool saw_unsafe_builtin = false;
-  uint32_t raw_code_size = 0;
   uint32_t raw_data_size = 0;
   static_assert(Builtins::kAllBuiltinsAreIsolateIndependent);
 
@@ -271,12 +333,9 @@ EmbeddedData EmbeddedData::NewFromIsolate(Isolate* isolate) {
 
   for (ReorderedBuiltinIndex embedded_index = 0;
        embedded_index < Builtins::kBuiltinCount; embedded_index++) {
-    Builtin builtin;
-    if (reordered_builtins.empty()) {
-      builtin = static_cast<Builtin>(embedded_index);
-    } else {
-      builtin = reordered_builtins[embedded_index];
-    }
+    Builtin builtin = reordered_builtins.empty()
+                          ? Builtins::FromInt(embedded_index)
+                          : reordered_builtins[embedded_index];
     Tagged<Code> code = builtins->code(builtin);
 
     // Sanity-check that the given builtin is isolate-independent.
@@ -287,27 +346,82 @@ EmbeddedData EmbeddedData::NewFromIsolate(Isolate* isolate) {
     }
 
     uint32_t instruction_size = static_cast<uint32_t>(code->instruction_size());
-    DCHECK_EQ(0, raw_code_size % kCodeAlignment);
     {
       // We use builtin id as index in layout_descriptions.
       const int builtin_id = static_cast<int>(builtin);
       struct LayoutDescription& layout_desc = layout_descriptions[builtin_id];
-      layout_desc.instruction_offset = raw_code_size;
       layout_desc.instruction_length = instruction_size;
       layout_desc.metadata_offset = raw_data_size;
     }
     // Align the start of each section.
-    raw_code_size += PadAndAlignCode(instruction_size);
     raw_data_size += PadAndAlignData(code->metadata_size());
-
+#ifdef V8_ENABLE_BUILTINS_RESHUFFLING
     {
-      // We use embedded index as index in offset_descriptions.
-      struct BuiltinLookupEntry& offset_desc =
-          offset_descriptions[embedded_index];
-      offset_desc.end_offset = raw_code_size;
-      offset_desc.builtin_id = static_cast<uint32_t>(builtin);
+      // Collect and re-encode each builtin's builtin-to-builtin code target
+      // relocs into `filtered_relocs` (appended after the metadata section) so
+      // CreateReorderedCopy can patch relative calls/jumps when reshuffling
+      // builtins at runtime. Unrelated entries (e.g. CONST_POOL, VENEER_POOL,
+      // OFF_HEAP_TARGET) are dropped to minimize embedded .rodata overhead.
+      // This runs only during blob creation (mksnapshot / snapshotless tests);
+      // production binaries read the pre-filtered entries directly from
+      // embedded .rodata.
+      size_t reloc_count = 0;
+      for (RelocIterator it(code, kBuiltinCodeTargetRelocMask); !it.done();
+           it.next()) {
+        reloc_count++;
+      }
+      if (reloc_count > 0) {
+        // Filtering out intermediate entries can increase PC deltas between
+        // kept entries and widen their encoding, so size the scratch buffer
+        // using the worst-case per-entry bound rather than
+        // code->relocation_size().
+        const size_t max_bytes = reloc_count * RelocInfoWriter::kMaxSize;
+        if (reloc_scratch.size() < max_bytes) {
+          reloc_scratch.resize(max_bytes);
+        }
+        // RelocInfoWriter writes encoded entries backwards from `scratch_end`
+        // toward lower addresses (matching RelocIterator, which reads
+        // backwards). Anchoring `last_pc` at `code->instruction_start()` keeps
+        // PC deltas relative to the builtin's instruction start. After writing,
+        // the encoded slice is `[writer.pos(), scratch_end)`.
+        uint8_t* scratch_end = reloc_scratch.data() + reloc_scratch.size();
+        RelocInfoWriter writer;
+        writer.Reposition(
+            scratch_end, reinterpret_cast<uint8_t*>(code->instruction_start()));
+        for (RelocIterator it(code, kBuiltinCodeTargetRelocMask); !it.done();
+             it.next()) {
+          writer.Write(it.rinfo());
+        }
+        uint8_t* start = writer.pos();
+        const uint32_t reloc_size = static_cast<uint32_t>(scratch_end - start);
+        const int builtin_id = static_cast<int>(builtin);
+        struct LayoutDescription& layout_desc = layout_descriptions[builtin_id];
+        // Store the offset relative to `filtered_relocs` for now; it is
+        // shifted by `reloc_section_offset` once all builtins' metadata sizes
+        // are known.
+        layout_desc.reloc_offset =
+            static_cast<uint32_t>(filtered_relocs.size());
+        layout_desc.reloc_length = reloc_size;
+        filtered_relocs.insert(filtered_relocs.end(), start, scratch_end);
+      }
+    }
+#endif  // V8_ENABLE_BUILTINS_RESHUFFLING
+  }
+#ifdef V8_ENABLE_BUILTINS_RESHUFFLING
+  // Place the packed filtered reloc section after all builtins' metadata and
+  // convert per-builtin reloc offsets to be relative to RawMetadata().
+  const uint32_t reloc_section_offset = raw_data_size;
+  for (struct LayoutDescription& layout_desc : layout_descriptions) {
+    if (layout_desc.reloc_length > 0) {
+      layout_desc.reloc_offset += reloc_section_offset;
     }
   }
+  raw_data_size +=
+      PadAndAlignData(static_cast<uint32_t>(filtered_relocs.size()));
+#endif  // V8_ENABLE_BUILTINS_RESHUFFLING
+  const uint32_t raw_code_size = ComputeCodeLayout(
+      base::VectorOf(reordered_builtins), base::VectorOf(layout_descriptions),
+      base::VectorOf(offset_descriptions));
   CHECK_WITH_MSG(
       !saw_unsafe_builtin,
       "One or more builtins marked as isolate-independent either contains "
@@ -354,14 +468,25 @@ EmbeddedData EmbeddedData::NewFromIsolate(Isolate* isolate) {
   for (Builtin builtin = Builtins::kFirst; builtin <= Builtins::kLast;
        ++builtin) {
     Tagged<Code> code = builtins->code(builtin);
-    uint32_t offset =
-        layout_descriptions[static_cast<int>(builtin)].metadata_offset;
+    const struct LayoutDescription& desc =
+        layout_descriptions[static_cast<int>(builtin)];
+    uint32_t offset = desc.metadata_offset;
     uint8_t* dst = raw_metadata_start + offset;
     DCHECK_LE(RawMetadataOffset() + offset + code->metadata_size(),
               blob_data_size);
     std::memcpy(dst, reinterpret_cast<uint8_t*>(code->metadata_start()),
                 code->metadata_size());
   }
+#ifdef V8_ENABLE_BUILTINS_RESHUFFLING
+  // Copy the packed filtered relocation info section.
+  if (!filtered_relocs.empty()) {
+    DCHECK_LE(
+        RawMetadataOffset() + reloc_section_offset + filtered_relocs.size(),
+        blob_data_size);
+    std::memcpy(raw_metadata_start + reloc_section_offset,
+                filtered_relocs.data(), filtered_relocs.size());
+  }
+#endif  // V8_ENABLE_BUILTINS_RESHUFFLING
   CHECK_IMPLIES(
       kMaxPCRelativeCodeRangeInMB,
       static_cast<size_t>(raw_code_size) <= kMaxPCRelativeCodeRangeInMB * MB);
@@ -387,28 +512,26 @@ EmbeddedData EmbeddedData::NewFromIsolate(Isolate* isolate) {
   FinalizeEmbeddedCodeTargets(isolate, &d);
 
   // Hash the blob and store the result.
-  {
-    static_assert(EmbeddedBlobDataHashSize() == kSizetSize);
-    const size_t data_hash = d.CreateEmbeddedBlobDataHash();
-    std::memcpy(blob_data + EmbeddedBlobDataHashOffset(), &data_hash,
-                EmbeddedBlobDataHashSize());
-
-    static_assert(EmbeddedBlobCodeHashSize() == kSizetSize);
-    const size_t code_hash = d.CreateEmbeddedBlobCodeHash();
-    std::memcpy(blob_data + EmbeddedBlobCodeHashOffset(), &code_hash,
-                EmbeddedBlobCodeHashSize());
-
-    DCHECK_EQ(data_hash, d.CreateEmbeddedBlobDataHash());
-    DCHECK_EQ(data_hash, d.EmbeddedBlobDataHash());
-    DCHECK_EQ(code_hash, d.CreateEmbeddedBlobCodeHash());
-    DCHECK_EQ(code_hash, d.EmbeddedBlobCodeHash());
-  }
+  d.WriteHashes(blob_data);
 
   if (DEBUG_BOOL) {
     for (Builtin builtin = Builtins::kFirst; builtin <= Builtins::kLast;
          ++builtin) {
       Tagged<Code> code = builtins->code(builtin);
       CHECK_EQ(d.InstructionSizeOf(builtin), code->instruction_size());
+#ifdef V8_ENABLE_BUILTINS_RESHUFFLING
+      RelocIterator orig_it(code, kBuiltinCodeTargetRelocMask);
+      RelocIterator stored_it(&d, builtin, kBuiltinCodeTargetRelocMask);
+      while (!orig_it.done()) {
+        CHECK(!stored_it.done());
+        CHECK_EQ(orig_it.rinfo()->rmode(), stored_it.rinfo()->rmode());
+        CHECK_EQ(orig_it.rinfo()->pc() - code->instruction_start(),
+                 stored_it.rinfo()->pc() - d.InstructionStartOf(builtin));
+        orig_it.next();
+        stored_it.next();
+      }
+      CHECK(stored_it.done());
+#endif  // V8_ENABLE_BUILTINS_RESHUFFLING
     }
   }
 
@@ -446,6 +569,76 @@ Builtin EmbeddedData::GetBuiltinId(ReorderedBuiltinIndex embedded_index) const {
       Builtins::FromInt(BuiltinLookupEntry(embedded_index)->builtin_id);
   return builtin;
 }
+
+#ifdef V8_ENABLE_BUILTINS_RESHUFFLING
+std::unique_ptr<uint8_t[]> EmbeddedData::CreateReorderedCopy(
+    uint8_t* dst_code, base::Vector<const Builtin> reordered_builtins) const {
+  CHECK_EQ(reordered_builtins.size(), Builtins::kBuiltinCount);
+
+  // Clone the whole data section: hashes, layout descriptions, and the lookup
+  // table must be rewritten for the new code order, and RawMetadata() is
+  // addressed via uint32_t offsets relative to `data_` (so it cannot reference
+  // the original blob). Keeping a single self-contained copy avoids splitting
+  // EmbeddedData for a small (~100 KiB) one-time cost when reshuffling is on.
+  auto dst_data = std::make_unique<uint8_t[]>(data_size_);
+  std::memcpy(dst_data.get(), data_, data_size_);
+
+  // Zap the destination code buffer to pad alignment gaps with trap
+  // instructions.
+  ZapCode(reinterpret_cast<Address>(dst_code), code_size_);
+
+  // Recompute builtin code offsets and the lookup table for the new order.
+  struct LayoutDescription* dst_layouts =
+      reinterpret_cast<struct LayoutDescription*>(
+          dst_data.get() + LayoutDescriptionTableOffset());
+  struct BuiltinLookupEntry* dst_lookup =
+      reinterpret_cast<struct BuiltinLookupEntry*>(
+          dst_data.get() + BuiltinLookupEntryTableOffset());
+
+  static_assert(RawCodeOffset() == 0);
+  const uint32_t raw_code_size = ComputeCodeLayout(
+      reordered_builtins, {dst_layouts, kTableSize}, {dst_lookup, kTableSize});
+  CHECK_EQ(RawCodeOffset() + raw_code_size, code_size_);
+
+  // Copy each builtin's instructions to its new offset.
+  for (Builtin builtin = Builtins::kFirst; builtin <= Builtins::kLast;
+       ++builtin) {
+    const struct LayoutDescription& desc =
+        dst_layouts[static_cast<int>(builtin)];
+    std::memcpy(dst_code + desc.instruction_offset,
+                reinterpret_cast<const void*>(InstructionStartOf(builtin)),
+                desc.instruction_length);
+  }
+
+  EmbeddedData dst_blob(dst_code, code_size_, dst_data.get(), data_size_);
+
+  // Patch builtin-to-builtin code targets using the stored filtered relocs.
+  for (Builtin builtin = Builtins::kFirst; builtin <= Builtins::kLast;
+       ++builtin) {
+    if (RelocInfoSizeOf(builtin) == 0) continue;
+    RelocIterator src_it(this, builtin, kBuiltinCodeTargetRelocMask);
+    RelocIterator dst_it(&dst_blob, builtin, kBuiltinCodeTargetRelocMask);
+    while (!src_it.done()) {
+      DCHECK(!dst_it.done());
+      DCHECK_EQ(src_it.rinfo()->rmode(), dst_it.rinfo()->rmode());
+      Address old_target = src_it.rinfo()->target_address();
+      Builtin target_builtin = TryLookupCode(old_target);
+      CHECK(Builtins::IsBuiltinId(target_builtin));
+      DCHECK_EQ(old_target, InstructionStartOf(target_builtin));
+      dst_it.rinfo()->set_off_heap_target_address(
+          dst_blob.InstructionStartOf(target_builtin), SKIP_ICACHE_FLUSH);
+      src_it.next();
+      dst_it.next();
+    }
+    DCHECK(dst_it.done());
+  }
+
+  // Recompute and store the data and code hashes for the reordered blob.
+  dst_blob.WriteHashes(dst_data.get());
+
+  return dst_data;
+}
+#endif  // V8_ENABLE_BUILTINS_RESHUFFLING
 
 void EmbeddedData::PrintStatistics() const {
   DCHECK(v8_flags.serialization_statistics);

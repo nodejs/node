@@ -5,6 +5,8 @@
 #ifndef V8_WASM_BASELINE_MIPS64_LIFTOFF_ASSEMBLER_MIPS64_INL_H_
 #define V8_WASM_BASELINE_MIPS64_LIFTOFF_ASSEMBLER_MIPS64_INL_H_
 
+#include <iterator>
+
 #include "src/codegen/atomic-memory-order.h"
 #include "src/codegen/machine-type.h"
 #include "src/compiler/linkage.h"
@@ -142,9 +144,8 @@ inline void Store(LiftoffAssembler* assm, Register base, int32_t offset,
 inline void push(LiftoffAssembler* assm, LiftoffRegister reg, ValueKind kind) {
   switch (kind) {
     case kI32:
-      assm->daddiu(sp, sp, -kSystemPointerSize);
-      assm->sw(reg.gp(), MemOperand(sp, 0));
-      break;
+      // Store the entire (sign-extended) register, clearing any old data in the
+      // upper half, rather than storing only the lower 4 bytes.
     case kI64:
     case kRefNull:
     case kRef:
@@ -297,7 +298,7 @@ int LiftoffAssembler::PrepareStackFrame() {
   return offset;
 }
 
-void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
+void LiftoffAssembler::CallFrameSetupStub(int defined_function_index) {
 // The standard library used by gcc tryjobs does not consider `std::find` to be
 // `constexpr`, so wrap it in a `#ifdef __clang__` block.
 #ifdef __clang__
@@ -312,7 +313,7 @@ void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
   // up the frame here.
   EnterFrame(StackFrame::WASM);
   LoadConstant(LiftoffRegister(kLiftoffFrameSetupFunctionReg),
-               WasmValue(declared_function_index));
+               WasmValue(defined_function_index));
   CallBuiltin(Builtin::kWasmLiftoffFrameSetup);
 }
 
@@ -396,15 +397,19 @@ void LiftoffAssembler::PatchPrepareStackFrame(
   patching_assembler.BranchLong(imm32 >> 2);
 
   // If the frame is bigger than the stack, we throw the stack overflow
-  // exception unconditionally. Thereby we can avoid the integer overflow
-  // check in the condition code.
+  // exception unconditionally.
   RecordComment("OOL: stack check for large frame");
   Label continuation;
   if (max_stack_space < v8_flags.stack_size * 1024) {
     Register stack_limit = kScratchReg;
     LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
     Daddu(stack_limit, stack_limit, Operand(max_stack_space));
+    // A carry means that their sum wrapped: skip the comparison and fall
+    // through to the stack overflow path.
+    Label carry;
+    Branch(&carry, lo, stack_limit, Operand(max_stack_space));
     Branch(&continuation, uge, sp, Operand(stack_limit));
+    bind(&carry);
   }
 
   Call(static_cast<Address>(Builtin::kWasmStackOverflow),
@@ -449,7 +454,7 @@ bool LiftoffAssembler::NeedsAlignment(ValueKind kind) {
   return kind == kS128 || is_reference(kind);
 }
 
-void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
+void LiftoffAssembler::CheckTierUp(int defined_func_index, int budget_used,
                                    Label* ool_label,
                                    const FreezeCacheState& frozen) {
   Register budget_array = kScratchReg;
@@ -464,7 +469,7 @@ void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
      FieldMemOperand(instance_data,
                      WasmTrustedInstanceData::kTieringBudgetArrayOffset));
 
-  int budget_arr_offset = kInt32Size * declared_func_index;
+  int budget_arr_offset = kInt32Size * defined_func_index;
 
   Register budget = kScratchReg2;
   MemOperand budget_addr(budget_array, budget_arr_offset);
@@ -1112,13 +1117,13 @@ void LiftoffAssembler::AtomicExchangeTaggedPointer(
     andi(temp1, temp0, aligned);                                 \
     Dsubu(temp0, temp0, Operand(temp1));                         \
     sll(temp1, temp1, 3);                                        \
+    ExtractBits(temp3, expected_reg, zero_reg, size, false);     \
     sync();                                                      \
     bind(&compareExchange);                                      \
     if (trapping_load_pc) *trapping_load_pc = pc_offset();       \
     load_linked(temp2, MemOperand(temp0, 0));                    \
     ExtractBits(result.gp(), temp2, temp1, size, false);         \
-    ExtractBits(temp2, expected_reg, zero_reg, size, false);     \
-    BranchShort(&exit, ne, temp2, Operand(result.gp()));         \
+    BranchShort(&exit, ne, temp3, Operand(result.gp()));         \
     InsertBits(temp2, new_value.gp(), temp1, size);              \
     store_conditional(temp2, MemOperand(temp0, 0));              \
     BranchShort(&compareExchange, eq, temp2, Operand(zero_reg)); \
@@ -1135,8 +1140,17 @@ void LiftoffAssembler::AtomicCompareExchange(
   if (offset_reg != no_reg) pinned.set(offset_reg);
   Register expected_reg = expected.gp();
   Register temp0 = pinned.set(GetUnusedRegister(kGpReg, pinned)).gp();
-  Register temp1 = pinned.set(GetUnusedRegister(kGpReg, pinned)).gp();
+  Register temp1 = no_reg;
   Register temp2 = pinned.set(GetUnusedRegister(kGpReg, pinned)).gp();
+  Register temp3 = no_reg;
+  if (type.value() != StoreType::kI64Store) {
+    // Everyone but I64Store needs |temp1|.
+    temp1 = pinned.set(GetUnusedRegister(kGpReg, pinned)).gp();
+    if (type.value() != StoreType::kI32Store) {
+      // Everyone but I{64,32}Store needs |temp3|.
+      temp3 = pinned.set(GetUnusedRegister(kGpReg, pinned)).gp();
+    }
+  }
   MemOperand dst_op =
       liftoff::GetMemOp(this, dst_addr, offset_reg, offset_imm, i64_offset);
   Daddu(temp0, dst_op.rm(), dst_op.offset());
@@ -1235,6 +1249,12 @@ void LiftoffAssembler::StoreCallerFrameSlot(LiftoffRegister src,
                                             uint32_t caller_slot_idx,
                                             ValueKind kind) {
   int32_t offset = kSystemPointerSize * (caller_slot_idx + 1);
+  if (kind == kI32) {
+    // Store the full (sign-extended) register, matching liftoff::push, so
+    // that the caller-frame slot is fully initialized.
+    Sd(src.gp(), MemOperand(fp, offset));
+    return;
+  }
   liftoff::Store(this, fp, offset, src, kind);
 }
 
@@ -1791,8 +1811,7 @@ void LiftoffAssembler::emit_i64_rol(LiftoffRegister dst, LiftoffRegister src,
 
 void LiftoffAssembler::emit_i64_roli(LiftoffRegister dst, LiftoffRegister src,
                                      int32_t amount) {
-  int amount_ror = 64 - amount;
-  amount_ror &= 63;
+  int amount_ror = (64 - (amount & 63)) & 63;
   if (amount_ror < 32) {
     drotr(dst.gp(), src.gp(), amount_ror);
   } else {
@@ -4344,7 +4363,7 @@ void LiftoffAssembler::CallC(const std::initializer_list<VarState> args_list,
   // stack.
 
   // Execute the parallel register move for register parameters.
-  DCHECK_GE(arraysize(kCArgRegs), num_args);
+  DCHECK_GE(std::size(kCArgRegs), num_args);
   const VarState* const args = args_list.begin();
   ParallelMove parallel_move{this};
   for (int reg_arg = 0; reg_arg < num_args; ++reg_arg) {
@@ -4407,7 +4426,14 @@ void LiftoffStackSlots::Construct(int param_slots) {
       case LiftoffAssembler::VarState::kStack:
         if (src.kind() != kS128) {
           asm_->AllocateStackSpace(stack_decrement - kSystemPointerSize);
-          asm_->Ld(kScratchReg, liftoff::GetStackSlot(slot.src_offset_));
+          if (src.kind() == kI32) {
+            // Spill() only writes the low 4 bytes of an i32 spill slot, so the
+            // upper 4 bytes are stale. Load with sign extension so that the
+            // pushed 8-byte argument slot holds a canonical i32.
+            asm_->Lw(kScratchReg, liftoff::GetStackSlot(slot.src_offset_));
+          } else {
+            asm_->Ld(kScratchReg, liftoff::GetStackSlot(slot.src_offset_));
+          }
           asm_->push(kScratchReg);
         } else {
           asm_->AllocateStackSpace(stack_decrement - kSimd128Size);

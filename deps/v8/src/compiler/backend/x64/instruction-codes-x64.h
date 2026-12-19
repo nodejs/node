@@ -395,7 +395,6 @@ namespace compiler {
   V(X64I32x8ExtMulI16x8U)                            \
   V(X64I16x16ExtMulI8x16S)                           \
   V(X64I16x16ExtMulI8x16U)                           \
-  V(X64TraceInstruction)                             \
   V(X64F32x8Pmin)                                    \
   V(X64F32x8Pmax)                                    \
   V(X64F64x4Pmin)                                    \

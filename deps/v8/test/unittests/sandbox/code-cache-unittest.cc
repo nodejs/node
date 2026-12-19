@@ -82,7 +82,6 @@ std::vector<uint8_t> BytecodeWrapperWithExport(uint32_t index) {
   object.Put(Bytecodes::NewObject::Encode(SnapshotSpace::kOld), "");
   object.Put(Bytecodes::kRootArray, "");
   object.PutUint30(static_cast<uint32_t>(RootIndex::kBytecodeWrapperMap), "");
-  object.Put(Bytecodes::kTrustedPointerPrefix, "");
   object.Put(Bytecodes::kTrustedExportRef, "");
   object.PutUint30(index, "");
   return *object.data();
@@ -231,10 +230,18 @@ TEST_F(CodeCacheUntrustedSectionTest, ExternalReferenceIndexOutOfBounds) {
   ASSERT_DEATH_IF_SUPPORTED(Consume(cache), "");
 }
 
+TEST_F(CodeCacheUntrustedSectionTest, NextExternalReferenceOutOfBounds) {
+  SnapshotByteSink untrusted;
+  untrusted.Put(Bytecodes::kNextTrustedExternalRef, "");
+  std::vector<uint8_t> cache = MakeCodeCache(untrusted);
+  ASSERT_DEATH_IF_SUPPORTED(Consume(cache), "");
+}
+
 TEST_F(CodeCacheUntrustedSectionTest, BackingStoreLongerThanSection) {
   SnapshotByteSink untrusted;
   untrusted.Put(Bytecodes::kOffHeapBackingStore, "");
   untrusted.PutUint32(1024, "");
+  untrusted.Put(0, "");
   std::vector<uint8_t> cache = MakeCodeCache(untrusted);
   ASSERT_DEATH_IF_SUPPORTED(Consume(cache),
                             EXPECTED_CHECK_WITH_MSG("byte_length"));
@@ -433,7 +440,6 @@ TEST_F(CodeCacheUntrustedSectionTest, OffThreadRehashJSMap) {
   untrusted.PutRaw(
       reinterpret_cast<const uint8_t*>(sync_string->address() + kTaggedSize),
       kStringPayloadSlots * kTaggedSize, "");
-  untrusted.Put(Bytecodes::kSynchronize, "");
   untrusted.Put(Bytecodes::kSynchronize, "");
 
   std::vector<uint8_t> cache = ProduceCodeCache();

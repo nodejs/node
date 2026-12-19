@@ -50,6 +50,14 @@ class PromiseBuiltins {
     kPromiseAnyRejectElementLength
   };
 
+  // Extends PromiseAllResolveElementContextSlots (subtyped in Torque).
+  enum PromiseAllKeyedResolveElementContextSlots {
+    // Keys array from Promise.allKeyed / Promise.allSettledKeyed
+    kPromiseAllKeyedResolveElementKeysSlot = kPromiseAllResolveElementLength,
+
+    kPromiseAllKeyedResolveElementLength
+  };
+
   enum FunctionContextSlot {
     kCapabilitySlot = Context::MIN_CONTEXT_SLOTS,
 

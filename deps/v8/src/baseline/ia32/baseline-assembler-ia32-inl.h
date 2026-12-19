@@ -5,6 +5,8 @@
 #ifndef V8_BASELINE_IA32_BASELINE_ASSEMBLER_IA32_INL_H_
 #define V8_BASELINE_IA32_BASELINE_ASSEMBLER_IA32_INL_H_
 
+#include <iterator>
+
 #include "src/baseline/baseline-assembler.h"
 #include "src/codegen/ia32/register-ia32.h"
 #include "src/codegen/interface-descriptors.h"
@@ -18,7 +20,7 @@ namespace baseline {
 namespace detail {
 
 static constexpr Register kScratchRegisters[] = {ecx, edx, esi, edi};
-static constexpr int kNumScratchRegisters = arraysize(kScratchRegisters);
+static constexpr int kNumScratchRegisters = std::size(kScratchRegisters);
 
 }  // namespace detail
 
@@ -399,18 +401,6 @@ void BaselineAssembler::AddToInterruptBudgetAndJumpIfNotExceeded(
   }
 }
 
-void BaselineAssembler::AddToInterruptBudgetAndJumpIfNotExceeded(
-    Register weight, Label* skip_interrupt_label) {
-  ASM_CODE_COMMENT(masm_);
-  ScratchRegisterScope scratch_scope(this);
-  Register feedback_cell = scratch_scope.AcquireScratch();
-  DCHECK(!AreAliased(feedback_cell, weight));
-  LoadFeedbackCell(feedback_cell);
-  __ add(FieldOperand(feedback_cell, offsetof(FeedbackCell, interrupt_budget_)),
-         weight);
-  if (skip_interrupt_label) __ j(greater_equal, skip_interrupt_label);
-}
-
 void BaselineAssembler::LdaContextSlotNoCell(Register context, uint32_t index,
                                              uint32_t depth,
                                              CompressionMode compression_mode,
@@ -507,29 +497,11 @@ void BaselineAssembler::EmitReturn(MacroAssembler* masm) {
   ASM_CODE_COMMENT(masm);
   BaselineAssembler basm(masm);
 
-  Register weight = BaselineLeaveFrameDescriptor::WeightRegister();
   Register params_size = BaselineLeaveFrameDescriptor::ParamsSizeRegister();
-  {
-    ASM_CODE_COMMENT_STRING(masm, "Update Interrupt Budget");
-
-    Label skip_interrupt_label;
-    __ AddToInterruptBudgetAndJumpIfNotExceeded(weight, &skip_interrupt_label);
-    __ masm()->SmiTag(params_size);
-    __ Push(params_size, kInterpreterAccumulatorRegister);
-
-    __ LoadContext(kContextRegister);
-    __ Push(MemOperand(ebp, InterpreterFrameConstants::kFunctionOffset));
-    __ CallRuntime(Runtime::kBytecodeBudgetInterrupt_Sparkplug, 1);
-
-    __ Pop(kInterpreterAccumulatorRegister, params_size);
-    __ masm()->SmiUntag(params_size);
-
-  __ Bind(&skip_interrupt_label);
-  }
 
   BaselineAssembler::ScratchRegisterScope scope(&basm);
   Register scratch = scope.AcquireScratch();
-  DCHECK(!AreAliased(weight, params_size, scratch));
+  DCHECK(!AreAliased(params_size, scratch));
 
   Register actual_params_size = scratch;
   // Compute the size of the actual parameters + receiver.

@@ -17,23 +17,36 @@ void UnwindingInfoWriter::BeginInstructionBlock(int pc_offset,
 
   DCHECK_LT(block->rpo_number().ToInt(),
             static_cast<int>(block_initial_states_.size()));
-  const BlockInitialState* initial_state =
-      block_initial_states_[block->rpo_number().ToInt()];
-  if (!initial_state) return;
-  if (initial_state->register_ != eh_frame_writer_.base_register() &&
-      initial_state->offset_ != eh_frame_writer_.base_offset()) {
+  RestoreState(pc_offset, block_initial_states_[block->rpo_number().ToInt()]);
+}
+
+void UnwindingInfoWriter::RestoreValidState(int pc_offset, State state) {
+  DCHECK(enabled());
+  DCHECK(state.is_valid());
+  if (state.register_ != eh_frame_writer_.base_register() &&
+      state.offset_ != eh_frame_writer_.base_offset()) {
     eh_frame_writer_.AdvanceLocation(pc_offset);
-    eh_frame_writer_.SetBaseAddressRegisterAndOffset(initial_state->register_,
-                                                     initial_state->offset_);
-  } else if (initial_state->register_ != eh_frame_writer_.base_register()) {
+    eh_frame_writer_.SetBaseAddressRegisterAndOffset(state.register_,
+                                                     state.offset_);
+  } else if (state.register_ != eh_frame_writer_.base_register()) {
     eh_frame_writer_.AdvanceLocation(pc_offset);
-    eh_frame_writer_.SetBaseAddressRegister(initial_state->register_);
-  } else if (initial_state->offset_ != eh_frame_writer_.base_offset()) {
+    eh_frame_writer_.SetBaseAddressRegister(state.register_);
+  } else if (state.offset_ != eh_frame_writer_.base_offset()) {
     eh_frame_writer_.AdvanceLocation(pc_offset);
-    eh_frame_writer_.SetBaseAddressOffset(initial_state->offset_);
+    eh_frame_writer_.SetBaseAddressOffset(state.offset_);
   }
 
-    tracking_fp_ = initial_state->tracking_fp_;
+  if (state.tracking_fp_ != tracking_fp_) {
+    // The base register changes together with {tracking_fp_}, so the location
+    // is already advanced.
+    if (state.tracking_fp_) {
+      // The saved rbp is where rbp points, {offset_} below the base address.
+      eh_frame_writer_.RecordRegisterSavedToStack(rbp, -state.offset_);
+    } else {
+      eh_frame_writer_.RecordRegisterNotModified(rbp);
+    }
+    tracking_fp_ = state.tracking_fp_;
+  }
 }
 
 void UnwindingInfoWriter::EndInstructionBlock(const InstructionBlock* block) {
@@ -42,18 +55,15 @@ void UnwindingInfoWriter::EndInstructionBlock(const InstructionBlock* block) {
   for (const RpoNumber& successor : block->successors()) {
     int successor_index = successor.ToInt();
     DCHECK_LT(successor_index, static_cast<int>(block_initial_states_.size()));
-    const BlockInitialState* existing_state =
-        block_initial_states_[successor_index];
+    State& existing_state = block_initial_states_[successor_index];
     // If we already had an entry for this BB, check that the values are the
     // same we are trying to insert.
-    if (existing_state) {
-      DCHECK(existing_state->register_ == eh_frame_writer_.base_register());
-      DCHECK_EQ(existing_state->offset_, eh_frame_writer_.base_offset());
-      DCHECK_EQ(existing_state->tracking_fp_, tracking_fp_);
+    if (existing_state.is_valid()) {
+      DCHECK(existing_state.register_ == eh_frame_writer_.base_register());
+      DCHECK_EQ(existing_state.offset_, eh_frame_writer_.base_offset());
+      DCHECK_EQ(existing_state.tracking_fp_, tracking_fp_);
     } else {
-      block_initial_states_[successor_index] = zone_->New<BlockInitialState>(
-          eh_frame_writer_.base_register(), eh_frame_writer_.base_offset(),
-          tracking_fp_);
+      existing_state = CurrentState();
     }
   }
 }
@@ -87,6 +97,7 @@ void UnwindingInfoWriter::MarkFrameDeconstructed(int pc_base) {
   // pop rbp
   eh_frame_writer_.AdvanceLocation(pc_base + 4);
   eh_frame_writer_.IncreaseBaseAddressOffset(-kInt64Size);
+  eh_frame_writer_.RecordRegisterNotModified(rbp);
 
   tracking_fp_ = false;
 }

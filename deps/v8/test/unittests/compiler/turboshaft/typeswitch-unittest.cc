@@ -4,6 +4,7 @@
 
 #include "src/compiler/turboshaft/typeswitch.h"
 
+#include "src/compiler/turboshaft/machine-lowering-reducer-inl.h"
 #include "test/unittests/compiler/function-tester.h"
 #include "test/unittests/compiler/turboshaft/reducer-test.h"
 

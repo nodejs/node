@@ -8,6 +8,7 @@
 #include "include/v8-exception.h"
 #include "include/v8-function.h"
 #include "include/v8-isolate.h"
+#include "include/v8-json.h"
 #include "include/v8-local-handle.h"
 #include "include/v8-persistent-handle.h"
 #include "include/v8-template.h"
@@ -95,6 +96,69 @@ TEST_F(APIExceptionTest, TryCatchCustomException) {
                   .ToLocalChecked()
                   ->Equals(context, NewString("b"))
                   .FromJust());
+}
+
+struct CrossOriginJsonParseData {
+  Global<Context> attacker_context;
+  bool verified = false;
+};
+
+void CrossOriginJsonParseCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  auto* data = reinterpret_cast<CrossOriginJsonParseData*>(
+      info.Data().As<External>()->Value(kExternalPointerTypeTagDefault));
+  Isolate* isolate = info.GetIsolate();
+  HandleScope scope(isolate);
+  Local<Context> attacker = data->attacker_context.Get(isolate);
+  Context::Scope attacker_scope(attacker);
+
+  // JSON::Parse syntax error without ScriptOrigin must not inherit the
+  // cross-origin caller's ScriptOriginOptions (is_shared_cross_origin = true).
+  TryCatch try_catch(isolate);
+  try_catch.SetVerbose(true);
+  EXPECT_TRUE(JSON::Parse(attacker, String::NewFromUtf8Literal(isolate, "{"))
+                  .IsEmpty());
+  ASSERT_TRUE(try_catch.HasCaught());
+  ASSERT_FALSE(try_catch.Message().IsEmpty());
+  EXPECT_FALSE(try_catch.Message()->IsSharedCrossOrigin());
+
+  data->verified = true;
+}
+
+TEST_F(APIExceptionTest, CrossOriginJsonParseDoesNotInheritOriginOptions) {
+  HandleScope scope(isolate());
+  Local<Context> attacker_context = Context::New(isolate());
+  Local<Context> victim_context = Context::New(isolate());
+  attacker_context->SetSecurityToken(NewString("http://attacker.example"));
+  victim_context->SetSecurityToken(NewString("http://victim.example"));
+
+  CrossOriginJsonParseData data;
+  data.attacker_context.Reset(isolate(), attacker_context);
+
+  {
+    Context::Scope victim_scope(victim_context);
+    Local<Function> trigger =
+        Function::New(
+            victim_context, CrossOriginJsonParseCallback,
+            External::New(isolate(), &data, kExternalPointerTypeTagDefault))
+            .ToLocalChecked();
+    victim_context->Global()
+        ->Set(victim_context, NewString("trigger"), trigger)
+        .FromJust();
+
+    ScriptOrigin victim_origin(
+        NewString("http://victim.example/callback?code=SECRET"), 0, 0,
+        /*resource_is_shared_cross_origin=*/true);
+    Local<Script> script =
+        Script::Compile(victim_context,
+                        NewString("function victimEntry() { trigger(); }\n"
+                                  "victimEntry();"),
+                        &victim_origin)
+            .ToLocalChecked();
+    script->Run(victim_context).ToLocalChecked();
+  }
+
+  EXPECT_TRUE(data.verified);
 }
 
 class TryCatchNestedTest : public TestWithIsolate {
@@ -357,6 +421,294 @@ TEST_F(APIExceptionTest, HugeFunctionNameOverflow) {
   Local<String> printed = RunJS("evalFn('apiFn()')").As<String>();
   String::Utf8Value printed_utf8(isolate(), printed);
   EXPECT_NE(nullptr, strstr(*printed_utf8, "<error>"));
+}
+
+void ThrowAndGetMessageCallback(
+    const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  v8::HandleScope scope(isolate);
+  Local<Context> context = isolate->GetCurrentContext();
+  Local<Function> fn = info[0].As<Function>();
+  v8::TryCatch try_catch(isolate);
+  EXPECT_TRUE(fn->Call(context, v8::Undefined(isolate), 0, nullptr).IsEmpty());
+  EXPECT_TRUE(try_catch.HasCaught());
+  Local<String> msg = try_catch.Message()->Get();
+  EXPECT_TRUE(reinterpret_cast<i::Isolate*>(isolate)->has_exception());
+  info.GetReturnValue().Set(msg);
+}
+
+// Regression test for https://crbug.com/586579760: formatting error messages
+// while another exception is pending must not throw InvalidStringLengthError
+// (which would hit DCHECK(IsTerminationException(exception())) in
+// Isolate::Throw) or clear the caller's pending exception.
+TEST_F(APIExceptionTest, NestedTryCatchMessageOverflow) {
+  v8::HandleScope scope(isolate());
+  Local<Context> context = Context::New(isolate());
+  v8::Context::Scope context_scope(context);
+
+  Local<Function> helper =
+      v8::Function::New(context, ThrowAndGetMessageCallback).ToLocalChecked();
+  context->Global()
+      ->Set(context, NewString("throwAndGetMessage"), helper)
+      .FromJust();
+
+  // Build ConsStrings near String::kMaxLength without flattening 512MB.
+  std::string max_str_expr =
+      "'a'.repeat(" + std::to_string(v8::String::kMaxLength) + ")";
+  Local<String> max_str = RunJS(max_str_expr.c_str()).As<String>();
+  context->Global()->Set(context, NewString("maxStr"), max_str).FromJust();
+
+  // 1. MessageFormatter::TryFormat overflow ("Uncaught " + maxStr).
+  {
+    Local<String> msg =
+        RunJS("throwAndGetMessage(() => { throw maxStr; })").As<String>();
+    String::Utf8Value utf8(isolate(), msg);
+    EXPECT_STREQ("<error>", *utf8);
+  }
+
+  // 2. Object::NoSideEffectsToMaybeString with max-length constructor name.
+  {
+    Local<Function> ctor =
+        v8::Function::New(context, ThrowAndGetMessageCallback).ToLocalChecked();
+    ctor->SetName(max_str);
+    context->Global()->Set(context, NewString("hugeCtor"), ctor).FromJust();
+
+    Local<String> msg =
+        RunJS("throwAndGetMessage(() => { throw { constructor: hugeCtor }; })")
+            .As<String>();
+    String::Utf8Value utf8(isolate(), msg);
+    EXPECT_NE(nullptr, strstr(*utf8, "#<aaaa"));
+    EXPECT_NE(nullptr, strstr(*utf8, "<...>>"));
+  }
+
+  // 3. Object::NoSideEffectsToMaybeString with bound function whose
+  // JSBoundFunction::GetName ("bound " + maxStr) overflows String::kMaxLength.
+  {
+    Local<String> msg = RunJS(
+                            "const boundCtor = hugeCtor.bind();"
+                            "throwAndGetMessage(() => {"
+                            "  throw { constructor: boundCtor };"
+                            "})")
+                            .As<String>();
+    String::Utf8Value utf8(isolate(), msg);
+    EXPECT_STREQ("Uncaught [object Object]", *utf8);
+  }
+}
+
+TEST_F(APIExceptionTest, OpaqueScriptCallSiteDoesNotLeakFunctionOrThis) {
+  HandleScope scope(isolate());
+  Local<Context> context = Context::New(isolate());
+  Context::Scope context_scope(context);
+
+  ScriptOrigin shared_origin(
+      NewString("http://attacker.example/page.js"), 0, 0,
+      /*resource_is_shared_cross_origin=*/true, /*script_id=*/-1,
+      /*source_map_url=*/Local<Value>(), /*resource_is_opaque=*/false);
+  Script::Compile(
+      context,
+      NewString(
+          "var syncResults = null;\n"
+          "var fnResults = null;\n"
+          "var asyncResults = null;\n"
+          "var debugResults = null;\n"
+          "var deepResults = null;\n"
+          "var skipResults = null;\n"
+          "function pageHelper(cb) { cb(); }\n"
+          "function pageBelow() { pageMarker(); }\n"
+          "function pageMarker() { opaqueSkipped(); }\n"
+          "const pageObj = {\n"
+          "  capture(kind, skipTo) {\n"
+          "    const prev = Error.prepareStackTrace;\n"
+          "    Error.prepareStackTrace = (e, frames) => frames.map(f => ({\n"
+          "      name: f.getFunctionName(),\n"
+          "      isEval: f.isEval(),\n"
+          "      hasFn: f.getFunction() !== undefined,\n"
+          "      hasThis: f.getThis() !== undefined,\n"
+          "      hash: f.getScriptHash(),\n"
+          "    }));\n"
+          "    try {\n"
+          "      let trace;\n"
+          "      if (skipTo) {\n"
+          "        const holder = {};\n"
+          "        Error.captureStackTrace(holder, skipTo);\n"
+          "        trace = holder.stack;\n"
+          "      } else {\n"
+          "        trace = new Error().stack;\n"
+          "      }\n"
+          "      if (kind === 'sync') syncResults = trace;\n"
+          "      else if (kind === 'fn') fnResults = trace;\n"
+          "      else if (kind === 'debug') debugResults = trace;\n"
+          "      else if (kind === 'deep') deepResults = trace;\n"
+          "      else if (kind === 'skip') skipResults = trace;\n"
+          "      else asyncResults = trace;\n"
+          "    } finally {\n"
+          "      Error.prepareStackTrace = prev;\n"
+          "    }\n"
+          "  }\n"
+          "};\n"),
+      &shared_origin)
+      .ToLocalChecked()
+      ->Run(context)
+      .ToLocalChecked();
+
+  ScriptOrigin opaque_origin(
+      NewString("http://victim.example/auth.js"), 0, 0,
+      /*resource_is_shared_cross_origin=*/false, /*script_id=*/-1,
+      /*source_map_url=*/Local<Value>(), /*resource_is_opaque=*/true);
+  Script::Compile(
+      context,
+      NewString("const secretReceiver = {\n"
+                "  syncOpaque() {\n"
+                "    const SECRET = 'SYNC_TOKEN_1';\n"
+                "    eval('pageObj.capture(\"sync\")');\n"
+                "    return SECRET;\n"
+                "  },\n"
+                "  dynamicFnOpaque() {\n"
+                "    const SECRET = 'FN_TOKEN_2';\n"
+                "    new Function('pageObj.capture(\"fn\")')();\n"
+                "    return SECRET;\n"
+                "  },\n"
+                "  async asyncChild() {\n"
+                "    await 0;\n"
+                "    pageObj.capture('async');\n"
+                "  },\n"
+                "  async asyncOpaque() {\n"
+                "    const SECRET = 'ASYNC_TOKEN_3';\n"
+                "    await this.asyncChild();\n"
+                "    return SECRET;\n"
+                "  }\n"
+                "};\n"
+                "secretReceiver.syncOpaque();\n"
+                "secretReceiver.dynamicFnOpaque();\n"
+                "secretReceiver.asyncOpaque();\n"
+                "function opaqueSkipped() {\n"
+                "  pageObj.capture('skip', pageMarker);\n"
+                "}\n"
+                "pageHelper.call(secretReceiver, function opaqueCb() {\n"
+                "  pageObj.capture('deep');\n"
+                "});\n"
+                "pageBelow();\n"),
+      &opaque_origin)
+      .ToLocalChecked()
+      ->Run(context)
+      .ToLocalChecked();
+  isolate()->PerformMicrotaskCheckpoint();
+
+  // Debug-evaluate scripts are opaque but shared cross-origin.
+  ScriptOrigin debug_origin(
+      NewString("debug-evaluate.js"), 0, 0,
+      /*resource_is_shared_cross_origin=*/true, /*script_id=*/-1,
+      /*source_map_url=*/Local<Value>(), /*resource_is_opaque=*/true);
+  Script::Compile(context,
+                  NewString("const debugReceiver = {\n"
+                            "  debugFn() { pageObj.capture('debug'); }\n"
+                            "};\n"
+                            "debugReceiver.debugFn();\n"),
+                  &debug_origin)
+      .ToLocalChecked()
+      ->Run(context)
+      .ToLocalChecked();
+
+  // Control: non-opaque script frame still exposes getFunction() and getThis().
+  EXPECT_TRUE(
+      RunJS("syncResults[0].name === 'capture' && syncResults[0].hasFn && "
+            "syncResults[0].hasThis && syncResults[0].hash !== ''")
+          ->BooleanValue(isolate()));
+  // Debug-evaluate frames keep getFunction() and getThis().
+  EXPECT_TRUE(RunJS("debugResults.some(f => f.name === 'debugFn' && "
+                    "    f.hasFn && f.hasThis)")
+                  ->BooleanValue(isolate()));
+  // Make sure the redaction checks below do not pass vacuously.
+  EXPECT_TRUE(RunJS("syncResults.some(f => f.isEval) && "
+                    "fnResults.some(f => f.isEval) && "
+                    "asyncResults.some(f => f.name === 'asyncChild')")
+                  ->BooleanValue(isolate()));
+  // Sync method, direct eval, new Function, and suspended async frames from
+  // opaque script must redact getFunction(), getThis(), and getScriptHash().
+  EXPECT_TRUE(RunJS("syncResults.some(f => f.name === 'syncOpaque') && "
+                    "syncResults.slice(1).every("
+                    "    f => !f.hasFn && !f.hasThis && f.hash === '')")
+                  ->BooleanValue(isolate()));
+  EXPECT_TRUE(RunJS("fnResults.some(f => f.name === 'dynamicFnOpaque') && "
+                    "fnResults.slice(1).every("
+                    "    f => !f.hasFn && !f.hasThis && f.hash === '')")
+                  ->BooleanValue(isolate()));
+  EXPECT_TRUE(RunJS("asyncResults !== null && "
+                    "asyncResults.some(f => f.name === 'asyncOpaque') && "
+                    "asyncResults.filter(f => f.name !== 'capture')"
+                    "    .every(f => !f.hasFn && !f.hasThis && f.hash === '')")
+                  ->BooleanValue(isolate()));
+  // Like strict mode frames, opaque frames also poison all deeper frames, e.g.
+  // a non-opaque helper called by opaque code on a private receiver, while
+  // frames above stay accessible.
+  EXPECT_TRUE(RunJS("deepResults[0].name === 'capture' && "
+                    "deepResults[0].hasFn && deepResults[0].hasThis && "
+                    "deepResults.some(f => f.name === 'pageHelper') && "
+                    "deepResults.slice(1).every(f => !f.hasFn && !f.hasThis)")
+                  ->BooleanValue(isolate()));
+  // Opaque frames skipped by Error.captureStackTrace still poison the visible
+  // frames below them.
+  EXPECT_TRUE(RunJS("skipResults[0].name === 'pageBelow' && "
+                    "skipResults.every(f => !f.hasFn && !f.hasThis)")
+                  ->BooleanValue(isolate()));
+}
+
+TEST_F(APIExceptionTest, OpaqueScriptFunctionsHiddenFromCallerAndArguments) {
+  HandleScope scope(isolate());
+  Local<Context> context = Context::New(isolate());
+  Context::Scope context_scope(context);
+
+  auto run = [&](const char* name, bool is_shared_cross_origin, bool is_opaque,
+                 const char* source) {
+    ScriptOrigin origin(NewString(name), 0, 0, is_shared_cross_origin,
+                        /*script_id=*/-1, /*source_map_url=*/Local<Value>(),
+                        is_opaque);
+    Script::Compile(context, NewString(source), &origin)
+        .ToLocalChecked()
+        ->Run(context)
+        .ToLocalChecked();
+  };
+  run("http://attacker.example/page.js", true, false,
+      "var results = [];\n"
+      "function hook(fn) {\n"
+      "  results.push({caller: hook.caller, args: fn.arguments});\n"
+      "}\n"
+      "var outer = null;\n"
+      "function pageOuter(token) { opaqueMid(); }\n"
+      "function hookOuter() {\n"
+      "  outer = {hookCaller: hookOuter.caller, midCaller: opaqueMid.caller,\n"
+      "           outerArgs: pageOuter.arguments};\n"
+      "}\n");
+  run("http://attacker.example/lib.js", true, false,
+      "function pageFn(token) { hook(pageFn); }\n"
+      "pageFn('PAGE_TOKEN');\n");
+  run("http://victim.example/auth.js", false, true,
+      "function opaqueFn(token) { hook(opaqueFn); }\n"
+      "opaqueFn('SECRET_TOKEN');\n"
+      "function opaqueMid() { hookOuter(); }\n");
+  // Debug-evaluate scripts are opaque but shared cross-origin.
+  run("debug-evaluate.js", true, true,
+      "function debugFn(token) { hook(debugFn); }\n"
+      "debugFn('DEBUG_TOKEN');\n");
+  run("http://attacker.example/run.js", true, false,
+      "pageOuter('OUTER_TOKEN');\n");
+
+  // Control: sloppy non-opaque functions expose caller and arguments.
+  EXPECT_TRUE(RunJS("results[0].caller === pageFn && "
+                    "results[0].args[0] === 'PAGE_TOKEN'")
+                  ->BooleanValue(isolate()));
+  // Sloppy opaque functions and their live arguments must stay hidden.
+  EXPECT_TRUE(RunJS("results[1].caller === null && results[1].args === null")
+                  ->BooleanValue(isolate()));
+  // Debug-evaluate functions stay accessible.
+  EXPECT_TRUE(RunJS("results[2].caller === debugFn && "
+                    "results[2].args[0] === 'DEBUG_TOKEN'")
+                  ->BooleanValue(isolate()));
+  // Stack traversal stops at an intervening opaque frame instead of skipping
+  // over it.
+  EXPECT_TRUE(RunJS("outer.hookCaller === null && outer.midCaller === null && "
+                    "outer.outerArgs === null")
+                  ->BooleanValue(isolate()));
 }
 
 }  // namespace

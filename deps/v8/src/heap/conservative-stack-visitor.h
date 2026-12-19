@@ -17,6 +17,7 @@ namespace v8 {
 namespace internal {
 
 class MemoryAllocator;
+class NormalPage;
 class RootVisitor;
 
 // `ConcreteVisitor` must implement the following methods:
@@ -27,9 +28,9 @@ class RootVisitor;
 // 3) FilterNormalObject(Tagged<HeapObject>, MapWord, MarkingBitmap*) - returns
 // true if the
 //    object should be handled by conservative stack scanning.
-// 4) HandleObjectFound(Tagged<HeapObject>, size_t, MarkingBitmap*) - Callback
-// whenever
-//    FindBasePtr finds a new object.
+// 4) HandleObjectFound(Tagged<HeapObject>, Address, const NormalPage*,
+//    MarkingBitmap*) - Callback whenever FindBasePtr finds a new object,
+//    receiving the aligned address of the next object on the page.
 // 5) OnlyScanMainV8Heap() - returns true if the visitor does not handle the
 // external code and trusted spaces.
 template <typename ConcreteVisitor>
@@ -86,13 +87,14 @@ class V8_EXPORT_PRIVATE ConservativeStackVisitor
   static constexpr bool kOnlyVisitMainV8Cage = false;
 
   static bool FilterPage(const MemoryChunk* chunk) {
-    return v8_flags.sticky_mark_bits || !chunk->IsFromPage();
+    return !chunk->IsFromPage();
   }
   static bool FilterLargeObject(Tagged<HeapObject>, MapWord) { return true; }
   static bool FilterNormalObject(Tagged<HeapObject>, MapWord, MarkingBitmap*) {
     return true;
   }
-  static void HandleObjectFound(Tagged<HeapObject>, size_t, MarkingBitmap*) {}
+  static void HandleObjectFound(Tagged<HeapObject>, Address, const NormalPage*,
+                                MarkingBitmap*) {}
 
   friend class ConservativeStackVisitorBase<ConservativeStackVisitor>;
 };

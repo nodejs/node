@@ -1,0 +1,9 @@
+Checks the arguments object of frames with unused parameters.
+Maglev caller, non-inlined callee:
+  calleeFrame: true:true:true
+TurboFan caller, non-inlined callee:
+  calleeFrame: true:true:true
+Maglev caller, inlined callee:
+  calleeInlined: true:true:true
+TurboFan caller, inlined callee:
+  calleeInlined: true:true:true

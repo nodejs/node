@@ -82,6 +82,14 @@ struct IntPolicy {
   }
 };
 
+struct RelocatableIntPolicy : IntPolicy {
+  static std::true_type destroy(void*, int64_t*) { return {}; }
+  static std::true_type transfer(void*, int64_t* new_slot, int64_t* old_slot) {
+    *new_slot = *old_slot;
+    return {};
+  }
+};
+
 struct IntArrayPolicy {
   using slot_type = std::array<int64_t, 3>;
   using key_type = std::array<int64_t, 3>;
@@ -213,6 +221,11 @@ struct IntTable
   IntTable() = default;
   using Base::Base;
 };
+
+using RelocatableIntTable =
+    raw_hash_set<RelocatableIntPolicy,
+                 container_internal::hash_default_hash<int64_t>,
+                 std::equal_to<int64_t>, std::allocator<int64_t>>;
 
 struct MyInt {
   int64_t value;
@@ -723,6 +736,44 @@ void BM_Resize(benchmark::State& state) {
   }
 }
 BENCHMARK(BM_Resize);
+
+template <class Table>
+void BM_Rehash(benchmark::State& state) {
+  const size_t num_elements = static_cast<size_t>(state.range(0));
+  // Use enough distinct random-key tables that the branch predictor cannot
+  // memorize collision outcomes across the 5-bit per-table seed.
+  const size_t batch_size = std::max<size_t>(1, 16384 / num_elements);
+  absl::BitGen rng;
+  std::vector<Table> tables(batch_size);
+  for (Table& t : tables) {
+    t.reserve(num_elements);
+    while (t.size() < num_elements) {
+      const int64_t x = static_cast<int64_t>(absl::Uniform<uint64_t>(rng));
+      if constexpr (std::is_same_v<Table, IntArrayTable>) {
+        t.insert(std::array<int64_t, 3>{x, x ^ 0x5555555555555555LL, x * 3});
+      } else {
+        t.insert(x);
+      }
+    }
+  }
+  while (
+      state.KeepRunningBatch(static_cast<int64_t>(batch_size * num_elements))) {
+    for (Table& t : tables) {
+      benchmark::DoNotOptimize(t);
+      t.rehash(0);
+    }
+  }
+}
+BENCHMARK_TEMPLATE(BM_Rehash, RelocatableIntTable)
+    ->Arg(48)
+    ->Arg(64)
+    ->Arg(108)
+    ->Arg(256)
+    ->Arg(440)
+    ->Arg(2048)
+    ->Arg(3500);
+BENCHMARK_TEMPLATE(BM_Rehash, IntArrayTable)->Arg(108)->Arg(440)->Arg(3500);
+BENCHMARK_TEMPLATE(BM_Rehash, IntTable)->Arg(64)->Arg(108)->Arg(440)->Arg(3500);
 
 void BM_EraseIf(benchmark::State& state) {
   int64_t num_elements = state.range(0);

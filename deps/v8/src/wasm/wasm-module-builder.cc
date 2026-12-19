@@ -4,6 +4,8 @@
 
 #include "src/wasm/wasm-module-builder.h"
 
+#include <iterator>
+
 #include "src/base/logging.h"
 #include "src/codegen/signature.h"
 #include "src/wasm/function-body-decoder.h"
@@ -341,7 +343,7 @@ void WasmFunctionBuilder::EmitDirectCallIndex(uint32_t index) {
   call.direct_index = index;
   direct_calls_.push_back(call);
   uint8_t placeholder_bytes[kMaxVarInt32Size] = {0};
-  EmitCode(placeholder_bytes, arraysize(placeholder_bytes));
+  EmitCode(placeholder_bytes, std::size(placeholder_bytes));
 }
 
 void WasmFunctionBuilder::EmitFromInitializerExpression(

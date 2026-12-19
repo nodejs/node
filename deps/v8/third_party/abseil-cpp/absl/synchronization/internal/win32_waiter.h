@@ -17,11 +17,16 @@
 #define ABSL_SYNCHRONIZATION_INTERNAL_WIN32_WAITER_H_
 
 #ifdef _WIN32
+// On MinGW-w64, <_mingw.h> sets the toolchain's default _WIN32_WINNT;
+// <sdkddkver.h> alone falls back to _WIN32_WINNT_WS03 (0x0502) if included
+// before any header that pulls in <_mingw.h>, causing ODR mismatches.
+#ifdef __MINGW32__
+#include <_mingw.h>
+#endif
 #include <sdkddkver.h>
 #endif
 
-#if defined(_WIN32) && !defined(__MINGW32__) && \
-    _WIN32_WINNT >= _WIN32_WINNT_VISTA
+#if defined(_WIN32) && _WIN32_WINNT >= _WIN32_WINNT_VISTA
 
 #include "absl/base/config.h"
 #include "absl/synchronization/internal/kernel_timeout.h"
@@ -66,7 +71,6 @@ class Win32Waiter : public WaiterCrtp<Win32Waiter> {
 ABSL_NAMESPACE_END
 }  // namespace absl
 
-#endif  // defined(_WIN32) && !defined(__MINGW32__) &&
-        // _WIN32_WINNT >= _WIN32_WINNT_VISTA
+#endif  // defined(_WIN32) && _WIN32_WINNT >= _WIN32_WINNT_VISTA
 
 #endif  // ABSL_SYNCHRONIZATION_INTERNAL_WIN32_WAITER_H_

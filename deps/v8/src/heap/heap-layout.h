@@ -29,18 +29,13 @@ class HeapLayout final : public AllStatic {
   static V8_INLINE bool InYoungGeneration(Tagged<HeapObject> object);
   static V8_INLINE bool InYoungGeneration(Tagged<MaybeObject> object);
   static V8_INLINE bool InYoungGeneration(const HeapObject* object);
-  static V8_INLINE bool InYoungGeneration(const MemoryChunk* chunk,
-                                          Tagged<HeapObject> object);
+  static V8_INLINE bool InYoungGeneration(const MemoryChunk* chunk);
 
   // Returns whether `object` is in a writable shared space. The is agnostic to
   // how the shared space itself is managed.
   static V8_INLINE bool InWritableSharedSpace(Tagged<HeapObject> object);
   // Returns whether `object` is in a shared space.
   static V8_INLINE bool InAnySharedSpace(Tagged<HeapObject> object);
-
-  // Returns whether `object` is allocated in a large space which could be
-  // either young or old generation large space.
-  static V8_INLINE bool InAnyLargeSpace(Tagged<HeapObject> object);
 
   // Returns whether the map word of `object` is a self forwarding address.
   // This represents pinned objects and live large objects in Scavenger.
@@ -52,9 +47,6 @@ class HeapLayout final : public AllStatic {
                                                      Tagged<HeapObject> dest);
 
  private:
-  V8_EXPORT_PRIVATE static bool InYoungGenerationForStickyMarkbits(
-      const MemoryChunk* chunk, Tagged<HeapObject> object);
-
   V8_EXPORT_PRIVATE static void CheckYoungGenerationConsistency(
       const MemoryChunk* chunk);
 };
@@ -67,10 +59,14 @@ class TrustedHeapLayout final : public AllStatic {
   // of different code spaces (regular, external, large object) which are all
   // covered by this check.
   static V8_INLINE bool InCodeSpace(Tagged<HeapObject> object);
+  static V8_INLINE bool InCodeSpace(const Isolate* isolate,
+                                    Tagged<HeapObject> object);
 
   // Returns whether `object` is allocated in trusted space. See
   // src/sandbox/GLOSSARY.md for details.
   static V8_INLINE bool InTrustedSpace(Tagged<HeapObject> object);
+  static V8_INLINE bool InTrustedSpace(const Isolate* isolate,
+                                       Tagged<HeapObject> object);
 
   // Returns whether `object` is allocated on a page which is owned by some Heap
   // instance. This is equivalent to !InReadOnlySpace except during
@@ -84,9 +80,16 @@ class TrustedHeapLayout final : public AllStatic {
   // Returns whether `object` is in the young generation.
   static V8_INLINE bool InYoungGeneration(Tagged<HeapObject> object);
 
- private:
-  V8_EXPORT_PRIVATE static bool InYoungGenerationForStickyMarkbits(
-      Tagged<HeapObject> object);
+  // Returns whether `object` is in a writable shared space.
+  static V8_INLINE bool InWritableSharedSpace(Tagged<HeapObject> object);
+  static V8_INLINE bool InWritableSharedSpace(const Isolate* isolate,
+                                              Tagged<HeapObject> object);
+
+  // Returns whether `object` is allocated in a large space which could be
+  // either young or old generation large space.
+  static V8_INLINE bool InAnyLargeSpace(Tagged<HeapObject> object);
+  static V8_INLINE bool InAnyLargeSpace(const Isolate* isolate,
+                                        Tagged<HeapObject> object);
 };
 
 }  // namespace v8::internal

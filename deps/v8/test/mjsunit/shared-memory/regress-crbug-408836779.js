@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// Flags: --expose-gc --minor-ms --shared-heap
+// Flags: --expose-gc --shared-heap
 
 function f() {
   var x = new Uint32Array();

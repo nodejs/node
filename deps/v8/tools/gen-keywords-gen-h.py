@@ -15,9 +15,6 @@ from typing import List, Union
 INPUT_PATH = Path("src/parsing/keywords.txt")
 OUTPUT_PATH = Path("src/parsing/keywords-gen.h")
 
-# TODO(leszeks): Trimming seems to regress performance, investigate.
-TRIM_CHAR_TABLE: bool = False
-
 
 def next_power_of_2(x):
   return 1 if x == 0 else 2**int(math.ceil(math.log(x, 2)))
@@ -52,39 +49,6 @@ def change_sizet_to_int(out: str) -> str:
 def drop_line_directives(out: str) -> str:
   # #line causes gcov issue, so drop it
   return re.sub(r'^#\s*line .*$\n', '', out, flags=re.MULTILINE)
-
-
-def trim_and_dcheck_char_table(out: str) -> str:
-  # Potential keyword strings are known to be lowercase ascii, so chop off the
-  # rest of the table and mask out the char
-
-  reads_re = re.compile(
-      r'asso_values\[static_cast<unsigned char>\((str\[\w+\](\+\d)?)\)\]')
-
-  dchecks = []
-  for str_read in reads_re.finditer(out):
-    dchecks.append("DCHECK_LT(%s, 129);" % str_read.group(1))
-
-  if TRIM_CHAR_TABLE:
-    out = checked_sub(
-        r'static const unsigned char asso_values\[\]\s*=\s*\{(\s*\d+\s*,){96}',
-        "".join(dchecks) + r'static const unsigned char asso_values[32] = {',
-        out,
-        flags=re.MULTILINE)
-    out = checked_sub(
-        reads_re.pattern,
-        r'asso_values[static_cast<unsigned char>(str[(\1)]&31)]',
-        out,
-        count=len(dchecks),
-        flags=re.MULTILINE)
-  else:
-    out = checked_sub(
-        r'static const unsigned char asso_values\[\]\s*=\s*\{',
-        "".join(dchecks) + r'static const unsigned char asso_values[129] = {',
-        out,
-        flags=re.MULTILINE)
-
-  return out
 
 
 def use_isinrange(out: str) -> str:
@@ -146,7 +110,7 @@ def pad_tables(out: str) -> str:
                     r'Hash(str, len)&0x%x' % (new_table_length - 1), out)
   out = checked_sub(
       r'if \(key <= MAX_HASH_VALUE\)',
-      r'DCHECK_LT(key, arraysize(kPerfectKeywordLengthTable));DCHECK_LT(key, arraysize(kPerfectKeywordHashTable));',
+      r'DCHECK_LT(key, std::size(kPerfectKeywordLengthTable));DCHECK_LT(key, std::size(kPerfectKeywordHashTable));',
       out)
 
   return out
@@ -172,18 +136,26 @@ def return_token(out: str) -> str:
   return out
 
 
-def memcmp_to_while(out: str) -> str:
-  # It's faster to loop over the keyword with a while loop than calling memcmp.
+def memcmp_to_overlapping_compare(out: str) -> str:
+  # The length is known to be in [MIN_WORD_LENGTH, MAX_WORD_LENGTH], so two
+  # possibly overlapping fixed-width loads cover the keyword. This is faster
+  # than calling memcmp.
   # Careful, this replacement is quite flaky, because otherwise the regex is
   # unreadable.
   return checked_sub(
       re.escape("if (*str == *s && !memcmp (str + 1, s + 1, len - 1))") +
       r"\s*" + re.escape("return kPerfectKeywordHashTable[key].value;"),
       """
-      while(*s!=0) {
-        if (*s++ != *str++) return Token::kIdentifier;
-      }
-      return kPerfectKeywordHashTable[key].value;
+      static_assert(MIN_WORD_LENGTH >= sizeof(uint16_t));
+      static_assert(MAX_WORD_LENGTH <= 2 * sizeof(uint64_t));
+      const size_t length = static_cast<size_t>(len);
+      const bool equal =
+          length >= sizeof(uint64_t)
+              ? OverlappingCompare<uint64_t>(str, s, length)
+              : length >= sizeof(uint32_t)
+                    ? OverlappingCompare<uint32_t>(str, s, length)
+                    : OverlappingCompare<uint16_t>(str, s, length);
+      if (equal) return kPerfectKeywordHashTable[key].value;
       """,
       out,
       flags=re.MULTILINE)
@@ -200,7 +172,10 @@ def wrap_namespace(out):
 #ifndef V8_PARSING_KEYWORDS_GEN_H_
 #define V8_PARSING_KEYWORDS_GEN_H_
 
+#include <iterator>
+
 #include "src/parsing/token.h"
+#include "src/utils/utils.h"
 
 namespace v8 {
 namespace internal {
@@ -211,7 +186,8 @@ namespace internal {
 }  // namespace v8
 
 #endif  // V8_PARSING_KEYWORDS_GEN_H_
-""" % (out)
+""" % (
+      out)
 
 
 def trim_character_set_warning(out: str) -> str:
@@ -235,11 +211,10 @@ def main():
     # And now some munging of the generated file.
     out = change_sizet_to_int(out)
     out = drop_line_directives(out)
-    out = trim_and_dcheck_char_table(out)
     out = use_isinrange(out)
     out = pad_tables(out)
     out = return_token(out)
-    out = memcmp_to_while(out)
+    out = memcmp_to_overlapping_compare(out)
     out = wrap_namespace(out)
     out = trim_character_set_warning(out)
 

@@ -13,6 +13,7 @@
 #include "hdr/func/malloc.h"
 #include "hdr/func/realloc.h"
 #include "src/__support/common.h" // LIBC_INLINE
+#include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
 
 #include <stddef.h> // size_t
@@ -25,7 +26,7 @@ namespace LIBC_NAMESPACE_DECL {
 //
 // This class will be extended as needed in future.
 
-class CharVector {
+class LIBC_GSL_OWNER CharVector {
   static constexpr size_t INIT_BUFF_SIZE = 64;
   char local_buffer[INIT_BUFF_SIZE];
   char *cur_str = local_buffer;
@@ -68,7 +69,7 @@ public:
     return true;
   }
 
-  LIBC_INLINE char *c_str() {
+  LIBC_INLINE char *c_str() LIBC_LIFETIMEBOUND {
     cur_str[index] = '\0';
     return cur_str;
   }

@@ -12,13 +12,15 @@
 namespace v8 {
 namespace internal {
 
+enum class Builtin : int32_t;
 class MicrotaskQueue;
 
 class Execution final : public AllStatic {
  public:
   // Whether to report pending messages, or keep them pending on the isolate.
   enum class MessageHandling { kReport, kKeepPending };
-  enum class Target { kCallable, kRunMicrotasks };
+  enum class Target { kCallable, kRunMicrotasks, kBuiltin };
+  static constexpr size_t kMaxCallBuiltinArgs = 4;
 
   // Call a function (that is not a script), the caller supplies a receiver and
   // an array of arguments.
@@ -39,6 +41,10 @@ class Execution final : public AllStatic {
       Isolate* isolate, DirectHandle<JSFunction> builtin,
       DirectHandle<Object> receiver,
       base::Vector<const DirectHandle<Object>> args);
+
+  V8_EXPORT_PRIVATE V8_WARN_UNUSED_RESULT static MaybeHandle<Object>
+  CallBuiltin(Isolate* isolate, Builtin builtin,
+              base::Vector<const DirectHandle<Object>> args);
 
   // Construct object from function, the caller supplies an array of
   // arguments.

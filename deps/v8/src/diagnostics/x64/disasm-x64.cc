@@ -7,6 +7,7 @@
 #include <cinttypes>
 #include <cstdarg>
 #include <cstdio>
+#include <iterator>
 
 #if V8_TARGET_ARCH_X64
 
@@ -134,7 +135,6 @@ enum InstructionType {
 enum Prefixes {
   ESCAPE_PREFIX = 0x0F,
   EVEX_PREFIX = 0x62,
-  SEGMENT_FS_OVERRIDE_PREFIX = 0x64,
   OPERAND_SIZE_OVERRIDE_PREFIX = 0x66,
   ADDRESS_SIZE_OVERRIDE_PREFIX = 0x67,
   VEX3_PREFIX = 0xC4,
@@ -330,7 +330,6 @@ class DisassemblerX64 {
   uint8_t rex_ = 0;
   uint8_t operand_size_ = 0;    // 0x66 or (without group 3 prefix) 0x0.
   uint8_t group_1_prefix_ = 0;  // 0xF2, 0xF3, or (without group 1 prefix) 0.
-  uint8_t segment_prefix_ = 0;  // 0x64 or (without group 2 prefix) 0.
   uint8_t address_size_prefix_ = 0;  // 0x67 or (without group 4 prefix) 0.
   uint8_t vex_byte0_ = 0;            // 0xC4 or 0xC5.
   uint8_t vex_byte1_ = 0;
@@ -355,8 +354,11 @@ class DisassemblerX64 {
 
   bool rex_b() { return (rex_ & 0x01) != 0; }
 
-  // Actual number of base register given the low bits and the rex.b state.
-  int base_reg(int low_bits) const { return low_bits | ((rex_ & 0x01) << 3); }
+  // Actual number of base register given the low bits and the rex.b state
+  // (plus REX2.B4 for r16..r31).
+  int base_reg(int low_bits) const {
+    return low_bits | ((rex_ & 0x01) << 3) | rex2_b4();
+  }
 
   bool rex_x() const { return (rex_ & 0x02) != 0; }
 
@@ -477,20 +479,15 @@ class DisassemblerX64 {
     return (evex_byte3_ & 0x80) != 0;
   }
 
-  int evex_reg(int modrm_regop) const {
-    int r3 = (evex_byte1_ & 0x80) ? 0 : 8;
-    int r4 = (evex_byte1_ & 0x10) ? 0 : 16;
-    return (modrm_regop & 0x7) | r3 | r4;
+  // APX EGPR extension bits in an EVEX prefix (r16..r31). Unlike the other
+  // EVEX register bits, B4 is not inverted.
+  // EVEX.B4 (byte1 bit 3): fifth bit of a GPR rm or of a memory base.
+  int evex_b4() const {
+    return (is_evex() && (evex_byte1_ & 0x08) != 0) ? 16 : 0;
   }
-
-  // ModRM.rm register number for an APX legacy-integer (map 4) instruction:
-  // the high bits are EVEX.B3 (byte1 bit 5) and EVEX.B4 (byte1 bit 3). This is
-  // the GPR convention; AVX10/AVX-512 vector operands instead extend rm with
-  // EVEX.X (byte1 bit 6) and are decoded by get_modrm.
-  int evex_rm_gpr(int modrm_rm) const {
-    int b3 = (evex_byte1_ & 0x20) ? 0 : 8;
-    int b4 = (evex_byte1_ & 0x08) ? 16 : 0;
-    return (modrm_rm & 0x7) | b3 | b4;
+  // EVEX.X4 (byte2 bit 2, i.e. ~EVEX.U): fifth bit of a memory index.
+  int evex_x4() const {
+    return (is_evex() && (evex_byte2_ & 0x04) == 0) ? 16 : 0;
   }
 
   OperandSize evex_operand_size() {
@@ -502,19 +499,14 @@ class DisassemblerX64 {
   char evex_operand_size_code() { return "bwlq"[evex_operand_size()]; }
 
   // REX2 helpers.
-  bool is_rex2() { return rex2_byte0_ == REX2_PREFIX; }
+  bool is_rex2() const { return rex2_byte0_ == REX2_PREFIX; }
+  // REX2.R4/X4/B4 as the value to OR into a register code (0 or 16). Without a
+  // REX2 prefix rex2_byte1_ is zero, so these are 0.
+  int rex2_r4() const { return (rex2_byte1_ & 0x40) ? 16 : 0; }
+  int rex2_x4() const { return (rex2_byte1_ & 0x20) ? 16 : 0; }
+  int rex2_b4() const { return (rex2_byte1_ & 0x10) ? 16 : 0; }
   bool rex2_m() { return (rex2_byte1_ & 0x80) != 0; }
   bool rex2_w() { return (rex2_byte1_ & 0x08) != 0; }
-  int rex2_base_reg(int low_bits) {
-    int b = (rex2_byte1_ & 0x01) ? 8 : 0;
-    int b4 = (rex2_byte1_ & 0x10) ? 16 : 0;
-    return low_bits | b | b4;
-  }
-  int rex2_reg(int modrm_regop) {
-    int r = (rex2_byte1_ & 0x04) ? 8 : 0;
-    int r4 = (rex2_byte1_ & 0x40) ? 16 : 0;
-    return (modrm_regop & 0x7) | r | r4;
-  }
 
   // Prefix/opcode-map/register accessors shared by VEX- and EVEX-encoded AVX
   // instructions, so AVXVectorInstruction can dispatch on both. For VEX these
@@ -549,6 +541,9 @@ class DisassemblerX64 {
   }
 
   const char* NameOfXMMRegister(int reg) const {
+    // REX2.R4/B4 only extend GPRs; they are ignored for (legacy SSE) vector
+    // registers, which stay within xmm0-15.
+    if (is_rex2()) reg &= 0xF;
     return converter_.NameOfXMMRegister(reg);
   }
 
@@ -599,21 +594,29 @@ class DisassemblerX64 {
     *mod = (data >> 6) & 3;
     *regop = ((data & 0x38) >> 3) | (rex_r() ? 8 : 0);
     *rm = (data & 7) | (rex_b() ? 8 : 0);
-    if (is_evex() && !evex_map4()) {
-      // AVX10/AVX-512 vector register extension to xmm0-31: reg gets EVEX.R'
-      // and a register-direct rm gets EVEX.X (synthesized into rex_x); rex_r/
-      // rex_b already supplied the low extension bit above. Map 4 is APX, which
-      // uses a different rm-extension bit and re-derives its own operands in
-      // APXInstruction, so it keeps the plain rex_r/rex_b decode.
+    if (is_evex()) {
+      // rex_r/rex_b (synthesized from EVEX.R/B) already supplied the low
+      // extension bit above. reg gets EVEX.R' (R4 for APX map 4 GPRs).
       *regop |= (evex_byte1_ & 0x10) ? 0 : 16;  // EVEX.R'
-      if (*mod == 3) *rm |= rex_x() ? 16 : 0;   // EVEX.X (register-direct rm)
+      if (*mod == 3 && !evex_map4()) {
+        // AVX10/AVX-512 vector rm (xmm0-31) is extended by EVEX.X
+        // (synthesized into rex_x).
+        *rm |= rex_x() ? 16 : 0;
+      } else {
+        // A map 4 GPR rm, or a memory base in any map, is extended by B4.
+        *rm |= evex_b4();
+      }
     }
+    // REX2 extension to r16..r31. Unlike EVEX.X above, REX2.B4 extends rm
+    // whether it names a register or a memory base.
+    *regop |= rex2_r4();
+    *rm |= rex2_b4();
   }
 
   void get_sib(uint8_t data, int* scale, int* index, int* base) {
     *scale = (data >> 6) & 3;
-    *index = ((data >> 3) & 7) | (rex_x() ? 8 : 0);
-    *base = (data & 7) | (rex_b() ? 8 : 0);
+    *index = ((data >> 3) & 7) | (rex_x() ? 8 : 0) | rex2_x4() | evex_x4();
+    *base = (data & 7) | (rex_b() ? 8 : 0) | rex2_b4() | evex_b4();
   }
 
   using RegisterNameMapping = const char* (DisassemblerX64::*)(int reg) const;
@@ -872,6 +875,8 @@ int DisassemblerX64::PrintImmediateOp(uint8_t* data) {
   uint8_t modrm = *(data + 1);
   int mod, regop, rm;
   get_modrm(modrm, &mod, &regop, &rm);
+  // ModRM.reg is an opcode extension; REX.R and REX2.R4 do not apply.
+  regop &= 0x7;
   const char* mnem = "Imm???";
   switch (regop) {
     case 0:
@@ -917,6 +922,8 @@ int DisassemblerX64::F6F7Instruction(uint8_t* data) {
   uint8_t modrm = *(data + 1);
   int mod, regop, rm;
   get_modrm(modrm, &mod, &regop, &rm);
+  // ModRM.reg is an opcode extension; REX.R and REX2.R4 do not apply.
+  regop &= 0x7;
   if (regop != 0) {
     const char* mnem = nullptr;
     switch (regop) {
@@ -940,6 +947,7 @@ int DisassemblerX64::F6F7Instruction(uint8_t* data) {
         break;
       default:
         UnimplementedInstruction();
+        return 2;
     }
     if (mod == 3) {
       AppendToBuffer("%s%c %s", mnem, operand_size_code(),
@@ -1053,12 +1061,12 @@ int DisassemblerX64::JumpConditionalShort(uint8_t* data) {
 
 // Returns number of bytes used, including *data.
 int DisassemblerX64::SetCC(uint8_t* data) {
-  DCHECK_EQ(0x0F, *data);
+  // With REX2.M0 there is no 0x0F byte, see InstructionDecode.
+  DCHECK(*data == 0x0F || (is_rex2() && rex2_m()));
   uint8_t cond = *(data + 1) & 0x0F;
   const char* mnem = conditional_code_suffix[cond];
   AppendToBuffer("set%s%c ", mnem, operand_size_code());
-  PrintRightByteOperand(data + 2);
-  return 3;  // includes 0x0F
+  return 2 + PrintRightByteOperand(data + 2);  // 0x0F, opcode and operand
 }
 
 const char* sf_str[4] = {"", "rl", "ra", "ll"};
@@ -1109,6 +1117,40 @@ int DisassemblerX64::AVXVectorInstruction(uint8_t* data) {
       if (!is_unary) AppendToBuffer("%s,", NameOfAVXRegister(get_vreg()));
       current += PrintRightEVEXOperand(current, TupleType::kFull);
       if (is_round) AppendToBuffer(",0x%x", *current++);
+    } else {
+      UnimplementedInstruction();
+    }
+    return static_cast<int>(current - data);
+  }
+  if (is_evex() && evex_pp_none() && leading_0f3a() && opcode == 0xc2 &&
+      !evex_w() && (evex_byte3_ & 0xd7) == 0) {
+    // vcmpph k1,xmm2,xmm3/m128,imm8 (EVEX.NP.0F3A.W0 C2 /r ib). Only the
+    // unmasked, non-broadcast form without SAE is emitted; EVEX.z, L', b and
+    // aaa must be zero.
+    int mod, regop, rm;
+    get_modrm(*current, &mod, &regop, &rm);
+    AppendToBuffer("vcmpph %s,%s,", NameOfKRegister(regop & 0x7),
+                   NameOfAVXRegister(get_vreg()));
+    current += PrintRightEVEXOperand(current, TupleType::kFull);
+    uint8_t imm = *current;
+    current += 1;
+    if (imm < std::size(cmp_pseudo_op)) {
+      AppendToBuffer(",(%s)", cmp_pseudo_op[imm]);
+    } else {
+      AppendToBuffer(",0x%x", imm);
+    }
+    return static_cast<int>(current - data);
+  }
+  if (is_evex() && evex_pp_f3() && leading_0f38() && opcode == 0x28 &&
+      evex_w() && (evex_byte3_ & 0xd7) == 0 && get_vreg() == 0) {
+    // vpmovm2w xmm1,k1 (EVEX.F3.0F38.W1 28 /r). The opmask source is in the
+    // ModR/M r/m field, which must be a register.
+    int mod, regop, rm;
+    get_modrm(*current, &mod, &regop, &rm);
+    if (mod == 3) {
+      AppendToBuffer("vpmovm2w %s,%s", NameOfAVXRegister(regop),
+                     NameOfKRegister(rm & 0x7));
+      current += 1;
     } else {
       UnimplementedInstruction();
     }
@@ -1587,7 +1629,8 @@ int DisassemblerX64::AVXVectorInstruction(uint8_t* data) {
         AppendToBuffer(",%s", NameOfCPURegister(vvvv));
         break;
       case 0xF3:
-        switch (regop) {
+        // ModRM.reg is an opcode extension; VEX.R does not apply.
+        switch (regop & 0x7) {
           case 1:
             mnem = "blsr";
             break;
@@ -1678,6 +1721,12 @@ int DisassemblerX64::AVXVectorInstruction(uint8_t* data) {
         UnimplementedInstruction();
     }
   } else if (simd_prefix_none() && leading_0f()) {
+    // vzeroall/vzeroupper have no ModRM byte, so handle them before reading
+    // *current in get_modrm().
+    if (!is_evex() && opcode == 0x77) {
+      AppendToBuffer(vex_256() ? "vzeroall" : "vzeroupper");
+      return static_cast<int>(current - data);
+    }
     int mod, regop, rm, vvvv = get_vreg();
     get_modrm(*current, &mod, &regop, &rm);
     switch (opcode) {
@@ -1813,25 +1862,25 @@ int DisassemblerX64::AVXVectorInstruction(uint8_t* data) {
         AppendToBuffer(",0x%x", *current++);
         break;
       case 0x71:
-        AppendToBuffer("vps%sw %s,", sf_str[regop / 2],
+        AppendToBuffer("vps%sw %s,", sf_str[(regop & 7) / 2],
                        NameOfAVXRegister(vvvv));
         current += PrintRightAVXOperand(current);
         AppendToBuffer(",%u", *current++);
         break;
       case 0x72:
-        if (is_evex() && evex_w() && regop == 4) {
+        if (is_evex() && evex_w() && (regop & 0x7) == 4) {
           AppendToBuffer("vpsraq %s,", NameOfAVXRegister(vvvv));
           current += PrintRightEVEXOperand(current, TupleType::kFull);
           AppendToBuffer(",%u", *current++);
         } else {
-          AppendToBuffer("vps%sd %s,", sf_str[regop / 2],
+          AppendToBuffer("vps%sd %s,", sf_str[(regop & 7) / 2],
                          NameOfAVXRegister(vvvv));
           current += PrintRightAVXOperand(current);
           AppendToBuffer(",%u", *current++);
         }
         break;
       case 0x73:
-        AppendToBuffer("vps%sq %s,", sf_str[regop / 2],
+        AppendToBuffer("vps%sq %s,", sf_str[(regop & 7) / 2],
                        NameOfAVXRegister(vvvv));
         current += PrintRightAVXOperand(current);
         AppendToBuffer(",%u", *current++);
@@ -2179,6 +2228,20 @@ int DisassemblerX64::TwoByteOpcodeInstruction(uint8_t* data) {
   uint8_t* current = data + 2;
   // At return, "current" points to the start of the next instruction.
   const char* mnemonic = TwoByteMnemonic(opcode);
+  // Opcodes without a ModR/M byte; *current may be past the end of the code.
+  if (opcode == 0x0B) {
+    AppendToBuffer("ud2");
+    return 2;
+  }
+  if (opcode == 0xA2) {
+    AppendToBuffer("%s", mnemonic);  // cpuid
+    return 2;
+  }
+  if (opcode >= 0xC8 && opcode <= 0xCF) {
+    AppendToBuffer("bswap%c %s", operand_size_code(),
+                   NameOfCPURegister(base_reg(opcode - 0xC8)));
+    return 2;
+  }
   // Not every instruction will use this, but it doesn't hurt to figure it out
   // here, since it doesn't update any pointers.
   int mod, regop, rm;
@@ -2229,18 +2292,18 @@ int DisassemblerX64::TwoByteOpcodeInstruction(uint8_t* data) {
       AppendToBuffer(",0x%x", *current++);
     } else if (opcode == 0x71) {
       current += 1;
-      AppendToBuffer("ps%sw %s,%d", sf_str[regop / 2], NameOfXMMRegister(rm),
-                     *current & 0x7F);
+      AppendToBuffer("ps%sw %s,%d", sf_str[(regop & 7) / 2],
+                     NameOfXMMRegister(rm), *current & 0x7F);
       current += 1;
     } else if (opcode == 0x72) {
       current += 1;
-      AppendToBuffer("ps%sd %s,%d", sf_str[regop / 2], NameOfXMMRegister(rm),
-                     *current & 0x7F);
+      AppendToBuffer("ps%sd %s,%d", sf_str[(regop & 7) / 2],
+                     NameOfXMMRegister(rm), *current & 0x7F);
       current += 1;
     } else if (opcode == 0x73) {
       current += 1;
-      AppendToBuffer("ps%sq %s,%d", sf_str[regop / 2], NameOfXMMRegister(rm),
-                     *current & 0x7F);
+      AppendToBuffer("ps%sq %s,%d", sf_str[(regop & 7) / 2],
+                     NameOfXMMRegister(rm), *current & 0x7F);
       current += 1;
     } else if (opcode == 0xB1) {
       current += PrintOperands("cmpxchg", OPER_REG_OP_ORDER, current);
@@ -2412,9 +2475,6 @@ int DisassemblerX64::TwoByteOpcodeInstruction(uint8_t* data) {
     current += PrintOperands("movaps", XMMOPER_XMMREG_OP_ORDER, current);
   } else if (opcode == 0x2E) {
     current += PrintOperands("ucomiss", XMMREG_XMMOPER_OP_ORDER, current);
-  } else if (opcode == 0xA2) {
-    // CPUID
-    AppendToBuffer("%s", mnemonic);
   } else if ((opcode & 0xF0) == 0x40) {
     // CMOVcc: conditional move.
     int condition = opcode & 0x0F;
@@ -2438,10 +2498,6 @@ int DisassemblerX64::TwoByteOpcodeInstruction(uint8_t* data) {
     current += PrintRightXMMOperand(current);
     AppendToBuffer(",%d", *current);
     current += 1;
-  } else if (opcode >= 0xC8 && opcode <= 0xCF) {
-    // bswap
-    int reg = (opcode - 0xC8) | (rex_b() ? 8 : 0);
-    AppendToBuffer("bswap%c %s", operand_size_code(), NameOfCPURegister(reg));
   } else if (opcode == 0x50) {
     // movmskps reg, xmm
     AppendToBuffer("movmskps %s,", NameOfCPURegister(regop));
@@ -2471,7 +2527,8 @@ int DisassemblerX64::TwoByteOpcodeInstruction(uint8_t* data) {
     }
   } else if (opcode == 0xBA) {
     // BTS / BTR (bit test and set/reset) with immediate
-    mnemonic = regop == 5 ? "bts" : regop == 6 ? "btr" : "?";
+    // ModRM.reg is an opcode extension; REX.R and REX2.R4 do not apply.
+    mnemonic = (regop & 0x7) == 5 ? "bts" : (regop & 0x7) == 6 ? "btr" : "?";
     AppendToBuffer("%s ", mnemonic);
     current += PrintRightOperand(current);
     AppendToBuffer(",%d", *current++);
@@ -2480,8 +2537,6 @@ int DisassemblerX64::TwoByteOpcodeInstruction(uint8_t* data) {
     AppendToBuffer("%s%c ", mnemonic, operand_size_code());
     AppendToBuffer("%s,", NameOfCPURegister(regop));
     current += PrintRightOperand(current);
-  } else if (opcode == 0x0B) {
-    AppendToBuffer("ud2");
   } else if (opcode == 0xB0 || opcode == 0xB1) {
     // CMPXCHG.
     if (opcode == 0xB0) {
@@ -2494,7 +2549,7 @@ int DisassemblerX64::TwoByteOpcodeInstruction(uint8_t* data) {
   } else if (opcode == 0xAE && (data[2] & 0xF8) == 0xE8) {
     AppendToBuffer("lfence");
     current = data + 3;
-  } else if (opcode == 0xAE && regop == 3 && mod != 3) {
+  } else if (opcode == 0xAE && (regop & 0x7) == 3 && mod != 3) {
     AppendToBuffer("stmxcsr ");
     current += PrintRightOperand(current);
     // clang-format off
@@ -2676,20 +2731,19 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
   bool is_w = evex_w();
   bool has_nd = evex_nd();
 
-  int mod, regop, rm;
-  get_modrm(*data, &mod, &regop, &rm);
-
-  int full_regop = evex_reg(regop);
-  int full_rm = evex_rm_gpr(rm);
-  int ndd_reg = evex_ndd_reg();
-
-  // Synthesize rex_ for PrintRightOperand.
+  // Synthesize rex_ from EVEX.R3/X3/B3 so that get_modrm/get_sib (and thus
+  // PrintRightOperand) see the low extension bits; they add R4/X4/B4.
   uint8_t synth_rex = 0x40;
   if (!(evex_byte1_ & 0x80)) synth_rex |= 0x04;
   if (!(evex_byte1_ & 0x40)) synth_rex |= 0x02;
   if (!(evex_byte1_ & 0x20)) synth_rex |= 0x01;
   if (is_w) synth_rex |= 0x08;
   setRex(synth_rex);
+
+  // Full 5-bit register numbers (r0..r31).
+  int mod, regop, rm;
+  get_modrm(*data, &mod, &regop, &rm);
+  int ndd_reg = evex_ndd_reg();
 
   bool is_ccmp_ctest_opcode =
       opcode == 0x38 || opcode == 0x39 || opcode == 0x3A || opcode == 0x3B ||
@@ -2703,24 +2757,23 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
       case 0x38: {
         AppendToBuffer("ccmpb%s ", cc_suffix);
         data += PrintRightByteOperand(data);
-        AppendToBuffer(",%s", NameOfByteCPURegister(full_regop & 0xF));
+        AppendToBuffer(",%s", NameOfByteCPURegister(regop));
         break;
       }
       case 0x39: {
         AppendToBuffer("ccmp%s%c ", cc_suffix, size_code);
         data += PrintRightOperand(data);
-        AppendToBuffer(",%s", NameOfCPURegister(full_regop & 0xF));
+        AppendToBuffer(",%s", NameOfCPURegister(regop));
         break;
       }
       case 0x3A: {
-        AppendToBuffer("ccmpb%s %s,", cc_suffix,
-                       NameOfByteCPURegister(full_regop & 0xF));
+        AppendToBuffer("ccmpb%s %s,", cc_suffix, NameOfByteCPURegister(regop));
         data += PrintRightByteOperand(data);
         break;
       }
       case 0x3B: {
         AppendToBuffer("ccmp%s%c %s,", cc_suffix, size_code,
-                       NameOfCPURegister(full_regop & 0xF));
+                       NameOfCPURegister(regop));
         data += PrintRightOperand(data);
         break;
       }
@@ -2753,13 +2806,13 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
       case 0x84: {
         AppendToBuffer("ctestb%s ", cc_suffix);
         data += PrintRightByteOperand(data);
-        AppendToBuffer(",%s", NameOfByteCPURegister(full_regop & 0xF));
+        AppendToBuffer(",%s", NameOfByteCPURegister(regop));
         break;
       }
       case 0x85: {
         AppendToBuffer("ctest%s%c ", cc_suffix, size_code);
         data += PrintRightOperand(data);
-        AppendToBuffer(",%s", NameOfCPURegister(full_regop & 0xF));
+        AppendToBuffer(",%s", NameOfCPURegister(regop));
         break;
       }
       case 0xF6: {
@@ -2804,23 +2857,25 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
     const char* cc_suffix = conditional_code_suffix[cc];
     bool nf_set = (evex_byte3_ & 0x04) != 0;
 
-    if (!has_nd && nf_set) {
+    if (has_nd && !nf_set) {
+      // ND=1, NF=0: CMOVcc ndd, reg, r/m.
       AppendToBuffer("cmov%s%c %s,%s,", cc_suffix, size_code,
-                     NameOfCPURegister(ndd_reg & 0xF),
-                     NameOfCPURegister(full_regop & 0xF));
+                     NameOfCPURegister(ndd_reg), NameOfCPURegister(regop));
       data += PrintRightOperand(data);
     } else if (!has_nd && !nf_set) {
+      // ND=0, NF=0: CFCMOVcc reg, r/m.
       AppendToBuffer("cfcmov%s%c %s,", cc_suffix, size_code,
-                     NameOfCPURegister(full_regop & 0xF));
+                     NameOfCPURegister(regop));
       data += PrintRightOperand(data);
-    } else if (has_nd && !nf_set) {
+    } else if (!has_nd && nf_set) {
+      // ND=0, NF=1: CFCMOVcc r/m, reg.
       AppendToBuffer("cfcmov%s%c ", cc_suffix, size_code);
       data += PrintRightOperand(data);
-      AppendToBuffer(",%s", NameOfCPURegister(full_regop & 0xF));
+      AppendToBuffer(",%s", NameOfCPURegister(regop));
     } else {
+      // ND=1, NF=1: CFCMOVcc ndd, reg, r/m.
       AppendToBuffer("cfcmov%s%c %s,%s,", cc_suffix, size_code,
-                     NameOfCPURegister(ndd_reg & 0xF),
-                     NameOfCPURegister(full_regop & 0xF));
+                     NameOfCPURegister(ndd_reg), NameOfCPURegister(regop));
       data += PrintRightOperand(data);
     }
     return static_cast<int>(data - start);
@@ -2881,26 +2936,24 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
       bool reg_is_dst = (opcode & 0x02) != 0;
       if (is_byte) {
         if (reg_is_dst) {
-          AppendToBuffer("%sb %s,%s,", mnem,
-                         NameOfByteCPURegister(ndd_reg & 0xF),
-                         NameOfByteCPURegister(full_regop & 0xF));
+          AppendToBuffer("%sb %s,%s,", mnem, NameOfByteCPURegister(ndd_reg),
+                         NameOfByteCPURegister(regop));
           data += PrintRightByteOperand(data);
         } else {
-          AppendToBuffer("%sb %s,", mnem, NameOfByteCPURegister(ndd_reg & 0xF));
+          AppendToBuffer("%sb %s,", mnem, NameOfByteCPURegister(ndd_reg));
           data += PrintRightByteOperand(data);
-          AppendToBuffer(",%s", NameOfByteCPURegister(full_regop & 0xF));
+          AppendToBuffer(",%s", NameOfByteCPURegister(regop));
         }
       } else {
         if (reg_is_dst) {
           AppendToBuffer("%s%c %s,%s,", mnem, size_code,
-                         NameOfCPURegister(ndd_reg & 0xF),
-                         NameOfCPURegister(full_regop & 0xF));
+                         NameOfCPURegister(ndd_reg), NameOfCPURegister(regop));
           data += PrintRightOperand(data);
         } else {
           AppendToBuffer("%s%c %s,", mnem, size_code,
-                         NameOfCPURegister(ndd_reg & 0xF));
+                         NameOfCPURegister(ndd_reg));
           data += PrintRightOperand(data);
-          AppendToBuffer(",%s", NameOfCPURegister(full_regop & 0xF));
+          AppendToBuffer(",%s", NameOfCPURegister(regop));
         }
       }
       return static_cast<int>(data - start);
@@ -2937,21 +2990,20 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
           break;
       }
       if (opcode == 0x80) {
-        AppendToBuffer("%sb %s,", imm_mnem,
-                       NameOfByteCPURegister(ndd_reg & 0xF));
+        AppendToBuffer("%sb %s,", imm_mnem, NameOfByteCPURegister(ndd_reg));
         data += PrintRightByteOperand(data);
         AppendToBuffer(",0x%x", *data);
         data++;
       } else if (opcode == 0x83) {
         AppendToBuffer("%s%c %s,", imm_mnem, size_code,
-                       NameOfCPURegister(ndd_reg & 0xF));
+                       NameOfCPURegister(ndd_reg));
         data += PrintRightOperand(data);
         AppendToBuffer(",0x%x", Imm8(data));
         data++;
       } else {
         // 0x81
         AppendToBuffer("%s%c %s,", imm_mnem, size_code,
-                       NameOfCPURegister(ndd_reg & 0xF));
+                       NameOfCPURegister(ndd_reg));
         data += PrintRightOperand(data);
         if (evex_pp_66()) {
           AppendToBuffer(",0x%x", Imm16(data));
@@ -2980,12 +3032,11 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
       }
       if (f7_mnem != nullptr) {
         if (opcode == 0xF6) {
-          AppendToBuffer("%sb %s,", f7_mnem,
-                         NameOfByteCPURegister(ndd_reg & 0xF));
+          AppendToBuffer("%sb %s,", f7_mnem, NameOfByteCPURegister(ndd_reg));
           data += PrintRightByteOperand(data);
         } else {
           AppendToBuffer("%s%c %s,", f7_mnem, size_code,
-                         NameOfCPURegister(ndd_reg & 0xF));
+                         NameOfCPURegister(ndd_reg));
           data += PrintRightOperand(data);
         }
         return static_cast<int>(data - start);
@@ -3023,7 +3074,7 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
       }
       if (shift_mnem != nullptr) {
         AppendToBuffer("%s%c %s,", shift_mnem, size_code,
-                       NameOfCPURegister(ndd_reg & 0xF));
+                       NameOfCPURegister(ndd_reg));
         data += PrintRightOperand(data);
         if (opcode == 0xC1) {
           AppendToBuffer(",0x%x", *data);
@@ -3039,9 +3090,8 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
 
     // NDD imul.
     if (opcode == 0xAF) {
-      AppendToBuffer("imul%c %s,%s,", size_code,
-                     NameOfCPURegister(ndd_reg & 0xF),
-                     NameOfCPURegister(full_regop & 0xF));
+      AppendToBuffer("imul%c %s,%s,", size_code, NameOfCPURegister(ndd_reg),
+                     NameOfCPURegister(regop));
       data += PrintRightOperand(data);
       return static_cast<int>(data - start);
     }
@@ -3052,8 +3102,7 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
       if (subcode == 6) {
         bool is_pq = is_w;
         AppendToBuffer("%s %s,%s", is_pq ? "push2pq" : "push2q",
-                       NameOfCPURegister(ndd_reg & 0xF),
-                       NameOfCPURegister(full_rm & 0xF));
+                       NameOfCPURegister(ndd_reg), NameOfCPURegister(rm));
         data++;  // modrm
         return static_cast<int>(data - start);
       }
@@ -3064,8 +3113,7 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
       if (subcode == 0) {
         bool is_pq = is_w;
         AppendToBuffer("%s %s,%s", is_pq ? "pop2pq" : "pop2q",
-                       NameOfCPURegister(ndd_reg & 0xF),
-                       NameOfCPURegister(full_rm & 0xF));
+                       NameOfCPURegister(ndd_reg), NameOfCPURegister(rm));
         data++;  // modrm
         return static_cast<int>(data - start);
       }
@@ -3076,43 +3124,68 @@ int DisassemblerX64::APXInstruction(uint8_t* data) {
   return static_cast<int>(data - start);
 }
 
-// Returns number of bytes used, including *data.
+// Decodes the instructions that only exist with a REX2 prefix, or whose
+// mnemonic depends on REX2. Returns the number of bytes used, including *data,
+// or 0 if the opcode decodes like its legacy (map 0/1) form, in which case the
+// caller falls through to the legacy decoder.
 int DisassemblerX64::REX2Instruction(uint8_t* data) {
   uint8_t* start = data;
-  bool is_map1 = rex2_m();
+  if (rex2_m()) return 0;
   bool is_w = rex2_w();
-
-  // Synthesize rex_ for PrintRightOperand.
-  uint8_t synth_rex = 0x40;
-  if (rex2_byte1_ & 0x04) synth_rex |= 0x04;
-  if (rex2_byte1_ & 0x02) synth_rex |= 0x02;
-  if (rex2_byte1_ & 0x01) synth_rex |= 0x01;
-  if (is_w) synth_rex |= 0x08;
-  setRex(synth_rex);
-
   uint8_t opcode = *data++;
 
-  if (!is_map1) {
-    if (opcode >= 0x50 && opcode <= 0x57) {
-      int reg = rex2_base_reg(opcode & 0x7);
-      AppendToBuffer("pushpq %s", NameOfCPURegister(reg & 0xF));
-      return static_cast<int>(data - start);
-    }
-    if (opcode >= 0x58 && opcode <= 0x5F) {
-      int reg = rex2_base_reg(opcode & 0x7);
-      AppendToBuffer("poppq %s", NameOfCPURegister(reg & 0xF));
-      return static_cast<int>(data - start);
-    }
-    if (opcode == 0xA1) {
-      int64_t target = Imm64(data);
-      AppendToBuffer("jmpabs 0x%" PRIx64, target);
-      data += 8;
-      return static_cast<int>(data - start);
-    }
+  // REX2.W selects the PPX hint: pushq/popq for r16..r31 are emitted with
+  // W=0, pushpq/poppq with W=1.
+  if (opcode >= 0x50 && opcode <= 0x57) {
+    AppendToBuffer("%s %s", is_w ? "pushpq" : "pushq",
+                   NameOfCPURegister(base_reg(opcode & 0x7)));
+    return static_cast<int>(data - start);
   }
-
-  UnimplementedInstruction();
-  return static_cast<int>(data - start);
+  if (opcode >= 0x58 && opcode <= 0x5F) {
+    AppendToBuffer("%s %s", is_w ? "poppq" : "popq",
+                   NameOfCPURegister(base_reg(opcode & 0x7)));
+    return static_cast<int>(data - start);
+  }
+  // JMPABS needs REX2.M0 = 0 and W = 0; the other payload bits are ignored
+  // (APX spec 3.1.3.3). A 66, 67, F2 or F3 prefix makes it #UD (Table 4.20).
+  if (opcode == 0xA1 && !is_w && operand_size_ == 0 &&
+      address_size_prefix_ == 0 && group_1_prefix_ == 0) {
+    int64_t target = Imm64(data);
+    AppendToBuffer("jmpabs 0x%" PRIx64, target);
+    data += 8;
+    return static_cast<int>(data - start);
+  }
+  // #UD with REX2 (APX spec 3.1.2.1):
+  // - map 0 rows 4, 7, A (except JMPABS above) and E;
+  // - 0x0F, since REX2.M0 replaces the escape;
+  // - any prefix byte, as the byte after REX2 is always the opcode: legacy
+  //   prefixes, REX (row 4), VEX (C4/C5), EVEX (62) and another REX2 (D5).
+  uint8_t row = opcode & 0xF0;
+  switch (opcode) {
+    case 0x0F:
+    case 0x26:
+    case 0x2E:
+    case 0x36:
+    case 0x3E:
+    case 0x62:
+    case 0x64:
+    case 0x65:
+    case 0x66:
+    case 0x67:
+    case 0xC4:
+    case 0xC5:
+    case 0xD5:
+    case 0xF0:
+    case 0xF2:
+    case 0xF3:
+      UnimplementedInstruction();
+      return static_cast<int>(data - start);
+  }
+  if (row == 0x40 || row == 0x70 || row == 0xA0 || row == 0xE0) {
+    UnimplementedInstruction();
+    return static_cast<int>(data - start);
+  }
+  return 0;
 }
 
 // Disassembles the instruction at instr, and writes it into out_buffer.
@@ -3123,6 +3196,7 @@ int DisassemblerX64::InstructionDecode(v8::base::Vector<char> out_buffer,
   bool processed = true;  // Will be set to false if the current instruction
                           // is not in 'instructions' table.
   uint8_t current;
+  int rex2_len;
 
   // Scan for prefixes.
   while (true) {
@@ -3159,10 +3233,13 @@ int DisassemblerX64::InstructionDecode(v8::base::Vector<char> out_buffer,
     } else if (current == REX2_PREFIX) {
       rex2_byte0_ = current;
       rex2_byte1_ = *(data + 1);
+      // Synthesize rex_ from the REX2 W/R3/X3/B3 bits, so the legacy decode
+      // paths below handle REX2 instructions too. R4/X4/B4 are picked up by
+      // get_modrm(), get_sib() and base_reg().
+      setRex(0x40 | (rex2_byte1_ & 0x0F));
       data += 2;
+      current = *data;
       break;  // REX2 is the last prefix.
-    } else if (current == SEGMENT_FS_OVERRIDE_PREFIX) {
-      segment_prefix_ = current;
     } else if (current == ADDRESS_SIZE_OVERRIDE_PREFIX) {
       address_size_prefix_ = current;
     } else {  // Not a prefix - an opcode.
@@ -3185,14 +3262,20 @@ int DisassemblerX64::InstructionDecode(v8::base::Vector<char> out_buffer,
     } else {
       data += AVXVectorInstruction(data);
     }
-  } else if (is_rex2()) {
+  } else if (is_rex2() && (rex2_len = REX2Instruction(data)) != 0) {
     processed = true;
-    data += REX2Instruction(data);
-  } else if (segment_prefix_ != 0 && address_size_prefix_ != 0) {
-    if (*data == 0x90 && *(data + 1) == 0x90 && *(data + 2) == 0x90) {
-      AppendToBuffer("sscmark");
-      processed = true;
-      data += 3;
+    data += rex2_len;
+  } else if (is_rex2() && rex2_m()) {
+    processed = true;
+    // REX2.M0 stands in for the 0x0F escape byte. TwoByteOpcodeInstruction
+    // only reads the bytes after the escape, so hand it data - 1 and drop the
+    // phantom escape byte from the length. Map 1 rows 3 (including the
+    // 0x0F38/0x0F3A escapes) and 8 (jcc rel32) are #UD with REX2.
+    if ((*data & 0xF0) == 0x30 || (*data & 0xF0) == 0x80) {
+      UnimplementedInstruction();
+      data++;
+    } else {
+      data += TwoByteOpcodeInstruction(data - 1) - 1;
     }
   } else {
     const InstructionDesc& idesc = instruction_table_->Get(current);
@@ -3329,7 +3412,8 @@ int DisassemblerX64::InstructionDecode(v8::base::Vector<char> out_buffer,
         data++;
         int mod, regop, rm;
         get_modrm(*data, &mod, &regop, &rm);
-        if (regop == 0) {
+        // ModRM.reg is an opcode extension; REX.R and REX2.R4 do not apply.
+        if ((regop & 7) == 0) {
           AppendToBuffer("pop ");
           data += PrintRightOperand(data);
         }
@@ -3339,6 +3423,8 @@ int DisassemblerX64::InstructionDecode(v8::base::Vector<char> out_buffer,
         data++;
         int mod, regop, rm;
         get_modrm(*data, &mod, &regop, &rm);
+        // ModRM.reg is an opcode extension; REX.R and REX2.R4 do not apply.
+        regop &= 0x7;
         const char* mnem = nullptr;
         switch (regop) {
           case 0:
@@ -3417,7 +3503,7 @@ int DisassemblerX64::InstructionDecode(v8::base::Vector<char> out_buffer,
       case 0x95:
       case 0x96:
       case 0x97: {
-        int reg = (*data & 0x7) | (rex_b() ? 8 : 0);
+        int reg = base_reg(*data & 0x7);
         if (group_1_prefix_ == 0xF3 && *data == 0x90) {
           AppendToBuffer("pause");
         } else if (reg == 0) {
@@ -3448,7 +3534,7 @@ int DisassemblerX64::InstructionDecode(v8::base::Vector<char> out_buffer,
         uint8_t opcode = *data;
         data++;
         bool is_32bit = (opcode >= 0xB8);
-        int reg = (opcode & 0x7) | (rex_b() ? 8 : 0);
+        int reg = base_reg(opcode & 0x7);
         if (is_32bit) {
           AppendToBuffer("mov%c %s,", operand_size_code(),
                          NameOfCPURegister(reg));
@@ -3463,7 +3549,8 @@ int DisassemblerX64::InstructionDecode(v8::base::Vector<char> out_buffer,
         data++;
         int mod, regop, rm;
         get_modrm(*data, &mod, &regop, &rm);
-        if (regop == 1) {
+        // ModRM.reg is an opcode extension; REX.R and REX2.R4 do not apply.
+        if ((regop & 0x7) == 1) {
           AppendToBuffer("decb ");
           data += PrintRightByteOperand(data);
         } else {
@@ -3614,11 +3701,16 @@ int DisassemblerX64::InstructionDecode(v8::base::Vector<char> out_buffer,
 
 #define MAKE_REG_NAME(name) #name,
 
-static constexpr const char* const cpu_regs[]{GENERAL_REGISTERS(MAKE_REG_NAME)};
+// REX2 prefixes are decoded in every build, so name r16..r31 even without
+// V8_ENABLE_APX_F.
+static constexpr const char* const cpu_regs[]{
+    GENERAL_REGISTERS_APX(MAKE_REG_NAME)};
 
 static constexpr const char* const byte_cpu_regs[]{
-    "al",  "cl",  "dl",   "bl",   "spl",  "bpl",  "sil",  "dil",
-    "r8l", "r9l", "r10l", "r11l", "r12l", "r13l", "r14l", "r15l"};
+    "al",   "cl",   "dl",   "bl",   "spl",  "bpl",  "sil",  "dil",
+    "r8l",  "r9l",  "r10l", "r11l", "r12l", "r13l", "r14l", "r15l",
+    "r16l", "r17l", "r18l", "r19l", "r20l", "r21l", "r22l", "r23l",
+    "r24l", "r25l", "r26l", "r27l", "r28l", "r29l", "r30l", "r31l"};
 
 static constexpr const char* const xmm_regs[]{
     DOUBLE_REGISTERS_AVX512(MAKE_REG_NAME)};
@@ -3632,11 +3724,11 @@ static constexpr const char* const zmm_regs[32] = {
     "zmm16", "zmm17", "zmm18", "zmm19", "zmm20", "zmm21", "zmm22", "zmm23",
     "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31"};
 
-static_assert(arraysize(cpu_regs) == 16);
-static_assert(arraysize(byte_cpu_regs) == 16);
-static_assert(arraysize(xmm_regs) == 32);
-static_assert(arraysize(ymm_regs) == 32);
-static_assert(arraysize(zmm_regs) == 32);
+static_assert(std::size(cpu_regs) == 32);
+static_assert(std::size(byte_cpu_regs) == 32);
+static_assert(std::size(xmm_regs) == 32);
+static_assert(std::size(ymm_regs) == 32);
+static_assert(std::size(zmm_regs) == 32);
 
 #undef MAKE_REG_NAME
 
@@ -3650,12 +3742,12 @@ const char* NameConverter::NameOfConstant(uint8_t* addr) const {
 }
 
 const char* NameConverter::NameOfCPURegister(int reg) const {
-  if (0 <= reg && reg < 16) return cpu_regs[reg];
+  if (0 <= reg && reg < 32) return cpu_regs[reg];
   return "noreg";
 }
 
 const char* NameConverter::NameOfByteCPURegister(int reg) const {
-  if (0 <= reg && reg < 16) return byte_cpu_regs[reg];
+  if (0 <= reg && reg < 32) return byte_cpu_regs[reg];
   return "noreg";
 }
 

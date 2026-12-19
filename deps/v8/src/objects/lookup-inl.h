@@ -306,6 +306,13 @@ bool LookupIterator::ExtendingNonExtensible(DirectHandle<JSReceiver> receiver) {
     return false;
   }
   DCHECK(name_->IsAnyPrivateName());
+#if V8_ENABLE_WEBASSEMBLY
+  // WasmCustomMapWrapper behaves as if --js-nonextensible-applies-to-private
+  // were already enabled, matching WasmStruct/WasmArray.
+  if (IsWasmCustomMapWrapperMap(receiver_map)) {
+    return true;
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
   isolate()->CountUsage(v8::Isolate::kExtendingNonExtensibleWithPrivate);
   return v8_flags.js_nonextensible_applies_to_private;
 }

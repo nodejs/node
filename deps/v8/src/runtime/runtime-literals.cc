@@ -8,7 +8,7 @@
 #include "src/execution/arguments-inl.h"
 #include "src/execution/isolate-inl.h"
 #include "src/handles/maybe-handles.h"
-#include "src/objects/allocation-site-scopes-inl.h"
+#include "src/objects/allocation-site-inl.h"
 #include "src/objects/casting.h"
 #include "src/objects/dictionary-inl.h"
 #include "src/objects/field-type.h"
@@ -143,41 +143,27 @@ MaybeHandle<JSObject> JSObjectWalkVisitor<ContextObject>::StructureWalk(
         }
       }
     } else {
-      if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-        DirectHandle<SwissNameDictionary> dict(
-            copy->property_dictionary_swiss(), isolate);
-        for (InternalIndex i : dict->IterateEntries()) {
-          Tagged<Object> raw = dict->ValueAt(i);
-          if (!IsJSObject(raw)) continue;
-          DCHECK(IsName(dict->KeyAt(i)));
-          Handle<JSObject> value(Cast<JSObject>(raw), isolate);
-          ASSIGN_RETURN_ON_EXCEPTION(isolate, value,
-                                     VisitElementOrProperty(copy, value));
-          if (copying) dict->ValueAtPut(i, *value);
-        }
-      } else {
-        // Iterate in enumeration order so traversal stays in sync with the
-        // nested AllocationSite list built by DeepWalk if a fast boilerplate is
-        // later normalized to a NameDictionary by JSObject::MigrateInstance.
-        DirectHandle<NameDictionary> dict(copy->property_dictionary(), isolate);
-        DirectHandle<FixedArray> key_indices =
-            NameDictionary::IterationIndices(isolate, dict);
-        uint32_t key_indices_len = key_indices->ulength().value();
-        for (uint32_t i = 0; i < key_indices_len; i++) {
-          InternalIndex key_index(Smi::ToInt(key_indices->get(i)));
-          Tagged<Object> raw = dict->ValueAt(key_index);
-          if (!IsJSObject(raw)) continue;
-          DCHECK(IsName(dict->KeyAt(key_index)));
-          Handle<JSObject> value(Cast<JSObject>(raw), isolate);
-          ASSIGN_RETURN_ON_EXCEPTION(isolate, value,
-                                     VisitElementOrProperty(copy, value));
-          if (copying) dict->ValueAtPut(key_index, *value);
-        }
+      // Iterate in enumeration order so traversal stays in sync with the
+      // nested AllocationSite list built by DeepWalk if a fast boilerplate is
+      // later normalized to a NameDictionary by JSObject::MigrateInstance.
+      DirectHandle<NameDictionary> dict(copy->property_dictionary(), isolate);
+      DirectHandle<FixedArray> key_indices =
+          NameDictionary::IterationIndices(isolate, dict);
+      const uint32_t key_indices_len = key_indices->length().value();
+      for (uint32_t i = 0; i < key_indices_len; i++) {
+        InternalIndex key_index(Smi::ToInt(key_indices->get(i)));
+        Tagged<Object> raw = dict->ValueAt(key_index);
+        if (!IsJSObject(raw)) continue;
+        DCHECK(IsName(dict->KeyAt(key_index)));
+        Handle<JSObject> value(Cast<JSObject>(raw), isolate);
+        ASSIGN_RETURN_ON_EXCEPTION(isolate, value,
+                                   VisitElementOrProperty(copy, value));
+        if (copying) dict->ValueAtPut(key_index, *value);
       }
     }
 
     // Assume non-arrays don't end up having elements.
-    if (copy->elements()->ulength().value() == 0) return copy;
+    if (copy->elements()->length().value() == 0) return copy;
   }
 
   // Deep copy own elements.
@@ -192,7 +178,7 @@ MaybeHandle<JSObject> JSObjectWalkVisitor<ContextObject>::StructureWalk(
     case HOLEY_ELEMENTS: {
       DirectHandle<FixedArray> elements(Cast<FixedArray>(copy->elements()),
                                         isolate);
-      uint32_t elements_len = elements->ulength().value();
+      const uint32_t elements_len = elements->length().value();
       if (elements->map() == ReadOnlyRoots(isolate).fixed_cow_array_map()) {
 #ifdef DEBUG
         for (uint32_t i = 0; i < elements_len; i++) {
@@ -252,6 +238,85 @@ MaybeHandle<JSObject> JSObjectWalkVisitor<ContextObject>::StructureWalk(
 
   return copy;
 }
+
+// AllocationSiteContext is the base class for walking and copying a nested
+// boilerplate with AllocationSite tracking support.
+class AllocationSiteContext {
+ public:
+  explicit AllocationSiteContext(Isolate* isolate) { isolate_ = isolate; }
+
+  DirectHandle<AllocationSite> top() { return top_; }
+  DirectHandle<AllocationSite> current() { return current_; }
+
+  Isolate* isolate() { return isolate_; }
+
+ protected:
+  void update_current_site(Tagged<AllocationSite> site) {
+    current_.PatchValue(site);
+  }
+
+  void InitializeTraversal(Handle<AllocationSite> site) {
+    top_ = site;
+    // {current_} is updated in place to not create unnecessary Handles, hence
+    // we initially need a separate handle.
+    current_ = Handle<AllocationSite>::New(*top_, isolate());
+  }
+
+ private:
+  Isolate* isolate_;
+  Handle<AllocationSite> top_;
+  Handle<AllocationSite> current_;
+};
+
+// AllocationSiteUsageContext aids in tracking AllocationSites for components of
+// a copied object literal.
+class AllocationSiteUsageContext : public AllocationSiteContext {
+ public:
+  AllocationSiteUsageContext(Isolate* isolate, Handle<AllocationSite> site,
+                             bool activated)
+      : AllocationSiteContext(isolate),
+        top_site_(site),
+        activated_(activated) {}
+
+  Handle<AllocationSite> EnterNewScope() {
+    if (top().is_null()) {
+      InitializeTraversal(top_site_);
+    } else {
+      // Advance current site
+      Tagged<Object> nested_site = current()->nested_site();
+      // Something is wrong if we advance to the end of the list here.
+      update_current_site(Cast<AllocationSite>(nested_site));
+    }
+    return Handle<AllocationSite>(*current(), isolate());
+  }
+
+  void ExitScope(DirectHandle<AllocationSite> scope_site,
+                 DirectHandle<JSObject> object) {
+    // This assert ensures that we are pointing at the right sub-object in a
+    // recursive walk of a nested literal.
+    DCHECK(object.is_null() || *object == scope_site->boilerplate());
+  }
+
+  bool ShouldTrackAllocationSite(DirectHandle<JSObject> object) {
+    if (activated_ &&
+        AllocationSite::CanTrack(object->map()->instance_type())) {
+      if (AllocationSite::ShouldTrack(object->GetElementsKind())) {
+        if (v8_flags.trace_creation_allocation_sites) {
+          PrintF("*** Tracking AllocationSite for JSArray %p\n",
+                 reinterpret_cast<void*>(object->ptr()));
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static constexpr bool kCopying = true;
+
+ private:
+  Handle<AllocationSite> top_site_;
+  bool activated_;
+};
 
 // AllocationSiteCreationContext aids in the creation of AllocationSites to
 // accompany object literals.
@@ -371,8 +436,10 @@ Handle<JSObject> CreateObjectLiteralWithNullProto(
   int number_of_properties =
       object_boilerplate_description->backing_store_size();
 
-  // Ignoring number_of_properties for force dictionary map with
-  // __proto__:null.
+  // Reached for all null-prototype literals unless --fast-null-proto-literals
+  // is set, in which case only literals without boilerplate properties (which
+  // are assumed to be used as dictionaries) and literals with too many
+  // properties for the map cache end up here. See CreateObjectLiteral.
   DirectHandle<Map> map = direct_handle(
       native_context->slow_object_with_null_prototype_map(), isolate);
   Handle<JSObject> boilerplate =
@@ -530,18 +597,29 @@ Handle<JSObject> CreateObjectLiteral(
     int flags, AllocationType allocation) {
   DirectHandle<NativeContext> native_context = isolate->native_context();
   bool has_null_prototype = (flags & ObjectLiteral::kHasNullPrototype) != 0;
+  int length = object_boilerplate_description->boilerplate_properties_count();
+  int number_of_properties =
+      object_boilerplate_description->backing_store_size();
 
-  if (has_null_prototype) {
+  // An empty `{__proto__: null}` literal is most likely going to be used as a
+  // dictionary, so create it in dictionary mode right away. With
+  // --fast-null-proto-literals, literals that declare properties are treated
+  // as records instead: they get a fast map (with a null prototype),
+  // consistent with `{__proto__: null, ...source}` and
+  // `Object.setPrototypeOf({...}, null)`. Literals with too many properties
+  // for the map cache would get a dictionary map anyway, so they also take
+  // the dictionary-mode path (which uses the cached null-prototype map).
+  // Without the flag all null-prototype literals are created in dictionary
+  // mode.
+  if (has_null_prototype &&
+      (length == 0 || number_of_properties >= JSObject::kMapCacheSize ||
+       !v8_flags.fast_null_proto_literals)) {
     return CreateObjectLiteralWithNullProto(
         isolate, object_boilerplate_description, flags, allocation);
   }
   // Fast path using manual elements initialisation and JSDataObjectBuilder.
 
   bool use_fast_elements = (flags & ObjectLiteral::kFastElements) != 0;
-  int number_of_properties =
-      object_boilerplate_description->backing_store_size();
-
-  int length = object_boilerplate_description->boilerplate_properties_count();
 
   // First iterate to count the elements and find the max element index.
   // TODO(leszeks): We could already at parse-time figure out if there are any
@@ -612,15 +690,22 @@ Handle<JSObject> CreateObjectLiteral(
     dict->UpdateMaxNumberKey(max_element_index, Handle<JSObject>::null());
   }
 
-  // Finally, use JSDataObjectBuilder to build the object itself.
-  JSDataObjectBuilder builder(isolate, elements_kind, number_of_properties,
-                              DirectHandle<Map>(),
-                              JSDataObjectBuilder::kNormalHeapNumbers);
+  // Finally, use JSDataObjectBuilder to build the object itself. For a
+  // null-prototype literal the builder transitions the root map to the null
+  // prototype before adding any property, so the boilerplate stays in fast
+  // mode and its map is shared with `Object.setPrototypeOf({...}, null)`.
+  DirectHandle<JSPrototype> prototype;
+  if (has_null_prototype) prototype = isolate->factory()->null_value();
+  JSDataObjectBuilder builder(
+      isolate, elements_kind, number_of_properties, DirectHandle<Map>(),
+      JSDataObjectBuilder::kNormalHeapNumbers, prototype);
 
-  return builder.BuildFromIterator(
+  Handle<JSObject> boilerplate = builder.BuildFromIterator(
       ObjectBoilerplateDescriptionIterator{object_boilerplate_description,
                                            isolate, allocation},
       elements);
+  DCHECK_IMPLIES(has_null_prototype, IsNull(boilerplate->map()->prototype()));
+  return boilerplate;
 }
 
 Handle<JSObject> CreateArrayLiteral(
@@ -646,7 +731,8 @@ Handle<JSObject> CreateArrayLiteral(
       copied_elements_values = constant_elements_values;
       if (DEBUG_BOOL) {
         auto fixed_array_values = Cast<FixedArray>(copied_elements_values);
-        uint32_t fixed_array_values_len = fixed_array_values->ulength().value();
+        const uint32_t fixed_array_values_len =
+            fixed_array_values->length().value();
         for (uint32_t i = 0; i < fixed_array_values_len; i++) {
           DCHECK(!IsFixedArray(fixed_array_values->get(i)));
         }
@@ -657,7 +743,8 @@ Handle<JSObject> CreateArrayLiteral(
       Handle<FixedArray> fixed_array_values_copy =
           isolate->factory()->CopyFixedArray(fixed_array_values);
       copied_elements_values = fixed_array_values_copy;
-      uint32_t fixed_array_values_len = fixed_array_values->ulength().value();
+      const uint32_t fixed_array_values_len =
+          fixed_array_values->length().value();
       for (uint32_t i = 0; i < fixed_array_values_len; i++) {
         Tagged<Object> value = fixed_array_values_copy->get(i);
         Tagged<HeapObject> value_heap_object;
@@ -685,7 +772,7 @@ Handle<JSObject> CreateArrayLiteral(
   }
   return isolate->factory()->NewJSArrayWithElements(
       copied_elements_values, constant_elements_kind,
-      copied_elements_values->ulength().value(), allocation);
+      copied_elements_values->length().value(), allocation);
 }
 
 template <typename LiteralHelper>
@@ -765,16 +852,23 @@ DirectHandle<Object> InstantiateIfSharedFunctionInfo(
     return value;
   }
 
-  if (!v8_flags.proto_assign_seq_lazy_func_opt ||
-      !base::IsInRange(current_slot, 0, kMaxUInt16)) {
+  auto instantiate_eagerly = [&]() {
     DirectHandle<FeedbackCell> feedback_cell(
         feedback_cell_array->get(current_slot), isolate);
-    value = Factory::JSFunctionBuilder{isolate, shared, context}
-                .set_feedback_cell(feedback_cell)
-                .set_allocation_type(AllocationType::kYoung)
-                .Build();
     ++current_slot;
-    return value;
+    return Factory::JSFunctionBuilder{isolate, shared, context}
+        .set_feedback_cell(feedback_cell)
+        .set_allocation_type(AllocationType::kYoung)
+        .Build();
+  };
+
+  // Fall back to eager instantiation if lazy prototype closures are disabled,
+  // or if the compile-time slot on the SFI does not match `current_slot` (for
+  // example, `current_slot > SharedFunctionInfo::kMaxFeedbackSlot` or the
+  // enclosing function's closure slots shifted across recompilation).
+  if (!v8_flags.proto_assign_seq_lazy_func_opt ||
+      !shared->has_feedback_slot() || shared->feedback_slot() != current_slot) {
+    return instantiate_eagerly();
   }
 
   DirectHandle<Map> proto_map = direct_handle(js_proto->map(), isolate);
@@ -782,29 +876,19 @@ DirectHandle<Object> InstantiateIfSharedFunctionInfo(
       proto_map->TryGetPrototypeSharedClosureInfo(&closure_info)) {
     // We already have closure infos on this prototype, this means we
     // already called SetPrototypeProperties on it and some closures were
-    // set up. We can only take the lazy closure path if the context
-    // is the same.
-    if (closure_info->context() == *context &&
-        *object_boilerplate_description ==
-            closure_info->boilerplate_description()) {
-      // fast path
-      shared->set_feedback_slot(current_slot);
-    } else {
-      // not lazy allocation
-      DirectHandle<FeedbackCell> feedback_cell(
-          feedback_cell_array->get(current_slot), isolate);
-      value = Factory::JSFunctionBuilder{isolate, shared, context}
-                  .set_feedback_cell(feedback_cell)
-                  .set_allocation_type(AllocationType::kYoung)
-                  .Build();
+    // set up. We can only take the lazy closure path if the context,
+    // boilerplate description, and feedback cell array are the same.
+    if (closure_info->context() != *context ||
+        *object_boilerplate_description !=
+            closure_info->boilerplate_description() ||
+        closure_info->closure_feedback_cell_array() != *feedback_cell_array) {
+      return instantiate_eagerly();
     }
   } else {
-    // We do not have closure_info
     auto val = *isolate->factory()->NewPrototypeSharedClosureInfo(
         object_boilerplate_description, context, feedback_cell_array);
 
     proto_map->SetPrototypeSharedClosureInfo(val);
-    shared->set_feedback_slot(current_slot);
   }
   ++current_slot;
   return value;
@@ -890,24 +974,13 @@ static bool IsDefaultFunctionPrototype(DirectHandle<JSObject> js_proto,
   }
 
   // it has exactly one "constructor" property installed.
-  if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-    if (js_proto->property_dictionary_swiss()->NumberOfElements() != 1) {
-      return false;
-    }
-    if (js_proto->property_dictionary_swiss()
-            ->FindEntry(isolate, isolate->factory()->constructor_string())
-            .is_not_found()) {
-      return false;
-    }
-  } else {
-    if (js_proto->property_dictionary()->NumberOfElements() != 1) {
-      return false;
-    }
-    if (js_proto->property_dictionary()
-            ->FindEntry(isolate, isolate->factory()->constructor_string())
-            .is_not_found()) {
-      return false;
-    }
+  if (js_proto->property_dictionary()->NumberOfElements() != 1) {
+    return false;
+  }
+  if (js_proto->property_dictionary()
+          ->FindEntry(isolate, isolate->factory()->constructor_string())
+          .is_not_found()) {
+    return false;
   }
 
   // its prototype is the original and unmodified Object.prototype object.
@@ -950,10 +1023,10 @@ RUNTIME_FUNCTION(Runtime_SetPrototypeProperties) {
   DirectHandle<Object> prototype =
       JSFunction::GetFunctionPrototype(isolate, acc_fun);
 
-  DCHECK_EQ(*prototype,
-            *Runtime::GetObjectProperty(isolate, obj,
-                                        isolate->factory()->prototype_string())
-                 .ToHandleChecked());
+  DCHECK(prototype.is_identical_to(
+      Runtime::GetObjectProperty(isolate, obj,
+                                 isolate->factory()->prototype_string())
+          .ToHandleChecked()));
 
   if (IsNull(*prototype)) {
     RETURN_RESULT_OR_FAILURE(

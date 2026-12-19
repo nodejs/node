@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <sstream>
+
 #include "src/compiler/turboshaft/types.h"
 #include "src/handles/handles.h"
 #include "test/unittests/test-utils.h"
@@ -902,6 +904,33 @@ TEST_F(TurboshaftTypesTest, WordIntersectWrappingRanges) {
     EXPECT_EQ(res.AsWord64().set_size(), 2);
     EXPECT_TRUE(res.AsWord64().Contains(0));
     EXPECT_TRUE(res.AsWord64().Contains(max64));
+  }
+}
+
+TEST_F(TurboshaftTypesTest, FloatPrintToPreservesPrecision) {
+  {
+    const double val = 0.12345678901234568;
+    Float64Type t = Float64Type::Constant(val);
+    std::ostringstream os;
+    const std::streamsize initial_precision = os.precision();
+    t.PrintTo(os);
+    EXPECT_EQ(os.precision(), initial_precision);
+    EXPECT_EQ(os.str(), "Float64{0.12345678901234568}");
+  }
+  {
+    const double lo = 0.12345678901234568;
+    const double hi = 1.9876543210987654;
+    Float64Type t = Float64Type::Range(lo, hi, zone());
+    std::ostringstream os;
+    t.PrintTo(os);
+    EXPECT_EQ(os.str(), "Float64[0.12345678901234568, 1.9876543210987654]");
+  }
+  {
+    const float val = 0.12345679f;
+    Float32Type t = Float32Type::Constant(val);
+    std::ostringstream os;
+    t.PrintTo(os);
+    EXPECT_EQ(os.str(), "Float32{0.123456791}");
   }
 }
 

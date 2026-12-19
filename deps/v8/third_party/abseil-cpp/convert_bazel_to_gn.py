@@ -123,6 +123,16 @@ _ADD_CONTENT = {
     'if (is_android) { libs = [ "log" ]  }',
     'log/internal:stderr_log_sink_test':
     'if (is_apple || is_android) { sources = [] }',
+    'random/internal:chacha_impl':
+    '''if (current_cpu == "arm64") {
+  # chacha_impl.cc includes <arm_sve.h> for per-function target("+sve2")
+  # runtime dispatch without TU-level +sve (do not add -march=...+sve2).
+  # Clang's builtin modulemap (merged into //build/modules:system) gates
+  # _Builtin_intrinsics.arm.sve on `requires sve`, failing under -fmodules.
+  # Remove once arm_sve.h is usable without `sve` in Clang's modulemap,
+  # excluded in //build/modules/BUILD.gn, or dropped from chacha_impl.cc.
+  use_libcxx_modules = false
+}''',
     'random:uniform_real_distribution_test':
     'if (is_ios) { sources = [] }',
     'random/internal:seed_material':

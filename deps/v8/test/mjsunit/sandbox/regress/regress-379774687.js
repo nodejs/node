@@ -5,7 +5,7 @@
 // Flags: --sandbox-testing --expose-gc
 
 const kSeqStringType = Sandbox.getInstanceTypeIdFor("SEQ_TWO_BYTE_STRING_TYPE");
-const kStringHashOffset = Sandbox.getFieldOffset(kSeqStringType, "hash");
+const kStringHashOffset = Sandbox.getFieldOffset(kSeqStringType, "raw_hash_field");
 
 let memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 

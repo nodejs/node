@@ -5,6 +5,7 @@
 #include "src/tracing/traced-value.h"
 
 #include <array>
+#include <iterator>
 
 #include "src/base/platform/platform.h"
 #include "src/base/vector.h"
@@ -57,7 +58,7 @@ void EscapeAndAppendString(const char* value, std::string* result) {
       default:
         if (c < '\x20' || c == '\x7F') {
           char number_buffer[8];
-          base::OS::SNPrintF(number_buffer, arraysize(number_buffer), "\\u%04X",
+          base::OS::SNPrintF(number_buffer, std::size(number_buffer), "\\u%04X",
                              static_cast<unsigned>(c));
           *result += number_buffer;
         } else {

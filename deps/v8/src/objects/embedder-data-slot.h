@@ -22,8 +22,8 @@
 namespace v8 {
 namespace internal {
 
-class EmbedderDataArray;
 class JSObject;
+class NativeContext;
 class Object;
 
 // A wrapper CppGC object referenced by the CppHeapPointerTable for entries in
@@ -75,22 +75,8 @@ class EmbedderDataSlot
   static constexpr int kRequiredPtrAlignment = kSmiTagSize;
 
   EmbedderDataSlot() : SlotBase(kNullAddress) {}
-  V8_INLINE EmbedderDataSlot(Tagged<EmbedderDataArray> array, int entry_index);
+  V8_INLINE EmbedderDataSlot(Tagged<NativeContext> context, int entry_index);
   V8_INLINE EmbedderDataSlot(Tagged<JSObject> object, int embedder_field_index);
-
-  // Opaque type used for storing raw embedder data.
-#ifdef V8_COMPRESS_POINTERS
-  using RawData = uint64_t;
-#else
-  struct RawData {
-    Address pointer;
-    Address tagged;
-    constexpr RawData() : pointer(0), tagged(0) {}
-    constexpr RawData(Address pointer, Address tagged)
-        : pointer(pointer), tagged(tagged) {}
-    constexpr RawData(Address addr) : pointer(addr), tagged(0) {}
-  };
-#endif
 
   V8_INLINE void Initialize(Tagged<Object> initial_value);
 
@@ -100,7 +86,7 @@ class EmbedderDataSlot
   // Setting an arbitrary tagged value requires triggering a write barrier
   // which requires separate object and offset values, therefore these static
   // functions also has the target object parameter.
-  static V8_INLINE void store_tagged(Tagged<EmbedderDataArray> array,
+  static V8_INLINE void store_tagged(Tagged<NativeContext> context,
                                      int entry_index, Tagged<Object> value);
   static V8_INLINE void store_tagged(Tagged<JSObject> object,
                                      int embedder_field_index,
@@ -135,38 +121,10 @@ class EmbedderDataSlot
       Isolate* isolate, Tagged<HeapObject> host, void* ptr,
       CppHeapPointerTag tag);
   template <typename T>
-    requires std::is_same_v<EmbedderDataArray, T> || std::is_same_v<JSObject, T>
+    requires std::is_same_v<NativeContext, T> || std::is_same_v<JSObject, T>
   static V8_INLINE V8_WARN_UNUSED_RESULT bool store_aligned_pointer(
       Isolate* isolate, DirectHandle<T> host, int entry_or_embedder_field_index,
       void* ptr, ExternalPointerTag tag);
-
-#ifdef V8_COMPRESS_POINTERS
-  V8_INLINE void store_tagged_without_barrier(Tagged<Object> value);
-
-  V8_INLINE V8_WARN_UNUSED_RESULT bool store_handle_without_barrier(
-      IsolateForPointerCompression isolate, CppHeapPointerHandle handle);
-#endif  // V8_COMPRESS_POINTERS
-
-  V8_INLINE bool MustClearDuringSerialization(
-      const DisallowGarbageCollection& no_gc);
-
-  // IMPORTANT: load_raw and store_raw are strictly intended for temporary
-  // in-place save-and-restore of an object's embedder slots during snapshot
-  // serialization (see ContextSerializer::SerializeObjectWithEmbedderFields).
-  // They must NEVER be used to copy or duplicate embedder slot contents across
-  // different objects or slots, as doing so would duplicate raw
-  // CppHeapPointerHandles without updating the CppHeapPointerTable.
-  V8_INLINE RawData load_raw(IsolateForPointerCompression isolate,
-                             const DisallowGarbageCollection& no_gc) const;
-
-  // IMPORTANT: load_raw and store_raw are strictly intended for temporary
-  // in-place save-and-restore of an object's embedder slots during snapshot
-  // serialization (see ContextSerializer::SerializeObjectWithEmbedderFields).
-  // They must NEVER be used to copy or duplicate embedder slot contents across
-  // different objects or slots, as doing so would duplicate raw
-  // CppHeapPointerHandles without updating the CppHeapPointerTable.
-  V8_INLINE void store_raw(IsolateForPointerCompression isolate, RawData data,
-                           const DisallowGarbageCollection& no_gc);
 
  private:
   static V8_INLINE void clear_cpp_heap_pointer_field(Address slot_address);

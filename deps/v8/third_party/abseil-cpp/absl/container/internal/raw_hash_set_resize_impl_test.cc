@@ -27,7 +27,7 @@ namespace container_internal {
 namespace {
 
 constexpr size_t kSmallSourceOffset = 17;
-constexpr size_t kSmallH1 = 25;
+constexpr size_t kSmallNewOffset = 25;
 
 template <class Encoder>
 class EncoderTest : public testing::Test {};
@@ -39,10 +39,10 @@ TYPED_TEST_SUITE(EncoderTest, ProbedItemTypes);
 TYPED_TEST(EncoderTest, EncodeDecodeSmall) {
   using ProbedItem = TypeParam;
   for (uint8_t h2 = 0; h2 < 128; ++h2) {
-    ProbedItem item(h2, kSmallSourceOffset, kSmallH1);
+    ProbedItem item(h2, kSmallSourceOffset, kSmallNewOffset);
     EXPECT_EQ(item.h2, h2);
     EXPECT_EQ(item.source_offset, kSmallSourceOffset);
-    EXPECT_EQ(item.h1 & ProbedItem::kMaxNewCapacity, kSmallH1);
+    EXPECT_EQ(item.new_offset & ProbedItem::kMaxNewCapacity, kSmallNewOffset);
   }
 }
 
@@ -51,12 +51,12 @@ TYPED_TEST(EncoderTest, EncodeDecodeMax) {
   for (uint8_t h2 = 0; h2 < 128; ++h2) {
     size_t source_offset = static_cast<size_t>(std::min<uint64_t>(
         ProbedItem::kMaxOldCapacity, (std::numeric_limits<size_t>::max)()));
-    size_t h1 = static_cast<size_t>(std::min<uint64_t>(
+    size_t new_offset = static_cast<size_t>(std::min<uint64_t>(
         ProbedItem::kMaxNewCapacity, (std::numeric_limits<size_t>::max)()));
-    ProbedItem item(h2, source_offset, h1);
+    ProbedItem item(h2, source_offset, new_offset);
     EXPECT_EQ(item.h2, h2);
     EXPECT_EQ(item.source_offset, source_offset);
-    EXPECT_EQ(item.h1 & ProbedItem::kMaxNewCapacity, h1);
+    EXPECT_EQ(item.new_offset & ProbedItem::kMaxNewCapacity, new_offset);
   }
 }
 

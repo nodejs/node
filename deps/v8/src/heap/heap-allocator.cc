@@ -34,20 +34,19 @@ void HeapAllocator::Setup() {
   max_regular_code_object_size_ = MemoryChunkLayout::MaxRegularCodeObjectSize();
 
   for (int i = FIRST_SPACE; i <= LAST_SPACE; ++i) {
+    if (!local_heap_->is_main_thread() &&
+        (i == NEW_SPACE || i == NEW_LO_SPACE)) {
+      continue;
+    }
     spaces_[i] = heap_->space(i);
   }
 
-  if ((heap_->new_space() || v8_flags.sticky_mark_bits) &&
-      local_heap_->is_main_thread()) {
+  if (heap_->new_space() && local_heap_->is_main_thread()) {
     LinearAllocationArea* const new_allocation_info =
         &heap_->isolate()->isolate_data()->new_allocation_info();
     young_pending_allocations_ = heap_->young_pending_allocations();
-    new_space_allocator_.emplace(
-        local_heap_,
-        v8_flags.sticky_mark_bits
-            ? static_cast<SpaceWithLinearArea*>(heap_->sticky_space())
-            : static_cast<SpaceWithLinearArea*>(heap_->new_space()),
-        MainAllocator::kNewGeneration, new_allocation_info);
+    new_space_allocator_.emplace(local_heap_, heap_->new_space(),
+                                 new_allocation_info);
   }
 
   if (local_heap_->is_main_thread()) {
@@ -63,23 +62,18 @@ void HeapAllocator::Setup() {
           ? &heap_->isolate()->isolate_data()->old_allocation_info()
           : nullptr;
   old_space_allocator_.emplace(local_heap_, heap_->old_space(),
-                               MainAllocator::kOldGeneration,
                                old_allocation_info);
 
-  trusted_space_allocator_.emplace(local_heap_, heap_->trusted_space(),
-                                   MainAllocator::kOldGeneration);
-  code_space_allocator_.emplace(local_heap_, heap_->code_space(),
-                                MainAllocator::kOldGeneration);
+  trusted_space_allocator_.emplace(local_heap_, heap_->trusted_space());
+  code_space_allocator_.emplace(local_heap_, heap_->code_space());
 
   if (heap_->isolate()->has_shared_space()) {
     shared_space_allocator_.emplace(local_heap_,
-                                    heap_->shared_allocation_space(),
-                                    MainAllocator::kOldGeneration);
+                                    heap_->shared_allocation_space());
     shared_lo_space_ = heap_->shared_lo_allocation_space();
 
     shared_trusted_space_allocator_.emplace(
-        local_heap_, heap_->shared_trusted_allocation_space(),
-        MainAllocator::kOldGeneration);
+        local_heap_, heap_->shared_trusted_allocation_space());
     shared_trusted_lo_space_ = heap_->shared_trusted_lo_allocation_space();
   }
 }
@@ -95,6 +89,7 @@ AllocationResult HeapAllocator::AllocateRawLargeInternal(
   AllocationResult allocation_result;
   switch (allocation) {
     case AllocationType::kYoung:
+      CHECK_NOT_NULL(new_lo_space());
       allocation_result =
           new_lo_space()->AllocateRaw(local_heap_, size_in_bytes, hint);
       break;
@@ -107,6 +102,7 @@ AllocationResult HeapAllocator::AllocateRawLargeInternal(
           code_lo_space()->AllocateRaw(local_heap_, size_in_bytes, hint);
       break;
     case AllocationType::kSharedOld:
+      CHECK_NOT_NULL(shared_lo_space());
       allocation_result =
           shared_lo_space()->AllocateRaw(local_heap_, size_in_bytes, hint);
       break;
@@ -115,6 +111,7 @@ AllocationResult HeapAllocator::AllocateRawLargeInternal(
           trusted_lo_space()->AllocateRaw(local_heap_, size_in_bytes, hint);
       break;
     case AllocationType::kSharedTrusted:
+      CHECK_NOT_NULL(shared_trusted_lo_space());
       allocation_result = shared_trusted_lo_space()->AllocateRaw(
           local_heap_, size_in_bytes, hint);
       break;
@@ -171,13 +168,14 @@ constexpr AllocationSpace AllocationTypeToGCSpace(AllocationType type) {
 }  // namespace
 
 void HeapAllocator::CollectGarbage(AllocationType allocation,
-                                   GarbageCollectionReason gc_reason) {
+                                   GarbageCollectionReason gc_reason,
+                                   GCCallbackFlags gc_callback_flags) {
   if (IsSharedAllocationType(allocation)) {
     auto* isolate = heap_->isolate();
     if (isolate->shared_space_isolate() == isolate &&
         local_heap_->is_main_thread()) {
       AllocationSpace space_to_gc = AllocationTypeToGCSpace(allocation);
-      heap_->CollectGarbage(space_to_gc, gc_reason, kNoGCCallbackFlags,
+      heap_->CollectGarbage(space_to_gc, gc_reason, gc_callback_flags,
                             PerformHeapLimitCheck{false});
     } else {
       isolate->shared_space_isolate()
@@ -188,7 +186,7 @@ void HeapAllocator::CollectGarbage(AllocationType allocation,
   } else if (local_heap_->is_main_thread()) {
     // On the main thread we can directly start the GC.
     AllocationSpace space_to_gc = AllocationTypeToGCSpace(allocation);
-    heap_->CollectGarbage(space_to_gc, gc_reason, kNoGCCallbackFlags,
+    heap_->CollectGarbage(space_to_gc, gc_reason, gc_callback_flags,
                           PerformHeapLimitCheck{false});
   } else {
     // Request GC from main thread.
@@ -317,34 +315,13 @@ void HeapAllocator::VerifyLinearAllocationAreas() const {
 }
 #endif  // DEBUG
 
-void HeapAllocator::MarkLinearAllocationAreasBlack() {
-  DCHECK(!v8_flags.black_allocated_pages);
-  old_space_allocator_->MarkLinearAllocationAreaBlack();
-  trusted_space_allocator_->MarkLinearAllocationAreaBlack();
-  code_space_allocator_->MarkLinearAllocationAreaBlack();
-}
-
-
-void HeapAllocator::MarkSharedLinearAllocationAreasBlack() {
-  DCHECK(!v8_flags.black_allocated_pages);
-  if (shared_space_allocator_) {
-    shared_space_allocator_->MarkLinearAllocationAreaBlack();
-  }
-  if (shared_trusted_space_allocator_) {
-    shared_trusted_space_allocator_->MarkLinearAllocationAreaBlack();
-  }
-}
-
-
 void HeapAllocator::FreeLinearAllocationAreasAndResetFreeLists() {
-  DCHECK(v8_flags.black_allocated_pages);
   old_space_allocator_->FreeLinearAllocationAreaAndResetFreeList();
   trusted_space_allocator_->FreeLinearAllocationAreaAndResetFreeList();
   code_space_allocator_->FreeLinearAllocationAreaAndResetFreeList();
 }
 
 void HeapAllocator::FreeSharedLinearAllocationAreasAndResetFreeLists() {
-  DCHECK(v8_flags.black_allocated_pages);
   if (shared_space_allocator_) {
     shared_space_allocator_->FreeLinearAllocationAreaAndResetFreeList();
   }
@@ -508,8 +485,10 @@ Heap* HeapAllocator::heap_for_allocation(AllocationType allocation) {
 
 bool HeapAllocator::RetryCustomAllocate(CustomAllocationFunction allocate,
                                         AllocationType allocation,
-                                        GarbageCollectionReason gc_reason) {
-  if (CollectGarbageAndRetryAllocation(allocate, allocation, gc_reason)) {
+                                        GarbageCollectionReason gc_reason,
+                                        GCCallbackFlags gc_callback_flags) {
+  if (CollectGarbageAndRetryAllocation(allocate, allocation, gc_reason,
+                                       gc_callback_flags)) {
     return true;
   }
 
@@ -517,7 +496,7 @@ bool HeapAllocator::RetryCustomAllocate(CustomAllocationFunction allocate,
   // full GCs before performing the last-resort GCs.
   if (allocation == AllocationType::kYoung) {
     if (CollectGarbageAndRetryAllocation(allocate, AllocationType::kOld,
-                                         gc_reason)) {
+                                         gc_reason, gc_callback_flags)) {
       return true;
     }
   }
@@ -531,19 +510,21 @@ bool HeapAllocator::RetryCustomAllocate(CustomAllocationFunction allocate,
 
 void HeapAllocator::RetryCustomAllocateOrFail(
     CustomAllocationFunction allocate, AllocationType allocation,
-    GarbageCollectionReason gc_reason) {
-  if (RetryCustomAllocate(allocate, allocation, gc_reason)) return;
+    GarbageCollectionReason gc_reason, GCCallbackFlags gc_callback_flags) {
+  if (RetryCustomAllocate(allocate, allocation, gc_reason, gc_callback_flags)) {
+    return;
+  }
   V8::FatalProcessOutOfMemory(heap_->isolate(), "CALL_AND_RETRY_LAST",
                               V8::kHeapOOM);
 }
 
 bool HeapAllocator::RetryCustomAllocateLight(
     CustomAllocationFunction allocate, AllocationType allocation,
-    GarbageCollectionReason gc_reason) {
+    GarbageCollectionReason gc_reason, GCCallbackFlags gc_callback_flags) {
   DCHECK_NE(AllocationType::kYoung, allocation);
 
-  if (auto result =
-          CollectGarbageAndRetryAllocation(allocate, allocation, gc_reason)) {
+  if (auto result = CollectGarbageAndRetryAllocation(
+          allocate, allocation, gc_reason, gc_callback_flags)) {
     return result;
   }
 
@@ -557,7 +538,7 @@ bool HeapAllocator::RetryCustomAllocateLight(
 
 bool HeapAllocator::CollectGarbageAndRetryAllocation(
     CustomAllocationFunction allocate, AllocationType allocation,
-    GarbageCollectionReason gc_reason) {
+    GarbageCollectionReason gc_reason, GCCallbackFlags gc_callback_flags) {
   for (int i = 0; i < 2; i++) {
     if (allocation != AllocationType::kYoung &&
         heap_for_allocation(allocation)
@@ -567,7 +548,7 @@ bool HeapAllocator::CollectGarbageAndRetryAllocation(
 
     // Skip the heap limit check in the GC. The heap limit needs to be enforced
     // by the caller.
-    CollectGarbage(allocation, gc_reason);
+    CollectGarbage(allocation, gc_reason, gc_callback_flags);
 
     // As long as we are at or above the heap limit, we definitely need another
     // GC.

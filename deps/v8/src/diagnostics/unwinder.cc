@@ -58,7 +58,8 @@ bool PCIsInCodePages(size_t code_pages_length, const MemoryRange* code_pages,
 bool IsInJSEntryRange(const JSEntryStubs& entry_stubs, void* pc) {
   return PCIsInCodeRange(entry_stubs.js_entry_stub.code, pc) ||
          PCIsInCodeRange(entry_stubs.js_construct_entry_stub.code, pc) ||
-         PCIsInCodeRange(entry_stubs.js_run_microtasks_entry_stub.code, pc);
+         PCIsInCodeRange(entry_stubs.js_run_microtasks_entry_stub.code, pc) ||
+         PCIsInCodeRange(entry_stubs.js_builtin_entry_stub.code, pc);
 }
 
 bool IsInUnsafeJSEntryRange(const JSEntryStubs& entry_stubs, void* pc) {

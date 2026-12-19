@@ -13,7 +13,7 @@ The corpus programs and the crash files are plain JavaScript files.
 ## Status
 
 - Redline is experimental, and it builds only on Linux.
-- The V8 bots compile Redline on Linux, because the root `BUILD.gn` adds `experimental/redline` to `gn_all`.
+- Builds include Redline only with the GN arg `v8_build_redline=true`. Then the root `BUILD.gn` adds `experimental/redline` to `gn_all`. The basic Linux64 bots set it and compile Redline.
 - The bots do not run the Redline tests yet. Run the [checks](#checks) before you upload a change.
 - With a d8 that has coverage counters, Redline can fuzz the changes of a CL (change-based fuzzing). See [TUTORIAL.md](TUTORIAL.md) section 7.9.
 
@@ -25,7 +25,7 @@ Run all commands from the root of the V8 checkout.
 
 ### Build the fuzzing d8
 
-The target is a d8 with coverage instrumentation, built with `v8_redline=true`:
+The target is a d8 with coverage instrumentation, built with `v8_redline=true` (or `v8_fuzzilli=true`):
 
 ```shell
 gn gen out/fuzzbuild --args='is_debug=false dcheck_always_on=true v8_enable_debug_code=true v8_static_library=true v8_enable_verify_heap=true v8_redline=true v8_enable_backtrace=true v8_enable_partition_alloc=false v8_enable_builtins_profiling=true sanitizer_coverage_flags="inline-bool-flag" target_cpu="x64" use_remoteexec=true'
@@ -37,7 +37,7 @@ autoninja -C out/fuzzbuild d8
 Redline itself needs no coverage instrumentation:
 
 ```shell
-gn gen out/redline --args='is_debug=false target_cpu="x64" use_allocator_shim=false use_remoteexec=true'
+gn gen out/redline --args='is_debug=false target_cpu="x64" use_allocator_shim=false v8_build_redline=true use_remoteexec=true'
 autoninja -C out/redline redline
 ```
 
@@ -79,7 +79,8 @@ out/redline/redline fuzz --d8=out/fuzzbuild/d8 --preset=maglev --jobs=4 --durati
 ```
 
 - `--preset=maglev` loads `experimental/redline/presets/maglev.json`.
-  This preset adds the d8 flags `--maglev`, `--no-turbofan` and `--jit-fuzzing`, and it gives higher weights to some generators.
+  This preset adds the d8 flags `--maglev`, `--no-turbofan`, `--jit-fuzzing` and `--optimize-on-next-call-optimizes-to-maglev`.
+  It focuses a share of chains on one function body, and gives higher weights to JIT components.
   It also gives each d8 process some random JIT and garbage collection flags (`randomize_d8_flags`).
 - `--jobs=4` starts four workers. Each worker runs its own d8.
 - Without seed files, the session starts from generated programs. `--import=DIR` adds the `.js` files of a directory as seed files.
@@ -100,18 +101,19 @@ out/redline/redline fuzz --d8=out/fuzzbuild/d8 --preset=maglev --jobs=4 --durati
 | `base/` | Flags, logging, JSON, files, time, subprocesses, and the in-process V8 parser that checks the syntax. |
 | `commands/` | One file for each command, for example `fuzz`, `shell` and `selftest`. `main.cc` selects the command. |
 | `core/` | Programs, the `Builder`, the `Environment`, components, random numbers, tunables, AST helpers, and the selection interface. |
-| `corpus/` | The shared corpus, and the seed and partner strategies. |
+| `corpus/` | The shared corpus, the unexecuted donor AST bank (`MaterialBank`), and the seed and partner strategies. |
 | `d8/` | The code that d8 links for Redline (`v8_redline=true`): the REPRL file descriptors, the `redline()` builtin and the coverage runtime. It started as a copy of `src/fuzzilli`. |
 | `engine/` | The configuration, the fuzzer and its workers, the stages, the shared coverage, the crash signatures, the amplify step, the importer and the prelude. |
 | `exec/` | The REPRL client, the coverage map, the script runner, the target options, and the plain d8 runs of the amplify step. |
 | `fast/` | FAST: the syntax tree, the arena, the lexer, the parser, the printer and the scope analysis. |
-| `generators/` | The code generators, the expression synthesis that they share (`CodeGen`), and the Wasm module generator. |
+| `generators/` | The code generators, the expression synthesis that they share (`CodeGen`), and the WebAssembly module generators. |
 | `minimizer/` | The minimizer and its reducers. |
-| `mutators/` | The mutators. `Explore` and `Probing` run the program in the target before they choose a change. |
+| `mutators/` | The JavaScript and WebAssembly mutators, and the `SelfDiff` purity filter and harness builder. `Explore`, `Probing` and `Fixup` run the program in the target before they choose a change. |
 | `presets/` | The built-in presets: one JSON configuration for each area of V8. |
 | `skills/` | The skills for AI agents: the presubmit checks, the A/B tests, the known bugs, change-based fuzzing, the generators and ASD-STE100. [AGENTS.md](AGENTS.md) lists them. |
 | `testdata/` | The golden traces of `redline selftest --offline`. [testdata/README.md](testdata/README.md) describes them. |
-| `tools/` | `edge_map.py` and `change_targets.py`, which make the targets of change-based fuzzing. |
+| `tools/` | `edge_map.py` and `change_targets.py` for change-based fuzzing, and `confirm_self_diff.py` to check `redline selfdiff` reports. |
+| `wasm/` | WebAssembly typing analysis, section, wire and invalid editing, opcode tables, typed synthesis, cache, canonicalizer guard and V8 wrapper. |
 
 ## Code conventions
 

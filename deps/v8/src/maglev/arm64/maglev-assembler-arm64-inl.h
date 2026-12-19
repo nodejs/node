@@ -81,8 +81,8 @@ class MaglevAssembler::TemporaryRegisterScope
   }
 
   void ResetToDefaultImpl() {
-    scratch_scope_.SetAvailable(masm_->DefaultTmpList());
-    scratch_scope_.SetAvailableFP(masm_->DefaultFPTmpList());
+    scratch_scope_.SetAvailable(MaglevAssembler::DefaultTmpList());
+    scratch_scope_.SetAvailableFP(MaglevAssembler::DefaultFPTmpList());
   }
 
  private:
@@ -362,8 +362,14 @@ void MaglevAssembler::PushReverse(T... vals) {
   detail::PushAllReverse(this, vals...);
 }
 
+inline void MaglevAssembler::Bind(Label* label, BranchTargetIdentifier id) {
+  MacroAssembler::Bind(label, id);
+  set_reachable(true);
+}
+
 inline void MaglevAssembler::BindJumpTarget(Label* label) {
   MacroAssembler::BindJumpTarget(label);
+  set_reachable(true);
 }
 
 inline void MaglevAssembler::BindBlock(BasicBlock* block) {
@@ -866,6 +872,20 @@ inline void MaglevAssembler::StoreInt32(MemOperand dst, Register src) {
   Str(src.W(), dst);
 }
 
+inline void MaglevAssembler::LoadFloat16(DoubleRegister dst, MemOperand src) {
+  Ldr(dst.H(), src);
+  Fcvt(dst, dst.H());
+}
+inline uint8_t MaglevAssembler::StoreFloat16GeneralTemporaryCount() {
+  return 0;
+}
+inline uint8_t MaglevAssembler::StoreFloat16DoubleTemporaryCount() { return 0; }
+inline void MaglevAssembler::StoreFloat16(MemOperand dst, DoubleRegister src) {
+  TemporaryRegisterScope temps(this);
+  DoubleRegister scratch = temps.AcquireScratchDouble();
+  Fcvt(scratch.H(), src);
+  Str(scratch.H(), dst);
+}
 inline void MaglevAssembler::LoadFloat32(DoubleRegister dst, MemOperand src) {
   Ldr(dst.S(), src);
   Fcvt(dst, dst.S());
@@ -883,6 +903,35 @@ inline void MaglevAssembler::StoreFloat64(MemOperand dst, DoubleRegister src) {
   Str(src, dst);
 }
 
+inline void MaglevAssembler::LoadUnalignedFloat16(DoubleRegister dst,
+                                                  Register base,
+                                                  Register index) {
+  LoadFloat16(dst, MemOperand(base, index));
+}
+inline void MaglevAssembler::LoadUnalignedFloat16AndReverseByteOrder(
+    DoubleRegister dst, Register base, Register index) {
+  TemporaryRegisterScope temps(this);
+  Register scratch = temps.AcquireScratch();
+  Ldrh(scratch.W(), MemOperand(base, index));
+  Rev16(scratch.W(), scratch.W());
+  Fmov(dst.S(), scratch.W());
+  Fcvt(dst, dst.H());
+}
+inline void MaglevAssembler::StoreUnalignedFloat16(Register base,
+                                                   Register index,
+                                                   DoubleRegister src) {
+  StoreFloat16(MemOperand(base, index), src);
+}
+inline void MaglevAssembler::ReverseByteOrderAndStoreUnalignedFloat16(
+    Register base, Register index, DoubleRegister src) {
+  TemporaryRegisterScope temps(this);
+  DoubleRegister scratch_double = temps.AcquireScratchDouble();
+  Fcvt(scratch_double.H(), src);
+  Register scratch = temps.AcquireScratch();
+  Fmov(scratch.W(), scratch_double.S());
+  Rev16(scratch.W(), scratch.W());
+  Strh(scratch.W(), MemOperand(base, index));
+}
 inline void MaglevAssembler::LoadUnalignedFloat32(DoubleRegister dst,
                                                   Register base,
                                                   Register index) {
@@ -963,7 +1012,7 @@ inline void MaglevAssembler::ToUint8Clamped(Register result,
   // if value in [0, 255], then round up to the nearest.
   Frintn(scratch, value);
   TruncateDoubleToInt32(result, scratch);
-  B(done);
+  Jump(done);
 }
 
 template <typename NodeT>
@@ -1202,12 +1251,14 @@ inline void MaglevAssembler::Jump(Label* target, Label::Distance) {
   // Any eager deopts should go through JumpIf to enable us to support the
   // `--deopt-every-n-times` stress mode. See EmitEagerDeoptStress.
   DCHECK(!IsDeoptLabel(target));
-  B(target);
+  MacroAssembler::B(target);
+  set_reachable(false);
 }
 
 inline void MaglevAssembler::JumpToDeopt(Label* target) {
   DCHECK(IsDeoptLabel(target));
-  B(target);
+  MacroAssembler::B(target);
+  set_reachable(false);
 }
 
 inline void MaglevAssembler::EmitEagerDeoptStress(Label* target) {
@@ -1407,6 +1458,15 @@ void MaglevAssembler::CompareIntPtrAndJumpIf(Register r1, Register r2,
   CompareAndBranch(r1.X(), r2.X(), cond, target);
 }
 
+inline void MaglevAssembler::JumpIfInt32IndexOutOfBounds(Register index,
+                                                         Register length,
+                                                         Label* target) {
+  // Sign-extending the index in the operand also handles negative indices,
+  // and leaves the zero-extended register as it is.
+  Cmp(length.X(), Operand(index.W(), SXTW));
+  JumpIf(kUnsignedLessThanEqual, target);
+}
+
 void MaglevAssembler::CompareIntPtrAndJumpIf(Register r1, int32_t value,
                                              Condition cond, Label* target,
                                              Label::Distance distance) {
@@ -1497,7 +1557,7 @@ inline void MaglevAssembler::CompareSmiAndJumpIf(Register r1, Tagged<Smi> value,
                                                  Condition cond, Label* target,
                                                  Label::Distance distance) {
   AssertSmi(r1);
-  CompareTaggedAndBranch(r1, Immediate(value), cond, target);
+  CompareTaggedAndJumpIf(r1, value, cond, target, distance);
 }
 
 inline void MaglevAssembler::CompareSmiAndAssert(Register r1, Tagged<Smi> value,
@@ -1523,7 +1583,7 @@ inline void MaglevAssembler::CompareTaggedAndJumpIf(Register r1,
                                                     Condition cond,
                                                     Label* target,
                                                     Label::Distance distance) {
-  CompareTaggedAndBranch(r1, Immediate(value), cond, target);
+  MacroAssembler::CompareTaggedAndBranch(r1, Immediate(value), cond, target);
 }
 
 inline void MaglevAssembler::CompareTaggedAndJumpIf(Register r1,
@@ -1685,13 +1745,19 @@ inline Condition MaglevAssembler::FunctionEntryStackCheck(
     int stack_check_offset) {
   TemporaryRegisterScope temps(this);
   Register stack_cmp_reg = sp;
-  if (stack_check_offset > kStackLimitSlackForDeoptimizationInBytes) {
+  const bool has_offset =
+      stack_check_offset > kStackLimitSlackForDeoptimizationInBytes;
+  if (has_offset) {
     stack_cmp_reg = temps.AcquireScratch();
-    Sub(stack_cmp_reg, sp, stack_check_offset);
+    Subs(stack_cmp_reg, sp, stack_check_offset);
   }
   Register interrupt_stack_limit = temps.AcquireScratch();
   LoadStackLimit(interrupt_stack_limit, StackLimitKind::kInterruptStackLimit);
-  Cmp(stack_cmp_reg, interrupt_stack_limit);
+  if (has_offset) {
+    Ccmp(stack_cmp_reg, interrupt_stack_limit, NoFlag, hs);
+  } else {
+    Cmp(stack_cmp_reg, interrupt_stack_limit);
+  }
   return kUnsignedGreaterThanEqual;
 }
 

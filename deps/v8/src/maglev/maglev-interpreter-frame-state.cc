@@ -38,9 +38,6 @@ void InterpreterFrameState::CopyFrom(const MaglevCompilationUnit& unit,
                                      bool preserve_known_node_aspects) {
   const MaglevCompilationInfo* info = unit.info();
   TRACE(TraceColor::kInfo << "Copying frame state from merge @" << &state);
-  if (known_node_aspects_) {
-    state.PrintVirtualObjects(info, virtual_objects());
-  }
   // Eagerly clear dead registers and the accumulator before populating live
   // values from the merge state. Skip dummy compilation units used by
   // SubgraphBase, where labels only merge modified variables and dominating
@@ -123,7 +120,8 @@ MergePointInterpreterFrameState::NewForLoop(
     const MaglevCompilationUnit& info, bool is_inline, Graph* graph,
     int merge_offset, int predecessor_count,
     const compiler::BytecodeLivenessState* liveness,
-    const compiler::LoopInfo* loop_info, bool has_been_peeled) {
+    const compiler::LoopInfo* loop_info, bool has_been_peeled,
+    ValueNode* invariant_context) {
   LoopMergePointInterpreterFrameState* state =
       info.zone()->New<LoopMergePointInterpreterFrameState>(
           info, merge_offset, predecessor_count, 0,
@@ -172,12 +170,19 @@ MergePointInterpreterFrameState::NewForLoop(
       });
   frame_state.context(info) = nullptr;
   if (state->is_resumable_loop()) {
-    // While contexts are always the same at specific locations, resumable loops
-    // do have different nodes to set the context across resume points. Create a
-    // phi for them.
-    ValueNode* context_phi = state->NewLoopPhi(
-        info.zone(), interpreter::Register::current_context());
-    frame_state.context(info) = context_phi;
+    if (invariant_context != nullptr) {
+      // No Phi, so that loads from the context in the loop see the context
+      // itself, which may be a constant.
+      frame_state.context(info) = invariant_context;
+      new (&state->per_predecessor_alternatives_[i]) Alternatives::List();
+    } else {
+      // While contexts are always the same at specific locations, resumable
+      // loops do have different nodes to set the context across resume points.
+      // Create a phi for them.
+      ValueNode* context_phi = state->NewLoopPhi(
+          info.zone(), interpreter::Register::current_context());
+      frame_state.context(info) = context_phi;
+    }
   }
   frame_state.ForEachLocal(
       info, [&](ValueNode*& entry, interpreter::Register reg) {
@@ -217,7 +222,7 @@ MergePointInterpreterFrameState::NewForCatchBlock(
     const MaglevCompilationUnit& unit,
     const compiler::BytecodeLivenessState* liveness, int handler_offset,
     bool was_used, interpreter::Register context_register, Graph* graph,
-    ContextScopeInfo context_scope_info) {
+    ContextScopeInfo context_scope_info, ValueNode* invariant_context) {
   Zone* const zone = unit.zone();
   MergePointInterpreterFrameState* state =
       zone->New<MergePointInterpreterFrameState>(
@@ -225,6 +230,8 @@ MergePointInterpreterFrameState::NewForCatchBlock(
           was_used ? BasicBlockType::kExceptionHandlerStart
                    : BasicBlockType::kUnusedExceptionHandlerStart,
           liveness, context_scope_info);
+  state->bitfield_ = kHasInvariantContextBit::update(
+      state->bitfield_, invariant_context != nullptr);
 
   auto& frame_state = state->frame_state_;
   // If the accumulator is live, the ExceptionPhi associated to it is the
@@ -238,6 +245,7 @@ MergePointInterpreterFrameState::NewForCatchBlock(
   frame_state.ForEachRegister(
       unit,
       [&](ValueNode*& entry, interpreter::Register reg) { entry = nullptr; });
+  frame_state.context(unit) = invariant_context;
   state->catch_block_context_register_ = context_register;
   return state;
 }
@@ -250,8 +258,7 @@ MergePointInterpreterFrameState::MergePointInterpreterFrameState(
     : unit_(&info),
       predecessor_count_(predecessor_count),
       predecessors_so_far_(predecessors_so_far),
-      bitfield_(kBasicBlockTypeBits::encode(type) |
-                kIsInline::encode(info.is_inline())),
+      bitfield_(kBasicBlockTypeBits::encode(type)),
       merge_offset_(merge_offset),
       predecessors_(predecessors),
       frame_state_(info, liveness),
@@ -387,7 +394,6 @@ void MergePointInterpreterFrameState::Merge(
   if (V8_UNLIKELY(is_tracing)) {
     TraceLogger(Tracer(graph->compilation_info()))
         << TraceColor::kInfo << "Merging...";
-    PrintVirtualObjects(graph->compilation_info(), unmerged.virtual_objects());
   }
 
   MergePhis(graph, is_tracing, compilation_unit, unmerged, predecessor,
@@ -399,8 +405,7 @@ void MergePointInterpreterFrameState::Merge(
 
 void LoopMergePointInterpreterFrameState::MergeLoop(
     Graph* graph, bool is_tracing, MaglevCompilationUnit& compilation_unit,
-    InterpreterFrameState& loop_end_state, BasicBlock* loop_end_block,
-    DeoptFrame* backedge_deopt_frame) {
+    InterpreterFrameState& loop_end_state, BasicBlock* loop_end_block) {
   // This should be the last predecessor we try to merge.
   DCHECK_EQ(predecessors_so_far_, predecessor_count_ - 1);
   DCHECK(is_unmerged_loop());
@@ -409,9 +414,9 @@ void LoopMergePointInterpreterFrameState::MergeLoop(
   if (!is_resumable_loop() &&
       (graph->compilation_info()->is_turbolev() ||
        graph->compilation_info()->flags().is_non_eager_inlining_enabled)) {
-    backedge_known_node_aspects_ = loop_end_state.known_node_aspects()->Clone();
+    backedge_known_node_aspects_ =
+        loop_end_state.known_node_aspects()->CloneForLoopBackedge();
   }
-  backedge_deopt_frame_ = backedge_deopt_frame;
 
   const MaglevCompilationInfo* info = compilation_unit.info();
   TRACE(TraceColor::kInfo << "Merging loop backedge...");
@@ -434,8 +439,7 @@ bool LoopMergePointInterpreterFrameState::TryMergeLoop(
     compiler::JSHeapBroker* broker, Graph* graph, bool is_tracing,
     MaglevCompilationUnit& compilation_unit,
     InterpreterFrameState& loop_end_state,
-    const std::function<BasicBlock*()>& FinishBlock,
-    DeoptFrame* backedge_deopt_frame) {
+    const std::function<BasicBlock*()>& FinishBlock) {
   // This should be the last predecessor we try to merge.
   DCHECK_EQ(predecessors_so_far_, predecessor_count_ - 1);
   DCHECK(is_unmerged_loop());
@@ -480,9 +484,9 @@ bool LoopMergePointInterpreterFrameState::TryMergeLoop(
   if (!is_resumable_loop() &&
       (graph->compilation_info()->is_turbolev() ||
        graph->compilation_info()->flags().is_non_eager_inlining_enabled)) {
-    backedge_known_node_aspects_ = loop_end_state.known_node_aspects()->Clone();
+    backedge_known_node_aspects_ =
+        loop_end_state.known_node_aspects()->CloneForLoopBackedge();
   }
-  backedge_deopt_frame_ = backedge_deopt_frame;
 
   BasicBlock* loop_end_block = FinishBlock();
   int input = predecessor_count_ - 1;
@@ -516,7 +520,6 @@ void MergePointInterpreterFrameState::MergeThrow(
 
   const MaglevCompilationInfo* info = handler_unit->info();
   TRACE(TraceColor::kInfo << "Merging into exception handler @" << this);
-  PrintVirtualObjects(info, known_node_aspects.virtual_objects());
 
   if (known_node_aspects_ == nullptr) {
     DCHECK_EQ(predecessors_so_far_, 0);
@@ -546,14 +549,16 @@ void MergePointInterpreterFrameState::MergeThrow(
   // TODO(leszeks): This should be the same for all incoming states, but we lose
   // the identity for generator-restored context. If generator value restores
   // were handled differently, we could avoid emitting a Phi here.
-  ValueNode*& context = frame_state_.context(*handler_unit);
-  PrintBeforeMerge(graph, is_tracing, context,
-                   handler_frame.get(catch_block_context_register_),
-                   catch_block_context_register_, known_node_aspects_.get());
-  context = MergeValue(
-      graph, catch_block_context_register_, known_node_aspects, context,
-      handler_frame.get(catch_block_context_register_), nullptr);
-  PrintAfterMerge(graph, is_tracing, context, known_node_aspects_.get());
+  if (!kHasInvariantContextBit::decode(bitfield_)) {
+    ValueNode*& context = frame_state_.context(*handler_unit);
+    PrintBeforeMerge(graph, is_tracing, context,
+                     handler_frame.get(catch_block_context_register_),
+                     catch_block_context_register_, known_node_aspects_.get());
+    context = MergeValue(
+        graph, catch_block_context_register_, known_node_aspects, context,
+        handler_frame.get(catch_block_context_register_), nullptr);
+    PrintAfterMerge(graph, is_tracing, context, known_node_aspects_.get());
+  }
 
   predecessors_so_far_++;
 }
@@ -582,8 +587,7 @@ ValueNode* FromInt32ToTagged(Graph* graph, NodeType node_type, ValueNode* value,
     // For known Smis, we can tag without a check.
     tagged = Node::New<UnsafeSmiTagInt32>(graph->zone(), {value});
   } else {
-    tagged = Node::New<Int32ToNumber>(graph->zone(), {value},
-                                      NumberConversionMode::kCanonicalizeSmi);
+    tagged = Node::New<Int32ToNumber>(graph->zone(), {value});
   }
 
   predecessor->nodes().push_back(tagged);
@@ -633,8 +637,7 @@ ValueNode* FromFloat64ToTagged(Graph* graph, NodeType node_type,
   DCHECK(!value->is_conversion());
 
   // Create a tagged version, and insert it at the end of the predecessor.
-  ValueNode* tagged = Node::New<Float64ToTagged>(
-      graph->zone(), {value}, NumberConversionMode::kCanonicalizeSmi);
+  ValueNode* tagged = Node::New<Float64ToTagged>(graph->zone(), {value});
 
   predecessor->nodes().push_back(tagged);
   tagged->set_owner(predecessor);
@@ -649,8 +652,7 @@ ValueNode* FromHoleyFloat64ToTagged(Graph* graph, NodeType node_type,
   DCHECK(!value->is_conversion());
 
   // Create a tagged version, and insert it at the end of the predecessor.
-  ValueNode* tagged = Node::New<HoleyFloat64ToTagged>(
-      graph->zone(), {value}, NumberConversionMode::kCanonicalizeSmi);
+  ValueNode* tagged = Node::New<HoleyFloat64ToTagged>(graph->zone(), {value});
 
   predecessor->nodes().push_back(tagged);
   tagged->set_owner(predecessor);
@@ -662,7 +664,9 @@ ValueNode* FromHoleyFloat64ToTagged(Graph* graph, NodeType node_type,
 ValueNode* NonTaggedToTagged(Graph* graph, NodeType node_type, ValueNode* value,
                              BasicBlock* predecessor) {
   switch (value->properties().value_representation()) {
-    case ValueRepresentation::kTagged:
+    case ValueRepresentation::kAnyTagged:
+    case ValueRepresentation::kTaggedSigned:
+    case ValueRepresentation::kTaggedPointer:
       UNREACHABLE();
     case ValueRepresentation::kInt32:
       return FromInt32ToTagged(graph, node_type, value, predecessor);
@@ -767,10 +771,11 @@ ValueNode* MergePointInterpreterFrameState::MergeValue(
     // Don't set inputs on exception phis.
     DCHECK_EQ(result->is_exception_phi(), is_exception_handler());
     if (is_exception_handler()) {
-      // If an inlined allocation flows to an exception phi, we should consider
-      // as an use.
-      if (unmerged->Is<InlinedAllocation>()) {
-        unmerged->add_use();
+      // Force any inlined allocation flowing to an exception phi to escape; the
+      // throwing site's LazyDeoptInfo already keeps it referenced.
+      if (Allocation* alloc =
+              unmerged->UnwrapAliases()->TryCast<Allocation>()) {
+        alloc->ForceEscaping();
       }
       return result;
     }
@@ -820,14 +825,14 @@ ValueNode* MergePointInterpreterFrameState::MergeValue(
   // selection, and hence could remove duplicate inputs. We'd likely need to
   // attach the interpreter register to the phi in that case?
 
-  // For exception phis, just allocate exception handlers.
+  // For exception phis, just allocate exception handlers and force any incoming
+  // inlined allocations to escape.
   if (is_exception_handler()) {
-    // ... and add an use if inputs are inlined allocation.
-    if (merged->Is<InlinedAllocation>()) {
-      merged->add_use();
+    if (Allocation* alloc = merged->UnwrapAliases()->TryCast<Allocation>()) {
+      alloc->ForceEscaping();
     }
-    if (unmerged->Is<InlinedAllocation>()) {
-      unmerged->add_use();
+    if (Allocation* alloc = unmerged->UnwrapAliases()->TryCast<Allocation>()) {
+      alloc->ForceEscaping();
     }
     return NewExceptionPhi(graph->zone(), owner);
   }
@@ -981,24 +986,13 @@ void MergePointInterpreterFrameState::RemovePredecessorAt(int predecessor_id) {
     }
     // Shift phi inputs by 1.
     for (int i = predecessor_id; i < phi->input_count() - 1; i++) {
-      // Do not call change_input, since we don't want to update the use count.
+      // Shift the existing input directly; it was already wired via set_input.
       phi->move_input(i, i + 1);
     }
     phi->reduce_input_count(1);
   }
   predecessor_count_--;
   predecessors_so_far_--;
-}
-
-void MergePointInterpreterFrameState::PrintVirtualObjects(
-    const MaglevCompilationInfo* info, VirtualObjectList from_ifs) {
-  TRACE(TraceColor::kInfo << "  - VOs (IFS): "
-                          << TraceVirtualObjects(from_ifs));
-  if (known_node_aspects_) {
-    TRACE(TraceColor::kInfo
-          << "  - VOs (merge): "
-          << TraceVirtualObjects(known_node_aspects_->virtual_objects()));
-  }
 }
 
 #undef TRACE

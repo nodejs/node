@@ -1814,7 +1814,10 @@ void InstructionSelector::VisitFloat64Add(OpIndex node) {
   ArmOperandGenerator g(this);
   const FloatBinopOp& add = this->Get(node).template Cast<FloatBinopOp>();
   const Operation& lhs = this->Get(add.left());
-  if (lhs.Is<Opmask::kFloat64Mul>() && CanCover(node, add.left())) {
+  // VMLA.f64 has the multiplication on the RHS, so we cannot use it if we need
+  // deterministic NaN patterns.
+  if (!ensure_deterministic_nan_ && lhs.Is<Opmask::kFloat64Mul>() &&
+      CanCover(node, add.left())) {
     const FloatBinopOp& mul = lhs.Cast<FloatBinopOp>();
     Emit(kArmVmlaF64, g.DefineSameAsFirst(node), g.UseRegister(add.right()),
          g.UseRegister(mul.left()), g.UseRegister(mul.right()));
@@ -1834,7 +1837,11 @@ void InstructionSelector::VisitFloat32Sub(OpIndex node) {
   ArmOperandGenerator g(this);
   const FloatBinopOp& sub = this->Get(node).template Cast<FloatBinopOp>();
   const Operation& rhs = this->Get(sub.right());
-  if (rhs.Is<Opmask::kFloat32Mul>() && CanCover(node, sub.right())) {
+  // VMLS.f32 computes FPAdd(d, FPNeg(FPMul(n, m))), which flips the sign bit of
+  // a NaN product unlike separate VMUL + VSUB. Disable it if we need
+  // deterministic NaN patterns.
+  if (!ensure_deterministic_nan_ && rhs.Is<Opmask::kFloat32Mul>() &&
+      CanCover(node, sub.right())) {
     const FloatBinopOp& mul = rhs.Cast<FloatBinopOp>();
     Emit(kArmVmlsF32, g.DefineSameAsFirst(node), g.UseRegister(sub.left()),
          g.UseRegister(mul.left()), g.UseRegister(mul.right()));
@@ -1847,7 +1854,11 @@ void InstructionSelector::VisitFloat64Sub(OpIndex node) {
   ArmOperandGenerator g(this);
   const FloatBinopOp& sub = this->Get(node).template Cast<FloatBinopOp>();
   const Operation& rhs = this->Get(sub.right());
-  if (rhs.Is<Opmask::kFloat64Mul>() && CanCover(node, sub.right())) {
+  // VMLS.f64 computes FPAdd(d, FPNeg(FPMul(n, m))), which flips the sign bit of
+  // a NaN product unlike separate VMUL + VSUB. Disable it if we need
+  // deterministic NaN patterns.
+  if (!ensure_deterministic_nan_ && rhs.Is<Opmask::kFloat64Mul>() &&
+      CanCover(node, sub.right())) {
     const FloatBinopOp& mul = rhs.Cast<FloatBinopOp>();
     Emit(kArmVmlsF64, g.DefineSameAsFirst(node), g.UseRegister(sub.left()),
          g.UseRegister(mul.left()), g.UseRegister(mul.right()));
@@ -2977,13 +2988,9 @@ void InstructionSelector::VisitI32x4Splat(OpIndex node) {
 void InstructionSelector::VisitI16x8Splat(OpIndex node) {
   VisitRR(this, kArmI16x8Splat, node);
 }
-#endif  // V8_ENABLE_SIMD128
-
 void InstructionSelector::VisitI8x16Splat(OpIndex node) {
   VisitRR(this, kArmI8x16Splat, node);
 }
-
-#if V8_ENABLE_SIMD128
 #define SIMD_VISIT_EXTRACT_LANE(Type, Sign)                                \
   void InstructionSelector::Visit##Type##ExtractLane##Sign(OpIndex node) { \
     VisitRRI(this, kArm##Type##ExtractLane##Sign, node);                   \
@@ -3429,6 +3436,7 @@ void InstructionSelector::VisitInt64AbsWithOverflow(OpIndex node) {
   UNREACHABLE();
 }
 
+#if V8_ENABLE_SIMD128
 namespace {
 template <ArchOpcode opcode>
 void VisitBitMask(InstructionSelector* selector, OpIndex node) {
@@ -3443,8 +3451,6 @@ void VisitBitMask(InstructionSelector* selector, OpIndex node) {
 void InstructionSelector::VisitI8x16BitMask(OpIndex node) {
   VisitBitMask<kArmI8x16BitMask>(this, node);
 }
-
-#if V8_ENABLE_SIMD128
 void InstructionSelector::VisitI16x8BitMask(OpIndex node) {
   VisitBitMask<kArmI16x8BitMask>(this, node);
 }
@@ -3650,8 +3656,8 @@ InstructionSelector::AlignmentRequirements() {
       SomeUnalignedAccessUnsupported(req_aligned, req_aligned);
 }
 
-void InstructionSelector::EmitDecompressTaggedParam(
-    OpIndex node, InstructionOperand temp_op) {
+void InstructionSelector::EmitDecompressTaggedValue(OpIndex node,
+                                                    InstructionOperand src_op) {
   UNREACHABLE();
 }
 

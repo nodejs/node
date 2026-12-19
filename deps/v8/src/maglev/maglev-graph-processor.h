@@ -6,6 +6,8 @@
 #define V8_MAGLEV_MAGLEV_GRAPH_PROCESSOR_H_
 
 #include <algorithm>
+#include <concepts>
+#include <type_traits>
 
 #include "src/base/logging.h"
 #include "src/base/macros.h"
@@ -15,6 +17,7 @@
 #include "src/heap/local-heap.h"
 #include "src/maglev/maglev-basic-block.h"
 #include "src/maglev/maglev-compilation-info.h"
+#include "src/maglev/maglev-graph-labeller.h"
 #include "src/maglev/maglev-graph.h"
 #include "src/maglev/maglev-interpreter-frame-state.h"
 #include "src/maglev/maglev-ir.h"
@@ -58,6 +61,8 @@ template <typename NodeProcessor>
 class GraphProcessor;
 template <typename NodeProcessor>
 class GraphBackwardProcessor;
+template <typename... Processors>
+class NodeMultiProcessor;
 
 enum class BlockProcessResult {
   kContinue,     // Process exited normally.
@@ -139,6 +144,52 @@ class ProcessingState {
 inline LocalHeap* GetLocalHeapForSafepointPolling(Graph* graph) {
   return graph->broker()->local_isolate_or_isolate()->heap();
 }
+
+namespace detail {
+template <typename F>
+struct is_node_base_process_fn : std::false_type {};
+template <typename C, typename... Params>
+struct is_node_base_process_fn<ProcessResult (C::*)(NodeBase*, Params...)>
+    : std::true_type {};
+template <typename C, typename... Params>
+struct is_node_base_process_fn<ProcessResult (C::*)(NodeBase*, Params...) const>
+    : std::true_type {};
+
+// Matches processors whose only Process() method is a non-overloaded,
+// non-template member taking NodeBase* (so switching on NODE_BASE_LIST would
+// immediately upcast back to NodeBase*).
+template <typename P>
+concept HasOnlyNodeBaseProcess = requires {
+  &P::Process;
+} && is_node_base_process_fn<decltype(&P::Process)>::value;
+
+template <typename... Processors, typename... Args>
+V8_INLINE ProcessResult
+DispatchNodeBase(NodeMultiProcessor<Processors...>& processor, NodeBase* node,
+                 const Args&... args) {
+  // NodeMultiProcessor::Process(NodeBase*, ...) dispatches each sub-processor
+  // individually, so expanding the outer NODE_BASE_LIST switch here would
+  // immediately upcast back to NodeBase*.
+  return processor.Process(node, args...);
+}
+
+template <typename Processor, typename... Args>
+ProcessResult DispatchNodeBase(Processor& processor, NodeBase* node,
+                               const Args&... args) {
+  if constexpr (HasOnlyNodeBaseProcess<std::remove_cv_t<Processor>>) {
+    return processor.Process(node, args...);
+  } else {
+    switch (node->opcode()) {
+#define CASE(OPCODE)      \
+  case Opcode::k##OPCODE: \
+    return processor.Process(node->Cast<OPCODE>(), args...);
+      NODE_BASE_LIST(CASE)
+#undef CASE
+    }
+    UNREACHABLE();
+  }
+}
+}  // namespace detail
 
 template <typename NodeProcessor>
 class GraphProcessor {
@@ -344,19 +395,8 @@ class GraphProcessor {
   }
 
   ProcessResult ProcessNodeBase(NodeBase* node, const ProcessingState& state) {
-    switch (node->opcode()) {
-#define CASE(OPCODE)                                        \
-  case Opcode::k##OPCODE:                                   \
-    PreProcess(node->Cast<OPCODE>(), state);                \
-    return node_processor_.Process(node->Cast<OPCODE>(), state);
-
-      NODE_BASE_LIST(CASE)
-#undef CASE
-    }
-    UNREACHABLE();
+    return detail::DispatchNodeBase(node_processor_, node, state);
   }
-
-  void PreProcess(NodeBase* node, const ProcessingState& state) {}
 
   // The NodeProcessor supports the SpliceAndContinue protocol.
   template <typename NP>
@@ -402,6 +442,10 @@ class GraphProcessor {
     jump_to_entry->set_owner(block);
     block->set_control_node(jump_to_entry);
     splice.entry->set_predecessor(block);
+    if (graph_->has_graph_labeller()) {
+      graph_->graph_labeller()->RegisterNode(
+          jump_to_entry, graph_->graph_labeller()->GetNodeProvenance(node));
+    }
 
     if (splice.exit == nullptr) {
       // The subgraph deopts/throws on every path, so there is no join block to
@@ -567,14 +611,7 @@ class GraphBackwardProcessor {
 
  private:
   ProcessResult ProcessNodeBase(NodeBase* node) {
-    switch (node->opcode()) {
-#define CASE(OPCODE)      \
-  case Opcode::k##OPCODE: \
-    return node_processor_.Process(node->Cast<OPCODE>());
-      NODE_BASE_LIST(CASE)
-#undef CASE
-    }
-    UNREACHABLE();
+    return detail::DispatchNodeBase(node_processor_, node);
   }
 
   NodeProcessor node_processor_;
@@ -582,9 +619,6 @@ class GraphBackwardProcessor {
 
 // A NodeProcessor that wraps multiple NodeProcessors, and forwards to each of
 // them iteratively.
-template <typename... Processors>
-class NodeMultiProcessor;
-
 template <>
 class NodeMultiProcessor<> {
  public:
@@ -601,7 +635,46 @@ class NodeMultiProcessor<> {
     return ProcessResult::kContinue;
   }
   void PostPhiProcessing() {}
+
+ protected:
+  template <typename... Args>
+  V8_INLINE void ProcessInserted(NodeBase* node, const Args&... args) {}
 };
+
+namespace detail {
+
+template <typename P>
+concept SupportsInsertedNodes = requires(P& p) {
+  p.new_nodes_at();
+  p.new_nodes_at_end();
+};
+
+// Downstream processors opt in to seeing buffered nodes inserted by an earlier
+// processor (default false). Intended for accounting/observer passes (e.g. phi
+// use hints, liveness) that return kContinue; optimizing/KNA-sharing passes are
+// already handled inline by MaglevReducer.
+template <typename P>
+concept VisitsInsertedNodes = requires {
+  {
+    std::remove_reference_t<P>::kVisitInsertedNodes
+  } -> std::convertible_to<bool>;
+} && std::remove_reference_t<P>::kVisitInsertedNodes;
+
+template <typename P>
+concept ComputesLiveness = requires {
+  {
+    std::remove_reference_t<P>::kComputesLiveness
+  } -> std::convertible_to<bool>;
+} && std::remove_reference_t<P>::kComputesLiveness;
+
+template <typename P>
+concept NeedsLivenessInPostProcess = requires {
+  {
+    std::remove_reference_t<P>::kNeedsLivenessInPostProcess
+  } -> std::convertible_to<bool>;
+} && std::remove_reference_t<P>::kNeedsLivenessInPostProcess;
+
+}  // namespace detail
 
 template <typename Processor, typename... Processors>
 class NodeMultiProcessor<Processor, Processors...>
@@ -617,19 +690,23 @@ class NodeMultiProcessor<Processor, Processors...>
   explicit NodeMultiProcessor(Args&&... processors)
       : Base(std::forward<Args>(processors)...) {}
 
-  // Forwards Process calls to each processor in the chain.
-  // Forward processors receive (Node* node, const ProcessingState& state),
-  // whereas backward processors receive only (Node* node).
-  template <typename NodeT, typename... Args>
-  ProcessResult Process(NodeT* node, const Args&... args) {
-    DCHECK(node->template Is<NodeT>());
-    auto res = processor_.Process(node, args...);
-    constexpr bool kIsLastProcessor = sizeof...(Processors) == 0;
-    if constexpr (!kIsLastProcessor) {
-      // If there are subsequent processors in the chain, mutating the node in
-      // place and returning kContinue would pass a stale static type to them.
-      DCHECK_IMPLIES(res == ProcessResult::kContinue,
-                     node->template Is<NodeT>());
+  // Dispatches each processor in the chain over `NodeBase*` independently so
+  // `NodeMultiProcessor<Processors...>` does not instantiate a combined
+  // `Process<NodeT>` across `NODE_BASE_LIST` for each multi-processor tuple.
+  // Forward processors receive (NodeBase* node, const ProcessingState& state),
+  // whereas backward processors receive only (NodeBase* node).
+  template <typename... Args>
+  ProcessResult Process(NodeBase* node, const Args&... args) {
+    ProcessResult res;
+    if constexpr (kTrackInsertedNodes) {
+      size_t prev_at = processor_.new_nodes_at().size();
+      size_t prev_at_end = processor_.new_nodes_at_end().size();
+      res = DispatchOne(node, args...);
+      if (res != ProcessResult::kAbort) {
+        MaybeForwardInsertedNodes(prev_at, prev_at_end, args...);
+      }
+    } else {
+      res = DispatchOne(node, args...);
     }
     switch (res) {
       [[likely]] case ProcessResult::kContinue:
@@ -668,6 +745,10 @@ class NodeMultiProcessor<Processor, Processors...>
   }
   BlockProcessResult PreProcessBasicBlock(BasicBlock* block) {
     BlockProcessResult res = processor_.PreProcessBasicBlock(block);
+    if constexpr (kTrackInsertedNodes) {
+      DCHECK(processor_.new_nodes_at().empty());
+      DCHECK(processor_.new_nodes_at_end().empty());
+    }
     switch (res) {
       [[likely]] case BlockProcessResult::kContinue:
         return Base::PreProcessBasicBlock(block);
@@ -700,7 +781,88 @@ class NodeMultiProcessor<Processor, Processors...>
     Base::PostPhiProcessing();
   }
 
+ protected:
+  template <typename... Args>
+  void ProcessInserted(NodeBase* node, const Args&... args) {
+    static_assert(!detail::SupportsInsertedNodes<Processor>);
+    if constexpr (detail::VisitsInsertedNodes<Processor>) {
+      ProcessResult res = DispatchOne(node, args...);
+      CHECK_EQ(res, ProcessResult::kContinue);
+    }
+    Base::ProcessInserted(node, args...);
+  }
+
  private:
+  static_assert(
+      !(detail::SupportsInsertedNodes<Processor> &&
+        (detail::SupportsInsertedNodes<Processors> || ...)),
+      "GraphMultiProcessor supports at most one node-inserting processor");
+  static_assert(
+      !detail::NeedsLivenessInPostProcess<Processor> ||
+          (detail::ComputesLiveness<Processors> || ...),
+      "Processors with kNeedsLivenessInPostProcess must precede a processor "
+      "with kComputesLiveness (PostProcessGraph runs in reverse order)");
+
+  static constexpr bool kTrackInsertedNodes =
+      sizeof...(Processors) > 0 && detail::SupportsInsertedNodes<Processor> &&
+      (detail::VisitsInsertedNodes<Processors> || ...);
+
+  template <typename... Args>
+  V8_INLINE ProcessResult DispatchOne(NodeBase* node, const Args&... args) {
+#ifdef DEBUG
+    const Opcode initial_opcode = node->opcode();
+#endif
+    ProcessResult res = detail::DispatchNodeBase(processor_, node, args...);
+    if constexpr (sizeof...(Processors) > 0) {
+      // If there are subsequent processors in the chain, mutating the node in
+      // place and returning kContinue would pass a stale node to them.
+      DCHECK_IMPLIES(res == ProcessResult::kContinue,
+                     node->opcode() == initial_opcode);
+    }
+    return res;
+  }
+
+  template <typename... Args>
+  V8_INLINE void MaybeForwardInsertedNodes(size_t prev_at, size_t prev_at_end,
+                                           const Args&... args) {
+    auto& at = processor_.new_nodes_at();
+    auto& at_end = processor_.new_nodes_at_end();
+    DCHECK_GE(at.size(), prev_at);
+    DCHECK_GE(at_end.size(), prev_at_end);
+    if (V8_UNLIKELY(at.size() != prev_at || at_end.size() != prev_at_end)) {
+      ForwardInsertedNodes(prev_at, prev_at_end, args...);
+    }
+  }
+
+  template <typename Buffer, typename GetNode, typename... Args>
+  void ForwardInsertedSlice(Buffer& buf, size_t begin, GetNode get_node,
+                            const Args&... args) {
+    size_t end = buf.size();
+    for (size_t i = begin; i < end; ++i) {
+      Base::ProcessInserted(get_node(buf[i]), args...);
+      // Downstream processors must not emit into the producer's buffer.
+      CHECK_EQ(buf.size(), end);
+    }
+  }
+
+  template <typename... Args>
+  void ForwardInsertedNodes(size_t prev_at, size_t prev_at_end,
+                            const Args&... args) {
+    auto& at = processor_.new_nodes_at();
+    auto& at_end = processor_.new_nodes_at_end();
+    // A single visit emits into either At(index) or End(), preserving order.
+    CHECK(at.size() == prev_at || at_end.size() == prev_at_end);
+    if (at.size() != prev_at) {
+      ForwardInsertedSlice(
+          at, prev_at, [](const auto& entry) { return entry.second; }, args...);
+      CHECK_EQ(at_end.size(), prev_at_end);
+    } else {
+      ForwardInsertedSlice(
+          at_end, prev_at_end, [](Node* n) { return n; }, args...);
+      CHECK_EQ(at.size(), prev_at);
+    }
+  }
+
   Processor processor_;
 };
 

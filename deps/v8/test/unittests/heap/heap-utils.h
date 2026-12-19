@@ -16,11 +16,11 @@ namespace internal {
 
 class NormalPage;
 void ForceEvacuationCandidate(NormalPage* page);
-class SemiSpaceNewSpace;
 
 class HeapInternalsBase {
  protected:
   static size_t OldGenerationSpaceAvailable(Heap* heap);
+  static bool InvokeNearHeapLimitCallback(Heap* heap);
   void SimulateIncrementalMarking(Heap* heap, bool force_completion = true);
   void SimulateFullSpace(
       NewSpace* space, std::vector<Handle<FixedArray>>* out_handles = nullptr);
@@ -28,7 +28,7 @@ class HeapInternalsBase {
   void FillCurrentPage(NewSpace* space,
                        std::vector<Handle<FixedArray>>* out_handles = nullptr);
   void FillCurrentPageButNBytes(
-      SemiSpaceNewSpace* space, int extra_bytes,
+      NewSpace* space, int extra_bytes,
       std::vector<Handle<FixedArray>>* out_handles = nullptr);
   static AllocationResult AllocateRawForTest(
       Heap* heap, int size_in_bytes, AllocationType type,
@@ -42,6 +42,7 @@ class HeapInternalsBase {
   void SetForceGCOnNextAllocation(Heap* heap, bool value);
   void SetDelaySweeperTasksForTesting(Heap* heap, bool value);
   int MemoryReducerStateId(Heap* heap);
+  MinorGCJob* minor_gc_job(Heap* heap);
   std::vector<Handle<FixedArray>> CreatePadding(
       Heap* heap, int padding_size, AllocationType allocation,
       int object_size = kMaxRegularHeapObjectSize);
@@ -64,11 +65,7 @@ inline void InvokeAtomicMajorGC(Isolate* isolate) {
   Heap* heap = isolate->heap();
   heap->PreciseCollectAllGarbage(GCFlag::kNoFlags,
                                  GarbageCollectionReason::kTesting);
-  if (heap->sweeping_in_progress()) {
-    heap->EnsureSweepingCompleted(
-        Heap::SweepingForcedFinalizationMode::kUnifiedHeap,
-        CompleteSweepingReason::kTesting);
-  }
+  heap->CompleteSweepingFull(CompleteSweepingReason::kTesting);
 }
 
 inline void InvokeAtomicMinorGC(Isolate* isolate) {
@@ -145,7 +142,7 @@ class WithHeapInternals : public TMixin, HeapInternalsBase {
   }
 
   void FillCurrentPageButNBytes(
-      SemiSpaceNewSpace* space, int extra_bytes,
+      NewSpace* space, int extra_bytes,
       std::vector<Handle<FixedArray>>* out_handles = nullptr) {
     return HeapInternalsBase::FillCurrentPageButNBytes(space, extra_bytes,
                                                        out_handles);
@@ -183,6 +180,7 @@ class WithHeapInternals : public TMixin, HeapInternalsBase {
   int MemoryReducerStateId() {
     return HeapInternalsBase::MemoryReducerStateId(heap());
   }
+  MinorGCJob* minor_gc_job() { return HeapInternalsBase::minor_gc_job(heap()); }
 
   void GrowNewSpaceToMaximumCapacity() {
     IsolateSafepointScope scope(heap());
@@ -286,7 +284,6 @@ class V8_NODISCARD ManualGCScope final {
   Isolate* const isolate_;
   const bool flag_concurrent_marking_;
   const bool flag_concurrent_sweeping_;
-  const bool flag_concurrent_minor_ms_marking_;
   const bool flag_stress_concurrent_allocation_;
   const bool flag_stress_incremental_marking_;
   const bool flag_parallel_marking_;

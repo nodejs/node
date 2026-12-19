@@ -28,26 +28,26 @@
 [
 
 [ALWAYS, {
-  # tc39/test262 PR #4999: these tests have incorrect expectations.
-  # They assume super.prop = val on a deferred namespace doesn't trigger
-  # [[GetOwnProperty]], but OrdinarySetWithOwnDescriptor requires it.
-
   ###################### MISSING ES6 FEATURES #######################
 
   # https://code.google.com/p/v8/issues/detail?id=4248
   'language/expressions/compound-assignment/S11.13.2_A5.*': [FAIL],
   'language/expressions/compound-assignment/S11.13.2_A6.*': [FAIL],
-  'language/expressions/compound-assignment/S11.13.2_A7.10_T4': [FAIL],
-  'language/expressions/compound-assignment/S11.13.2_A7.11_T4': [FAIL],
-  'language/expressions/compound-assignment/S11.13.2_A7.1_T4': [FAIL],
-  'language/expressions/compound-assignment/S11.13.2_A7.2_T4': [FAIL],
-  'language/expressions/compound-assignment/S11.13.2_A7.3_T4': [FAIL],
-  'language/expressions/compound-assignment/S11.13.2_A7.4_T4': [FAIL],
-  'language/expressions/compound-assignment/S11.13.2_A7.5_T4': [FAIL],
-  'language/expressions/compound-assignment/S11.13.2_A7.6_T4': [FAIL],
-  'language/expressions/compound-assignment/S11.13.2_A7.7_T4': [FAIL],
-  'language/expressions/compound-assignment/S11.13.2_A7.8_T4': [FAIL],
-  'language/expressions/compound-assignment/S11.13.2_A7.9_T4': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-add': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-bitand': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-bitor': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-bitxor': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-div': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-exp': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-lshift': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-mod': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-mult': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-rshift': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-srshift': [FAIL],
+  'language/expressions/compound-assignment/left-hand-side-property-reference-topropertykey-once-sub': [FAIL],
+  'language/expressions/logical-assignment/lgcl-and-assignment-operator-topropertykey-once': [FAIL],
+  'language/expressions/logical-assignment/lgcl-nullish-assignment-operator-topropertykey-once': [FAIL],
+  'language/expressions/logical-assignment/lgcl-or-assignment-operator-topropertykey-once': [FAIL],
   'language/statements/with/unscopables-inc-dec': [FAIL],
 
   # https://code.google.com/p/v8/issues/detail?id=4249
@@ -165,17 +165,54 @@
 
   # DateTimeFormat doesn't respect hourCycle for Temporal
   # b/468559222
-  'intl402/Temporal/Instant/prototype/toLocaleString/hourcycle': [SKIP],
-  'intl402/Temporal/PlainDateTime/prototype/toLocaleString/hourcycle': [SKIP],
-  'intl402/Temporal/PlainTime/prototype/toLocaleString/hourcycle': [SKIP],
-  'intl402/Temporal/ZonedDateTime/prototype/toLocaleString/hourcycle': [SKIP],
+  'intl402/Temporal/Instant/prototype/toLocaleString/hourcycle': [FAIL],
+  'intl402/Temporal/PlainDateTime/prototype/toLocaleString/hourcycle': [FAIL],
+  'intl402/Temporal/PlainTime/prototype/toLocaleString/hourcycle': [FAIL],
+  'intl402/Temporal/ZonedDateTime/prototype/toLocaleString/hourcycle': [FAIL],
 
   # ICU4X and ICU4C do not implement the same algorithm for Chinese
   # b/434224293
-  'intl402/DateTimeFormat/prototype/formatToParts/compare-to-temporal-lunisolar': [SKIP],
+  'intl402/DateTimeFormat/prototype/formatToParts/compare-to-temporal-lunisolar': [FAIL],
+
+  # https://crbug.com/594760142 - TZDB 2026d+ split CST6CDT/EST5EDT/MST7MDT/PST8PDT
+  # into primary zones, but upstream test262 links.js still expects them as links.
+  'intl402/Temporal/ZonedDateTime/links': [FAIL],
+
+  # https://crbug.com/494306044
+  'built-ins/Temporal/Duration/from/argument-duration-out-of-range': [FAIL],
+  'built-ins/Temporal/Duration/from/argument-string-invalid': [FAIL],
+  'built-ins/Temporal/Instant/from/argument-string-invalid': [FAIL],
+  'built-ins/Temporal/PlainDate/from/argument-string-invalid': [FAIL],
+  'built-ins/Temporal/PlainDate/prototype/toPlainDateTime/argument-string-time-designator-required-for-disambiguation': [FAIL],
+  'built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-string-time-designator-required-for-disambiguation': [FAIL],
+  'built-ins/Temporal/PlainDateTime/from/argument-string-invalid': [FAIL],
+  'built-ins/Temporal/PlainDateTime/from/calendarresolvefields-error-ordering': [FAIL],
+  'built-ins/Temporal/PlainDateTime/prototype/withPlainTime/argument-string-time-designator-required-for-disambiguation': [FAIL],
+  'built-ins/Temporal/PlainMonthDay/from/fields-string': [FAIL],
+  'built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-invalid': [FAIL],
+  'built-ins/Temporal/PlainTime/compare/argument-string-time-designator-required-for-disambiguation': [FAIL],
+  'built-ins/Temporal/PlainTime/from/argument-string-invalid': [FAIL],
+  'built-ins/Temporal/PlainTime/from/argument-string-time-designator-required-for-disambiguation': [FAIL],
+  'built-ins/Temporal/PlainTime/prototype/equals/argument-string-time-designator-required-for-disambiguation': [FAIL],
+  'built-ins/Temporal/PlainTime/prototype/since/argument-string-time-designator-required-for-disambiguation': [FAIL],
+  'built-ins/Temporal/PlainTime/prototype/until/argument-string-time-designator-required-for-disambiguation': [FAIL],
+  'built-ins/Temporal/PlainYearMonth/compare/argument-string-invalid': [FAIL],
+  'built-ins/Temporal/PlainYearMonth/from/argument-string-invalid': [FAIL],
+  'built-ins/Temporal/PlainYearMonth/from/calendarresolvefields-error-ordering': [FAIL],
+  'built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-invalid': [FAIL],
+  'built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-invalid': [FAIL],
+  'built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-invalid': [FAIL],
+  'built-ins/Temporal/ZonedDateTime/from/calendarresolvefields-error-ordering': [FAIL],
+  'built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/argument-string-time-designator-required-for-disambiguation': [FAIL],
+  'intl402/Temporal/PlainDate/from/calendar-invalid-era-empty-string': [FAIL],
+  'intl402/Temporal/PlainDateTime/from/calendar-invalid-era-empty-string': [FAIL],
+  'intl402/Temporal/PlainMonthDay/from/calendar-invalid-era-empty-string': [FAIL],
+  'intl402/Temporal/PlainYearMonth/from/calendar-invalid-era-empty-string': [FAIL],
+  'intl402/Temporal/ZonedDateTime/from/calendar-invalid-era-empty-string': [FAIL],
 
   # End Temporal test expectations
 
+  # https://crbug.com/42204243
   # https://github.com/tc39/test262/pull/3988
   'intl402/DurationFormat/prototype/format/precision-exact-mathematical-values': [FAIL],
 
@@ -208,6 +245,8 @@
   'built-ins/ShadowRealm/prototype/importValue/throws-if-exportname-not-string': [FAIL],
 
   # https://bugs.chromium.org/p/v8/issues/detail?id=14288
+  'intl402/DateTimeFormat/canonicalize-timezone': [FAIL],
+  'intl402/DateTimeFormat/canonicalize-utc-timezone': [FAIL],
   'intl402/DateTimeFormat/timezone-case-insensitive': [FAIL],
   'intl402/DateTimeFormat/timezone-not-canonicalized': [FAIL],
 
@@ -216,6 +255,62 @@
   'language/statements/with/get-binding-value-idref-with-proxy-env': [FAIL],
   'language/statements/with/set-mutable-binding-idref-compound-assign-with-proxy-env': [FAIL],
   'language/statements/with/set-mutable-binding-idref-with-proxy-env': [FAIL],
+
+  # https://crbug.com/581462605
+  'built-ins/DataView/prototype/byteLength/detached-buffer': [FAIL],
+  'built-ins/DataView/prototype/byteLength/resizable-array-buffer-auto': [FAIL],
+  'built-ins/DataView/prototype/byteLength/resizable-array-buffer-fixed': [FAIL],
+  'built-ins/DataView/prototype/byteOffset/detached-buffer': [FAIL],
+  'built-ins/DataView/prototype/byteOffset/resizable-array-buffer-auto': [FAIL],
+  'built-ins/DataView/prototype/byteOffset/resizable-array-buffer-fixed': [FAIL],
+
+  # https://crbug.com/580293064
+  'built-ins/Iterator/concat/underlying-iterator-not-closed-when-step-throws': [FAIL],
+
+  # https://crbug.com/581458354
+  'language/statements/class/elements/arrow-body-arguments-label': [FAIL],
+  'language/statements/class/static-init-arguments-label': [FAIL],
+
+  # https://crbug.com/589420292
+  'built-ins/TypedArrayConstructors/internals/Set/immutable-buffer-key-is-canonical-non-strict': [FAIL],
+  'built-ins/TypedArrayConstructors/internals/Set/immutable-buffer-key-is-canonical-prototype-chain-non-strict': [FAIL],
+  'built-ins/TypedArrayConstructors/internals/Set/immutable-buffer-key-is-canonical-prototype-chain-strict': [FAIL],
+  'built-ins/TypedArrayConstructors/internals/Set/immutable-buffer-key-is-canonical-strict': [FAIL],
+
+  # https://crbug.com/572438309
+  'intl402/Locale/prototype/getTextInfo/language-subtag-with-more-than-three-letters': [FAIL],
+  'intl402/Locale/prototype/getTextInfo/script-metadata-rtl-is-unknown': [FAIL],
+  'intl402/Locale/prototype/getTextInfo/script-metadata-unlisted-language-script-is-rtl': [FAIL],
+  'intl402/Locale/prototype/getTextInfo/script-subtag-missing': [FAIL],
+  'intl402/Locale/prototype/getTextInfo/script-unregistered-or-privateuse': [FAIL],
+
+  # https://crbug.com/572505511
+  'intl402/Locale/prototype/getCollations/preferred-from-unicode-extension-true-empty': [FAIL],
+  'intl402/Locale/prototype/getNumberingSystems/preferred-from-unicode-extension-true-empty': [FAIL],
+
+  # https://crbug.com/594125120
+  'intl402/Locale/prototype/getNumberingSystems/selected-outputs': [FAIL],
+
+  # https://crbug.com/42202966
+  'intl402/FallbackSymbol/per-realm': [FAIL],
+
+  # https://crbug.com/42203303
+  'intl402/Intl/supportedValuesOf/timeZones-include-non-continental': [FAIL],
+
+  # https://crbug.com/414844450
+  'intl402/DurationFormat/prototype/format/digital-style-with-hours-display-auto-with-zero-hour': [FAIL],
+
+  # https://crbug.com/481634945
+  'intl402/DateTimeFormat/prototype/formatToParts/era': [FAIL],
+
+  # https://crbug.com/564566536
+  'intl402/Locale/constructor-options-firstDayOfWeek-valid': [FAIL],
+  'intl402/Locale/constructor-unicode-extension-uvalue-yes': [FAIL],
+  'intl402/Locale/prototype/calendar/canonicalize-case': [FAIL],
+  'intl402/Locale/prototype/collation/canonicalize-case': [FAIL],
+  'intl402/Locale/prototype/firstDayOfWeek/valid-id': [FAIL],
+  'intl402/Locale/prototype/firstDayOfWeek/valid-options': [FAIL],
+  'intl402/Locale/prototype/numberingSystem/canonicalize-case': [FAIL],
 
   ######################## NEEDS INVESTIGATION ###########################
 
@@ -230,9 +325,6 @@
 
   # https://tc39.es/ecma262/#sec-web-compat-blockdeclarationinstantiation
   'annexB/language/function-code/block-decl-nested-blocks-with-fun-decl': [FAIL],
-
-  # Non-simple assignment targets are runtime errors instead of syntax errors
-  # for web compat. https://crbug.com/358346
 
   # We replace U+202F (narrow-width space) with U+0020 (regular space).
   # https://crbug.com/1414292
@@ -268,6 +360,11 @@
   # https://github.com/tc39/test262/pull/3987
   'language/module-code/import-attributes/allow-nlt-before-with': [FAIL],
 
+  # https://crbug.com/517575874: Outdated expectations for \A, \z, \Z in
+  # Unicode mode (valid assertions per proposal-regexp-buffer-boundaries).
+  'built-ins/RegExp/unicode_restricted_identity_escape_alpha': [FAIL],
+  'staging/sm/RegExp/unicode-disallow-extended': [FAIL],
+
   ############################ SKIPPED TESTS #############################
 
   # These tests take a looong time to run.
@@ -302,6 +399,11 @@
   'staging/sm/Date/dst-offset-caching-*': [PASS, SLOW],
 }],  # ALWAYS
 
+['not temporal', {
+  # https://crbug.com/475214795
+  'intl402/DateTimeFormat/timezone-legacy-non-iana': [FAIL],
+}],  # 'not temporal'
+
 ['not i18n', {
   # Unicode canonicalization is not available with i18n turned off.
   'built-ins/String/prototype/localeCompare/15.5.4.9_CE': [SKIP],
@@ -326,14 +428,6 @@
   'built-ins/String/prototype/toLowerCase/supplementary_plane': [FAIL],
   'built-ins/String/prototype/toLocaleUpperCase/supplementary_plane': [FAIL],
   'built-ins/String/prototype/toUpperCase/supplementary_plane': [FAIL],
-
-  # Locale-sensitive case-conversion is not available with i18n off.
-  'intl402/String/prototype/toLocaleLowerCase/special_casing_Azeri': [FAIL],
-  'intl402/String/prototype/toLocaleLowerCase/special_casing_Lithuanian': [FAIL],
-  'intl402/String/prototype/toLocaleLowerCase/special_casing_Turkish': [FAIL],
-  'intl402/String/prototype/toLocaleUpperCase/special_casing_Azeri': [FAIL],
-  'intl402/String/prototype/toLocaleUpperCase/special_casing_Lithuanian': [FAIL],
-  'intl402/String/prototype/toLocaleUpperCase/special_casing_Turkish': [FAIL],
 
   # Unicode features unavaible without i18n, e.g. property escapes.
   'built-ins/RegExp/prototype/exec/regexp-builtin-exec-v-u-flag': [SKIP],
@@ -448,7 +542,11 @@
   'staging/sm/String/string-upper-lower-mapping': [FAIL],
 
   # UnicodeSets require i18n data
+  'built-ins/RegExp/unicodeSets/character-class-complement-ignorecase': [FAIL],
+  'built-ins/RegExp/unicodeSets/class-string-disjunction-ignorecase': [FAIL],
   'built-ins/RegExp/unicodeSets/generated/rgi-emoji-17.0': [FAIL],
+  'built-ins/RegExp/unicodeSets/property-escape-complement-ignorecase': [FAIL],
+  'built-ins/RegExp/unicodeSets/property-escape-ignorecase-simple-case-folding': [FAIL],
 }],  # not i18n
 
 
@@ -529,10 +627,6 @@
 }],  # msan == True
 
 ##############################################################################
-['variant == jitless', {
-  # https://crbug.com/v8/7777
-}], # variant == jitless
-
 ['variant == no_wasm_traps', {
   '*': [SKIP],
 }],  # variant == no_wasm_traps
@@ -552,29 +646,10 @@
   '*': [SKIP],  # only relevant for mjsunit tests.
 }],
 
-
-
-
 ####
 # Roll-watcher patch
 [ALWAYS, {
   'language/module-code/import-attributes/allow-nlt-before-with': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-####
-# Roll-watcher patch
-[ALWAYS, {
-  'intl402/DateTimeFormat/timezone-legacy-non-iana': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-####
-# Roll-watcher patch
-[ALWAYS, {
-  'intl402/DateTimeFormat/prototype/resolvedOptions/hourCycle-default': [SKIP],
 }],
 # End roll-watcher patch
 ####
@@ -599,21 +674,10 @@
 ####
 # Roll-watcher patch
 [ALWAYS, {
-  # https://github.com/tc39/test262/pull/4146
-  'intl402/DateTimeFormat/offset-timezone-no-unicode-minus-sign': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-
-####
-# Roll-watcher patch
-[ALWAYS, {
   'built-ins/TypedArray/prototype/reduce/resizable-buffer-grow-mid-iteration': [SKIP],
   'built-ins/TypedArray/prototype/reduce/resizable-buffer-shrink-mid-iteration': [SKIP],
   'harness/asyncHelpers-throwsAsync-func-throws-sync': [SKIP],
   'harness/asyncHelpers-throwsAsync-no-arg': [SKIP],
-  'intl402/NumberFormat/prototype/format/useGrouping-extended-en-IN': [SKIP],
 }],
 # End roll-watcher patch
 ####
@@ -637,18 +701,8 @@
 ####
 
 ####
-# Roll-watcher patch
-[ALWAYS, {
-  'intl402/DurationFormat/prototype/format/duration-out-of-range-3': [SKIP],
-  'intl402/DurationFormat/prototype/format/duration-out-of-range-4': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-####
 # import test262@d49db639a89df9cc2b6c02554beb41acaec95c38
 [ALWAYS, {
-  'staging/sm/class/superCallOrder': [FAIL],
   'staging/sm/class/superPropOrdering': [FAIL],
   'staging/sm/expressions/short-circuit-compound-assignment-property-key-evaluation': [FAIL],
   'staging/sm/extensions/recursion': [FAIL],
@@ -677,7 +731,6 @@
 ####
 # Roll-watcher patch
 [ALWAYS, {
-  'intl402/DurationFormat/prototype/format/digital-style-with-hours-display-auto-with-zero-hour': [SKIP],
   'staging/sm/lexical-environment/block-scoped-functions-deprecated-redecl': [SKIP],
   'staging/sm/lexical-environment/block-scoped-functions-hoisted-tdz': [SKIP],
   'staging/sm/lexical-environment/var-in-catch-body-annex-b-eval': [SKIP],
@@ -698,28 +751,9 @@
 # import test262@44d71fbe7dccabcc071cbe66cc4b105d896d3c2a
 [ALWAYS, {
  'built-ins/SuppressedError/order-of-args-evaluation': [SKIP],
- 'intl402/Locale/getters': [SKIP],
 }],
 # end import test262@44d71fbe7dccabcc071cbe66cc4b105d896d3c2a
 ###
-
-####
-# import test262@4ba104a21c5f8ede20ee5105bc89fa9693c2bfe1
-[ALWAYS, {
-  'intl402/DateTimeFormat/canonicalize-timezone': [FAIL],
-  'intl402/Intl/supportedValuesOf/timeZones-include-non-continental': [FAIL],
-}],
-# end import test262@44d71fbe7dccabcc071cbe66cc4b105d896d3c2a
-###
-
-####
-# Roll-watcher patch
-[ALWAYS, {
-  'intl402/DateTimeFormat/canonicalize-utc-timezone': [SKIP],
-}],
-# End roll-watcher patch
-####
-
 
 [ALWAYS, {
   'harness/verifyProperty-value-error': [SKIP],
@@ -739,8 +773,6 @@
 ####
 # Roll-watcher patch
 [ALWAYS, {
-  'intl402/String/prototype/toLocaleLowerCase/validates-all-locale-identifiers': [SKIP],
-  'intl402/String/prototype/toLocaleUpperCase/validates-all-locale-identifiers': [SKIP],
   'staging/sm/DataView/get-set-index-range': [SKIP],
   'staging/sm/Math/acosh-exact': [SKIP],
   'staging/sm/Math/atanh-exact': [SKIP],
@@ -785,27 +817,9 @@
 [ALWAYS, {
   'built-ins/ThrowTypeError/distinct-cross-realm': [SKIP],
   'built-ins/Uint8Array/prototype/setFromBase64/trailing-garbage': [SKIP],
-  'intl402/Intl/supportedValuesOf/calendars-required-by-intl-era-monthcode': [SKIP],
 }],
 # End roll-watcher patch
 ####
-
-####
-# Roll-watcher patch
-[ALWAYS, {
-  'intl402/DateTimeFormat/constructor-options-calendar-islamic-fallback': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-####
-# Roll-watcher patch
-[ALWAYS, {
-  'intl402/DateTimeFormat/prototype/formatToParts/era': [SKIP],
-}],
-# End roll-watcher patch
-####
-
 
 ####
 # import test262@bc5c6fe5bc9c82f031058e3bbe16bf3937a81fc5
@@ -819,67 +833,7 @@
 ####
 # Roll-watcher patch
 [ALWAYS, {
-  'intl402/Intl/supportedValuesOf/numberingSystems-with-simple-digit-mappings': [SKIP],
-  'intl402/NumberFormat/prototype/format/numbering-systems': [SKIP],
   'staging/sm/String/string-upper-lower-mapping': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-
-
-####
-# Roll-watcher patch
-[ALWAYS, {
-  'built-ins/Promise/allKeyed/extensible': [SKIP],
-  'built-ins/Promise/allKeyed/length': [SKIP],
-  'built-ins/Promise/allKeyed/name': [SKIP],
-  'built-ins/Promise/allKeyed/not-a-constructor': [SKIP],
-  'built-ins/Promise/allKeyed/prop-desc': [SKIP],
-  'built-ins/Promise/allKeyed/proto': [SKIP],
-  'built-ins/Promise/allSettledKeyed/extensible': [SKIP],
-  'built-ins/Promise/allSettledKeyed/length': [SKIP],
-  'built-ins/Promise/allSettledKeyed/name': [SKIP],
-  'built-ins/Promise/allSettledKeyed/not-a-constructor': [SKIP],
-  'built-ins/Promise/allSettledKeyed/prop-desc': [SKIP],
-  'built-ins/Promise/allSettledKeyed/proto': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-####
-# Roll-watcher patch
-[ALWAYS, {
-  'built-ins/Promise/allKeyed/arg-is-function': [SKIP],
-  'built-ins/Promise/allKeyed/arg-not-object-reject': [SKIP],
-  'built-ins/Promise/allKeyed/arg-not-object-reject-bigint': [SKIP],
-  'built-ins/Promise/allKeyed/key-order-preserved': [SKIP],
-  'built-ins/Promise/allKeyed/non-enumerable-properties-ignored': [SKIP],
-  'built-ins/Promise/allKeyed/prototype-keys-ignored': [SKIP],
-  'built-ins/Promise/allKeyed/reject-deferred': [SKIP],
-  'built-ins/Promise/allKeyed/reject-immed': [SKIP],
-  'built-ins/Promise/allKeyed/resolve-not-callable-reject-with-typeerror': [SKIP],
-  'built-ins/Promise/allKeyed/resolves-empty-object': [SKIP],
-  'built-ins/Promise/allKeyed/symbol-keys': [SKIP],
-  'built-ins/Promise/allSettledKeyed/arg-is-function': [SKIP],
-  'built-ins/Promise/allSettledKeyed/arg-not-object-reject': [SKIP],
-  'built-ins/Promise/allSettledKeyed/arg-not-object-reject-bigint': [SKIP],
-  'built-ins/Promise/allSettledKeyed/key-order-preserved': [SKIP],
-  'built-ins/Promise/allSettledKeyed/non-enumerable-properties-ignored': [SKIP],
-  'built-ins/Promise/allSettledKeyed/prototype-keys-ignored': [SKIP],
-  'built-ins/Promise/allSettledKeyed/resolve-not-callable-reject-with-typeerror': [SKIP],
-  'built-ins/Promise/allSettledKeyed/resolved-all-fulfilled': [SKIP],
-  'built-ins/Promise/allSettledKeyed/resolved-all-mixed': [SKIP],
-  'built-ins/Promise/allSettledKeyed/resolved-all-rejected': [SKIP],
-  'built-ins/Promise/allSettledKeyed/resolves-empty-object': [SKIP],
-  'built-ins/Promise/allSettledKeyed/symbol-keys': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-####
-# Roll-watcher patch
-[ALWAYS, {
 }],
 # End roll-watcher patch
 ####
@@ -932,80 +886,6 @@
 ####
 # Roll-watcher patch
 [ALWAYS, {
-  'intl402/FallbackSymbol/per-realm': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-####
-# Roll-watcher patch
-[ALWAYS, {
-  'built-ins/Promise/allKeyed/capability-executor-not-callable': [SKIP],
-  'built-ins/Promise/allKeyed/ctx-ctor-constructed': [SKIP],
-  'built-ins/Promise/allKeyed/ctx-ctor-throws': [SKIP],
-  'built-ins/Promise/allKeyed/getownproperty-not-enumerable': [SKIP],
-  'built-ins/Promise/allKeyed/getownproperty-returns-undefined': [SKIP],
-  'built-ins/Promise/allKeyed/getownproperty-throws': [SKIP],
-  'built-ins/Promise/allKeyed/invoke-resolve-error-reject': [SKIP],
-  'built-ins/Promise/allKeyed/invoke-resolve-get-error-reject': [SKIP],
-  'built-ins/Promise/allKeyed/invoke-then-error-reject': [SKIP],
-  'built-ins/Promise/allKeyed/invoke-then-get-error-reject': [SKIP],
-  'built-ins/Promise/allKeyed/ownkeys-throws': [SKIP],
-  'built-ins/Promise/allKeyed/reject-last': [SKIP],
-  'built-ins/Promise/allKeyed/reject-second': [SKIP],
-  'built-ins/Promise/allKeyed/resolve-before-loop-exit': [SKIP],
-  'built-ins/Promise/allSettledKeyed/capability-executor-not-callable': [SKIP],
-  'built-ins/Promise/allSettledKeyed/ctx-ctor-constructed': [SKIP],
-  'built-ins/Promise/allSettledKeyed/ctx-ctor-throws': [SKIP],
-  'built-ins/Promise/allSettledKeyed/getownproperty-not-enumerable': [SKIP],
-  'built-ins/Promise/allSettledKeyed/getownproperty-returns-undefined': [SKIP],
-  'built-ins/Promise/allSettledKeyed/getownproperty-throws': [SKIP],
-  'built-ins/Promise/allSettledKeyed/invoke-resolve-error-reject': [SKIP],
-  'built-ins/Promise/allSettledKeyed/invoke-resolve-get-error-reject': [SKIP],
-  'built-ins/Promise/allSettledKeyed/invoke-then-error-reject': [SKIP],
-  'built-ins/Promise/allSettledKeyed/invoke-then-get-error-reject': [SKIP],
-  'built-ins/Promise/allSettledKeyed/ownkeys-throws': [SKIP],
-  'built-ins/Promise/allSettledKeyed/resolve-before-loop-exit': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-####
-# Roll-watcher patch
-[ALWAYS, {
-  'built-ins/Promise/allKeyed/capability-resolve-throws-reject': [SKIP],
-  'built-ins/Promise/allKeyed/get-value-not-called-for-non-enumerable': [SKIP],
-  'built-ins/Promise/allKeyed/get-value-throws-reject': [SKIP],
-  'built-ins/Promise/allKeyed/invoke-resolve-custom': [SKIP],
-  'built-ins/Promise/allKeyed/invoke-resolve-get-once': [SKIP],
-  'built-ins/Promise/allKeyed/invoke-resolve-return': [SKIP],
-  'built-ins/Promise/allKeyed/invoke-then-not-callable-reject': [SKIP],
-  'built-ins/Promise/allKeyed/non-enumerable-properties-only': [SKIP],
-  'built-ins/Promise/allKeyed/reject-first': [SKIP],
-  'built-ins/Promise/allKeyed/resolve-element-function-properties': [SKIP],
-  'built-ins/Promise/allKeyed/resolve-from-same-thenable': [SKIP],
-  'built-ins/Promise/allKeyed/resolve-missing-reject-with-typeerror': [SKIP],
-  'built-ins/Promise/allKeyed/result-property-descriptors': [SKIP],
-  'built-ins/Promise/allSettledKeyed/capability-resolve-throws-reject': [SKIP],
-  'built-ins/Promise/allSettledKeyed/element-function-properties': [SKIP],
-  'built-ins/Promise/allSettledKeyed/get-value-not-called-for-non-enumerable': [SKIP],
-  'built-ins/Promise/allSettledKeyed/get-value-throws-reject': [SKIP],
-  'built-ins/Promise/allSettledKeyed/invoke-resolve-custom': [SKIP],
-  'built-ins/Promise/allSettledKeyed/invoke-resolve-get-once': [SKIP],
-  'built-ins/Promise/allSettledKeyed/invoke-resolve-return': [SKIP],
-  'built-ins/Promise/allSettledKeyed/invoke-then-not-callable-reject': [SKIP],
-  'built-ins/Promise/allSettledKeyed/non-enumerable-properties-only': [SKIP],
-  'built-ins/Promise/allSettledKeyed/reject-from-same-thenable': [SKIP],
-  'built-ins/Promise/allSettledKeyed/resolve-from-same-thenable': [SKIP],
-  'built-ins/Promise/allSettledKeyed/resolve-missing-reject-with-typeerror': [SKIP],
-  'built-ins/Promise/allSettledKeyed/result-property-descriptors': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-####
-# Roll-watcher patch
-[ALWAYS, {
   'language/statements/await-using/initializer-Symbol.asyncDispose-disposed-at-end-of-imported-module': [SKIP],
   'language/statements/await-using/initializer-Symbol.dispose-disposed-at-end-of-imported-module': [SKIP],
   'language/statements/using/initializer-disposed-at-end-of-imported-module': [SKIP],
@@ -1016,104 +896,7 @@
 ####
 # Roll-watcher patch
 [ALWAYS, {
-  'built-ins/Iterator/prototype/chunks/argument-effect-order': [SKIP],
-  'built-ins/Iterator/prototype/chunks/argument-validation-failure-close-throws': [SKIP],
-  'built-ins/Iterator/prototype/chunks/argument-validation-failure-closes-underlying': [SKIP],
-  'built-ins/Iterator/prototype/chunks/callable': [SKIP],
-  'built-ins/Iterator/prototype/chunks/chunkSize-out-of-range': [SKIP],
-  'built-ins/Iterator/prototype/chunks/chunks-evenly-divisible': [SKIP],
-  'built-ins/Iterator/prototype/chunks/chunks-last-chunk-partial': [SKIP],
-  'built-ins/Iterator/prototype/chunks/chunks-size-1': [SKIP],
-  'built-ins/Iterator/prototype/chunks/chunks-size-larger-than-iterator': [SKIP],
-  'built-ins/Iterator/prototype/chunks/exhaustion-does-not-call-return': [SKIP],
-  'built-ins/Iterator/prototype/chunks/get-next-method-only-once': [SKIP],
-  'built-ins/Iterator/prototype/chunks/get-next-method-throws': [SKIP],
-  'built-ins/Iterator/prototype/chunks/get-return-method-throws': [SKIP],
-  'built-ins/Iterator/prototype/chunks/is-function': [SKIP],
-  'built-ins/Iterator/prototype/chunks/iterator-already-exhausted': [SKIP],
-  'built-ins/Iterator/prototype/chunks/iterator-return-method-throws': [SKIP],
-  'built-ins/Iterator/prototype/chunks/length': [SKIP],
-  'built-ins/Iterator/prototype/chunks/name': [SKIP],
-  'built-ins/Iterator/prototype/chunks/next-method-returns-non-object': [SKIP],
-  'built-ins/Iterator/prototype/chunks/next-method-returns-throwing-done': [SKIP],
-  'built-ins/Iterator/prototype/chunks/next-method-returns-throwing-value': [SKIP],
-  'built-ins/Iterator/prototype/chunks/next-method-returns-throwing-value-done': [SKIP],
-  'built-ins/Iterator/prototype/chunks/next-method-throws': [SKIP],
-  'built-ins/Iterator/prototype/chunks/prop-desc': [SKIP],
-  'built-ins/Iterator/prototype/chunks/proto': [SKIP],
-  'built-ins/Iterator/prototype/chunks/result-is-iterator': [SKIP],
-  'built-ins/Iterator/prototype/chunks/return-is-forwarded-to-underlying-iterator': [SKIP],
-  'built-ins/Iterator/prototype/chunks/return-is-not-forwarded-after-exhaustion': [SKIP],
-  'built-ins/Iterator/prototype/chunks/this-non-callable-next': [SKIP],
-  'built-ins/Iterator/prototype/chunks/this-plain-iterator': [SKIP],
-  'built-ins/Iterator/prototype/chunks/throws-typeerror-when-generator-is-running': [SKIP],
-  'built-ins/Iterator/prototype/chunks/underlying-iterator-advanced-in-parallel': [SKIP],
-  'built-ins/Iterator/prototype/chunks/underlying-iterator-closed-in-parallel': [SKIP],
-  'built-ins/Iterator/prototype/chunks/yields-distinct-arrays': [SKIP],
-  'built-ins/Iterator/prototype/windows/argument-effect-order': [SKIP],
-  'built-ins/Iterator/prototype/windows/argument-validation-failure-close-throws': [SKIP],
-  'built-ins/Iterator/prototype/windows/argument-validation-failure-closes-underlying': [SKIP],
-  'built-ins/Iterator/prototype/windows/callable': [SKIP],
-  'built-ins/Iterator/prototype/windows/exhaustion-does-not-call-return': [SKIP],
-  'built-ins/Iterator/prototype/windows/get-next-method-only-once': [SKIP],
-  'built-ins/Iterator/prototype/windows/get-next-method-throws': [SKIP],
-  'built-ins/Iterator/prototype/windows/get-return-method-throws': [SKIP],
-  'built-ins/Iterator/prototype/windows/is-function': [SKIP],
-  'built-ins/Iterator/prototype/windows/iterator-already-exhausted': [SKIP],
-  'built-ins/Iterator/prototype/windows/iterator-return-method-throws': [SKIP],
-  'built-ins/Iterator/prototype/windows/length': [SKIP],
-  'built-ins/Iterator/prototype/windows/name': [SKIP],
-  'built-ins/Iterator/prototype/windows/next-method-returns-non-object': [SKIP],
-  'built-ins/Iterator/prototype/windows/next-method-returns-throwing-done': [SKIP],
-  'built-ins/Iterator/prototype/windows/next-method-returns-throwing-value': [SKIP],
-  'built-ins/Iterator/prototype/windows/next-method-returns-throwing-value-done': [SKIP],
-  'built-ins/Iterator/prototype/windows/next-method-throws': [SKIP],
-  'built-ins/Iterator/prototype/windows/prop-desc': [SKIP],
-  'built-ins/Iterator/prototype/windows/proto': [SKIP],
-  'built-ins/Iterator/prototype/windows/result-is-iterator': [SKIP],
-  'built-ins/Iterator/prototype/windows/return-is-forwarded-to-underlying-iterator': [SKIP],
-  'built-ins/Iterator/prototype/windows/return-is-not-forwarded-after-exhaustion': [SKIP],
-  'built-ins/Iterator/prototype/windows/this-non-callable-next': [SKIP],
-  'built-ins/Iterator/prototype/windows/this-plain-iterator': [SKIP],
-  'built-ins/Iterator/prototype/windows/throws-typeerror-when-generator-is-running': [SKIP],
-  'built-ins/Iterator/prototype/windows/underlying-iterator-advanced-in-parallel': [SKIP],
-  'built-ins/Iterator/prototype/windows/underlying-iterator-closed-in-parallel': [SKIP],
-  'built-ins/Iterator/prototype/windows/undersized-default': [SKIP],
-  'built-ins/Iterator/prototype/windows/windowSize-out-of-range': [SKIP],
-  'built-ins/Iterator/prototype/windows/windows-allow-partial': [SKIP],
-  'built-ins/Iterator/prototype/windows/windows-basic': [SKIP],
-  'built-ins/Iterator/prototype/windows/windows-size-1': [SKIP],
-  'built-ins/Iterator/prototype/windows/windows-size-3': [SKIP],
-  'built-ins/Iterator/prototype/windows/yields-distinct-arrays': [SKIP],
   'staging/source-phase-imports/module-source-prototype-chain': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-####
-# Roll-watcher patch
-[ALWAYS, {
-  'intl402/Locale/constructor-options-firstDayOfWeek-valid': [SKIP],
-  'intl402/Locale/constructor-unicode-extension-uvalue-yes': [SKIP],
-  'intl402/Locale/prototype/calendar/canonicalize-case': [SKIP],
-  'intl402/Locale/prototype/collation/canonicalize-case': [SKIP],
-  'intl402/Locale/prototype/firstDayOfWeek/valid-id': [SKIP],
-  'intl402/Locale/prototype/firstDayOfWeek/valid-options': [SKIP],
-  'intl402/Locale/prototype/numberingSystem/canonicalize-case': [SKIP],
-}],
-# End roll-watcher patch
-####
-
-####
-# Roll-watcher patch
-[ALWAYS, {
-  'intl402/Locale/prototype/getCollations/preferred-from-unicode-extension-true-empty': [SKIP],
-  'intl402/Locale/prototype/getNumberingSystems/preferred-from-unicode-extension-true-empty': [SKIP],
-  'intl402/Locale/prototype/getTextInfo/language-subtag-with-more-than-three-letters': [SKIP],
-  'intl402/Locale/prototype/getTextInfo/script-metadata-rtl-is-unknown': [SKIP],
-  'intl402/Locale/prototype/getTextInfo/script-metadata-unlisted-language-script-is-rtl': [SKIP],
-  'intl402/Locale/prototype/getTextInfo/script-subtag-missing': [SKIP],
-  'intl402/Locale/prototype/getTextInfo/script-unregistered-or-privateuse': [SKIP],
 }],
 # End roll-watcher patch
 ####

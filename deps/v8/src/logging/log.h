@@ -221,8 +221,7 @@ class V8FileLogger : public LogEventListener {
       Address code_start, Tagged<TrustedByteArray> source_position_table,
       JitCodeEvent::CodeType code_type);
 #if V8_ENABLE_WEBASSEMBLY
-  void WasmCodeLinePosInfoRecordEvent(
-      Address code_start, base::Vector<const uint8_t> source_position_table);
+  void WasmCodeLinePosInfoRecordEvent(const wasm::WasmCode* code);
 #endif  // V8_ENABLE_WEBASSEMBLY
 
   void CodeNameEvent(Address addr, int pos, const char* code_name);

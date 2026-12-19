@@ -1,0 +1,402 @@
+// Copyright 2026 the V8 project authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include 'src/builtins/builtins-promise.h'
+
+namespace runtime {
+extern transitioning runtime NewTypeError(
+    implicit context: Context)(Smi, JSAny): JSAny;
+}
+
+namespace promise {
+
+type PromiseAllKeyedResolveElementContext extends
+    PromiseAllResolveElementContext;
+extern enum PromiseAllKeyedResolveElementContextSlots extends intptr
+    constexpr 'PromiseBuiltins::PromiseAllKeyedResolveElementContextSlots' {
+  kPromiseAllKeyedResolveElementKeysSlot:
+      Slot<PromiseAllKeyedResolveElementContext, FixedArray>,
+  kPromiseAllKeyedResolveElementLength
+}
+
+// https://tc39.es/proposal-await-dictionary/#sec-createkeyedpromisecombinatorresultobject
+// CreateKeyedPromiseCombinatorResultObject ( entries )
+transitioning macro CreateKeyedPromiseCombinatorResultObject(
+    implicit context: Context)(nativeContext: NativeContext, keys: FixedArray,
+    values: FixedArray): JSObject {
+  const length: intptr = keys.length_intptr;
+  dcheck(values.length_intptr == length);
+
+  // 1. Let obj be OrdinaryObjectCreate(null).
+  // Cap initial entry count so the dictionary stays in regular young space
+  // (avoiding oversized unused dictionaries for large arrays of
+  // integer-index keys and keeping the argument safely within
+  // NameDictionary::kMaxCapacity); CreateDataProperty grows it via runtime
+  // when more entries are added.
+  const kMaxInitialEntries: intptr =
+      FromConstexpr<intptr>(kNameDictionaryMaxRegularCapacity) >> 1;
+  const initialEntries =
+      length < kMaxInitialEntries ? length : kMaxInitialEntries;
+  const properties = AllocateNameDictionary(initialEntries);
+  const nullProtoMap = LoadSlowObjectWithNullPrototypeMap(nativeContext);
+  const obj = AllocateJSObjectFromMap(nullProtoMap, properties);
+
+  // 2. For each Record { [[Key]], [[Value]] } entry of entries, do
+  for (let i: intptr = 0; i < length; ++i) {
+    const key = Cast<AnyName>(keys.objects[i]) otherwise unreachable;
+    const value = Cast<JSAny>(values.objects[i]) otherwise unreachable;
+    // a. Perform ! CreateDataPropertyOrThrow(obj, entry.[[Key]],
+    //    entry.[[Value]]).
+    // TODO(540020490): This currently resolves to Runtime::kCreateDataProperty;
+    // switch to Builtin::kCreateDataProperty or inline AddToDictionary.
+    CreateDataProperty(obj, key, value);
+  }
+
+  // 3. Return obj.
+  return obj;
+}
+
+// Creates the context shared by all Promise.allKeyed / Promise.allSettledKeyed
+// element closures for a single call. Individual closure indices are stored in
+// the identity hash field of each closure JSFunction (1-based, because 0 is
+// kPropertyArrayNoHashSentinel).
+macro CreatePromiseAllKeyedResolveElementContext(
+    implicit context: Context)(capability: PromiseCapability,
+    nativeContext: NativeContext): PromiseAllKeyedResolveElementContext {
+  const resolveContext = CreatePromiseAllResolveElementContext<
+      PromiseAllKeyedResolveElementContext>(
+      capability, nativeContext,
+      PromiseAllKeyedResolveElementContextSlots::
+          kPromiseAllKeyedResolveElementLength);
+  InitContextSlot(
+      resolveContext,
+      PromiseAllKeyedResolveElementContextSlots::
+          kPromiseAllKeyedResolveElementKeysSlot,
+      kEmptyFixedArray);
+  return resolveContext;
+}
+
+const kPromiseAllKeyedResolveElementClosureSharedFun: constexpr intptr
+    generates 'static_cast<intptr_t>(RootIndex::kPromiseAllKeyedResolveElementClosureSharedFun)'
+    ;
+struct PromiseAllKeyedResolveElementFunctor {
+  macro Call(
+      implicit context: Context)(
+      resolveElementContext: PromiseAllKeyedResolveElementContext,
+      nativeContext: NativeContext, index: Smi,
+      _capability: PromiseCapability): Callable {
+    return CreatePromiseAllResolveElementFunction(
+        resolveElementContext, index, nativeContext,
+        kPromiseAllKeyedResolveElementClosureSharedFun);
+  }
+}
+
+const kPromiseAllSettledKeyedResolveElementClosureSharedFun: constexpr intptr
+    generates 'static_cast<intptr_t>(RootIndex::kPromiseAllSettledKeyedResolveElementClosureSharedFun)'
+    ;
+struct PromiseAllSettledKeyedResolveElementFunctor {
+  macro Call(
+      implicit context: Context)(
+      resolveElementContext: PromiseAllKeyedResolveElementContext,
+      nativeContext: NativeContext, index: Smi,
+      _capability: PromiseCapability): Callable {
+    return CreatePromiseAllResolveElementFunction(
+        resolveElementContext, index, nativeContext,
+        kPromiseAllSettledKeyedResolveElementClosureSharedFun);
+  }
+}
+
+const kPromiseAllSettledKeyedRejectElementClosureSharedFun: constexpr intptr
+    generates 'static_cast<intptr_t>(RootIndex::kPromiseAllSettledKeyedRejectElementClosureSharedFun)'
+    ;
+struct PromiseAllSettledKeyedRejectElementFunctor {
+  macro Call(
+      implicit context: Context)(
+      resolveElementContext: PromiseAllKeyedResolveElementContext,
+      nativeContext: NativeContext, index: Smi,
+      _capability: PromiseCapability): Callable {
+    return CreatePromiseAllResolveElementFunction(
+        resolveElementContext, index, nativeContext,
+        kPromiseAllSettledKeyedRejectElementClosureSharedFun);
+  }
+}
+
+struct PromiseAllKeyedBuildResultFunctor {
+  transitioning macro Call(
+      implicit context: Context)(
+      resolveElementContext: PromiseAllKeyedResolveElementContext,
+      nativeContext: NativeContext, values: FixedArray): JSAny {
+    const keys = *ContextSlot(
+        resolveElementContext,
+        PromiseAllKeyedResolveElementContextSlots::
+            kPromiseAllKeyedResolveElementKeysSlot);
+    // Clear the keys slot before resolving so it doesn't stay alive past
+    // settlement.
+    *ContextSlot(
+        resolveElementContext,
+        PromiseAllKeyedResolveElementContextSlots::
+            kPromiseAllKeyedResolveElementKeysSlot) = kEmptyFixedArray;
+    return CreateKeyedPromiseCombinatorResultObject(
+        nativeContext, keys, values);
+  }
+}
+
+// https://tc39.es/proposal-await-dictionary/#sec-performpromiseallkeyed
+// Abstract closure steps for onFulfilled (PerformPromiseAllKeyed step 5.b.v)
+// and onRejected (PerformPromiseAllKeyed step 5.b.x.2).
+// Implemented via PromiseAllResolveElementClosure (shared with Promise.all and
+// Promise.allSettled), differing only in building the null-prototype result
+// object via PromiseAllKeyedBuildResultFunctor.
+transitioning macro PromiseAllKeyedResolveElementClosure<F: type>(
+    implicit context: Context)(value: JSAny, function: JSFunction,
+    wrapResultFunctor: F): JSAny {
+  dcheck(
+      context.length ==
+      SmiTag(
+          PromiseAllKeyedResolveElementContextSlots::
+              kPromiseAllKeyedResolveElementLength));
+  const context = %RawDownCast<PromiseAllKeyedResolveElementContext>(context);
+  return PromiseAllResolveElementClosure(
+      value, function, wrapResultFunctor, PromiseAllKeyedBuildResultFunctor{});
+}
+
+// TODO(540020490): Handle these 3 closures in Isolate::CaptureAsyncStackTrace
+// and CallSiteInfo so async stack traces across Promise.allKeyed /
+// Promise.allSettledKeyed are not truncated.
+transitioning javascript builtin PromiseAllKeyedResolveElementClosure(
+    js-implicit context: Context, receiver: JSAny, target: JSFunction)(
+    value: JSAny): JSAny {
+  return PromiseAllKeyedResolveElementClosure(
+      value, target, PromiseAllWrapResultAsFulfilledFunctor{});
+}
+
+transitioning javascript builtin PromiseAllSettledKeyedResolveElementClosure(
+    js-implicit context: Context, receiver: JSAny, target: JSFunction)(
+    value: JSAny): JSAny {
+  return PromiseAllKeyedResolveElementClosure(
+      value, target, PromiseAllSettledWrapResultAsFulfilledFunctor{});
+}
+
+transitioning javascript builtin PromiseAllSettledKeyedRejectElementClosure(
+    js-implicit context: Context, receiver: JSAny, target: JSFunction)(
+    value: JSAny): JSAny {
+  return PromiseAllKeyedResolveElementClosure(
+      value, target, PromiseAllSettledWrapResultAsRejectedFunctor{});
+}
+
+// https://tc39.es/proposal-await-dictionary/#sec-performpromiseallkeyed
+// PerformPromiseAllKeyed ( variant, promises, ctor, resultCapability,
+//                          promiseResolve )
+transitioning macro PerformPromiseAllKeyed<F1: type, F2: type>(
+    implicit context: Context)(nativeContext: NativeContext,
+    promises: JSReceiver, ctor: Constructor,
+    resultCapability: PromiseCapability, promiseResolve: JSAny,
+    createResolveElementFunctor: F1, createRejectElementFunctor: F2,
+    methodName: constexpr string): JSAny {
+  const promise = resultCapability.promise;
+  const resolve = resultCapability.resolve;
+  const reject = resultCapability.reject;
+
+  // For catch prediction, don't treat the .then calls as handling rejections;
+  // instead, recurse outwards.
+  if (IsDebugActive()) deferred {
+    SetPropertyStrict(context, reject, kPromiseForwardingHandlerSymbol, True);
+  }
+
+  // 1. Let allKeys be ? promises.[[OwnPropertyKeys]]().
+  const allKeysJSArray = GetOwnPropertyKeys(promises, SmiConstant(0));
+  const allKeys =
+      Cast<FixedArray>(allKeysJSArray.elements) otherwise unreachable;
+  const allKeysLen: intptr = allKeys.length_intptr;
+  dcheck(Convert<intptr>(allKeysJSArray.length) == allKeysLen);
+
+  // 2. Let entries be a new empty List.
+  // Represented as two parallel FixedArrays: keys (compacted in place into
+  // the freshly allocated {allKeys} buffer) and values (stored in the resolve
+  // element context).
+
+  // 3. Let remainingElementsCount be the Record { [[Value]]: 1 }.
+  // Stored as kPromiseAllResolveElementRemainingSlot (initialized to 1) in
+  // {resolveElementContext}, shared by the loop and all element closures.
+  const resolveElementContext = CreatePromiseAllKeyedResolveElementContext(
+      resultCapability, nativeContext);
+
+  // 4. Let index be 0.
+  let index: intptr = 0;
+
+  // 5. For each element key of allKeys, do
+  for (let i: intptr = 0; i < allKeysLen; ++i) {
+    const key = Cast<AnyName>(allKeys.objects[i]) otherwise unreachable;
+
+    // a. Let propertyDesc be ? promises.[[GetOwnProperty]](key).
+    // TODO(540020490): Avoid allocating a PropertyDescriptorObject just to
+    // inspect the enumerable attribute (see also Iterator.zipKeyed in
+    // src/builtins/iterator-helpers.tq, https://crbug.com/465357675).
+    const propertyDesc = reflect::GetOwnPropertyDescriptor(promises, key);
+
+    // b. If propertyDesc is not undefined and propertyDesc.[[Enumerable]] is
+    //    true, then
+    if (propertyDesc != Undefined) {
+      const descObj =
+          Cast<PropertyDescriptorObject>(propertyDesc) otherwise unreachable;
+      if (descObj.flags.has_enumerable && descObj.flags.is_enumerable) {
+        // i. Let propertyValue be ? Get(promises, key).
+        const propertyValue = GetProperty(promises, key);
+
+        // (Steps iii-xii are implemented in the helper macro, shared with
+        // Promise.all and Promise.allSettled. It resolves {propertyValue},
+        // creates onFulfilled/onRejected closures, increments
+        // remainingElementsCount, and invokes "then". It expects a 1-based Smi
+        // index because 0 is kPropertyArrayNoHashSentinel; index + 1 is at
+        // most kPropertyArrayHashFieldMax, which always fits in a Smi.)
+        PerformPromiseAllElement(
+            nativeContext, ctor, resultCapability, promiseResolve,
+            resolveElementContext, SmiTag(index + 1), propertyValue,
+            createResolveElementFunctor, createRejectElementFunctor,
+            methodName);
+
+        // ii. Append the Record { [[Key]]: key, [[Value]]: undefined } to
+        //     entries.
+        // Performed after steps iii-xii by compacting {key} in place into
+        // {allKeys}. This is unobservable because {allKeys} is unshared,
+        // index <= i, remainingElementsCount stays >= 1 in the loop,
+        // and KeysSlot is populated after the loop.
+        dcheck(index <= i);
+        if (index != i) {
+          allKeys.objects[index] = key;
+        }
+
+        // xiii. Set index to index + 1.
+        index += 1;
+      }
+    }
+  }
+
+  // Finalize the keys array.
+  const finalKeys = index == allKeysLen ?
+      allKeys :
+      ExtractFixedArray(allKeys, 0, index, index, TheHole);
+
+  // 6. Set remainingElementsCount.[[Value]] to
+  //    remainingElementsCount.[[Value]] - 1.
+  const remainingElementsCount = -- *ContextSlot(
+      resolveElementContext,
+      PromiseAllResolveElementContextSlots::
+          kPromiseAllResolveElementRemainingSlot);
+  check(remainingElementsCount >= 0);
+
+  const valuesRef:&FixedArray = ContextSlot(
+      resolveElementContext,
+      PromiseAllResolveElementContextSlots::
+          kPromiseAllResolveElementValuesSlot);
+  const values = *valuesRef;
+
+  if (remainingElementsCount > 0) {
+    // Store the finalized keys list and pre-allocate the values backing store
+    // to {index}, preserving any entries that were already settled
+    // synchronously during the loop.
+    *ContextSlot(
+        resolveElementContext,
+        PromiseAllKeyedResolveElementContextSlots::
+            kPromiseAllKeyedResolveElementKeysSlot) = finalKeys;
+    const oldCapacity = values.length_intptr;
+    if (oldCapacity < index) {
+      *valuesRef =
+          ExtractFixedArray(values, 0, oldCapacity, index, PromiseHole);
+    }
+  } else deferred {
+    // 7. If remainingElementsCount.[[Value]] = 0, then
+    //    a. NOTE: This can happen even if entries is non-empty if an
+    //       ill-behaved thenable synchronously invoked the callback passed to
+    //       its "then" method.
+    dcheck(values.length_intptr == index);
+
+    // Clear the slot so values do not stay alive past settlement.
+    *valuesRef = kEmptyFixedArray;
+
+    //    b. Let result be CreateKeyedPromiseCombinatorResultObject(entries).
+    const result = CreateKeyedPromiseCombinatorResultObject(
+        nativeContext, finalKeys, values);
+
+    //    c. Perform ? Call(resultCapability.[[Resolve]], undefined,
+    //       « result »).
+    Call(nativeContext, UnsafeCast<JSAny>(resolve), Undefined, result);
+  }
+
+  // 8. Return resultCapability.[[Promise]].
+  return promise;
+}
+
+transitioning macro GeneratePromiseAllKeyed<F1: type, F2: type>(
+    implicit context: Context)(receiver: JSAny, promises: JSAny,
+    createResolveElementFunctor: F1, createRejectElementFunctor: F2,
+    methodName: constexpr string): JSAny {
+  const nativeContext = LoadNativeContext(context);
+
+  // 1. Let ctor be the this value.
+  const receiver = Cast<JSReceiver>(receiver)
+      otherwise ThrowTypeError(MessageTemplate::kCalledOnNonObject, methodName);
+
+  // 2. Let promiseCapability be ? NewPromiseCapability(ctor).
+  // Don't fire debugEvent so that forwarding the rejection through the
+  // combinator does not trigger redundant ExceptionEvents.
+  const promiseCapability = NewPromiseCapability(receiver, False);
+
+  // NewPromiseCapability guarantees that receiver is a Constructor.
+  dcheck(Is<Constructor>(receiver));
+  const ctor = UnsafeCast<Constructor>(receiver);
+
+  try {
+    // 3. Let promiseResolve be Completion(GetPromiseResolve(ctor)).
+    const promiseResolve = GetPromiseResolve(nativeContext, ctor);
+
+    const promisesObj = Cast<JSReceiver>(promises) otherwise PromisesNotObject;
+
+    // 6. Let result be Completion(PerformPromiseAllKeyed(variant, promises,
+    //    ctor, promiseCapability, promiseResolve)).
+    // 8. Return promiseCapability.[[Promise]].
+    // (The variant, ~all~ or ~all-settled~, is encoded in the functor types F1
+    // and F2 of createResolveElementFunctor and createRejectElementFunctor.)
+    return PerformPromiseAllKeyed(
+        nativeContext, promisesObj, ctor, promiseCapability, promiseResolve,
+        createResolveElementFunctor, createRejectElementFunctor, methodName);
+  } catch (e, _message) deferred {
+    // 4. IfAbruptRejectPromise(promiseResolve, promiseCapability).
+    // 7. IfAbruptRejectPromise(result, promiseCapability).
+    goto Reject(e);
+  } label PromisesNotObject deferred {
+    // 5. If promises is not an Object, then
+    //    a. Let error be a newly created TypeError object.
+    const error = runtime::NewTypeError(
+        SmiConstant(MessageTemplate::kArgumentIsNonObject),
+        StringConstant(methodName));
+    //    b. Perform ? Call(promiseCapability.[[Reject]], undefined, « error »).
+    //    c. Return promiseCapability.[[Promise]].
+    goto Reject(error);
+  } label Reject(e: JSAny) deferred {
+    const reject = UnsafeCast<JSAny>(promiseCapability.reject);
+    Call(context, reject, Undefined, e);
+    return promiseCapability.promise;
+  }
+}
+
+// https://tc39.es/proposal-await-dictionary/#sec-promise.allkeyed
+// Promise.allKeyed ( promises )
+transitioning javascript builtin PromiseAllKeyed(
+    js-implicit context: Context, receiver: JSAny)(promises: JSAny): JSAny {
+  return GeneratePromiseAllKeyed(
+      receiver, promises, PromiseAllKeyedResolveElementFunctor{},
+      PromiseAllRejectElementFunctor{}, 'Promise.allKeyed');
+}
+
+// https://tc39.es/proposal-await-dictionary/#sec-promise.allsettledkeyed
+// Promise.allSettledKeyed ( promises )
+transitioning javascript builtin PromiseAllSettledKeyed(
+    js-implicit context: Context, receiver: JSAny)(promises: JSAny): JSAny {
+  return GeneratePromiseAllKeyed(
+      receiver, promises, PromiseAllSettledKeyedResolveElementFunctor{},
+      PromiseAllSettledKeyedRejectElementFunctor{}, 'Promise.allSettledKeyed');
+}
+
+}  // namespace promise

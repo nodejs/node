@@ -195,6 +195,12 @@ bool ValuesEquivalent(const WasmValue& init_lhs, const WasmValue& init_rhs,
                        Cast<WasmCustomMap>(rhs_ref))) {
         return false;
       }
+    } else if (IsWasmCustomMapWrapper(lhs_ref)) {
+      if (!IsWasmCustomMapWrapper(rhs_ref)) return false;
+      if (!CheckStruct(Cast<WasmCustomMapWrapper>(lhs_ref)->wrapped(),
+                       Cast<WasmCustomMapWrapper>(rhs_ref)->wrapped())) {
+        return false;
+      }
     } else if (IsWasmArray(lhs_ref)) {
       if (!IsWasmArray(rhs_ref)) return false;
       if (!CheckArray(Cast<WasmArray>(lhs_ref), Cast<WasmArray>(rhs_ref))) {
@@ -251,6 +257,9 @@ void PrintValue(std::ostream& os, const WasmValue& value) {
         os << current_val.to_string();
       } else if (current_val.type().is_ref()) {
         Tagged<Object> ref = *current_val.to_ref();
+        if (IsWasmCustomMapWrapper(ref)) {
+          ref = Cast<WasmCustomMapWrapper>(ref)->wrapped();
+        }
         if (IsNull(ref) || IsWasmNull(ref)) {
           os << "null";
           continue;
@@ -1276,6 +1285,7 @@ void EnableExperimentalWasmFeatures(v8::Isolate* isolate) {
       // The "pure Wasm" part of this proposal is considered ready for
       // fuzzing, the JS-related part (prototypes etc) not yet.
       v8_flags.wasm_custom_descriptors.Set(true);
+      v8_flags.wasm_merged_descriptors.Set(true);
 
 #ifdef V8_ENABLE_WASM_SIMD256_REVEC
       // Fuzz revectorization, which is otherwise still considered experimental.
@@ -1284,7 +1294,7 @@ void EnableExperimentalWasmFeatures(v8::Isolate* isolate) {
 
 #if V8_TARGET_ARCH_ARM64
       // Fuzz the Wasm SIMD optimizations in Turboshaft for aarch64.
-      v8_flags.future_wasm_simd_opt.Set(true);
+      v8_flags.wasm_deep_shuffle_opt.Set(true);
       v8_flags.wasm_deinterleave_loads.Set(true);
 #endif  // V8_TARGET_ARCH_ARM64
 
@@ -1348,9 +1358,8 @@ int WasmExecutionFuzzer::FuzzWasmModule(base::Vector<const uint8_t> data,
   // the flag by itself.
   EnableExperimentalWasmFeatures(isolate);
 
-  // Allow mixed old and new EH instructions in the same module for fuzzing, to
-  // help us test the interaction between the two EH proposals without requiring
-  // multiple modules.
+  // Allow mixing legacy EH with new EH and other new Wasm features in the same
+  // module for fuzzing.
   v8_flags.wasm_allow_mixed_eh_for_testing.Set(true);
 
   AccountingAllocator allocator;

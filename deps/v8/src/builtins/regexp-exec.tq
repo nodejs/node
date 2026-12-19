@@ -23,6 +23,24 @@ transitioning builtin RegExpPrototypeExecSlow(
   return RegExpPrototypeExecBodySlow(regexp, string);
 }
 
+transitioning builtin RegExpPrototypeExecFast(
+    implicit context: Context)(regexp: JSRegExp, string: String): JSAny {
+  dcheck(IsFastRegExpNoPrototype(regexp));
+  return RegExpPrototypeExecBodyFast(regexp, string);
+}
+
+// Exec for a regexp that is neither global nor sticky, given only its data.
+// Such a regexp starts at index 0 and leaves lastIndex alone, so exec does not
+// need the JSRegExp.
+transitioning builtin RegExpExecDataFast(
+    implicit context: Context)(data: RegExpData, string: String): JSAny {
+  dcheck((SmiUntag(data.flags) & IntPtrConstant(kGlobalOrSticky)) == 0);
+  const lastIndex = SmiConstant(0);
+  const matchIndices = RegExpExecInternal_Single(data, string, lastIndex)
+      otherwise return Null;
+  return ConstructNewResultFromMatchInfo(data, matchIndices, string, lastIndex);
+}
+
 extern macro RegExpBuiltinsAssembler::IsFastRegExpNoPrototype(
     implicit context: Context)(Object): bool;
 

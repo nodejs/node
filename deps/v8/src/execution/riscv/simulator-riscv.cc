@@ -58,6 +58,7 @@
 
 #include "src/base/bits.h"
 #include "src/base/overflowing-math.h"
+#include "src/base/platform/yield-processor.h"
 #include "src/base/unique-array.h"
 #include "src/base/vector.h"
 #include "src/codegen/assembler-inl.h"
@@ -1739,15 +1740,29 @@ class RiscvDebugger {
   bool GetValue(const char* desc, sreg_t* value);
 };
 
-#define UNSUPPORTED()                                                  \
-  std::array<char, 256> buffer;                                        \
-  disasm::NameConverter converter;                                     \
-  disasm::Disassembler dasm(converter);                                \
-  dasm.InstructionDecode(buffer, reinterpret_cast<uint8_t*>(&instr_)); \
-  printf("Sim: Unsupported inst. Func:%s Line:%d PC:0x%" REGIx_FORMAT, \
-         __FUNCTION__, __LINE__, get_pc());                            \
-  PrintF(" %-44s\n", buffer.data());                                   \
+namespace {
+
+// Out of line, so that the decoders that end in UNSUPPORTED() don't each set
+// up and check a stack protector for the disassembly buffer on every
+// instruction they simulate.
+[[noreturn]] V8_NOINLINE void UnsupportedInstruction(const char* function,
+                                                     int line, sreg_t pc,
+                                                     uint8_t* instr) {
+  std::array<char, 256> buffer;
+  disasm::NameConverter converter;
+  disasm::Disassembler dasm(converter);
+  dasm.InstructionDecode(buffer, instr);
+  printf("Sim: Unsupported inst. Func:%s Line:%d PC:0x%" REGIx_FORMAT, function,
+         line, pc);
+  PrintF(" %-44s\n", buffer.data());
   base::OS::Abort();
+}
+
+}  // namespace
+
+#define UNSUPPORTED()                                      \
+  UnsupportedInstruction(__FUNCTION__, __LINE__, get_pc(), \
+                         reinterpret_cast<uint8_t*>(&instr_))
 
 sreg_t RiscvDebugger::GetRegisterValue(int regnum) {
   if (regnum == kNumSimuRegisters) {
@@ -2343,6 +2358,8 @@ void RiscvDebugger::Debug() {
       }
     }
   }
+  // The commands may have set breakpoints, a watch or tracing.
+  sim_->UpdateInstructionChecks();
 
 #undef COMMAND_SIZE
 #undef ARG_SIZE
@@ -3168,6 +3185,15 @@ void Simulator::TraceMemWrDouble(sreg_t addr, double value) {
 }
 // RISCV Memory Read/Write functions
 
+void Simulator::ReportBadMemoryAccess(bool is_write, sreg_t addr,
+                                      Instruction* instr) {
+  PrintF("Memory %s bad address: 0x%08" REGIx_FORMAT " , pc=0x%08" PRIxPTR
+         " \n",
+         is_write ? "write to" : "read from", addr,
+         reinterpret_cast<intptr_t>(instr));
+  DieOrDebug();
+}
+
 bool Simulator::ProbeMemory(uintptr_t address, uintptr_t access_size) {
 #if V8_ENABLE_WEBASSEMBLY && V8_TRAP_HANDLER_SUPPORTED
   DCHECK_GT(access_size, 0);
@@ -3190,12 +3216,9 @@ bool Simulator::ProbeMemory(uintptr_t address, uintptr_t access_size) {
 template <typename T>
 T Simulator::ReadMem(sreg_t addr, Instruction* instr) {
   CheckMemoryAccess(addr, get_register(sp));
-  if (addr >= 0 && addr < 0x400) {
+  if (V8_UNLIKELY(addr >= 0 && addr < 0x400)) {
     // This has to be a nullptr-dereference, drop into debugger.
-    PrintF("Memory read from bad address: 0x%08" REGIx_FORMAT
-           " , pc=0x%08" PRIxPTR " \n",
-           addr, reinterpret_cast<intptr_t>(instr));
-    DieOrDebug();
+    ReportBadMemoryAccess(false, addr, instr);
   }
 #if !defined(V8_COMPRESS_POINTERS) && defined(RISCV_HAS_NO_UNALIGNED)
   // check for natural alignment
@@ -3213,12 +3236,9 @@ T Simulator::ReadMem(sreg_t addr, Instruction* instr) {
 template <typename T>
 void Simulator::WriteMem(sreg_t addr, T value, Instruction* instr) {
   CheckMemoryAccess(addr, get_register(sp));
-  if (addr >= 0 && addr < 0x400) {
+  if (V8_UNLIKELY(addr >= 0 && addr < 0x400)) {
     // This has to be a nullptr-dereference, drop into debugger.
-    PrintF("Memory write to bad address: 0x%08" REGIx_FORMAT
-           " , pc=0x%08" PRIxPTR " \n",
-           addr, reinterpret_cast<intptr_t>(instr));
-    DieOrDebug();
+    ReportBadMemoryAccess(true, addr, instr);
   }
 #if !defined(V8_COMPRESS_POINTERS) && defined(RISCV_HAS_NO_UNALIGNED)
   // check for natural alignment
@@ -3239,12 +3259,9 @@ void Simulator::WriteMem(sreg_t addr, T value, Instruction* instr) {
 
 template <>
 void Simulator::WriteMem(sreg_t addr, Float32 value, Instruction* instr) {
-  if (addr >= 0 && addr < 0x400) {
+  if (V8_UNLIKELY(addr >= 0 && addr < 0x400)) {
     // This has to be a nullptr-dereference, drop into debugger.
-    PrintF("Memory write to bad address: 0x%08" REGIx_FORMAT
-           " , pc=0x%08" PRIxPTR " \n",
-           addr, reinterpret_cast<intptr_t>(instr));
-    DieOrDebug();
+    ReportBadMemoryAccess(true, addr, instr);
   }
 #if !defined(V8_COMPRESS_POINTERS) && defined(RISCV_HAS_NO_UNALIGNED)
   // check for natural alignment
@@ -3261,12 +3278,9 @@ void Simulator::WriteMem(sreg_t addr, Float32 value, Instruction* instr) {
 
 template <>
 void Simulator::WriteMem(sreg_t addr, Float64 value, Instruction* instr) {
-  if (addr >= 0 && addr < 0x400) {
+  if (V8_UNLIKELY(addr >= 0 && addr < 0x400)) {
     // This has to be a nullptr-dereference, drop into debugger.
-    PrintF("Memory write to bad address: 0x%08" REGIx_FORMAT
-           " , pc=0x%08" PRIxPTR " \n",
-           addr, reinterpret_cast<intptr_t>(instr));
-    DieOrDebug();
+    ReportBadMemoryAccess(true, addr, instr);
   }
 #if !defined(V8_COMPRESS_POINTERS) && defined(RISCV_HAS_NO_UNALIGNED)
   // check for natural alignment
@@ -3928,7 +3942,7 @@ void Simulator::SignalException(Exception e) {
 }
 
 // RISCV Instruction Decode Routine
-void Simulator::DecodeRVRType() {
+V8_INLINE void Simulator::DecodeRVRType() {
   switch (instr_.InstructionBits() & kRTypeMask) {
     case RO_ADD: {
       set_rd(sext_xlen(rs1() + rs2()));
@@ -4511,9 +4525,11 @@ void Simulator::AtomicMemoryHelper(sreg_t rs1, T value, OP f,
 
   local_monitor_.NotifyLoad();
 
+  // ReadMem makes the checks any load makes. The read-modify-write itself
+  // is a compare-and-swap loop on the host, so that a store from another
+  // simulator thread cannot land between the read and the write and be
+  // lost.
   T data = ReadMem<T>(address, instr);
-
-  T result = f(data, value);
 
   {
     GlobalMonitor::SimulatorMutex lock_guard(global_monitor_);
@@ -4521,7 +4537,13 @@ void Simulator::AtomicMemoryHelper(sreg_t rs1, T value, OP f,
     global_monitor_->NotifyStore_Locked(&global_monitor_thread_);
   }
 
-  WriteMem<T>(address, result, instr);
+  std::atomic_ref<T> location(*reinterpret_cast<T*>(address));
+  T result = f(data, value);
+  while (!location.compare_exchange_weak(data, result,
+                                         std::memory_order_relaxed)) {
+    result = f(data, value);
+  }
+  TraceMemWr(address, result);
 
   if (instr->AqValue()) {
     // Approximate load-acquire by issuing a full barrier after the AMO. It must
@@ -5948,7 +5970,7 @@ Builtin Simulator::LookUp(Address pc) {
   return Builtin::kNoBuiltinId;
 }
 
-void Simulator::DecodeRVIType() {
+V8_INLINE void Simulator::DecodeRVIType() {
   switch (instr_.InstructionBits() & kITypeMask) {
     case RO_JALR: {
       set_rd(get_pc() + kInstrSize);
@@ -6286,6 +6308,10 @@ void Simulator::DecodeRVIType() {
     }
 #endif /*V8_TARGET_ARCH_RISCV64*/
     case RO_FENCE: {
+      if (instr_.InstructionBits() == kPauseInstr) {
+        YIELD_PROCESSOR;
+        break;
+      }
       // The simulator executes simulated threads on different host threads, so
       // a guest fence must translate into a host memory barrier. Otherwise
       // simulated memory accesses are not ordered and concurrent programs such
@@ -6430,7 +6456,7 @@ void Simulator::DecodeRVIType() {
   }
 }
 
-void Simulator::DecodeRVSType() {
+V8_INLINE void Simulator::DecodeRVSType() {
   switch (instr_.InstructionBits() & kSTypeMask) {
     case RO_SB:
       if (!ProbeMemory(rs1() + s_imm12(), sizeof(int8_t))) return;
@@ -6487,7 +6513,7 @@ void Simulator::DecodeRVSType() {
   }
 }
 
-void Simulator::DecodeRVBType() {
+V8_INLINE void Simulator::DecodeRVBType() {
   switch (instr_.InstructionBits() & kBTypeMask) {
     case RO_BEQ:
       if (rs1() == rs2()) {
@@ -6529,7 +6555,7 @@ void Simulator::DecodeRVBType() {
       UNSUPPORTED();
   }
 }
-void Simulator::DecodeRVUType() {
+V8_INLINE void Simulator::DecodeRVUType() {
   // U Type doesn't have additoinal mask
   switch (instr_.BaseOpcodeFieldRaw()) {
     case LUI:
@@ -6542,7 +6568,7 @@ void Simulator::DecodeRVUType() {
       UNSUPPORTED();
   }
 }
-void Simulator::DecodeRVJType() {
+V8_INLINE void Simulator::DecodeRVJType() {
   // J Type doesn't have additional mask
   switch (instr_.BaseOpcodeValue()) {
     case JAL: {
@@ -6555,7 +6581,7 @@ void Simulator::DecodeRVJType() {
       UNSUPPORTED();
   }
 }
-void Simulator::DecodeCRType() {
+V8_INLINE void Simulator::DecodeCRType() {
   switch (instr_.RvcFunct4Value()) {
     case 0b1000:
       if (instr_.RvcRs1Value() != 0 && instr_.RvcRs2Value() == 0) {  // c.jr
@@ -6586,7 +6612,7 @@ void Simulator::DecodeCRType() {
   }
 }
 
-void Simulator::DecodeCAType() {
+V8_INLINE void Simulator::DecodeCAType() {
   switch (instr_.InstructionBits() & kCATypeMask) {
     case RO_C_SUB:
       set_rvc_rs1s(sext_xlen(rvc_rs1s() - rvc_rs2s()));
@@ -6616,7 +6642,7 @@ void Simulator::DecodeCAType() {
   }
 }
 
-void Simulator::DecodeCIType() {
+V8_INLINE void Simulator::DecodeCIType() {
   switch (instr_.RvcOpcode()) {
     case RO_C_NOP_ADDI:
       if (instr_.RvcRdValue() == 0)  // c.nop
@@ -6697,7 +6723,7 @@ void Simulator::DecodeCIType() {
   }
 }
 
-void Simulator::DecodeCIWType() {
+V8_INLINE void Simulator::DecodeCIWType() {
   switch (instr_.RvcOpcode()) {
     case RO_C_ADDI4SPN: {
       set_rvc_rs2s(get_register(sp) + rvc_imm8_addi4spn());
@@ -6708,7 +6734,7 @@ void Simulator::DecodeCIWType() {
   }
 }
 
-void Simulator::DecodeCSSType() {
+V8_INLINE void Simulator::DecodeCSSType() {
   switch (instr_.RvcOpcode()) {
     case RO_C_FSDSP: {
       sreg_t addr = get_register(sp) + rvc_imm6_sdsp();
@@ -6745,7 +6771,7 @@ void Simulator::DecodeCSSType() {
   }
 }
 
-void Simulator::DecodeCLType() {
+V8_INLINE void Simulator::DecodeCLType() {
   switch (instr_.RvcOpcode()) {
     case RO_C_LW: {
       sreg_t addr = rvc_rs1s() + rvc_imm5_w();
@@ -6814,7 +6840,7 @@ void Simulator::DecodeCLType() {
   }
 }
 
-void Simulator::DecodeCSType() {
+V8_INLINE void Simulator::DecodeCSType() {
   switch (instr_.RvcOpcode()) {
     case RO_C_SW: {
       sreg_t addr = rvc_rs1s() + rvc_imm5_w();
@@ -6863,7 +6889,7 @@ void Simulator::DecodeCSType() {
   }
 }
 
-void Simulator::DecodeCJType() {
+V8_INLINE void Simulator::DecodeCJType() {
   switch (instr_.RvcOpcode()) {
     case RO_C_J: {
       set_pc(get_pc() + instr_.RvcImm11CJValue());
@@ -6874,7 +6900,7 @@ void Simulator::DecodeCJType() {
   }
 }
 
-void Simulator::DecodeCBType() {
+V8_INLINE void Simulator::DecodeCBType() {
   switch (instr_.RvcOpcode()) {
     case RO_C_BNEZ:
       if (rvc_rs1() != 0) {
@@ -9414,26 +9440,9 @@ void Simulator::DecodeVType() {
 }
 #endif
 
-// Executes the current instruction.
-void Simulator::InstructionDecode(Instruction* instr) {
-  if (v8_flags.check_icache) {
-    CheckICache(i_cache(), instr);
-  }
+// Executes the current instruction, without the debugging checks.
+V8_INLINE void Simulator::DecodeInstruction(Instruction* instr) {
   pc_modified_ = false;
-
-  std::array<char, 256> buffer;
-  const bool can_trace = InstructionTracingEnabled() || v8_flags.debug_sim;
-
-  if (can_trace) {
-    base::SNPrintF(trace_buf_, " ");
-    disasm::NameConverter converter;
-    disasm::Disassembler dasm(converter);
-    // Use a reasonably large buffer.
-    dasm.InstructionDecode(buffer, reinterpret_cast<uint8_t*>(instr));
-
-    // PrintF("EXECUTING  0x%08" PRIxPTR "   %-44s\n",
-    //        reinterpret_cast<intptr_t>(instr), buffer.data());
-  }
 #ifdef CAN_USE_RVV_INSTRUCTIONS
   set_vill_ignore(false);
 #endif
@@ -9501,14 +9510,36 @@ void Simulator::InstructionDecode(Instruction* instr) {
       UNSUPPORTED();
   }
 
-  if (can_trace && InstructionTracingEnabled()) {
-    PrintF("  0x%012" PRIxPTR "      %-44s\t%s\n",
-           reinterpret_cast<intptr_t>(instr), buffer.data(), trace_buf_.data());
-  }
-
   if (!pc_modified_) {
     set_register(pc,
                  reinterpret_cast<sreg_t>(instr) + instr->InstructionSize());
+  }
+}
+
+// Executes the current instruction.
+void Simulator::InstructionDecode(Instruction* instr) {
+  if (v8_flags.check_icache) {
+    CheckICache(i_cache(), instr);
+  }
+
+  std::array<char, 256> buffer;
+  const bool can_trace = InstructionTracingEnabled() || v8_flags.debug_sim;
+
+  if (can_trace) {
+    base::SNPrintF(trace_buf_, " ");
+    disasm::NameConverter converter;
+    disasm::Disassembler dasm(converter);
+    // Use a reasonably large buffer.
+    dasm.InstructionDecode(buffer, reinterpret_cast<uint8_t*>(instr));
+
+    // PrintF("EXECUTING  0x%08" PRIxPTR "   %-44s\n",
+    //        reinterpret_cast<intptr_t>(instr), buffer.data());
+  }
+  DecodeInstruction(instr);
+
+  if (can_trace && InstructionTracingEnabled()) {
+    PrintF("  0x%012" PRIxPTR "      %-44s\t%s\n",
+           reinterpret_cast<intptr_t>(instr), buffer.data(), trace_buf_.data());
   }
 
   if (watch_address_ != nullptr) {
@@ -9537,27 +9568,43 @@ void Simulator::InstructionDecode(Instruction* instr) {
   }
 }
 
+void Simulator::UpdateInstructionChecks() {
+  instruction_checks_ = v8_flags.stop_sim_at != 0 || v8_flags.check_icache ||
+                        v8_flags.debug_sim || InstructionTracingEnabled() ||
+                        watch_address_ != nullptr || !breakpoints_.empty();
+}
+
+V8_NOINLINE void Simulator::ExecuteWithChecks(Instruction* instr) {
+  if (icount_ == static_cast<sreg_t>(v8_flags.stop_sim_at)) {
+    RiscvDebugger dbg(this);
+    dbg.Debug();
+  } else {
+    InstructionDecode(instr);
+  }
+  CheckBreakpoints();
+}
+
 void Simulator::Execute() {
+  UpdateInstructionChecks();
   // Get the PC to simulate. Cannot use the accessor here as we need the
   // raw PC value and not the one used as input to arithmetic instructions.
   sreg_t program_counter = get_pc();
   while (program_counter != end_sim_pc) {
     Instruction* instr = reinterpret_cast<Instruction*>(program_counter);
     icount_++;
-    if (icount_ == static_cast<sreg_t>(v8_flags.stop_sim_at)) {
-      RiscvDebugger dbg(this);
-      dbg.Debug();
+    if (V8_UNLIKELY(instruction_checks_)) {
+      ExecuteWithChecks(instr);
     } else {
-      InstructionDecode(instr);
+      DecodeInstruction(instr);
     }
-    CheckBreakpoints();
     program_counter = get_pc();
   }
 }
 
 void Simulator::CallInternal(Address entry) {
   // Adjust JS-based stack limit to C-based stack limit.
-  isolate_->stack_guard()->AdjustStackLimitForSimulator();
+  StackGuard::AdjustStackLimitForSimulatorScope adjust_stack_limit(
+      isolate_->stack_guard());
 
   // Prepare to execute the code at entry.
   set_register(pc, static_cast<sreg_t>(entry));
@@ -9993,17 +10040,22 @@ void Simulator::DoSwitchStackLimit(Instruction* instr) {
 
 void Simulator::CheckMemoryAccess(uintptr_t address, uintptr_t stack) {
 #ifdef V8_COMPRESS_POINTERS
-  if ((address >= stack_limit_) && (address < stack)) {
-    PrintF("ACCESS BELOW STACK POINTER:\n");
-    PrintF("  sp is here:          0x%016" PRIx64 "\n",
-           static_cast<uint64_t>(stack));
-    PrintF("  access was here:     0x%016" PRIx64 "\n",
-           static_cast<uint64_t>(address));
-    PrintF("  stack limit is here: 0x%016" PRIx64 "\n",
-           static_cast<uint64_t>(stack_limit_));
-    FATAL("ACCESS BELOW STACK POINTER");
+  if (V8_UNLIKELY((address >= stack_limit_) && (address < stack))) {
+    ReportAccessBelowStackPointer(address, stack);
   }
 #endif
+}
+
+void Simulator::ReportAccessBelowStackPointer(uintptr_t address,
+                                              uintptr_t stack) {
+  PrintF("ACCESS BELOW STACK POINTER:\n");
+  PrintF("  sp is here:          0x%016" PRIx64 "\n",
+         static_cast<uint64_t>(stack));
+  PrintF("  access was here:     0x%016" PRIx64 "\n",
+         static_cast<uint64_t>(address));
+  PrintF("  stack limit is here: 0x%016" PRIx64 "\n",
+         static_cast<uint64_t>(stack_limit_));
+  FATAL("ACCESS BELOW STACK POINTER");
 }
 
 }  // namespace internal

@@ -11,6 +11,10 @@
 
 #include "../llvm-libc-types/FILE.h"
 
+#ifdef __linux__
+#include "linux/stdio-macros.h"
+#endif
+
 #ifdef __cplusplus
 extern "C" FILE *stdin;
 extern "C" FILE *stdout;

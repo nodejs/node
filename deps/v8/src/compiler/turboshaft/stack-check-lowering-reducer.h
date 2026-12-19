@@ -39,9 +39,7 @@ class StackCheckLoweringReducer : public Next {
         // Loads of the stack limit should not be load-eliminated as it can be
         // modified by another thread.
         V<WordPtr> limit =
-            __ Load(__ IsolateField(IsolateFieldId::kJsLimit),
-                    LoadOp::Kind::RawAligned().NotLoadEliminable(),
-                    MemoryRepresentation::UintPtr());
+            __ template LoadIsolateField<IsolateFieldId::kJsLimit>();
 
         IF_NOT (LIKELY(__ StackPointerGreaterThan(
                     limit, StackCheckKind::kJSFunctionEntry))) {
@@ -53,8 +51,7 @@ class StackCheckLoweringReducer : public Next {
       }
       case JSStackCheckOp::Kind::kBuiltinEntry: {
         V<WordPtr> stack_limit =
-            __ LoadOffHeap(__ IsolateField(IsolateFieldId::kJsLimit),
-                           MemoryRepresentation::UintPtr());
+            __ template LoadIsolateField<IsolateFieldId::kJsLimit>();
         IF_NOT (LIKELY(__ StackPointerGreaterThan(
                     stack_limit, StackCheckKind::kCodeStubAssembler))) {
           __ template CallRuntime<runtime::StackGuard>(context, {});
@@ -62,10 +59,8 @@ class StackCheckLoweringReducer : public Next {
         break;
       }
       case JSStackCheckOp::Kind::kLoop: {
-        V<Word32> limit = __ Load(
-            __ IsolateField(IsolateFieldId::kNoHeapWriteInterruptRequest),
-            LoadOp::Kind::RawAligned().NotLoadEliminable(),
-            MemoryRepresentation::Uint8());
+        V<Word32> limit = __ template LoadIsolateField<
+            IsolateFieldId::kNoHeapWriteInterruptRequest>();
 
         IF_NOT (LIKELY(__ Word32Equal(limit, 0))) {
           __ template CallRuntime<runtime::HandleNoHeapWritesInterrupts>(
@@ -124,9 +119,8 @@ class StackCheckLoweringReducer : public Next {
 
       // Loads of the stack limit should not be load-eliminated as it can be
       // modified by another thread.
-      V<WordPtr> limit = __ Load(__ IsolateField(IsolateFieldId::kJsLimit),
-                                 LoadOp::Kind::RawAligned().NotLoadEliminable(),
-                                 MemoryRepresentation::UintPtr());
+      V<WordPtr> limit =
+          __ template LoadIsolateField<IsolateFieldId::kJsLimit>();
       IF_NOT (LIKELY(
                   __ StackPointerGreaterThan(limit, StackCheckKind::kWasm))) {
         V<WordPtr> gap =
@@ -153,10 +147,8 @@ class StackCheckLoweringReducer : public Next {
         loop_call_descriptor, compiler::CanThrow{false},
         LazyDeoptOnThrow{false}, __ graph_zone());
 
-    V<Word32> limit =
-        __ Load(__ IsolateField(IsolateFieldId::kNoHeapWriteInterruptRequest),
-                LoadOp::Kind::RawAligned().NotLoadEliminable(),
-                MemoryRepresentation::Uint8());
+    V<Word32> limit = __ template LoadIsolateField<
+        IsolateFieldId::kNoHeapWriteInterruptRequest>();
 
     IF_NOT (LIKELY(__ Word32Equal(limit, 0))) {
       V<WordPtr> target =

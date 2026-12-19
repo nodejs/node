@@ -241,6 +241,12 @@ class ABSL_LOCKABLE ABSL_ATTRIBUTE_WARN_UNUSED SpinLock {
   ABSL_ATTRIBUTE_COLD void SlowLock();
   ABSL_ATTRIBUTE_COLD void SlowUnlock(uint32_t lock_value);
   uint32_t SpinLoop();
+  static uint32_t SpinLockLoop(
+      const std::atomic<uint32_t>* absl_nonnull lockword, int iterations);
+  static void ProbeSpinLockLoop(int iterations);
+
+  // Target duration of SpinLoop() on multi-CPU hosts.
+  static constexpr int64_t kSpinNanoseconds = 500;
 
   inline bool TryLockImpl() {
     uint32_t lock_value = lockword_.load(std::memory_order_relaxed);
@@ -298,6 +304,10 @@ void RegisterSpinLockProfiler(void (*absl_nonnull fn)(
 void RegisterSpinLockLockProfiler(void (*absl_nonnull fn)(
     const void* absl_nonnull lock, int64_t wait_cycles));
 
+// Returns the number of `probe_fn` spin-loop iterations that take about
+// `target_ns` nanoseconds, clamped to a safe range.
+int CalibrateSpinIterations(void (*absl_nonnull probe_fn)(int iterations),
+                            int64_t target_ns);
 //------------------------------------------------------------------------------
 // Public interface ends here.
 //------------------------------------------------------------------------------

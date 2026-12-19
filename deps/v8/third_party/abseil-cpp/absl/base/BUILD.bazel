@@ -61,11 +61,28 @@ cc_library(
 )
 
 cc_library(
+    name = "cpu_detect_internal",
+    hdrs = ["internal/cpu_detect_internal.h"],
+    copts = ABSL_DEFAULT_COPTS,
+    linkopts = ABSL_DEFAULT_LINKOPTS,
+    visibility = ["//visibility:private"],
+    deps = [
+        ":config",
+    ],
+)
+
+cc_library(
     name = "cpu_detect",
     srcs = [
-        "internal/cpu_detect.cc",
+        "internal/cpu_detect_arm.cc",
+        "internal/cpu_detect_internal.cc",
+        "internal/cpu_detect_other.cc",
+        "internal/cpu_detect_ppc.cc",
+        "internal/cpu_detect_x86.cc",
     ],
-    hdrs = ["internal/cpu_detect.h"],
+    hdrs = [
+        "internal/cpu_detect.h",
+    ],
     copts = ABSL_DEFAULT_COPTS,
     linkopts = ABSL_DEFAULT_LINKOPTS,
     visibility = [
@@ -75,6 +92,8 @@ cc_library(
     ],
     deps = [
         ":config",
+        ":cpu_detect_internal",
+        ":errno_saver",
     ],
 )
 
@@ -493,6 +512,16 @@ cc_library(
 )
 
 cc_library(
+    name = "preprocessor",
+    hdrs = ["internal/preprocessor.h"],
+    copts = ABSL_DEFAULT_COPTS,
+    linkopts = ABSL_DEFAULT_LINKOPTS,
+    visibility = [
+        "//absl:__subpackages__",
+    ],
+)
+
+cc_library(
     name = "pretty_function",
     hdrs = ["internal/pretty_function.h"],
     linkopts = ABSL_DEFAULT_LINKOPTS,
@@ -819,6 +848,7 @@ cc_test(
     deps = [
         ":config",
         ":cpu_detect",
+        ":cpu_detect_internal",
         "@googletest//:gtest",
         "@googletest//:gtest_main",
     ],

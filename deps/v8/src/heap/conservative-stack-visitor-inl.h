@@ -71,24 +71,21 @@ Address ConservativeStackVisitorBase<ConcreteVisitor>::FindBasePtr(
   // Check if the pointer is contained by a normal or large page owned by this
   // heap. Bail out if it is not.
   // TODO(379788114): Consider introducing a bloom filter for pages.
-  const MemoryChunk* chunk =
-      allocator_->LookupChunkContainingAddressInSafepoint(maybe_inner_ptr);
-  if (chunk == nullptr) {
+  const BasePage* chunk_metadata =
+      allocator_->LookupPageContainingAddressInSafepoint(maybe_inner_ptr);
+  if (chunk_metadata == nullptr) {
     return kNullAddress;
   }
-  // This code can run from the shared heap isolate and the slot may point
-  // into a client heap isolate, so ignore the isolate check.
-  const BasePage* chunk_metadata = chunk->MetadataNoIsolateCheck();
   DCHECK(chunk_metadata->Contains(maybe_inner_ptr));
 
-  if (!ConcreteVisitor::FilterPage(chunk)) {
+  if (!ConcreteVisitor::FilterPage(chunk_metadata->Chunk())) {
     return kNullAddress;
   }
 
   // If it is contained in a large page, we want to mark the only object on it.
   if (chunk_metadata->is_large()) {
     // This could be simplified if we could guarantee that there are no free
-    // space or filler objects in large pages. A few cctests violate this now.
+    // space or filler objects in large pages. A few unittests violate this now.
     Tagged<HeapObject> obj(
         static_cast<const LargePage*>(chunk_metadata)->GetObject());
     MapWord map_word = obj->map_word(kRelaxedLoad);
@@ -120,11 +117,12 @@ Address ConservativeStackVisitorBase<ConcreteVisitor>::FindBasePtr(
     DCHECK(Is<Map>(map));
     const int size = obj->SizeFromMap(map);
     DCHECK_LT(0, size);
+    const Address next_ptr = base_ptr + ALIGN_TO_ALLOCATION_ALIGNMENT(size);
     if (maybe_inner_ptr < base_ptr + size) {
-      ConcreteVisitor::HandleObjectFound(obj, size, bitmap);
+      ConcreteVisitor::HandleObjectFound(obj, next_ptr, page, bitmap);
       return IsFreeSpaceOrFiller(obj) ? kNullAddress : base_ptr;
     }
-    base_ptr += ALIGN_TO_ALLOCATION_ALIGNMENT(size);
+    base_ptr = next_ptr;
     DCHECK_LT(base_ptr, page->area_end());
   }
 }
@@ -192,7 +190,7 @@ void ConservativeStackVisitorBase<
   // allocator.
   if (allocator_->IsOutsideAllocatedSpace(address)) {
     DCHECK_EQ(nullptr,
-              allocator_->LookupChunkContainingAddressInSafepoint(address));
+              allocator_->LookupPageContainingAddressInSafepoint(address));
     return;
   }
   // Proceed with inner-pointer resolution.

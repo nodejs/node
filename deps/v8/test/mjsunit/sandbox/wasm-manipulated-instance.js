@@ -14,7 +14,8 @@ const kScriptType = Sandbox.getInstanceTypeIdFor('SCRIPT_TYPE');
 const kWasmInstanceObjectModuleOffset = Sandbox.getFieldOffset(kWasmInstanceObjectType, 'module_object');
 const kWasmModuleObjectManagedNativeModuleOffset = Sandbox.getFieldOffset(kWasmModuleObjectType, 'managed_native_module');
 const kWasmModuleObjectScriptOffset = Sandbox.getFieldOffset(kWasmModuleObjectType, 'script');
-const kScriptWasmManagedNativeModuleOffset = Sandbox.getFieldOffset(kScriptType, 'wasm_managed_native_module');
+// Script::wasm_managed_native_module aliases the eval_from_position union slot.
+const kScriptWasmManagedNativeModuleOffset = Sandbox.getFieldOffset(kScriptType, 'eval_from_position');
 
 const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 

@@ -21,7 +21,7 @@ class Heap;
 // The job automatically adds an observer to schedule a task when
 // `--minor_gc_task_trigger` in percent of the regular limit is reached. The job
 // itself never checks the schedule.
-class MinorGCJob final {
+class V8_EXPORT_PRIVATE MinorGCJob final {
  public:
   explicit MinorGCJob(Heap* heap) V8_NOEXCEPT;
 

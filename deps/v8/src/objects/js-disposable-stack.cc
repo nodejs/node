@@ -45,8 +45,7 @@ namespace internal {
 
 // https://arai-a.github.io/ecma262-compare/?pr=3000&id=sec-disposeresources
 MaybeDirectHandle<Object> JSDisposableStackBase::DisposeResources(
-    Isolate* isolate, DirectHandle<JSDisposableStackBase> disposable_stack,
-    DisposableStackResourcesType resources_type) {
+    Isolate* isolate, DirectHandle<JSDisposableStackBase> disposable_stack) {
   DCHECK(!IsUndefined(disposable_stack->stack()));
   DCHECK_EQ(disposable_stack->state(), DisposableStackState::kDisposed);
 
@@ -115,7 +114,7 @@ MaybeDirectHandle<Object> JSDisposableStackBase::DisposeResources(
       //      2. Set hasAwaited to true.
       if (result.ToHandle(&result_handle)) {
         if (hint == DisposeMethodHint::kAsyncDispose) {
-          DCHECK_NE(resources_type, DisposableStackResourcesType::kAllSync);
+          DCHECK(!IsJSSyncDisposableStack(*disposable_stack));
           disposable_stack->set_length(length);
 
           disposable_stack->set_has_awaited(true);
@@ -199,12 +198,12 @@ MaybeDirectHandle<JSReceiver>
 JSDisposableStackBase::ResolveAPromiseWithValueAndReturnIt(
     Isolate* isolate, DirectHandle<Object> value) {
   DirectHandle<JSFunction> promise_function = isolate->promise_function();
-  DirectHandle<Object> args[] = {value};
+  DirectHandle<Object> args[] = {promise_function, value};
   DirectHandle<Object> result;
   ASSIGN_RETURN_ON_EXCEPTION(
       isolate, result,
-      Execution::CallBuiltin(isolate, isolate->promise_resolve(),
-                             promise_function, base::VectorOf(args)));
+      Execution::CallBuiltin(isolate, Builtin::kPromiseResolve,
+                             base::VectorOf(args)));
   return Cast<JSReceiver>(result);
 }
 
@@ -221,8 +220,7 @@ Maybe<bool> JSAsyncDisposableStack::NextDisposeAsyncIteration(
     // 6. Let result be
     //   DisposeResources(asyncDisposableStack.[[DisposeCapability]],
     //   NormalCompletion(undefined)).
-    result = DisposeResources(isolate, async_disposable_stack,
-                              DisposableStackResourcesType::kAtLeastOneAsync);
+    result = DisposeResources(isolate, async_disposable_stack);
 
     DirectHandle<Object> result_handle;
 
@@ -260,9 +258,10 @@ Maybe<bool> JSAsyncDisposableStack::NextDisposeAsyncIteration(
                 async_disposable_stack_context}
                 .Build();
 
-        DirectHandle<Object> args[] = {on_fulfilled, on_rejected};
-        if (Execution::CallBuiltin(isolate, isolate->perform_promise_then(),
-                                   Cast<JSPromise>(result_handle),
+        DirectHandle<Object> args[] = {Cast<JSPromise>(result_handle),
+                                       on_fulfilled, on_rejected,
+                                       isolate->factory()->undefined_value()};
+        if (Execution::CallBuiltin(isolate, Builtin::kPerformPromiseThen,
                                    base::VectorOf(args))
                 .is_null()) {
           CHECK_EXCEPTION_ON_DISPOSAL(isolate, async_disposable_stack,

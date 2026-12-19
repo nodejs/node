@@ -222,7 +222,7 @@ class ConcurrentRecordRelocSlotThread final : public v8::base::Thread {
                                   code_->constant_pool(), mode_mask);
          !it.done(); it.next()) {
       DCHECK(RelocInfo::IsEmbeddedObjectMode(it.rinfo()->rmode()));
-      it.rinfo()->set_target_object(istream, value_);
+      it.rinfo()->set_target_object(heap_->isolate(), istream, value_);
     }
   }
 
@@ -445,19 +445,11 @@ TEST_F(ConcurrentAllocationUninitializedTest, ConcurrentBlackAllocation) {
        i++) {
     Address address = objects[i];
     Tagged<HeapObject> object = HeapObject::FromAddress(address);
-    if (v8_flags.black_allocated_pages) {
-      EXPECT_TRUE(heap->marking_state()->IsUnmarked(object));
-      if (i < kWhiteIterations * kObjectsAllocatedPerIteration) {
-        EXPECT_FALSE(TrustedHeapLayout::InBlackAllocatedPage(object));
-      } else {
-        EXPECT_TRUE(TrustedHeapLayout::InBlackAllocatedPage(object));
-      }
+    EXPECT_TRUE(heap->marking_state()->IsUnmarked(object));
+    if (i < kWhiteIterations * kObjectsAllocatedPerIteration) {
+      EXPECT_FALSE(TrustedHeapLayout::InBlackAllocatedPage(object));
     } else {
-      if (i < kWhiteIterations * kObjectsAllocatedPerIteration) {
-        EXPECT_TRUE(heap->marking_state()->IsUnmarked(object));
-      } else {
-        EXPECT_TRUE(heap->marking_state()->IsMarked(object));
-      }
+      EXPECT_TRUE(TrustedHeapLayout::InBlackAllocatedPage(object));
     }
   }
 }

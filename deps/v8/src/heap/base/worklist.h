@@ -338,7 +338,8 @@ class Worklist<EntryType, MinSegmentSize>::Local final {
  private:
   void PublishPushSegment();
   void PublishPopSegment();
-  bool StealPopSegment();
+  V8_NOINLINE V8_PRESERVE_MOST bool StealPopSegment();
+  V8_NOINLINE V8_PRESERVE_MOST void PushSlow(EntryType entry);
 
   Segment* NewSegment() const {
     // Bottleneck for filtering in crash dumps.
@@ -391,16 +392,15 @@ Worklist<EntryType, MinSegmentSize>::Local::~Local() {
 
 template <typename EntryType, uint16_t MinSegmentSize>
 void Worklist<EntryType, MinSegmentSize>::Local::Push(EntryType entry) {
-  if (V8_UNLIKELY(push_segment_->IsFull())) {
-    PublishPushSegment();
-    push_segment_ = NewSegment();
+  if (push_segment_->IsFull()) [[unlikely]] {
+    return PushSlow(entry);
   }
   push_segment()->Push(entry);
 }
 
 template <typename EntryType, uint16_t MinSegmentSize>
 bool Worklist<EntryType, MinSegmentSize>::Local::Pop(EntryType* entry) {
-  if (pop_segment_->IsEmpty()) {
+  if (pop_segment_->IsEmpty()) [[unlikely]] {
     if (!push_segment_->IsEmpty()) {
       std::swap(push_segment_, pop_segment_);
     } else if (!StealPopSegment()) {
@@ -449,6 +449,13 @@ void Worklist<EntryType, MinSegmentSize>::Local::PublishPushSegment() {
   if (push_segment_ != internal::SegmentBase::GetSentinelSegmentAddress()) {
     worklist_.Push(push_segment());
   }
+}
+
+template <typename EntryType, uint16_t MinSegmentSize>
+void Worklist<EntryType, MinSegmentSize>::Local::PushSlow(EntryType entry) {
+  PublishPushSegment();
+  push_segment_ = NewSegment();
+  push_segment()->Push(entry);
 }
 
 template <typename EntryType, uint16_t MinSegmentSize>

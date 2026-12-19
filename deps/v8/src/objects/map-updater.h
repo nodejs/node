@@ -219,6 +219,14 @@ class V8_EXPORT_PRIVATE MapUpdater {
                               Representation new_representation,
                               DirectHandle<FieldType> new_type);
 
+  // Unlike the public GeneralizeField() entry point, this doesn't lock the
+  // map_updater_access mutex (which must already be held by the caller).
+  static void GeneralizeFieldImpl(Isolate* isolate, DirectHandle<Map> map,
+                                  InternalIndex modify_index,
+                                  PropertyConstness new_constness,
+                                  Representation new_representation,
+                                  DirectHandle<FieldType> new_field_type);
+
   void GeneralizeField(DirectHandle<Map> map, InternalIndex modify_index,
                        PropertyConstness new_constness,
                        Representation new_representation,

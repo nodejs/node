@@ -87,9 +87,22 @@ const kPropertyArrayNoHashSentinel: constexpr int31
 const kPropertyArrayHashFieldMax: constexpr int31
     generates 'PropertyArray::HashField::kMax';
 
-transitioning macro PromiseAllResolveElementClosure<F: type>(
-    implicit context: PromiseAllResolveElementContext)(value: JSAny,
-    function: JSFunction, wrapResultFunctor: F): JSAny {
+struct PromiseAllBuildResultArrayFunctor {
+  macro Call(
+      implicit context: Context)(
+      _resolveElementContext: PromiseAllResolveElementContext,
+      nativeContext: NativeContext, values: FixedArray): JSAny {
+    const arrayMap = *NativeContextSlot(
+        nativeContext, ContextSlot::JS_ARRAY_PACKED_ELEMENTS_MAP_INDEX);
+    return NewJSArray(arrayMap, values);
+  }
+}
+
+transitioning macro PromiseAllResolveElementClosure<
+    C : type extends PromiseAllResolveElementContext, FWrap: type,
+                     FBuild: type>(
+    implicit context: C)(value: JSAny, function: JSFunction,
+    wrapResultFunctor: FWrap, buildResultFunctor: FBuild): JSAny {
   // Determine the index from the {function}.
   dcheck(kPropertyArrayNoHashSentinel == 0);
   const identityHash =
@@ -149,9 +162,6 @@ transitioning macro PromiseAllResolveElementClosure<F: type>(
         PromiseAllResolveElementContextSlots::
             kPromiseAllResolveElementCapabilitySlot);
     const resolve = UnsafeCast<JSAny>(capability.resolve);
-    const arrayMap =
-        *NativeContextSlot(
-        nativeContext, ContextSlot::JS_ARRAY_PACKED_ELEMENTS_MAP_INDEX);
 
     // After this point, values escapes to user code. Clear the slot.
     *ContextSlot(
@@ -159,8 +169,8 @@ transitioning macro PromiseAllResolveElementClosure<F: type>(
         PromiseAllResolveElementContextSlots::
             kPromiseAllResolveElementValuesSlot) = kEmptyFixedArray;
 
-    const valuesArray = NewJSArray(arrayMap, values);
-    Call(context, resolve, Undefined, valuesArray);
+    const result = buildResultFunctor.Call(context, nativeContext, values);
+    return Call(context, resolve, Undefined, result);
   }
   return Undefined;
 }
@@ -170,7 +180,8 @@ transitioning javascript builtin PromiseAllResolveElementClosure(
     value: JSAny): JSAny {
   const context = %RawDownCast<PromiseAllResolveElementContext>(context);
   return PromiseAllResolveElementClosure(
-      value, target, PromiseAllWrapResultAsFulfilledFunctor{});
+      value, target, PromiseAllWrapResultAsFulfilledFunctor{},
+      PromiseAllBuildResultArrayFunctor{});
 }
 
 transitioning javascript builtin PromiseAllSettledResolveElementClosure(
@@ -178,7 +189,8 @@ transitioning javascript builtin PromiseAllSettledResolveElementClosure(
     value: JSAny): JSAny {
   const context = %RawDownCast<PromiseAllResolveElementContext>(context);
   return PromiseAllResolveElementClosure(
-      value, target, PromiseAllSettledWrapResultAsFulfilledFunctor{});
+      value, target, PromiseAllSettledWrapResultAsFulfilledFunctor{},
+      PromiseAllBuildResultArrayFunctor{});
 }
 
 transitioning javascript builtin PromiseAllSettledRejectElementClosure(
@@ -186,6 +198,7 @@ transitioning javascript builtin PromiseAllSettledRejectElementClosure(
     value: JSAny): JSAny {
   const context = %RawDownCast<PromiseAllResolveElementContext>(context);
   return PromiseAllResolveElementClosure(
-      value, target, PromiseAllSettledWrapResultAsRejectedFunctor{});
+      value, target, PromiseAllSettledWrapResultAsRejectedFunctor{},
+      PromiseAllBuildResultArrayFunctor{});
 }
 }

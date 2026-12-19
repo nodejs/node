@@ -73,12 +73,8 @@ template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE)
 template <typename IsolateT>
 DirectHandle<TrustedByteArray> BytecodeArrayWriter::ToSourcePositionTable(
     IsolateT* isolate) {
-  DCHECK(!source_position_table_builder_.Lazy());
-  DirectHandle<TrustedByteArray> source_position_table =
-      source_position_table_builder_.Omit()
-          ? isolate->factory()->empty_trusted_byte_array()
-          : source_position_table_builder_.ToSourcePositionTable(isolate);
-  return source_position_table;
+  DCHECK(!source_position_table_builder_.Omit());
+  return source_position_table_builder_.ToSourcePositionTable(isolate);
 }
 
 template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE)
@@ -307,6 +303,19 @@ void BytecodeArrayWriter::EmitBytecode(const BytecodeNode* const node) {
   Bytecode bytecode = node->bytecode();
   OperandScale operand_scale = node->operand_scale();
 
+#ifdef DEBUG
+  if (bytecode == Bytecode::kSuspendGenerator) {
+    static_assert(Bytecodes::kSwitchOnGeneratorStateIsFirstBytecode);
+    DCHECK(!bytecodes()->empty());
+    Bytecode first = Bytecodes::FromByte(bytecodes()->at(0));
+    if (Bytecodes::IsPrefixScalingBytecode(first)) {
+      DCHECK_GT(bytecodes()->size(), 1u);
+      first = Bytecodes::FromByte(bytecodes()->at(1));
+    }
+    DCHECK_EQ(first, Bytecode::kSwitchOnGeneratorState);
+  }
+#endif
+
   if (operand_scale != OperandScale::kSingle) {
     Bytecode prefix = Bytecodes::OperandScaleToPrefixBytecode(operand_scale);
     bytecodes()->push_back(Bytecodes::ToByte(prefix));
@@ -500,6 +509,8 @@ void BytecodeArrayWriter::PatchJumpTableSize(BytecodeJumpTable* table,
   // Currently only SwitchOnGeneratorState is supported, since uses of
   // SwitchOnSmiNoFeedback can ensure that it is correctly sized.
   CHECK_EQ(switch_bytecode, Bytecode::kSwitchOnGeneratorState);
+  static_assert(Bytecodes::kSwitchOnGeneratorStateIsFirstBytecode);
+  DCHECK_EQ(switch_location, operand_scale > OperandScale::kSingle ? 1u : 0u);
   DCHECK(Bytecodes::IsSwitch(switch_bytecode));
   // Verify that there is a prefix bytecode if the operand scale would need one.
   DCHECK_IMPLIES(
@@ -623,6 +634,11 @@ void BytecodeArrayWriter::EmitJump(BytecodeNode* node, BytecodeLabel* label) {
 void BytecodeArrayWriter::EmitSwitch(BytecodeNode* node,
                                      BytecodeJumpTable* jump_table) {
   DCHECK(Bytecodes::IsSwitch(node->bytecode()));
+
+  if (node->bytecode() == Bytecode::kSwitchOnGeneratorState) {
+    static_assert(Bytecodes::kSwitchOnGeneratorStateIsFirstBytecode);
+    DCHECK(bytecodes()->empty());
+  }
 
   size_t current_offset = bytecodes()->size();
   if (node->operand_scale() > OperandScale::kSingle) {

@@ -22,7 +22,7 @@ void StringTableKey::set_raw_hash_field(uint32_t raw_hash_field) {
 }
 
 uint32_t StringTableKey::hash() const {
-  return Name::HashBits::decode(raw_hash_field_);
+  return Name::Hash::HashBits::decode(raw_hash_field_);
 }
 
 }  // namespace internal

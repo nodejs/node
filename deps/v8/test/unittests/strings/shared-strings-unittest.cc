@@ -26,7 +26,6 @@
 #include "src/objects/heap-object.h"
 #include "src/objects/js-weak-refs.h"
 #include "src/objects/objects-inl.h"
-#include "src/objects/string-forwarding-table-inl.h"
 #include "test/common/flag-utils.h"
 #include "test/unittests/heap/heap-utils.h"
 #include "test/unittests/test-utils.h"
@@ -304,11 +303,6 @@ TEST_F(SharedStringsTest, StringShare) {
     TwoByteResource* two_byte_res = resource_factory.CreateTwoByte(two_byte);
     CHECK(String::MakeExternal(i_isolate, one_byte_ext, one_byte_res));
     CHECK(String::MakeExternal(i_isolate, two_byte_ext, two_byte_res));
-    if (v8_flags.always_use_string_forwarding_table) {
-      i_isolate->heap()->CollectGarbageShared(
-          i_isolate->main_thread_local_heap(),
-          GarbageCollectionReason::kTesting);
-    }
     CHECK(IsExternalString(*one_byte_ext));
     CHECK(IsExternalString(*two_byte_ext));
     CHECK(!one_byte_ext->IsShared());
@@ -340,7 +334,7 @@ TEST_F(SharedStringsTest, StringShare) {
     CheckSharedStringIsEqualCopy(shared_two_byte, young_two_byte_seq);
   }
 
-  if (!v8_flags.always_use_string_forwarding_table) {
+  {
     // Thin strings
     Handle<String> one_byte_seq1 =
         factory->NewStringFromAsciiChecked(raw_one_byte);
@@ -478,361 +472,6 @@ TEST_F(SharedStringsTest, SharedStringInClientGlobalHandle) {
   CHECK(thread.Start());
 
   while (test.main_isolate_wakeup_counter() < 1) {
-    v8::platform::PumpMessageLoop(
-        i::V8::GetCurrentPlatform(), test.main_isolate(),
-        v8::platform::MessageLoopBehavior::kWaitForWork);
-  }
-
-  thread.Join();
-}
-
-class ClientIsolateThreadForPagePromotions : public v8::base::Thread,
-                                             protected HeapInternalsBase {
- public:
-  // Expects a ManualGCScope to be in scope while `Run()` is executed.
-  ClientIsolateThreadForPagePromotions(const char* name,
-                                       MultiClientIsolateTest* test,
-                                       Handle<String>* shared_string,
-                                       const ManualGCScope& witness)
-      : v8::base::Thread(base::Thread::Options(name)),
-        test_(test),
-        shared_string_(shared_string) {}
-
-  void Run() override {
-    CHECK(v8_flags.minor_ms);
-    v8::Isolate* client = test_->NewClientIsolate();
-    Isolate* i_client = reinterpret_cast<Isolate*>(client);
-    Factory* factory = i_client->factory();
-    Heap* heap = i_client->heap();
-
-    {
-      v8::Isolate::Scope isolate_scope(client);
-      HandleScope handle_scope(i_client);
-
-      DirectHandle<FixedArray> young_object =
-          factory->NewFixedArray(1, AllocationType::kYoung);
-      CHECK(HeapLayout::InYoungGeneration(*young_object));
-      Address young_object_address = young_object->address();
-
-      std::vector<Handle<FixedArray>> handles;
-      // Make the whole page transition from new->old, getting the buffers
-      // processed in the sweeper (relying on marking information) instead of
-      // processing during newspace evacuation.
-      FillCurrentPage(heap->new_space(), &handles);
-
-      CHECK(!heap->Contains(**shared_string_));
-      CHECK(heap->SharedHeapContains(**shared_string_));
-      young_object->set(0, **shared_string_);
-
-      InvokeMajorGC(i_client);
-      heap->CompleteSweepingFull(CompleteSweepingReason::kTesting);
-
-      // Object should get promoted using page promotion, so address should
-      // remain the same.
-      CHECK(!HeapLayout::InYoungGeneration(*young_object));
-      CHECK(heap->Contains(*young_object));
-      CHECK_EQ(young_object_address, young_object->address());
-
-      // Since the GC promoted that string into shared heap, it also needs to
-      // create an OLD_TO_SHARED slot.
-      ObjectSlot slot = young_object->RawFieldOfFirstElement();
-      CHECK(RememberedSet<OLD_TO_SHARED>::Contains(
-          MutablePage::FromHeapObject(i_client, *young_object),
-          slot.address()));
-    }
-
-    client->Dispose();
-
-    V8::GetCurrentPlatform()
-        ->GetForegroundTaskRunner(test_->main_isolate())
-        ->PostTask(std::make_unique<WakeupTask>(
-            test_->i_main_isolate(), test_->main_isolate_wakeup_counter()));
-  }
-
- private:
-  MultiClientIsolateTest* test_;
-  Handle<String>* shared_string_;
-};
-
-TEST_F(SharedStringsTest, RegisterOldToSharedForPromotedPageFromClient) {
-  if (v8_flags.single_generation) return;
-  if (!v8_flags.minor_ms) return;
-
-  FlagScope<bool> no_stress_concurrent_allocation(
-      &v8_flags.stress_concurrent_allocation,
-      false);  // For SealCurrentObjects.
-  FlagScope<bool> shared_strings(&v8_flags.shared_strings, true);
-  i::FlagList::EnforceFlagImplications();
-
-  ManualGCScope manual_gc_scope(nullptr);
-  ManualEvacuationCandidatesSelectionScope
-      manual_evacuation_candidate_selection_scope(manual_gc_scope);
-
-  MultiClientIsolateTest test;
-
-  Isolate* i_isolate = test.i_main_isolate();
-  Isolate* shared_isolate = i_isolate->shared_space_isolate();
-  Heap* shared_heap = shared_isolate->heap();
-
-  HandleScope scope(i_isolate);
-
-  const char raw_one_byte[] = "foo";
-  Handle<String> shared_string =
-      i_isolate->factory()->NewStringFromAsciiChecked(
-          raw_one_byte, AllocationType::kSharedOld);
-  CHECK(shared_heap->Contains(*shared_string));
-
-  ClientIsolateThreadForPagePromotions thread("worker", &test, &shared_string,
-                                              manual_gc_scope);
-  CHECK(thread.Start());
-
-  while (test.main_isolate_wakeup_counter() < 1) {
-    v8::platform::PumpMessageLoop(
-        i::V8::GetCurrentPlatform(), test.main_isolate(),
-        v8::platform::MessageLoopBehavior::kWaitForWork);
-  }
-
-  thread.Join();
-}
-
-TEST_F(SharedStringsTest,
-       RegisterOldToSharedForPromotedPageFromClientDuringIncrementalMarking) {
-  if (v8_flags.single_generation) return;
-  if (!v8_flags.minor_ms) return;
-
-  FlagScope<bool> no_stress_concurrent_allocation(
-      &v8_flags.stress_concurrent_allocation,
-      false);  // For SealCurrentObjects.
-  FlagScope<bool> shared_strings(&v8_flags.shared_strings, true);
-  i::FlagList::EnforceFlagImplications();
-
-  ManualGCScope manual_gc_scope(nullptr);
-  ManualEvacuationCandidatesSelectionScope
-      manual_evacuation_candidate_selection_scope(manual_gc_scope);
-  FlagScope<bool> no_incremental_marking_task(
-      &v8_flags.incremental_marking_task,
-      false);  // Prevent the incremental GC from finishing and finalizing in a
-               // task.
-
-  MultiClientIsolateTest test;
-
-  Isolate* i_isolate = test.i_main_isolate();
-  Isolate* shared_isolate = i_isolate->shared_space_isolate();
-  Heap* shared_heap = shared_isolate->heap();
-
-  HandleScope scope(i_isolate);
-
-  const char raw_one_byte[] = "foo";
-  Handle<String> shared_string =
-      i_isolate->factory()->NewStringFromAsciiChecked(
-          raw_one_byte, AllocationType::kSharedOld);
-  CHECK(shared_heap->Contains(*shared_string));
-
-  // Start an incremental shared GC such that shared_string resides on an
-  // evacuation candidate.
-  ForceEvacuationCandidate(NormalPage::FromHeapObject(*shared_string));
-  i::IncrementalMarking* marking = shared_heap->incremental_marking();
-  CHECK(marking->IsStopped());
-  {
-    SafepointScope safepoint_scope(shared_isolate,
-                                   kGlobalSafepointForSharedSpaceIsolate);
-    shared_heap->tracer()->StartCycle(
-        GarbageCollector::MARK_COMPACTOR, GarbageCollectionReason::kTesting,
-        "collector cctest", GCTracer::MarkingType::kIncremental);
-    marking->Start(GarbageCollector::MARK_COMPACTOR,
-                   i::GarbageCollectionReason::kTesting, "testing");
-  }
-
-  ClientIsolateThreadForPagePromotions thread("worker", &test, &shared_string,
-                                              manual_gc_scope);
-  CHECK(thread.Start());
-
-  while (test.main_isolate_wakeup_counter() < 1) {
-    v8::platform::PumpMessageLoop(
-        i::V8::GetCurrentPlatform(), test.main_isolate(),
-        v8::platform::MessageLoopBehavior::kWaitForWork);
-  }
-
-  thread.Join();
-}
-
-class ClientIsolateThreadForRetainingByRememberedSet
-    : public v8::base::Thread,
-      protected HeapInternalsBase {
- public:
-  // Expects a ManualGCScope to be in scope while `Run()` is executed.
-  ClientIsolateThreadForRetainingByRememberedSet(
-      const char* name, MultiClientIsolateTest* test,
-      Persistent<v8::String>* weak_ref, const ManualGCScope& witness)
-      : v8::base::Thread(base::Thread::Options(name)),
-        test_(test),
-        weak_ref_(weak_ref) {}
-
-  void Run() override {
-    CHECK(v8_flags.minor_ms);
-    client_isolate_ = test_->NewClientIsolate();
-    Isolate* i_client = reinterpret_cast<Isolate*>(client_isolate_);
-    Factory* factory = i_client->factory();
-    Heap* heap = i_client->heap();
-
-    {
-      v8::Isolate::Scope isolate_scope(client_isolate_);
-      HandleScope scope(i_client);
-
-      IndirectHandle<FixedArray> young_object =
-          factory->NewFixedArray(1, AllocationType::kYoung);
-      CHECK(HeapLayout::InYoungGeneration(*young_object));
-      Address young_object_address = young_object->address();
-
-      std::vector<Handle<FixedArray>> handles;
-      // Make the whole page transition from new->old, getting the buffers
-      // processed in the sweeper (relying on marking information) instead of
-      // processing during newspace evacuation.
-      FillCurrentPage(heap->new_space(), &handles);
-
-      // Create a new to shared reference.
-      CHECK(!weak_ref_->IsEmpty());
-      IndirectHandle<String> shared_string =
-          Utils::OpenHandle<v8::String, String>(
-              weak_ref_->Get(client_isolate_));
-      CHECK(!heap->Contains(*shared_string));
-      CHECK(heap->SharedHeapContains(*shared_string));
-      young_object->set(0, *shared_string);
-
-      InvokeMajorGC(i_client);
-
-      // Object should get promoted using page promotion, so address should
-      // remain the same.
-      CHECK(!HeapLayout::InYoungGeneration(*young_object));
-      CHECK(heap->Contains(*young_object));
-      CHECK_EQ(young_object_address, young_object->address());
-
-      // GC should still be in progress (unless heap verification is enabled).
-      CHECK_IMPLIES(!v8_flags.verify_heap, heap->sweeping_in_progress());
-
-      // Inform main thread that the client is set up and is doing a GC.
-      V8::GetCurrentPlatform()
-          ->GetForegroundTaskRunner(test_->main_isolate())
-          ->PostTask(std::make_unique<WakeupTask>(
-              test_->i_main_isolate(), test_->main_isolate_wakeup_counter()));
-
-      // We need to ensure that the shared GC does not scan the stack for this
-      // client, otherwise some objects may survive.
-      DisableConservativeStackScanningScopeForTesting no_stack_scanning(heap);
-
-      // Wait for main thread to do a shared GC.
-      while (wakeup_counter_ < 1) {
-        v8::platform::PumpMessageLoop(
-            i::V8::GetCurrentPlatform(), isolate(),
-            v8::platform::MessageLoopBehavior::kWaitForWork);
-      }
-
-      // Since the GC promoted that string into shared heap, it also needs to
-      // create an OLD_TO_SHARED slot.
-      ObjectSlot slot = young_object->RawFieldOfFirstElement();
-      CHECK(RememberedSet<OLD_TO_SHARED>::Contains(
-          MutablePage::FromHeapObject(i_client, *young_object),
-          slot.address()));
-    }
-
-    client_isolate_->Dispose();
-
-    // Inform main thread that client is finished.
-    V8::GetCurrentPlatform()
-        ->GetForegroundTaskRunner(test_->main_isolate())
-        ->PostTask(std::make_unique<WakeupTask>(
-            test_->i_main_isolate(), test_->main_isolate_wakeup_counter()));
-  }
-
-  v8::Isolate* isolate() const {
-    DCHECK_NOT_NULL(client_isolate_);
-    return client_isolate_;
-  }
-
-  int& wakeup_counter() { return wakeup_counter_; }
-
- private:
-  MultiClientIsolateTest* test_;
-  Persistent<v8::String>* weak_ref_;
-  v8::Isolate* client_isolate_;
-  int wakeup_counter_ = 0;
-};
-
-TEST_F(SharedStringsTest, SharedObjectRetainedByClientRememberedSet) {
-  if (v8_flags.single_generation) return;
-  if (!v8_flags.minor_ms) return;
-
-  FlagScope<bool> no_stress_concurrent_allocation(
-      &v8_flags.stress_concurrent_allocation,
-      false);  // For SealCurrentObjects.
-  FlagScope<bool> shared_strings(&v8_flags.shared_strings, true);
-  i::FlagList::EnforceFlagImplications();
-
-  ManualGCScope manual_gc_scope(nullptr);
-  ManualEvacuationCandidatesSelectionScope
-      manual_evacuation_candidate_selection_scope(manual_gc_scope);
-
-  MultiClientIsolateTest test;
-
-  v8::Isolate* isolate = test.main_isolate();
-  Isolate* i_isolate = test.i_main_isolate();
-  Isolate* shared_isolate = i_isolate->shared_space_isolate();
-  Heap* shared_heap = shared_isolate->heap();
-
-  // We need to invoke GC without stack, otherwise some objects may survive.
-  DisableConservativeStackScanningScopeForTesting no_stack_scanning(
-      shared_heap);
-
-  // Create two weak references to Strings. One should die, the other should be
-  // kept alive by the client isolate.
-  Persistent<v8::String> live_weak_ref;
-  Persistent<v8::String> dead_weak_ref;
-  {
-    HandleScope scope(i_isolate);
-    const char raw_one_byte[] = "foo";
-
-    DirectHandle<String> live_shared_string =
-        i_isolate->factory()->NewStringFromAsciiChecked(
-            raw_one_byte, AllocationType::kSharedOld);
-    CHECK(shared_heap->Contains(*live_shared_string));
-    live_weak_ref.Reset(isolate, Utils::ToLocal(live_shared_string));
-    live_weak_ref.SetWeak();
-
-    DirectHandle<String> dead_shared_string =
-        i_isolate->factory()->NewStringFromAsciiChecked(
-            raw_one_byte, AllocationType::kSharedOld);
-    CHECK(shared_heap->Contains(*dead_shared_string));
-    dead_weak_ref.Reset(isolate, Utils::ToLocal(dead_shared_string));
-    dead_weak_ref.SetWeak();
-  }
-
-  ClientIsolateThreadForRetainingByRememberedSet thread(
-      "worker", &test, &live_weak_ref, manual_gc_scope);
-  CHECK(thread.Start());
-
-  // Wait for client isolate to allocate objects and start a GC.
-  while (test.main_isolate_wakeup_counter() < 1) {
-    v8::platform::PumpMessageLoop(
-        i::V8::GetCurrentPlatform(), test.main_isolate(),
-        v8::platform::MessageLoopBehavior::kWaitForWork);
-  }
-
-  // Do shared GC. The live weak ref should be kept alive via an OLD_TO_SHARED
-  // slot in the client isolate.
-  CHECK(!live_weak_ref.IsEmpty());
-  CHECK(!dead_weak_ref.IsEmpty());
-  CollectSharedGarbage(i_isolate->heap());
-  CHECK(!live_weak_ref.IsEmpty());
-  CHECK(dead_weak_ref.IsEmpty());
-
-  // Inform client that shared GC is finished.
-  auto thread_wakeup_task = std::make_unique<WakeupTask>(
-      reinterpret_cast<Isolate*>(thread.isolate()), thread.wakeup_counter());
-  V8::GetCurrentPlatform()
-      ->GetForegroundTaskRunner(thread.isolate())
-      ->PostTask(std::move(thread_wakeup_task));
-
-  while (test.main_isolate_wakeup_counter() < 2) {
     v8::platform::PumpMessageLoop(
         i::V8::GetCurrentPlatform(), test.main_isolate(),
         v8::platform::MessageLoopBehavior::kWaitForWork);
@@ -1243,11 +882,11 @@ TEST_F(SharedStringsTest, ExternalizeSharedWithoutSharedStringTable) {
   CHECK(HeapLayout::InAnySharedSpace(*shared_string));
 
   // Original string can be externalized.
-  CHECK(
-      string->SupportsExternalization(v8::String::Encoding::ONE_BYTE_ENCODING));
+  CHECK(string->SupportsExternalization(
+      main_isolate, v8::String::Encoding::ONE_BYTE_ENCODING));
   // Shared string can't be externalized.
   CHECK(!shared_string->SupportsExternalization(
-      v8::String::Encoding::ONE_BYTE_ENCODING));
+      main_isolate, v8::String::Encoding::ONE_BYTE_ENCODING));
 }
 
 }  // namespace shared_strings_unittest

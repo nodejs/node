@@ -1,23 +1,28 @@
-//===-- Single-precision tanhf function -----------------------------------===//
+//===----------------------------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
 //===----------------------------------------------------------------------===//
+///
+/// \file
+/// Single-precision implementation of tanhf.
+///
+//===----------------------------------------------------------------------===//
 
 #ifndef LLVM_LIBC_SRC___SUPPORT_MATH_TANHF_H
 #define LLVM_LIBC_SRC___SUPPORT_MATH_TANHF_H
 
-#include "exp10f_utils.h"
 #include "src/__support/FPUtil/FPBits.h"
-#include "src/__support/FPUtil/PolyEval.h"
 #include "src/__support/FPUtil/except_value_utils.h"
 #include "src/__support/FPUtil/multiply_add.h"
 #include "src/__support/FPUtil/nearest_integer.h"
+#include "src/__support/FPUtil/polyeval.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/macros/optimization.h" // LIBC_UNLIKELY
 #include "src/__support/macros/properties/cpu_features.h"
+#include "src/__support/math/exp10f_utils.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
@@ -58,16 +63,14 @@ LIBC_INLINE float tanhf(float x) {
     }
 
     // |x| >= 15
-    if (LIBC_UNLIKELY(xbits.is_nan()))
-      return x + 1.0f; // sNaN to qNaN + signal
+    if (LIBC_LIKELY(x_abs < FPBits::inf().uintval()))
+      return fputil::round_result_slightly_toward_zero(
+          FPBits::one(xbits.sign()).get_val());
 
-    if (LIBC_UNLIKELY(xbits.is_inf()))
-      return xbits.is_neg() ? -1.0f : 1.0f;
+    if (x_abs == FPBits::inf().uintval())
+      return FPBits::one(xbits.sign()).get_val();
 
-    if (xbits.is_pos())
-      return fputil::round_result_slightly_down(1.0f);
-
-    return fputil::round_result_slightly_up(-1.0f);
+    return x + 1.0f; // sNaN to qNaN + signal
   }
 
   // Range reduction: e^(2x) = 2^(hi + mid) * e^lo
@@ -86,7 +89,7 @@ LIBC_INLINE float tanhf(float x) {
 #else
   const double half_way = xbits.is_neg() ? 0.5 : -0.5;
 
-  mk = static_cast<int>(fputil::multiply_add(xd, -LOG2_E_EXP2_6, half_way));
+  mk = static_cast<int>(fputil::sub_multiply(half_way, xd, LOG2_E_EXP2_6));
   k = static_cast<double>(-mk);
 #endif // LIBC_TARGET_CPU_HAS_NEAREST_INT
   // -hi = floor(-k * 2^(-MID_BITS))

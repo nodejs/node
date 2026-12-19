@@ -66,9 +66,9 @@ class Deserializer : public SerializerDeserializer {
                bool can_rehash, SnapshotTrustLevel trust_level);
 
   void DeserializeDeferredObjects();
-  void DeserializeFixedTrustedSection();
-  // For code caches. The untrusted section has the root and is read first.
   DirectHandle<HeapObject> DeserializeUntrustedSection();
+  void SwitchToTrustedSection();
+  void DeserializeTrustedExports();
   void DeserializeTrustedSection();
 
   // Create Log events for newly deserialized objects.
@@ -80,8 +80,12 @@ class Deserializer : public SerializerDeserializer {
 
   // This returns the address of an object that has been described in the
   // snapshot by object vector index.
-  Handle<HeapObject> GetBackReferencedObject();
   Handle<HeapObject> GetBackReferencedObject(uint32_t index);
+  // Returns an object of the untrusted section by back reference index.
+  Handle<HeapObject> GetUntrustedBackReferencedObject(uint32_t index) const {
+    DCHECK_EQ(section_, Section::kTrusted);
+    return untrusted_back_refs_[index];
+  }
 
   // Add an object to back an attached reference. The order to add objects must
   // mirror the order they are added in the serializer.
@@ -129,6 +133,7 @@ class Deserializer : public SerializerDeserializer {
 
   bool deserializing_user_code() const { return deserializing_user_code_; }
   bool should_rehash() const { return should_rehash_; }
+  size_t payload_length() const { return payload_length_; }
 
   void PushObjectToRehash(DirectHandle<HeapObject> object) {
     to_rehash_.push_back(object);
@@ -148,6 +153,7 @@ class Deserializer : public SerializerDeserializer {
                          FullObjectSlot start, FullObjectSlot end) override;
 
   void Synchronize(VisitorSynchronization::SyncTag tag) override;
+  void DeserializeFixedTrustedSection();
 
   template <typename SlotAccessor>
   int WriteHeapPointer(SlotAccessor slot_accessor,
@@ -323,10 +329,19 @@ class Deserializer : public SerializerDeserializer {
   int num_unresolved_forward_refs_ = 0;
 
   base::Vector<const uint8_t> trusted_payload_;
+  const size_t payload_length_;
   std::vector<EncodedExternalReference> external_references_;
+  uint32_t next_trusted_external_ref_ = 0;
   std::vector<JSDispatchHandle> trusted_dispatch_handles_;
   std::vector<IndirectHandle<HeapObject>> untrusted_back_refs_;
-  std::vector<std::pair<uint32_t, UnresolvedForwardRef>> trusted_export_refs_;
+  DirectHandleVector<HeapObject> untrusted_roots_;
+  uint32_t next_untrusted_root_ = 0;
+  struct TrustedExportRef {
+    uint32_t index;
+    IndirectHandle<HeapObject> object;
+    int offset;
+  };
+  std::vector<TrustedExportRef> trusted_export_refs_;
 
   // With the sandbox, the SnapshotTrustLevel decides which sections a snapshot
   // has. Without the sandbox, every snapshot has a single section that combines
@@ -354,21 +369,6 @@ class Deserializer : public SerializerDeserializer {
   // TODO(6593): generalize rehashing, and remove this flag.
   const bool should_rehash_;
   DirectHandleVector<HeapObject> to_rehash_;
-
-  // Do not collect any gc stats during deserialization since objects might
-  // be in an invalid state
-  class V8_NODISCARD DisableGCStats {
-   public:
-    DisableGCStats() {
-      original_gc_stats_ = TracingFlags::gc_stats;
-      TracingFlags::gc_stats = 0;
-    }
-    ~DisableGCStats() { TracingFlags::gc_stats = original_gc_stats_; }
-
-   private:
-    unsigned int original_gc_stats_;
-  };
-  DisableGCStats no_gc_stats_;
 
   int depth_ = 0;
 

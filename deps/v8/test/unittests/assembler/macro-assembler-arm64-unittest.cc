@@ -6,12 +6,12 @@
 #include "src/codegen/macro-assembler.h"
 #include "src/execution/simulator.h"
 #include "src/heap/factory.h"
-#include "src/heap/heap-allocator.h"
 #include "src/objects/smi.h"
 #include "src/roots/roots-inl.h"
 #include "src/utils/ostreams.h"
 #include "test/common/assembler-tester.h"
 #include "test/common/flag-utils.h"
+#include "test/unittests/assembler/write-barrier-test-helper.h"
 #include "test/unittests/test-utils.h"
 #include "testing/gtest-support.h"
 
@@ -411,29 +411,7 @@ TEST_F(MacroAssemblerTest, PreCheckSkippedWriteBarrier) {
   }
   auto f = GeneratedCode<int, Address, Address, Address>::FromBuffer(
       isolate(), buffer->start());
-  const Address root = isolate()->isolate_root();
-
-  HandleScope scope(isolate());
-  auto object = isolate()->factory()->NewFixedArray(1);
-  auto value = isolate()->factory()->NewFixedArray(1);
-  HeapAllocator* allocator = isolate()->heap()->allocator();
-  // A store into the most recent young allocation may skip its barrier.
-  allocator->set_last_young_allocation((*object).address());
-  EXPECT_EQ(1, f.Call((*object).ptr(), (*value).ptr(), root));
-  // Otherwise only a read-only value may.
-  allocator->set_last_young_allocation(kNullAddress);
-  EXPECT_EQ(0, f.Call((*object).ptr(), (*value).ptr(), root));
-  EXPECT_EQ(1, f.Call((*object).ptr(),
-                      ReadOnlyRoots(isolate()).undefined_value().ptr(), root));
-#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-  // The check covers the whole reservation: the last tagged address in it
-  // passes and the first one past it does not.
-  const Address reservation_end =
-      isolate()->cage_base() + kContiguousReadOnlyReservationSize;
-  EXPECT_EQ(1, f.Call((*object).ptr(),
-                      reservation_end - kTaggedSize + kHeapObjectTag, root));
-  EXPECT_EQ(0, f.Call((*object).ptr(), reservation_end + kHeapObjectTag, root));
-#endif
+  TestPreCheckSkippedWriteBarrier(isolate(), f);
 }
 
 template <typename T>

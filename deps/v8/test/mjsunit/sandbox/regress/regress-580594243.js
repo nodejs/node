@@ -6,13 +6,16 @@
 // Flags: --expose-gc --shared-strings
 
 const kChunkSize = 0x40000;
-const kResourceOffset = 12;
+const kResourceOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('EXTERNAL_ONE_BYTE_STRING_TYPE'), 'resource');
 
 let shared_buffer = new SharedArrayBuffer(32);
 let shared_view = new BigInt64Array(shared_buffer);
 
 function workerCode() {
-  const kResourceOffset = 12;
+  const kResourceOffset = Sandbox.getFieldOffset(
+      Sandbox.getInstanceTypeIdFor('EXTERNAL_ONE_BYTE_STRING_TYPE'),
+      'resource');
   onmessage = function(msg) {
     let shared_view = new BigInt64Array(msg.data);
     let str = createExternalizableString('B'.repeat(12));

@@ -158,6 +158,11 @@ void CompressedMaybeObjectSlot::Relaxed_Store(Tagged<MaybeObject> value) const {
   AsAtomicTagged::Relaxed_Store(location(), ptr);
 }
 
+void CompressedMaybeObjectSlot::Release_Store(Tagged<MaybeObject> value) const {
+  Tagged_t ptr = TCompressionScheme::CompressObject(value.ptr());
+  AsAtomicTagged::Release_Store(location(), ptr);
+}
+
 void CompressedMaybeObjectSlot::Release_CompareAndSwap(
     Tagged<MaybeObject> old, Tagged<MaybeObject> target) const {
   Tagged_t old_ptr = TCompressionScheme::CompressObject(old.ptr());

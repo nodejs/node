@@ -91,11 +91,6 @@ class InterpreterFrameState {
     return std::move(known_node_aspects_);
   }
 
-  const VirtualObjectList& virtual_objects() const {
-    DCHECK_NOT_NULL(known_node_aspects_);
-    return known_node_aspects_->virtual_objects();
-  }
-
  private:
   RegisterFrameArray<ValueNode*> frame_;
   KnownNodeAspects::Ptr known_node_aspects_;
@@ -263,7 +258,7 @@ class MergePointRegisterState {
   template <typename Function>
   void ForEachGeneralRegister(Function&& f) {
     RegisterState* current_value = &values_[0];
-    for (Register reg : MaglevAssembler::GetAllocatableRegisters()) {
+    for (Register reg : AllocatableRegisters<Register>::kRegisters) {
       f(reg, *current_value);
       ++current_value;
     }
@@ -273,7 +268,7 @@ class MergePointRegisterState {
   void ForEachDoubleRegister(Function&& f) {
     RegisterState* current_value = &double_values_[0];
     for (DoubleRegister reg :
-         MaglevAssembler::GetAllocatableDoubleRegisters()) {
+         AllocatableRegisters<DoubleRegister>::kRegisters) {
       f(reg, *current_value);
       ++current_value;
     }
@@ -300,17 +295,23 @@ class MergePointInterpreterFrameState {
       const compiler::BytecodeLivenessState* liveness,
       ContextScopeInfo context_scope_info);
 
+  // {invariant_context}, if non-null, is the context everywhere in the loop,
+  // also when a resumable loop is entered at a resume point.
   static LoopMergePointInterpreterFrameState* NewForLoop(
       const MaglevCompilationUnit& info, bool is_inline, Graph* graph,
       int merge_offset, int predecessor_count,
       const compiler::BytecodeLivenessState* liveness,
-      const compiler::LoopInfo* loop_info, bool has_been_peeled = false);
+      const compiler::LoopInfo* loop_info, bool has_been_peeled = false,
+      ValueNode* invariant_context = nullptr);
 
+  // {invariant_context}, if non-null, is the context at the handler, which
+  // is then not merged from {context_register}.
   static MergePointInterpreterFrameState* NewForCatchBlock(
       const MaglevCompilationUnit& unit,
       const compiler::BytecodeLivenessState* liveness, int handler_offset,
       bool was_used, interpreter::Register context_register, Graph* graph,
-      ContextScopeInfo context_scope_info);
+      ContextScopeInfo context_scope_info,
+      ValueNode* invariant_context = nullptr);
 
   static MergePointInterpreterFrameState* NewForPeel(
       const MaglevCompilationUnit& info,
@@ -456,9 +457,6 @@ class MergePointInterpreterFrameState {
     predecessors_[i] = val;
   }
 
-  void PrintVirtualObjects(const MaglevCompilationInfo* info,
-                           VirtualObjectList from_ifs);
-
   bool is_loop() const {
     return basic_block_type() == BasicBlockType::kLoopHeader;
   }
@@ -472,8 +470,6 @@ class MergePointInterpreterFrameState {
     return basic_block_type() == BasicBlockType::kExceptionHandlerStart ||
            basic_block_type() == BasicBlockType::kUnusedExceptionHandlerStart;
   }
-
-  bool is_inline() const { return kIsInline::decode(bitfield_); }
 
   bool is_unmerged_loop() const {
     // If this is a loop and not all predecessors are set, then the loop isn't
@@ -516,7 +512,7 @@ class MergePointInterpreterFrameState {
   using kBasicBlockTypeBits = base::BitField<BasicBlockType, 0, 2>;
   using kIsResumableLoopBit = kBasicBlockTypeBits::Next<bool, 1>;
   using kIsLoopWithPeeledIterationBit = kIsResumableLoopBit::Next<bool, 1>;
-  using kIsInline = kIsLoopWithPeeledIterationBit::Next<bool, 1>;
+  using kHasInvariantContextBit = kIsLoopWithPeeledIterationBit::Next<bool, 1>;
 
   // For each non-Phi value in the frame state, store its alternative
   // representations to avoid re-converting on Phi creation.
@@ -625,16 +621,16 @@ class LoopMergePointInterpreterFrameState final
   void MergeLoop(Graph* graph, bool is_tracing,
                  MaglevCompilationUnit& compilation_unit,
                  InterpreterFrameState& loop_end_state,
-                 BasicBlock* loop_end_block, DeoptFrame* backedge_deopt_frame);
+                 BasicBlock* loop_end_block);
   // Merges a frame-state that might not be mergable, in which case we need to
   // re-compile the loop again. Calls FinishBlock only if the merge succeeded.
   bool TryMergeLoop(compiler::JSHeapBroker* broker, Graph* graph,
                     bool is_tracing, MaglevCompilationUnit& compilation_unit,
                     InterpreterFrameState& loop_end_state,
-                    const std::function<BasicBlock*()>& FinishBlock,
-                    DeoptFrame* backedge_deopt_frame);
+                    const std::function<BasicBlock*()>& FinishBlock);
 
   void set_loop_effects(LoopEffects* loop_effects) {
+    DCHECK_NULL(loop_effects_);
     loop_effects_ = loop_effects;
   }
   const LoopEffects* loop_effects() const { return loop_effects_; }
@@ -648,8 +644,6 @@ class LoopMergePointInterpreterFrameState final
            loop_header_effect_epoch_ !=
                backedge_known_node_aspects()->effect_epoch_;
   }
-
-  DeoptFrame* backedge_deopt_frame() const { return backedge_deopt_frame_; }
 
   KnownNodeAspects* backedge_known_node_aspects() const {
     DCHECK_NOT_NULL(backedge_known_node_aspects_);
@@ -675,9 +669,6 @@ class LoopMergePointInterpreterFrameState final
   // The KNA from the backedge (end of the loop).
   KnownNodeAspects::Ptr backedge_known_node_aspects_ = nullptr;
   uint32_t loop_header_effect_epoch_ = KnownNodeAspects::kEffectEpochOverflow;
-  // The deopt frame for the backedge, in case we want to insert a deopting
-  // conversion during phi untagging. It is set when visiting the JumpLoop.
-  DeoptFrame* backedge_deopt_frame_ = nullptr;
 };
 
 inline LoopMergePointInterpreterFrameState*
@@ -705,7 +696,7 @@ inline void MergePointInterpreterFrameState::clear_is_loop() {
 // These asserts only exist to avoid accidentally bloating the merge states;
 // the sizes can be increased if more fields are actually needed.
 static_assert(sizeof(MergePointInterpreterFrameState) == 104);
-static_assert(sizeof(LoopMergePointInterpreterFrameState) == 136);
+static_assert(sizeof(LoopMergePointInterpreterFrameState) == 128);
 #endif
 
 struct LoopEffects {
@@ -715,7 +706,6 @@ struct LoopEffects {
         loop_header(loop_header),
 #endif
         context_slot_written(zone),
-        objects_written(zone),
         keys_cleared(zone),
         allocations(zone) {
   }
@@ -723,16 +713,15 @@ struct LoopEffects {
   int loop_header;
 #endif
   ZoneSet<KnownNodeAspects::LoadedContextSlotsKey> context_slot_written;
-  ZoneSet<ValueNode*> objects_written;
   ZoneSet<PropertyKey> keys_cleared;
-  ZoneSet<InlinedAllocation*> allocations;
+  ZoneSet<Allocation*> allocations;
   bool unstable_aspects_cleared = false;
   bool elements_kind_transitioned = false;
   bool may_have_aliasing_contexts = false;
   bool WritesContextSlotOffset(int offset) const {
     return std::any_of(
         context_slot_written.begin(), context_slot_written.end(),
-        [offset](const auto& key) { return std::get<int>(key) == offset; });
+        [offset](const auto& key) { return key.offset == offset; });
   }
   void Merge(const LoopEffects* other) {
     if (!unstable_aspects_cleared) {
@@ -746,8 +735,6 @@ struct LoopEffects {
     }
     context_slot_written.insert(other->context_slot_written.begin(),
                                 other->context_slot_written.end());
-    objects_written.insert(other->objects_written.begin(),
-                           other->objects_written.end());
     keys_cleared.insert(other->keys_cleared.begin(), other->keys_cleared.end());
     allocations.insert(other->allocations.begin(), other->allocations.end());
   }

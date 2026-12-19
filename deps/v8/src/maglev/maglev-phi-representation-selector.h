@@ -38,6 +38,7 @@ constexpr bool IsUntagging(Opcode op) {
     case Opcode::kUnsafeNumberOrOddballToFloat64:
     case Opcode::kUnsafeNumberToFloat64:
     case Opcode::kCheckedNumberOrOddballToHoleyFloat64:
+    case Opcode::kUnsafeNumberOrOddballToHoleyFloat64:
       return true;
     default:
       return false;
@@ -196,51 +197,27 @@ class MaglevPhiRepresentationSelector {
   template <IsUntaggingT UntaggingNodeT>
   ProcessResult UpdateNodeInputs(UntaggingNodeT* node,
                                  const ProcessingState* state) {
-    if (node->NodeBase::input(0).node()->template Is<Phi>() &&
-        node->NodeBase::input(0).node()->value_representation() !=
-            ValueRepresentation::kTagged) {
-      DCHECK_EQ(node->input_count(), 1);
-      // This untagging conversion is outdated, since its input has been
-      // untagged. Depending on the conversion, it might need to be replaced
-      // by another untagged->untagged conversion, or it might need to be
-      // removed altogether (or rather, replaced by an identity node).
-      return UpdateUntaggingOfPhi(
-          node->NodeBase::input(0).node()->template Cast<Phi>(),
-          node->template Cast<ValueNode>(), state);
-    }
-    return ProcessResult::kContinue;
+    return UpdateUntaggingNodeInputs(node, state);
   }
+
+  ProcessResult UpdateUntaggingNodeInputs(ValueNode* node,
+                                          const ProcessingState* state);
 
   template <typename NodeT>
   ProcessResult UpdateNodeInputs(NodeT* node, const ProcessingState* state) {
-    return UpdateNonUntaggingNodeInputs(node, state);
-  }
-
-  template <class NodeT>
-  ProcessResult UpdateNonUntaggingNodeInputs(NodeT* node,
-                                             const ProcessingState* state) {
     // It would be bad to re-tag the input of an untagging node, so this
     // function should never be called on untagging nodes.
     static_assert(!IsUntagging(NodeBase::opcode_of<NodeT>));
-
-    for (int i = 0; i < node->input_count(); i++) {
-      ValueNode* input = node->NodeBase::input(i).node();
-      if (input->Is<Identity>()) {
-        // Bypassing the identity
-        node->change_input(i, input->NodeBase::input(0).node());
-      } else if (Phi* phi = input->TryCast<Phi>()) {
-        // If the input is a Phi and it was used without any untagging, then
-        // we need to retag it (with some additional checks/changes for some
-        // nodes, cf the overload of UpdateNodePhiInput).
-        ProcessResult result = UpdateNodePhiInput(node, phi, i, state);
-        if (V8_UNLIKELY(result != ProcessResult::kContinue)) {
-          return result;
-        }
+    if constexpr (IsFixedInputNode<NodeT>()) {
+      if constexpr (NodeT::kInputCount == 0) {
+        return ProcessResult::kContinue;
       }
     }
-
-    return ProcessResult::kContinue;
+    return UpdateNonUntaggingNodeInputs(node, state);
   }
+
+  ProcessResult UpdateNonUntaggingNodeInputs(NodeBase* node,
+                                             const ProcessingState* state);
 
   ProcessResult UpdateNodePhiInput(NumberToString* node, Phi* phi,
                                    int input_index,

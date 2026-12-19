@@ -2,6 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <cstdint>
+#include <string>
+#include <utility>
+
 #include "src/api/api-inl.h"
 #include "src/api/api.h"
 #include "src/execution/isolate.h"
@@ -23,7 +27,7 @@ namespace {
 
 using ExternalStringTrackerTest = TestWithHeapInternalsAndContext;
 
-// Adapted from cctest/test-api.cc
+// Adapted from test/unittests/api/api-unittest.cc
 class TestOneByteResource : public v8::String::ExternalOneByteStringResource {
  public:
   explicit TestOneByteResource(const char* data, int* counter = nullptr,
@@ -49,6 +53,26 @@ class TestOneByteResource : public v8::String::ExternalOneByteStringResource {
   int* counter_;
 };
 
+class TestTwoByteResource : public v8::String::ExternalStringResource {
+ public:
+  explicit TestTwoByteResource(std::u16string data, int* counter = nullptr)
+      : data_(std::move(data)), counter_(counter) {}
+
+  ~TestTwoByteResource() override {
+    if (counter_ != nullptr) ++*counter_;
+  }
+
+  const uint16_t* data() const override {
+    return reinterpret_cast<const uint16_t*>(data_.data());
+  }
+
+  size_t length() const override { return data_.size(); }
+
+ private:
+  std::u16string data_;
+  int* counter_;
+};
+
 }  // namespace
 
 TEST_F(ExternalStringTrackerTest,
@@ -56,7 +80,8 @@ TEST_F(ExternalStringTrackerTest,
   v8::Isolate* isolate = v8_isolate();
   Heap* heap = this->heap();
 
-  const size_t backing_store_before = heap->GetExternalStrinBytesForTesting();
+  const uint64_t backing_store_before =
+      heap->GetExternalStringBytesForTesting();
 
   {
     v8::HandleScope handle_scope(isolate);
@@ -66,9 +91,10 @@ TEST_F(ExternalStringTrackerTest,
                                    .ToLocalChecked();
     USE(es);
 
-    const size_t backing_store_after = heap->GetExternalStrinBytesForTesting();
+    const uint64_t backing_store_after =
+        heap->GetExternalStringBytesForTesting();
 
-    EXPECT_EQ(static_cast<size_t>(es->Length()),
+    EXPECT_EQ(static_cast<uint64_t>(es->Length()),
               backing_store_after - backing_store_before);
   }
 }
@@ -79,7 +105,8 @@ TEST_F(ExternalStringTrackerTest,
   v8::Isolate* isolate = v8_isolate();
   Heap* heap = this->heap();
 
-  const size_t backing_store_before = heap->GetExternalStrinBytesForTesting();
+  const uint64_t backing_store_before =
+      heap->GetExternalStringBytesForTesting();
 
   {
     v8::HandleScope handle_scope(isolate);
@@ -97,7 +124,7 @@ TEST_F(ExternalStringTrackerTest,
     InvokeAtomicMajorGC();
   }
 
-  const size_t backing_store_after = heap->GetExternalStrinBytesForTesting();
+  const uint64_t backing_store_after = heap->GetExternalStringBytesForTesting();
   EXPECT_EQ(backing_store_after, backing_store_before);
 }
 
@@ -111,7 +138,8 @@ TEST_F(ExternalStringTrackerTest,
   Heap* heap = this->heap();
   AbandonCurrentlyFreeMemory(heap->old_space());
 
-  const size_t backing_store_before = heap->GetExternalStrinBytesForTesting();
+  const uint64_t backing_store_before =
+      heap->GetExternalStringBytesForTesting();
 
   {
     v8::HandleScope handle_scope(isolate);
@@ -126,8 +154,9 @@ TEST_F(ExternalStringTrackerTest,
 
     InvokeMajorGC();
 
-    const size_t backing_store_after = heap->GetExternalStrinBytesForTesting();
-    EXPECT_EQ(static_cast<size_t>(es->Length()),
+    const uint64_t backing_store_after =
+        heap->GetExternalStringBytesForTesting();
+    EXPECT_EQ(static_cast<uint64_t>(es->Length()),
               backing_store_after - backing_store_before);
   }
 
@@ -138,7 +167,7 @@ TEST_F(ExternalStringTrackerTest,
     InvokeAtomicMajorGC();
   }
 
-  const size_t backing_store_after = heap->GetExternalStrinBytesForTesting();
+  const uint64_t backing_store_after = heap->GetExternalStringBytesForTesting();
   EXPECT_EQ(0u, backing_store_after - backing_store_before);
 }
 
@@ -148,7 +177,8 @@ TEST_F(ExternalStringTrackerTest,
   ManualGCScope manual_gc_scope(i_isolate());
   v8::Isolate* isolate = v8_isolate();
   Heap* heap = this->heap();
-  const size_t backing_store_before = heap->GetExternalStrinBytesForTesting();
+  const uint64_t backing_store_before =
+      heap->GetExternalStringBytesForTesting();
 
   {
     v8::HandleScope handle_scope(isolate);
@@ -157,7 +187,7 @@ TEST_F(ExternalStringTrackerTest,
     v8::Local<v8::String> str =
         v8::String::NewFromUtf8Literal(isolate, TEST_STR);
 
-    EXPECT_EQ(heap->GetExternalStrinBytesForTesting(), backing_store_before);
+    EXPECT_EQ(heap->GetExternalStringBytesForTesting(), backing_store_before);
 
     // Trigger full GC so that the newly allocated string moves to old gen.
     InvokeAtomicMajorGC();
@@ -166,8 +196,8 @@ TEST_F(ExternalStringTrackerTest,
         isolate, new TestOneByteResource(i::StrDup(TEST_STR)));
     EXPECT_TRUE(success);
 
-    EXPECT_EQ(static_cast<size_t>(str->Length()),
-              heap->GetExternalStrinBytesForTesting() - backing_store_before);
+    EXPECT_EQ(static_cast<uint64_t>(str->Length()),
+              heap->GetExternalStringBytesForTesting() - backing_store_before);
   }
 
   {
@@ -177,7 +207,7 @@ TEST_F(ExternalStringTrackerTest,
     InvokeAtomicMajorGC();
   }
 
-  const size_t backing_store_after = heap->GetExternalStrinBytesForTesting();
+  const uint64_t backing_store_after = heap->GetExternalStringBytesForTesting();
   EXPECT_EQ(backing_store_after, backing_store_before);
 }
 
@@ -209,6 +239,36 @@ TEST_F(ExternalStringTrackerTest, ExternalString_PromotedThinString) {
 
     USE(isymbol1);
   }
+}
+
+TEST_F(ExternalStringTrackerTest,
+       ExternalString_TwoByteBackingStoreSizeIncreasesAndDecreases) {
+  ManualGCScope manual_gc_scope(i_isolate());
+  v8::Isolate* isolate = v8_isolate();
+  Heap* heap = this->heap();
+  const uint64_t backing_store_before =
+      heap->GetExternalStringBytesForTesting();
+  int disposed = 0;
+
+  {
+    v8::HandleScope handle_scope(isolate);
+    std::u16string payload = u"two-byte \u0100 string";
+    v8::Local<v8::String> es =
+        v8::String::NewExternalTwoByte(
+            isolate, new TestTwoByteResource(payload, &disposed))
+            .ToLocalChecked();
+    EXPECT_EQ(static_cast<uint64_t>(payload.size() * 2),
+              heap->GetExternalStringBytesForTesting() - backing_store_before);
+    USE(es);
+  }
+
+  {
+    DisableConservativeStackScanningScopeForTesting no_stack_scanning(heap);
+    InvokeAtomicMajorGC();
+  }
+
+  EXPECT_EQ(1, disposed);
+  EXPECT_EQ(backing_store_before, heap->GetExternalStringBytesForTesting());
 }
 
 }  // namespace internal

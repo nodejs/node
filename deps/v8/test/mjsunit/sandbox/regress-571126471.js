@@ -24,7 +24,12 @@ const sfi = Sandbox.getObjectAt(sfiAddr);
 const script = Sandbox.dereferenceTaggedPointerField(sfi, 'script');
 
 // PreparseData is allocated immediately after victim's SharedFunctionInfo.
-const preparseDataAddr = sfiAddr + 0x30;
+const preparseDataAddr = sfiAddr + Sandbox.getSizeOf(sfi);
+const kPreparseDataType = Sandbox.getInstanceTypeIdFor('PREPARSE_DATA_TYPE');
+const kPreparseDataLengthOffset =
+    Sandbox.getFieldOffset(kPreparseDataType, 'data_length');
+const kPreparseDataBytesOffset =
+    Sandbox.getFieldOffset(kPreparseDataType, 'data_and_children');
 
 const prefix = 'async function victim() { /* ';
 const commentCode = '}) ) => { await 0; })(); } */ ';
@@ -56,13 +61,15 @@ const newPreparseBytes = [
   0, 0, 0, 0, 0,
 ];
 
-memory.setInt32(preparseDataAddr + 4, newPreparseBytes.length, true);
+memory.setInt32(
+    preparseDataAddr + kPreparseDataLengthOffset, newPreparseBytes.length,
+    true);
 for (let i = 0; i < newPreparseBytes.length; i++) {
-  memory.setUint8(preparseDataAddr + 12 + i, newPreparseBytes[i]);
+  memory.setUint8(
+      preparseDataAddr + kPreparseDataBytesOffset + i, newPreparseBytes[i]);
 }
 
-const scriptPosition = offsetOf(script, 'wasm_managed_native_module');
-const scriptSourceOffset = scriptPosition - 36;
+const scriptSourceOffset = offsetOf(script, 'source');
 const tagged = obj => (Sandbox.getAddressOf(obj) + 1) >>> 0;
 Sandbox.corruptObjectField(script, scriptSourceOffset, tagged(newSource), 32);
 

@@ -3,7 +3,9 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import contextlib
 import importlib.util
+import io
 import os
 import re
 import sys
@@ -16,7 +18,11 @@ TOOLS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 V8_ROOT = os.path.dirname(TOOLS_ROOT)
 sys.path.append(TOOLS_ROOT)
 
-from v8_presubmit import FileContentsCache, CacheableSourceFileProcessor
+from v8_presubmit import (
+    CacheableSourceFileProcessor,
+    FileContentsCache,
+    SourceProcessor,
+)
 
 
 def _LoadTopLevelPresubmit():
@@ -105,26 +111,34 @@ class FileContentsCacheTest(unittest.TestCase):
 
 class _FakeAffectedFile:
 
-  def __init__(self, local_path, changed_lines=2):
+  def __init__(self, local_path, changed_lines=2, contents=None, abs_path=None):
     self._local_path = local_path
     self._changed_lines = changed_lines
+    self._contents = contents
+    self._abs_path = abs_path
 
   def LocalPath(self):
     return self._local_path
+
+  def AbsoluteLocalPath(self):
+    return self._abs_path or self._local_path
 
   def UnixLocalPath(self):
     return self._local_path.replace('\\', '/')
 
   def ChangedContents(self):
+    if self._contents is not None:
+      return list(enumerate(self._contents, start=1))
     return [(i, 'line') for i in range(1, self._changed_lines + 1)]
 
 
 class _FakeChange:
 
-  def __init__(self, description='', issue=None, author_email=''):
+  def __init__(self, description='', issue=1, author_email='', bug=None):
     self._description = description
     self.issue = issue
     self.author_email = author_email
+    self.BUG = bug
 
   def FullDescriptionText(self):
     return self._description
@@ -132,22 +146,34 @@ class _FakeChange:
 
 class _FakeInputApi:
 
+  DEFAULT_FILES_TO_CHECK = (r'.*',)
+  DEFAULT_FILES_TO_SKIP = ()
+
   def __init__(
       self,
       description='',
       files=None,
       environ=None,
-      issue=None,
+      issue=1,
       author_email='',
       is_committing=False,
       dry_run=False,
+      bug=None,
+      gerrit=None,
   ):
     self.change = _FakeChange(
-        description=description, issue=issue, author_email=author_email)
-    self._files = [_FakeAffectedFile(f) for f in (files or [])]
+        description=description,
+        issue=issue,
+        author_email=author_email,
+        bug=bug)
+    self._files = [
+        f if isinstance(f, _FakeAffectedFile) else _FakeAffectedFile(f)
+        for f in (files or [])
+    ]
     self.environ = dict(environ or {})
     self.is_committing = is_committing
     self.dry_run = dry_run
+    self.gerrit = gerrit
     self.re = re
     self.os_path = os.path
     self.python3_executable = sys.executable
@@ -157,6 +183,32 @@ class _FakeInputApi:
     if file_filter:
       return [f for f in self._files if file_filter(f)]
     return list(self._files)
+
+  def FilterSourceFile(self,
+                       affected_file,
+                       files_to_check=None,
+                       files_to_skip=None):
+    if files_to_check is None:
+      files_to_check = self.DEFAULT_FILES_TO_CHECK
+    if files_to_skip is None:
+      files_to_skip = self.DEFAULT_FILES_TO_SKIP
+
+    def _Find(items):
+      local_path = affected_file.LocalPath()
+      unix_local_path = affected_file.UnixLocalPath()
+      for item in items:
+        if self.re.match(item, local_path):
+          return True
+        if self.re.match(item, unix_local_path):
+          return True
+      return False
+
+    return _Find(files_to_check) and not _Find(files_to_skip)
+
+  def AffectedSourceFiles(self, file_filter=None):
+    if not file_filter:
+      file_filter = self.FilterSourceFile
+    return [f for f in self._files if file_filter(f)]
 
   def UnixLocalPaths(self):
     return [f.UnixLocalPath() for f in self._files]
@@ -229,8 +281,6 @@ class AgentPresubmitChecksTest(unittest.TestCase):
     self.assertFalse(
         PRESUBMIT._IsAiAgent(
             _FakeInputApi(description='[a] B', environ={'GEMINI_CLI': '0'})))
-    self.assertTrue(
-        PRESUBMIT._IsAiAgent(_FakeInputApi(description='[a] B\n\nTAG=agy\n')))
 
   def testAgentDescriptionValid(self):
     desc = (
@@ -307,6 +357,75 @@ class AgentPresubmitChecksTest(unittest.TestCase):
         PRESUBMIT._CheckDescriptionFooters(
             _FakeInputApi(description=desc_valid_footers), self.output_api), [])
 
+    # Prose lines starting with TAG=agy followed by words are not footers.
+    desc_prose_mention = (
+        '[presubmit] Fix check\n\n'
+        'TAG=agy should not trigger AI agent environment checks in\n'
+        'any commit message.\n\n'
+        'Change-Id: I1111111111111111111111111111111111111111\n')
+    self.assertEqual(
+        PRESUBMIT._CheckDescriptionFooters(
+            _FakeInputApi(description=desc_prose_mention), self.output_api), [])
+
+  def testHumanInitialUploadSkipsDescriptionChecksBeforeInteractiveEditor(self):
+    bad_desc = ('[compiler] Fix bug\n\n'
+                'Tested with /tmp/repro.js\n'
+                'TAG=agy\n\n'
+                'Trailing paragraph.\n'
+                'Fixed: 509339491\n'
+                'Change-Id: I1111111111111111111111111111111111111111\n'
+                'Change-Id: I2222222222222222222222222222222222222222\n')
+    human_initial = _FakeInputApi(
+        description=bad_desc,
+        files=['src/foo.cc'],
+        issue=None,
+        is_committing=False,
+        bug='12345',
+        environ={'V8_PRESUBMIT_PRIORITY_PREFIX': '1'})
+    self.assertFalse(PRESUBMIT._HasUpstreamDescription(human_initial))
+    self.assertEqual(
+        PRESUBMIT._CheckCommitMessageBugEntry(human_initial, self.output_api),
+        [])
+    self.assertEqual(
+        PRESUBMIT._CheckNoLocalPathsInDescription(human_initial,
+                                                  self.output_api), [])
+    self.assertEqual(
+        PRESUBMIT._CheckDescriptionFooters(human_initial, self.output_api), [])
+    self.assertEqual(
+        PRESUBMIT._CheckRegressionTest(human_initial, self.output_api), [])
+    self.assertEqual(
+        PRESUBMIT._CheckPriorityPrefix(human_initial, self.output_api), [])
+
+    # Once an issue exists, on commit, or in an AI agent environment, the
+    # checks run against the upstream description.
+    for kwargs in (
+        {
+            'issue': 12345
+        },
+        {
+            'issue': None,
+            'is_committing': True
+        },
+        {
+            'issue': None,
+            'environ': {
+                'GEMINI_CLI': '1'
+            }
+        },
+    ):
+      api = _FakeInputApi(
+          description=bad_desc, files=['src/foo.cc'], bug='12345', **kwargs)
+      self.assertTrue(PRESUBMIT._HasUpstreamDescription(api))
+      self.assertEqual(
+          len(PRESUBMIT._CheckCommitMessageBugEntry(api, self.output_api)), 1)
+      self.assertEqual(
+          len(PRESUBMIT._CheckNoLocalPathsInDescription(api, self.output_api)),
+          1)
+      self.assertEqual(
+          len(PRESUBMIT._CheckDescriptionFooters(api, self.output_api)), 2)
+      self.assertEqual(
+          len(PRESUBMIT._CheckRegressionTest(api, self.output_api)), 1)
+
   def testAgentDescriptionValidatesBugAndFixedFormat(self):
     desc_bad_bugs = ('[compiler] Fix bug\n\n'
                      'BUG=12345\n'
@@ -368,6 +487,59 @@ class AgentPresubmitChecksTest(unittest.TestCase):
         _FakeInputApi(description=desc_without_fixed, files=['src/foo.cc']),
         self.output_api)
     self.assertEqual(errors, [])
+
+  def testMergesCherryPicksAndRevertsSkipChecks(self):
+    # Release branch target (e.g. refs/branch-heads/15.9) skips regression test,
+    # local path, and TAG= placement checks even without a merge title prefix.
+    branch_gerrit = mock.MagicMock()
+    branch_gerrit.GetDestRef.return_value = 'refs/branch-heads/15.9'
+    cherry_desc = (
+        '[loong64][sandbox][wasm] Decompress tagged parameters\n\n'
+        'Tested with /tmp/repro.js\n'
+        'Fixed: 589893080\n'
+        'TAG=agy\n'
+        '(cherry picked from commit 36b6a970e134b3442bf811106d75bac698d63e84)\n'
+    )
+    branch_api = _FakeInputApi(
+        description=cherry_desc, files=['src/foo.cc'], gerrit=branch_gerrit)
+    self.assertTrue(PRESUBMIT._IsMergeOrRevert(branch_api))
+    self.assertEqual(
+        PRESUBMIT._CheckRegressionTest(branch_api, self.output_api), [])
+    self.assertEqual(
+        PRESUBMIT._CheckNoLocalPathsInDescription(branch_api, self.output_api),
+        [])
+    self.assertEqual(
+        PRESUBMIT._CheckDescriptionFooters(branch_api, self.output_api), [])
+
+    # Even without a Gerrit accessor, cherry-pick/merge/revert descriptions skip
+    # _CheckRegressionTest.
+    for desc in (
+        '[merge][loong64] Fix\n\nFixed: 589893080\n',
+        '[M158] [compiler] Fix\n\nFixed: 589893080\n',
+        'Merged: [compiler] Fix\n\nFixed: 589893080\n',
+        'Revert "[compiler] Fix"\n\nFixed: 589893080\n',
+        '[compiler] Fix\n\nFixed: 589893080\n'
+        '(cherry picked from commit 36b6a970e134b3442bf811106d75bac698d63e84)\n',
+        "[compiler] Fix\n\nOriginal change's description:\n> Foo\n\n"
+        'Fixed: 589893080\n',
+        '[compiler] Undo\n\nThis reverts commit 36b6a970e134b3442bf811106d75.\n'
+        'Fixed: 589893080\n',
+    ):
+      api = _FakeInputApi(description=desc, files=['src/foo.cc'])
+      self.assertTrue(PRESUBMIT._IsMergeOrRevert(api), msg=desc)
+      self.assertEqual(
+          PRESUBMIT._CheckRegressionTest(api, self.output_api), [], msg=desc)
+
+    # Normal CL targeting main still enforces _CheckRegressionTest.
+    main_gerrit = mock.MagicMock()
+    main_gerrit.GetDestRef.return_value = 'refs/heads/main'
+    normal_api = _FakeInputApi(
+        description='[compiler] Fix bug\n\nFixed: 589893080\n',
+        files=['src/foo.cc'],
+        gerrit=main_gerrit)
+    self.assertFalse(PRESUBMIT._IsMergeOrRevert(normal_api))
+    self.assertEqual(
+        len(PRESUBMIT._CheckRegressionTest(normal_api, self.output_api)), 1)
 
   def testReleaseMjsunit(self):
     # Skipped when UPLOAD_CL_NOCHECK=1
@@ -443,10 +615,11 @@ class AgentPresubmitChecksTest(unittest.TestCase):
           PRESUBMIT._CheckAgentNoDuplicateCL(
               _FakeInputApi(
                   description=desc,
+                  issue=None,
                   environ={'PRESUBMIT_ALLOW_DUPLICATE_CL': '1'}),
               self.output_api), [])
       errors = PRESUBMIT._CheckAgentNoDuplicateCL(
-          _FakeInputApi(description=desc, files=['src/foo.cc']),
+          _FakeInputApi(description=desc, files=['src/foo.cc'], issue=None),
           self.output_api)
       self.assertEqual(len(errors), 1)
       self.assertIn('same Change-Id', errors[0].message)
@@ -574,6 +747,138 @@ class AgentPresubmitChecksTest(unittest.TestCase):
     self.assertEqual(
         PRESUBMIT._CheckPriorityPrefix(commit_full_stripped, self.output_api),
         [])
+
+
+class PublicApiHeadersPresubmitTest(unittest.TestCase):
+
+  def setUp(self):
+    self.output_api = _FakeOutputApi()
+
+  def _CheckLine(self, local_path, line):
+    input_api = _FakeInputApi(
+        files=[_FakeAffectedFile(local_path, contents=[line])])
+    return PRESUBMIT._CheckPublicApiHeaders(input_api, self.output_api)
+
+  def testRejectsBannedStdlibIncludes(self):
+    banned_includes = [
+        '#include <fstream>',
+        '#include <iostream>',
+        '#include <regex>',
+        '#include <sstream>',
+        '#include "fstream"',
+        '#include "iostream"',
+        '#include "regex"',
+        '#include "sstream"',
+        '  #  include<iostream>  // comment',
+    ]
+    for path in ('include/v8.h', 'include/v8config.h', 'include/cppgc/heap.h'):
+      for line in banned_includes:
+        with self.subTest(path=path, line=line):
+          errors = self._CheckLine(path, line)
+          self.assertEqual(len(errors), 1)
+          self.assertTrue(errors[0].fatal)
+
+  def testAllowsNonBannedIncludesAndComments(self):
+    allowed_cases = [
+        ('include/v8.h', '#include <cstdint>'),
+        ('include/v8.h', '#include <iosfwd>'),
+        ('include/v8.h', '#include "v8-regexp.h"'),
+        ('include/v8.h', '// #include <iostream>'),
+        ('include/v8.h', '/* #include <iostream> */'),
+        ('include/v8config.h', '#ifdef DEBUG'),
+        ('src/d8/d8.cc', '#include <iostream>'),
+    ]
+    for path, line in allowed_cases:
+      with self.subTest(path=path, line=line):
+        self.assertEqual(self._CheckLine(path, line), [])
+
+  def testRejectsDebugMacroOutsideV8Config(self):
+    for line in ('#ifdef DEBUG', '#if defined(DEBUG)'):
+      with self.subTest(line=line):
+        errors = self._CheckLine('include/v8.h', line)
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].fatal)
+
+
+class SourceProcessorTest(unittest.TestCase):
+
+  def testMjsFilesAreProcessed(self):
+    processor = SourceProcessor()
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      mjsunit_dir = os.path.join(tmpdir, 'test', 'mjsunit')
+      os.makedirs(mjsunit_dir)
+
+      valid_rel = os.path.join('test', 'mjsunit', 'valid_module.mjs')
+      valid_abs = os.path.join(tmpdir, valid_rel)
+      with open(valid_abs, 'w', newline='\n') as f:
+        f.write(
+            '// Copyright 2026 the V8 project authors. All rights reserved.\n'
+            '// Use of this source code is governed by a BSD-style license '
+            'that can be\n'
+            '// found in the LICENSE file.\n'
+            '\n'
+            '// Flags: --allow-natives-syntax\n'
+            '\n'
+            'export const x = 1;\n')
+
+      invalid_rel = os.path.join('test', 'mjsunit', 'invalid_flags.mjs')
+      invalid_abs = os.path.join(tmpdir, invalid_rel)
+      with open(invalid_abs, 'w', newline='\n') as f:
+        f.write(
+            '// Copyright 2026 the V8 project authors. All rights reserved.\n'
+            '// Use of this source code is governed by a BSD-style license '
+            'that can be\n'
+            '// found in the LICENSE file.\n'
+            '\n'
+            '// Flags: --allow_natives_syntax\n'
+            '\n'
+            'export const x = 1;\n')
+
+      self.assertTrue(processor.IsRelevant(valid_rel))
+
+      with contextlib.redirect_stdout(io.StringIO()):
+        self.assertTrue(
+            processor.RunOnFiles(
+                [_FakeAffectedFile(valid_rel, abs_path=valid_abs)]))
+        self.assertFalse(
+            processor.RunOnFiles(
+                [_FakeAffectedFile(invalid_rel, abs_path=invalid_abs)]))
+        self.assertFalse(processor.RunOnPath(tmpdir))
+
+  def testIgnoredCopyrightDirectoryStillChecksFormatting(self):
+    processor = SourceProcessor()
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+      mit_dir = os.path.join(tmpdir, 'test', 'mjsunit', 'harmony',
+                             'async-module-ordinal-reset')
+      os.makedirs(mit_dir)
+
+      valid_rel = os.path.join('test', 'mjsunit', 'harmony',
+                               'async-module-ordinal-reset', 'ok.mjs')
+      valid_abs = os.path.join(tmpdir, valid_rel)
+      with open(valid_abs, 'w', newline='\n') as f:
+        f.write('// Copyright 2024 Nathan Whitaker. All rights reserved. '
+                'MIT license.\n'
+                '\n'
+                'export const x = 1;\n')
+
+      bad_ws_rel = os.path.join('test', 'mjsunit', 'harmony',
+                                'async-module-ordinal-reset', 'bad.mjs')
+      bad_ws_abs = os.path.join(tmpdir, bad_ws_rel)
+      with open(bad_ws_abs, 'w', newline='\n') as f:
+        f.write('// Copyright 2024 Nathan Whitaker. All rights reserved. '
+                'MIT license.\n'
+                '\n'
+                'export const x = 1; \n')
+
+      with contextlib.redirect_stdout(io.StringIO()):
+        self.assertTrue(
+            processor.RunOnFiles(
+                [_FakeAffectedFile(valid_rel, abs_path=valid_abs)]))
+        self.assertFalse(
+            processor.RunOnFiles(
+                [_FakeAffectedFile(bad_ws_rel, abs_path=bad_ws_abs)]))
 
 
 if __name__ == '__main__':

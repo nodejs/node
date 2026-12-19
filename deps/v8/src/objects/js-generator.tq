@@ -20,11 +20,9 @@ extern class JSGeneratorObject extends JSObject {
   context: Context;
   receiver: JSAny;
 
-  // For executing generators: the most recent input value.
-  // For suspended generators: debug information (bytecode offset).
-  // There is currently no need to remember the most recent input value for a
-  // suspended generator.
-  input_or_debug_pos: Object;
+  // Input value passed to the generator on resume; cleared to undefined by
+  // ResumeGenerator.
+  input: JSAny;
 
   // The most recent resume mode.
   resume_mode: Smi;

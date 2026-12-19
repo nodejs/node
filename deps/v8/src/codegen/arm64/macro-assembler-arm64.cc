@@ -1956,11 +1956,13 @@ void MacroAssembler::Move(Register dst, Register src) {
 
 void MacroAssembler::MovePair(Register dst0, Register src0, Register dst1,
                               Register src1) {
-  DCHECK_NE(dst0, dst1);
-  if (dst0 != src1) {
+  DCHECK(!AreAliased(dst0, dst1));
+  DCHECK(AreSameSizeAndType(dst0, src0, dst1, src1));
+  DCHECK(dst0.Is64Bits());
+  if (!dst0.Aliases(src1)) {
     Mov(dst0, src0);
     Mov(dst1, src1);
-  } else if (dst1 != src0) {
+  } else if (!dst1.Aliases(src0)) {
     // Swap the order of the moves to resolve the overlap.
     Mov(dst1, src1);
     Mov(dst0, src0);
@@ -2556,7 +2558,8 @@ void MacroAssembler::JumpJSFunction(Register function_object,
 #ifdef V8_ENABLE_WEBASSEMBLY
 
 void MacroAssembler::ResolveWasmCodePointer(Register target,
-                                            uint64_t signature_hash) {
+                                            uint64_t signature_hash,
+                                            Label* signature_mismatch) {
   ASM_CODE_COMMENT(this);
   UseScratchRegisterScope temps(this);
   Register scratch = temps.AcquireX();
@@ -2572,8 +2575,13 @@ void MacroAssembler::ResolveWasmCodePointer(Register target,
 
   Add(target, scratch, target);
 
-  Ldr(scratch,
-      MemOperand(target, wasm::WasmCodePointerTable::kOffsetOfSignatureHash));
+  static_assert(sizeof(wasm::WasmCodePointerTableEntry) ==
+                2 * kSystemPointerSize);
+  static_assert(wasm::WasmCodePointerTable::kOffsetOfSignatureHash ==
+                kSystemPointerSize);
+  // Load entrypoint (`target`) and signature hash (`scratch`) in one paired
+  // load. Push/Pop below preserves `target` if it is reused for the hash.
+  Ldp(target, scratch, MemOperand(target));
   bool has_second_tmp = temps.CanAcquire();
   Register signature_hash_register = has_second_tmp ? temps.AcquireX() : target;
   if (!has_second_tmp) {
@@ -2581,22 +2589,26 @@ void MacroAssembler::ResolveWasmCodePointer(Register target,
   }
   Mov(signature_hash_register, signature_hash);
   Cmp(scratch, signature_hash_register);
-  SbxCheck(Condition::kEqual, AbortReason::kWasmSignatureMismatch);
+  if (signature_mismatch != nullptr) {
+    B(Condition::kNotEqual, signature_mismatch);
+  } else {
+    SbxCheck(Condition::kEqual, AbortReason::kWasmSignatureMismatch);
+  }
   if (!has_second_tmp) {
     Pop(padreg, signature_hash_register);
   }
 #else
   static_assert(sizeof(wasm::WasmCodePointerTableEntry) == 8);
   Add(target, scratch, Operand(target, LSL, 3));
-#endif
-
   Ldr(target, MemOperand(target));
+#endif
 }
 
 void MacroAssembler::CallWasmCodePointer(Register target,
                                          uint64_t signature_hash,
-                                         CallJumpMode call_jump_mode) {
-  ResolveWasmCodePointer(target, signature_hash);
+                                         CallJumpMode call_jump_mode,
+                                         Label* signature_mismatch) {
+  ResolveWasmCodePointer(target, signature_hash, signature_mismatch);
   if (call_jump_mode == CallJumpMode::kTailCall) {
     Jump(target);
   } else {
@@ -2731,6 +2743,8 @@ void MacroAssembler::StackOverflowCheck(Register num_args,
   B(le, stack_overflow);
 }
 
+// Must preserve x20: InvokeFunctionCode loads the code entry point into it
+// before calling this.
 void MacroAssembler::InvokePrologue(Register formal_parameter_count,
                                     Register actual_argument_count,
                                     InvokeType type) {
@@ -2921,19 +2935,28 @@ void MacroAssembler::InvokeFunctionCode(
     LoadRoot(x3, RootIndex::kUndefinedValue);
   }
 
-  Register scratch = x20;
-  if (argument_adaption_mode == ArgumentAdaptionMode::kAdapt) {
-    Register expected_parameter_count = x2;
-    LoadParameterCountFromJSDispatchTable(expected_parameter_count,
-                                          dispatch_handle, scratch);
-    InvokePrologue(expected_parameter_count, actual_parameter_count, type);
-  }
-
   // We call indirectly through the code field in the function to
   // allow recompilation to take effect without changing any of the
   // call sites.
-  LoadEntrypointFromJSDispatchTable(kJavaScriptCallCodeStartRegister,
-                                    dispatch_handle, scratch);
+  if (argument_adaption_mode == ArgumentAdaptionMode::kAdapt) {
+    // InvokePrologue clobbers x2 but preserves x20.
+    Register expected_parameter_count = x2;
+    Register entrypoint = x20;
+    LoadEntrypointAndParameterCountFromJSDispatchTable(
+        entrypoint, expected_parameter_count, dispatch_handle, x5);
+    InvokePrologue(expected_parameter_count, actual_parameter_count, type);
+    if (v8_flags.debug_code) {
+      Register reloaded_entrypoint = expected_parameter_count;
+      LoadEntrypointFromJSDispatchTable(reloaded_entrypoint, dispatch_handle,
+                                        x5);
+      Cmp(entrypoint, reloaded_entrypoint);
+      Check(eq, AbortReason::kWrongFunctionCodeStart);
+    }
+    Mov(kJavaScriptCallCodeStartRegister, entrypoint);
+  } else {
+    LoadEntrypointFromJSDispatchTable(kJavaScriptCallCodeStartRegister,
+                                      dispatch_handle, x20);
+  }
   Label done;
   switch (type) {
     case InvokeType::kCall:
@@ -3004,24 +3027,10 @@ void MacroAssembler::TryConvertDoubleToInt64(Register result,
   B(vc, done);
 }
 
-void MacroAssembler::TruncateDoubleToI(Isolate* isolate, Zone* zone,
-                                       Register result,
-                                       DoubleRegister double_input,
-                                       StubCallMode stub_mode,
-                                       LinkRegisterStatus lr_status) {
+void MacroAssembler::CallDoubleToI(Register result, DoubleRegister double_input,
+                                   StubCallMode stub_mode,
+                                   LinkRegisterStatus lr_status) {
   ASM_CODE_COMMENT(this);
-  if (CpuFeatures::IsSupported(JSCVT)) {
-    Fjcvtzs(result.W(), double_input);
-    return;
-  }
-
-  Label done;
-
-  // Try to convert the double to an int64. If successful, the bottom 32 bits
-  // contain our truncated int32 result.
-  TryConvertDoubleToInt64(result, double_input, &done);
-
-  // If we fell through then inline version didn't succeed - call stub instead.
   if (lr_status == kLRHasNotBeenSaved) {
     Push<MacroAssembler::kSignLR>(lr, double_input);
   } else {
@@ -3039,7 +3048,8 @@ void MacroAssembler::TruncateDoubleToI(Isolate* isolate, Zone* zone,
   } else {
     CallBuiltin(Builtin::kDoubleToI);
   }
-  Ldr(result, MemOperand(sp, 0));
+  // Loading the low word leaves the upper 32 bits of the result zero.
+  Ldr(result.W(), MemOperand(sp, 0));
 
   DCHECK_EQ(xzr.SizeInBytes(), double_input.SizeInBytes());
 
@@ -3049,10 +3059,6 @@ void MacroAssembler::TruncateDoubleToI(Isolate* isolate, Zone* zone,
   } else {
     Drop(2);
   }
-
-  Bind(&done);
-  // Keep our invariant that the upper 32 bits are zero.
-  Uxtw(result.W(), result.W());
 }
 
 void MacroAssembler::Float64Mod(VRegister out, VRegister left,
@@ -3116,6 +3122,11 @@ void MacroAssembler::Prologue() {
   Push<MacroAssembler::kSignLR>(lr, fp);
   mov(fp, sp);
   static_assert(kExtraSlotClaimedByPrologue == 1);
+#ifdef V8_ENABLE_SANDBOX
+  // Ensure the pushed context is inside the pointer compression cage so an
+  // uncaged Smi cannot forge a StackFrame::Type marker at kContextOffset.
+  DecompressTagged(cp, cp);
+#endif  // V8_ENABLE_SANDBOX
   Push(cp, kJSFunctionRegister, kJavaScriptCallArgCountRegister, padreg);
 }
 
@@ -3850,6 +3861,15 @@ void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
   DCHECK(!AreAliased(object, scratch));
   DCHECK(!AreAliased(value, scratch));
 
+#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+  TestAndBranchIfAllClear(value.W(), kReadOnlyReservationMask, ok);
+#else   // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+  // Write barrier can also be removed if value is in read-only space.
+  CheckPageFlag(value, scratch, MemoryChunk::kIsInReadOnlyHeapMask, ne, ok);
+#endif  // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+
+  Label check_in_young;
+
   // The most common case: Static write barrier elimination is allowed on the
   // last young allocation.
   {
@@ -3859,15 +3879,8 @@ void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
     Ldr(scratch1,
         MemOperand(kRootRegister, IsolateData::last_young_allocation_offset()));
     cmp(scratch, scratch1);
-    B(Condition::kEqual, ok);
+    B(Condition::kEqual, &check_in_young);
   }
-
-#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-  TestAndBranchIfAllClear(value.W(), kReadOnlyReservationMask, ok);
-#else   // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-  // Write barier can also be removed if value is in read-only space.
-  CheckPageFlag(value, scratch, MemoryChunk::kIsInReadOnlyHeapMask, ne, ok);
-#endif  // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
 
   Label not_ok;
 
@@ -3895,8 +3908,15 @@ void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
     ldr(scratch, MemOperand(kRootRegister,
                             IsolateData::new_allocation_info_top_offset()));
     cmp(object, scratch);
-    B(Condition::kUnsignedLessThan, ok);
+    B(Condition::kUnsignedGreaterThanEqual, &not_ok);
   }
+
+  // Only skip the C++ check if the host is actually on a young-generation page
+  // (when young allocations are routed to old space, last_young_allocation_ or
+  // the new-space LAB may refer to a non-young page and must be checked in
+  // C++).
+  bind(&check_in_young);
+  CheckPageFlag(object, scratch, MemoryChunk::kIsInYoungGenerationMask, ne, ok);
 
   // Slow path: Potentially check more cases in C++.
   bind(&not_ok);
@@ -4366,19 +4386,21 @@ void MacroAssembler::CallVerifySkippedTrustedWriteBarrierStub(Register object,
 void MacroAssembler::MoveObjectAndSlot(Register dst_object, Register dst_slot,
                                        Register object, Operand offset) {
   ASM_CODE_COMMENT(this);
-  DCHECK_NE(dst_object, dst_slot);
+  DCHECK(!AreAliased(dst_object, dst_slot));
+  DCHECK(AreSameSizeAndType(dst_object, dst_slot, object));
+  DCHECK(object.Is64Bits());
   // If `offset` is a register, it cannot overlap with `object`.
   DCHECK_IMPLIES(!offset.IsImmediate(), !offset.reg().Aliases(object));
 
   // If the slot register does not overlap with the object register, we can
   // overwrite it.
-  if (dst_slot != object) {
+  if (!dst_slot.Aliases(object)) {
     Add(dst_slot, object, offset);
     Mov(dst_object, object);
     return;
   }
 
-  DCHECK_EQ(dst_slot, object);
+  DCHECK(dst_slot.Aliases(object));
 
   // If the destination object register does not overlap with the offset
   // register, we can overwrite it.

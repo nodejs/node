@@ -156,6 +156,10 @@ void FullMaybeObjectSlot::Relaxed_Store(Tagged<MaybeObject> value) const {
   base::AsAtomicPointer::Relaxed_Store(location(), value.ptr());
 }
 
+void FullMaybeObjectSlot::Release_Store(Tagged<MaybeObject> value) const {
+  base::AsAtomicPointer::Release_Store(location(), value.ptr());
+}
+
 void FullMaybeObjectSlot::Release_CompareAndSwap(
     Tagged<MaybeObject> old, Tagged<MaybeObject> target) const {
   base::AsAtomicPointer::Release_CompareAndSwap(location(), old.ptr(),

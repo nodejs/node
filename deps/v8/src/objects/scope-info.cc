@@ -12,6 +12,7 @@
 #include "src/ast/scopes.h"
 #include "src/ast/variables.h"
 #include "src/heap/factory-inl.h"
+#include "src/heap/heap-layout-inl.h"
 #include "src/heap/local-factory-inl.h"
 #include "src/init/bootstrapper.h"
 #include "src/objects/module-inl.h"
@@ -916,6 +917,7 @@ bool ScopeInfo::HasSharedFunctionName() const {
 }
 
 void ScopeInfo::SetFunctionName(Tagged<UnionOf<Smi, String>> name) {
+  DCHECK(!HeapLayout::InReadOnlySpace(this));
   DCHECK(HasFunctionName());
   DCHECK(IsString(name) || name == SharedFunctionInfo::kNoSharedNameSentinel);
   DCHECK_IMPLIES(HasContextAllocatedFunctionName(), IsInternalizedString(name));
@@ -923,6 +925,7 @@ void ScopeInfo::SetFunctionName(Tagged<UnionOf<Smi, String>> name) {
 }
 
 void ScopeInfo::SetInferredFunctionName(Tagged<String> name) {
+  DCHECK(!HeapLayout::InReadOnlySpace(this));
   DCHECK(HasInferredFunctionName());
   set_inferred_function_name(name);
 }
@@ -1050,6 +1053,15 @@ int ScopeInfo::ContextLocalInitializerPosition(int var) const {
 MaybeAssignedFlag ScopeInfo::ContextLocalMaybeAssignedFlag(int var) const {
   int value = context_local_infos(var);
   return MaybeAssignedFlagBit::decode(value);
+}
+
+bool ScopeInfo::ContextSlotMayHaveContextCell(int slot_index) const {
+  if (!HasContextCells()) return false;
+  // The header slots and the function name variable never have a cell.
+  int var = slot_index - ContextHeaderLength();
+  if (var < 0 || var >= ContextLocalCount()) return false;
+  // This has to match BytecodeArrayBuilder::StoreContextSlot.
+  return ContextLocalMaybeAssignedFlag(var) == kMaybeAssigned;
 }
 
 // LINT.IfChange(VariableIsSynthetic)
@@ -1434,7 +1446,7 @@ template EXPORT_TEMPLATE_DEFINE(V8_EXPORT_PRIVATE)
         LocalIsolate* isolate, Zone* zone, SourceTextModuleDescriptor* descr);
 
 uint32_t SourceTextModuleInfo::RegularExportCount() const {
-  uint32_t len = regular_exports()->ulength().value();
+  const uint32_t len = regular_exports()->length().value();
   DCHECK_EQ(len % kRegularExportLength, 0);
   return len / kRegularExportLength;
 }
@@ -1457,7 +1469,7 @@ Tagged<FixedArray> SourceTextModuleInfo::RegularExportExportNames(int i) const {
 bool SourceTextModuleInfo::HasStarExports() const {
   DisallowGarbageCollection no_gc;
   Tagged<FixedArray> exports = special_exports();
-  const uint32_t length = exports->ulength().value();
+  const uint32_t length = exports->length().value();
   for (uint32_t i = 0; i < length; ++i) {
     // Star exports are the only special exports without a name.
     if (IsUndefined(

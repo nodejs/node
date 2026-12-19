@@ -82,6 +82,7 @@ extern class Map extends HeapObject {
   instance_type: InstanceType;
   bit_field: MapBits1;
   bit_field2: MapBits2;
+  // GC can mutate this field. Load it through CSA macros.
   bit_field3: MapBits3;
 
   @if(TAGGED_SIZE_8_BYTES) optional_padding: uint32;
@@ -148,4 +149,5 @@ macro IsSimpleObjectMap(map: Map): bool {
 }
 
 extern macro IsSpecialReceiverInstanceType(InstanceType): bool;
+extern macro LoadNumberOfOwnDescriptors(Map): int32;
 extern macro BelongsToSameNativeContextAs(Map, Context): bool;

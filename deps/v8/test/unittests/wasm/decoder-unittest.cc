@@ -667,14 +667,14 @@ TEST_F(DecoderTest, FailOnNullData) {
 }
 
 // Exercises all LEB128 fast-path and fallback boundaries:
-// - exact-sized heap buffers crossing 2-byte, 4-byte, and 8-byte SWAR
-//   thresholds (so ASan catches any out-of-bounds read past {end_});
-// - trailing bytes (0x00, 0x7f, 0x80, 0xff) inside the wider SWAR load right
-//   after the terminating byte;
+// - exact-sized heap buffers crossing the 5-byte fast-path threshold (so ASan
+//   catches any out-of-bounds read past {end_});
+// - trailing bytes (0x00, 0x7f, 0x80, 0xff) after the terminating byte, which
+//   must not affect the result;
 // - minimal and overlong encodings across extrema and bit-boundary widths for
 //   u32v, i32v, i33v, u64v, and i64v under both FullValidationTag and
 //   NoValidationTag.
-TEST_F(DecoderTest, ReadLEB_SwarAndFallbackPaths) {
+TEST_F(DecoderTest, ReadLEB_FastAndFallbackPaths) {
   constexpr uint8_t kPadBytes[] = {0x00, 0x7f, 0x80, 0xff};
   constexpr uint32_t kBufferLimits32[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 16};
   constexpr uint32_t kBufferLimits64[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16};
@@ -684,8 +684,7 @@ TEST_F(DecoderTest, ReadLEB_SwarAndFallbackPaths) {
   constexpr uint64_t kVals[] = {0x0000000000000000ULL, 0xFFFFFFFFFFFFFFFFULL,
                                 0x7FFFFFFFFFFFFFFFULL, 0x8000000000000000ULL,
                                 0xAABBCCDD11223344ULL, 0x55443322EEDDCCBBULL};
-  // Covers bit 1, bit 64, and every 7-bit LEB byte boundary (7*k and 7*k + 1,
-  // including bit 56 at the top of the 8-byte SWAR load).
+  // Covers bit 1, bit 64, and every 7-bit LEB byte boundary (7*k and 7*k + 1).
   constexpr int kBitWidths64[] = {1,  7,  8,  14, 15, 21, 22, 28, 29, 35,
                                   36, 42, 43, 49, 50, 56, 57, 63, 64};
 
@@ -757,7 +756,7 @@ TEST_F(DecoderTest, ReadLEB_SwarAndFallbackPaths) {
   for (uint8_t pad : kPadBytes) {
     for (uint64_t raw_val : kVals) {
       // Test u32v and i32v across 1..5 byte encodings (including overlong) and
-      // buffer limits crossing the 2-byte and 8-byte fast-path thresholds.
+      // buffer limits crossing the 5-byte fast-path threshold.
       for (int bits = 1; bits <= 32; bits++) {
         uint32_t uval = static_cast<uint32_t>(raw_val >> (64 - bits));
         int32_t ival = static_cast<int32_t>(base::bit_cast<int64_t>(raw_val) >>
@@ -782,8 +781,8 @@ TEST_F(DecoderTest, ReadLEB_SwarAndFallbackPaths) {
         }
       }
 
-      // Test u64v and i64v across 1..10 byte encodings (including <= 4 byte
-      // u64v SWAR path, 5..8 byte SWAR path, and 9..10 byte fallback).
+      // Test u64v and i64v across 1..10 byte encodings (including the 2..5 byte
+      // fast path and the 6..10 byte fallback).
       for (int bits : kBitWidths64) {
         uint64_t uval64 = raw_val >> (64 - bits);
         int64_t ival64 = base::bit_cast<int64_t>(raw_val) >> (64 - bits);
@@ -800,9 +799,9 @@ TEST_F(DecoderTest, ReadLEB_SwarAndFallbackPaths) {
 }
 
 // Exhaustively checks all 256 possible final-byte values at maximum LEB length
-// (5th byte for 32/33-bit, 10th byte for 64-bit) across both the < 8-byte
-// fallback path (buf_size == 5) and the >= 8-byte SWAR path (buf_size >= 8),
-// verifying decoded values, NoValidationTag parity, and error messages.
+// (5th byte for 32/33-bit, 10th byte for 64-bit) in exact-sized and larger
+// buffers, verifying decoded values, NoValidationTag parity, and error
+// messages.
 TEST_F(DecoderTest, ReadLEB_ExhaustiveLastByteValidation) {
   constexpr uint8_t kPadBytes[] = {0x00, 0x7f, 0x80, 0xff};
   constexpr size_t kBufferSizes32[] = {5, 8, 16};
@@ -925,8 +924,8 @@ TEST_F(DecoderTest, ReadLEB_ExhaustiveLastByteValidation) {
 #ifdef DEBUG
 TEST_F(DecoderTest, ReadLEB_TraceWasmDecoder) {
   FLAG_SCOPE(trace_wasm_decoder);
-  // Multi-byte valid u32v and i32v in >= 8-byte buffer (bypasses SWAR fast
-  // paths to emit per-byte trace output).
+  // Multi-byte valid u32v and i32v in >= 5-byte buffer (bypasses the fast path
+  // to emit per-byte trace output).
   const uint8_t valid_data[] = {U32V_2(300), U32V_3(-10000), 0, 0, 0, 0, 0};
   decoder.Reset(valid_data, valid_data + sizeof(valid_data));
   EXPECT_EQ(300u, decoder.consume_u32v("u32"));
@@ -946,6 +945,170 @@ TEST_F(DecoderTest, ReadLEB_TraceWasmDecoder) {
   EXPECT_FALSE(decoder.ok());
 }
 #endif  // DEBUG
+
+TEST_F(DecoderTest, ReadPrefixedOpcode) {
+  const uint8_t kPrefixes[] = {kGCPrefix, kNumericPrefix, kSimdPrefix,
+                               kAtomicPrefix};
+  const uint8_t kTrailingBytes[] = {0x00, 0x0b, 0x1f, 0x20, 0x7f, 0x80, 0xff};
+
+  for (uint8_t prefix : kPrefixes) {
+    auto check_valid = [this, prefix](base::Vector<const uint8_t> bytes,
+                                      uint32_t index,
+                                      uint32_t expected_length) {
+      int shift = index > 0xff ? 12 : 8;
+      WasmOpcode expected_opcode = static_cast<WasmOpcode>(
+          (static_cast<uint32_t>(prefix) << shift) | index);
+      std::pair<WasmOpcode, uint32_t> expected = {expected_opcode,
+                                                  expected_length};
+      decoder.Reset(bytes.begin(), bytes.end());
+      EXPECT_EQ(expected,
+                decoder.read_prefixed_opcode<Decoder::FullValidationTag>(
+                    bytes.begin()));
+      EXPECT_TRUE(decoder.ok());
+      EXPECT_EQ(expected,
+                decoder.read_prefixed_opcode<Decoder::NoValidationTag>(
+                    bytes.begin()));
+    };
+
+    // All 128 1-byte opcode indices (0x00..0x7f) in both exact 2-byte buffers
+    // and >= 3-byte buffers (with various next instruction bytes).
+    for (uint32_t index = 0; index <= 0x7f; ++index) {
+      const uint8_t exact_two[] = {prefix, static_cast<uint8_t>(index)};
+      check_valid(base::ArrayVector(exact_two), index, 2u);
+
+      for (uint8_t trailing : kTrailingBytes) {
+        const uint8_t with_trailing[] = {prefix, static_cast<uint8_t>(index),
+                                         trailing};
+        check_valid(base::ArrayVector(with_trailing), index, 2u);
+      }
+    }
+
+    // All 4096 2-byte opcode indices (0x00..0xfff), covering 0x00..0x7f
+    // (zero-padded), 0x80..0xff (shift 8), and 0x100..0xfff (shift 12).
+    for (uint32_t index = 0; index <= 0xfff; ++index) {
+      const uint8_t exact_three[] = {prefix, U32V_2(index)};
+      check_valid(base::ArrayVector(exact_three), index, 3u);
+
+      const uint8_t with_end[] = {prefix, U32V_2(index), kExprEnd};
+      check_valid(base::ArrayVector(with_end), index, 3u);
+    }
+
+    // Valid zero-padded 3-, 4-, and 5-byte LEB128 opcode indices <= 0xfff.
+    for (uint32_t index : {0x00u, 0x7fu, 0xa5u, 0xffu, 0x100u, 0xfffu}) {
+      const uint8_t leb3[] = {prefix, U32V_3(index), kExprEnd};
+      check_valid(base::ArrayVector(leb3), index, 4u);
+
+      const uint8_t leb4[] = {prefix, U32V_4(index), kExprEnd};
+      check_valid(base::ArrayVector(leb4), index, 5u);
+
+      const uint8_t leb5[] = {prefix, U32V_5(index), kExprEnd};
+      check_valid(base::ArrayVector(leb5), index, 6u);
+    }
+  }
+}
+
+TEST_F(DecoderTest, ReadPrefixedOpcode_InvalidAndTruncated) {
+  const std::pair<WasmOpcode, uint32_t> kErrorResult = {kExprUnreachable, 0u};
+
+  // Truncated right after prefix byte (1..5 continuation bytes missing).
+  const uint8_t kTruncatedMax[] = {kSimdPrefix, 0x80, 0x80, 0x80, 0x80};
+  for (size_t len = 1; len <= sizeof(kTruncatedMax); ++len) {
+    decoder.Reset(kTruncatedMax, kTruncatedMax + len);
+    EXPECT_EQ(kErrorResult,
+              decoder.read_prefixed_opcode<Decoder::FullValidationTag>(
+                  kTruncatedMax));
+    EXPECT_FALSE(decoder.ok());
+    EXPECT_EQ(len, decoder.error().offset());
+    EXPECT_NE(std::string::npos,
+              decoder.error().message().find(
+                  "reached end while decoding prefixed opcode index"));
+  }
+
+  // Truncated at pc > start_ (verifies error offset is relative to pc, not
+  // pc_).
+  const uint8_t kTruncatedAtOffset[] = {kExprNop, kExprNop, kSimdPrefix, 0x80};
+  for (size_t len = 1; len <= 2; ++len) {
+    decoder.Reset(kTruncatedAtOffset, kTruncatedAtOffset + 2 + len);
+    EXPECT_EQ(kErrorResult,
+              decoder.read_prefixed_opcode<Decoder::FullValidationTag>(
+                  kTruncatedAtOffset + 2));
+    EXPECT_FALSE(decoder.ok());
+    EXPECT_EQ(2u + len, decoder.error().offset());
+    EXPECT_NE(std::string::npos,
+              decoder.error().message().find(
+                  "reached end while decoding prefixed opcode index"));
+  }
+
+  // Out-of-range indices (> 0xfff) in 2-, 3-, 4-, and 5-byte LEB encodings.
+  const uint8_t kTooLarge2Min[] = {kSimdPrefix, U32V_2(0x1000), kExprEnd};
+  decoder.Reset(kTooLarge2Min, kTooLarge2Min + sizeof(kTooLarge2Min));
+  EXPECT_EQ(
+      kErrorResult,
+      decoder.read_prefixed_opcode<Decoder::FullValidationTag>(kTooLarge2Min));
+  EXPECT_FALSE(decoder.ok());
+  EXPECT_EQ(0u, decoder.error().offset());
+  EXPECT_EQ("Invalid prefixed opcode 4096", decoder.error().message());
+
+  // Out-of-range index at pc > start_ (verifies errorf uses pc, not pc_).
+  const uint8_t kTooLargeAtOffset[] = {kExprNop, kExprNop, kSimdPrefix,
+                                       U32V_2(0x1000), kExprEnd};
+  decoder.Reset(kTooLargeAtOffset,
+                kTooLargeAtOffset + sizeof(kTooLargeAtOffset));
+  EXPECT_EQ(kErrorResult,
+            decoder.read_prefixed_opcode<Decoder::FullValidationTag>(
+                kTooLargeAtOffset + 2));
+  EXPECT_FALSE(decoder.ok());
+  EXPECT_EQ(2u, decoder.error().offset());
+  EXPECT_EQ("Invalid prefixed opcode 4096", decoder.error().message());
+
+  const uint8_t kTooLarge2Max[] = {kSimdPrefix, 0xff, 0x7f, kExprEnd};
+  decoder.Reset(kTooLarge2Max, kTooLarge2Max + sizeof(kTooLarge2Max));
+  EXPECT_EQ(
+      kErrorResult,
+      decoder.read_prefixed_opcode<Decoder::FullValidationTag>(kTooLarge2Max));
+  EXPECT_FALSE(decoder.ok());
+  EXPECT_EQ("Invalid prefixed opcode 16383", decoder.error().message());
+
+  const uint8_t kTooLarge3[] = {kGCPrefix, U32V_3(0x1000), kExprEnd};
+  decoder.Reset(kTooLarge3, kTooLarge3 + sizeof(kTooLarge3));
+  EXPECT_EQ(
+      kErrorResult,
+      decoder.read_prefixed_opcode<Decoder::FullValidationTag>(kTooLarge3));
+  EXPECT_FALSE(decoder.ok());
+  EXPECT_EQ("Invalid prefixed opcode 4096", decoder.error().message());
+
+  const uint8_t kTooLarge5[] = {kSimdPrefix, U32V_5(0xffffffffu), kExprEnd};
+  decoder.Reset(kTooLarge5, kTooLarge5 + sizeof(kTooLarge5));
+  EXPECT_EQ(
+      kErrorResult,
+      decoder.read_prefixed_opcode<Decoder::FullValidationTag>(kTooLarge5));
+  EXPECT_FALSE(decoder.ok());
+  EXPECT_EQ("Invalid prefixed opcode 4294967295", decoder.error().message());
+
+  // Extra bits set in 5th LEB byte.
+  const uint8_t kExtraBits[] = {kSimdPrefix, 0x80, 0x80,    0x80,
+                                0x80,        0x10, kExprEnd};
+  decoder.Reset(kExtraBits, kExtraBits + sizeof(kExtraBits));
+  EXPECT_EQ(
+      kErrorResult,
+      decoder.read_prefixed_opcode<Decoder::FullValidationTag>(kExtraBits));
+  EXPECT_FALSE(decoder.ok());
+  EXPECT_EQ(5u, decoder.error().offset());
+  EXPECT_EQ("extra bits in varint", decoder.error().message());
+
+  // 6-byte LEB length overflow.
+  const uint8_t kLengthOverflow[] = {kSimdPrefix, 0x80, 0x80, 0x80,
+                                     0x80,        0x80, 0x00, kExprEnd};
+  decoder.Reset(kLengthOverflow, kLengthOverflow + sizeof(kLengthOverflow));
+  EXPECT_EQ(kErrorResult,
+            decoder.read_prefixed_opcode<Decoder::FullValidationTag>(
+                kLengthOverflow));
+  EXPECT_FALSE(decoder.ok());
+  EXPECT_EQ(5u, decoder.error().offset());
+  EXPECT_NE(std::string::npos,
+            decoder.error().message().find(
+                "length overflow while decoding prefixed opcode index"));
+}
 
 #undef CHECK_UINT32V_INLINE
 #undef CHECK_INT32V_INLINE

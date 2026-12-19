@@ -572,7 +572,6 @@ V8_OBJECT class WeakArrayList
   // The function returns an alias instead of uint32_t to incrementally convert
   // callsites without missing any implicit casts.
   inline SafeHeapObjectSize length() const;
-  inline SafeHeapObjectSize ulength() const;
   inline void set_length(uint32_t value);
 
   static constexpr int SizeForCapacity(uint32_t capacity);
@@ -671,10 +670,9 @@ V8_OBJECT class ArrayList
       IsolateT* isolate, uint32_t capacity,
       AllocationType allocation = AllocationType::kYoung);
 
-  inline int length() const;
   // The function returns an alias instead of uint32_t to force conversion at
   // the callsites without missing any implicit casts.
-  inline SafeHeapObjectSize ulength() const;
+  inline SafeHeapObjectSize length() const;
   inline void set_length(uint32_t value);
 
   V8_EXPORT_PRIVATE static DirectHandle<ArrayList> Add(

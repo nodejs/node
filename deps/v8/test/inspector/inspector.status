@@ -42,6 +42,9 @@
   # loop instead of properly reporting a RangeError for a stack overflow.
   'regress/regress-crbug-1080638': [SKIP],
 
+  # https://crbug.com/580790013
+  'regress/regress-580790013-*': [PASS, ['not memory_corruption_api', SKIP]],
+
   # Tests that need to run sequentially (e.g. due to memory consumption).
   'runtime/console-messages-limits': [PASS, SLOW, HEAVY],
   'debugger/debug-stepout-scope-part1': [PASS, HEAVY],
@@ -71,6 +74,8 @@
   'regress/regress-570558888': [PASS, ['not memory_corruption_api', SKIP]],
   'regress/regress-576575667': [PASS, ['not memory_corruption_api', SKIP]],
   'regress/regress-590064409': [PASS, ['not memory_corruption_api', SKIP]],
+  'regress/regress-592783266': [PASS, ['not memory_corruption_api', SKIP]],
+  'regress/regress-api-function-with-user-script': [PASS, ['not memory_corruption_api', SKIP]],
   'regress/regress-crbug-568986689': [PASS, ['not memory_corruption_api', SKIP]],
 }],  # ALWAYS
 
@@ -112,6 +117,7 @@
 ##############################################################################
 # TODO(v8:7777): Change this once wasm is supported in jitless mode.
 ['not has_webassembly or variant == jitless', {
+  'debugger/regress-593837311-flat-wasm': [SKIP],
   'debugger/restart-frame/wasm-*': [SKIP],
   'debugger/wasm-*': [SKIP],
   'cpu-profiler/console-profile-wasm': [SKIP],
@@ -137,8 +143,12 @@
   'regress/regress-572276045': [SKIP],
   'regress/regress-572403047': [SKIP],
   'regress/regress-572834323': [SKIP],
+  'regress/regress-576981470': [SKIP],
   'regress/regress-577352626': [SKIP],
+  'regress/regress-578381963': [SKIP],
+  'regress/regress-580839926': [SKIP],
   'regress/regress-581361633': [SKIP],
+  'regress/regress-593904876': [SKIP],
   'regress/regress-crbug-1032042': [SKIP],
   'regress/regress-crbug-349248170': [SKIP],
   'regress/regress-crbug-840288': [SKIP],
@@ -194,6 +204,7 @@
   # Wasm code coverage is not supported yet.
   'regress/regress-521715545': [SKIP],
   'regress/regress-526163463': [SKIP],
+  'regress/regress-576981470': [SKIP],
 }],  # 'arch == s390x or arch == ppc64'
 
 ##############################################################################
@@ -288,9 +299,20 @@
 }], # stress_js_bg_compile_wasm_code_gc
 
 ##############################################################################
-['variant == always_sparkplug or variant == always_sparkplug_and_stress_regexp_jit', {
+['variant == always_sparkplug or variant == always_sparkplug_and_stress_regexp_jit or variant == sparkplug_reg_cache', {
   'debugger/regress-532099983': [SKIP],
-}],  # variant == always_sparkplug or variant == always_sparkplug_and_stress_regexp_jit
+}],  # variant == always_sparkplug or variant == always_sparkplug_and_stress_regexp_jit or variant == sparkplug_reg_cache
+
+##############################################################################
+['variant == slow_path', {
+  # --force-slow-path intentionally takes AddConstructorEntriesFromIterable,
+  # which invokes the prototype add/set functions.
+  'debugger/regress-593837311-entry-break': [SKIP],
+  # --force-slow-path forces Array.prototype.flat onto FlattenIntoArraySlow
+  # (bypassing TryFastFlat), which times out on 40,000-element OOM loops.
+  'debugger/regress-593837311-flat': [SKIP],
+  'debugger/regress-593837311-flat-wasm': [SKIP],
+}],  # variant == slow_path
 
 ##############################################################################
 ['variant == stress_concurrent_allocation', {
@@ -313,6 +335,7 @@
 ##############################################################################
 ['full_debug', {
   # Tests too slow in non-optimized debug mode.
+  'debugger/regress-532099983': [SKIP],
   'runtime/console-messages-limits': [SKIP],
 }],  # 'full_debug'
 
@@ -331,8 +354,14 @@
   # Test relies on TurboFan being enabled.
   'debugger/breakpoint-after-side-effect-check-optimized': [SKIP],
   'debugger/debug-optimize': [SKIP],
+  'debugger/evaluate-on-call-frame-nonsimple-arguments-param': [SKIP],
   'debugger/restart-frame/restart-inlined-frame': [SKIP],
+  'debugger/restart-frame/restart-inlined-frame-with-constructor': [SKIP],
   'debugger/value-unavailable-scopes': [SKIP],
+  'debugger/wasm-deopt-dead-locals': [SKIP],
+  'debugger/wasm-inlined-breakpoints': [SKIP],
+  'regress/regress-578381963': [SKIP],
+  'regress/regress-586444654': [SKIP],
 }], # lite_mode or variant in (nooptimization, jitless, assert_types)
 
 ##############################################################################
@@ -350,12 +379,14 @@
 # Tests requiring Sparkplug.
 ['arch not in (x64, arm64, ia32, arm, mips64el, loong64)', {
   'debugger/regress-crbug-1357554': [SKIP],
+  'regress/regress-crbug-1199681': [SKIP],
 }],
 
 ##############################################################################
 ['((arch != x64 and arch != arm64 and arch != ia32 and arch != arm and arch != ppc64 and arch != s390x) or (simulator_run and direct_handle))', {
   # Stack switching is only supported on x64/arm64/ia32/arm.
   'debugger/wasm-jspi-async-stack': [SKIP],
+  'debugger/wasm-jspi-set-variable-value': [SKIP],
 }],  # (arch != x64 and arch != arm64 and arch != ia32 and arch != arm and arch != ppc64 and arch != s390x)
 
 ##############################################################################
@@ -363,6 +394,7 @@
   # Wasm code coverage is not currently supported.
   'regress/regress-521715545': [SKIP],
   'regress/regress-526163463': [SKIP],
+  'regress/regress-576981470': [SKIP],
 }],  # sandbox_hardware_support
 
 ##############################################################################
@@ -372,6 +404,8 @@
   'debugger/regress-prepare-break-while-recompile': [SKIP],
   # https://crbug.com/374722652
   'regress/regress-374013413': [SKIP],
+  # Rely on (blocking) concurrent compilation.
+  'regress/regress-7421': [SKIP],
 }],  # 'verify_predictable'
 
 ##############################################################################
@@ -386,5 +420,43 @@
   'debugger/debug-stepout-scope-part7': [SKIP],
   'debugger/debug-stepout-scope-part8': [SKIP],
 }],  # 'arch == arm and mode == debug'
+
+##############################################################################
+['arch in [mips64, ppc64, s390x]', {
+  # --wasm-deopt implementation not ported to all architectures yet.
+  'debugger/wasm-deopt-dead-locals': [SKIP],
+}],
+
+##############################################################################
+['arch in (ia32, arm, riscv32)', {
+  # Wasm-into-JS body inlining is not supported on 32-bit platforms.
+  'debugger/wasm-inlined-breakpoints': [SKIP],
+  'debugger/wasm-inlined-frame-summary': [SKIP],
+  'regress/regress-578381963': [SKIP],
+}],  # 'arch in (ia32, arm, riscv32)'
+
+##############################################################################
+# Tests that are too slow in particular slow configurations, based on test
+# durations in ResultDB (median >= 300s, or >= 120s for jitless and
+# nooptimization on arm64 simulator debug).
+['arch == arm and mode == debug and simulator_run and lite_mode', {
+  'regress/regress-575838270': [SKIP],
+}],  # 'arch == arm and mode == debug and simulator_run and lite_mode'
+
+##############################################################################
+['arch == arm64 and mode == debug and simulator_run', {
+  'debugger/regress-532099983': [SKIP],
+}],  # 'arch == arm64 and mode == debug and simulator_run'
+
+##############################################################################
+['arch == arm64 and mode == debug and simulator_run and variant in (jitless, nooptimization)', {
+  'debugger/debug-scopes': [SKIP],
+  'debugger/limit-size-of-collected-scripts': [SKIP],
+  'heap-profiler/heap-snapshot-js-weak-refs': [SKIP],
+  'regress/regress-575838270': [SKIP],
+  'regress/regress-617882': [SKIP],
+  'regress/regress-crbug-572821841': [SKIP],
+  'runtime/console-table': [SKIP],
+}],  # 'arch == arm64 and mode == debug and simulator_run and variant in (jitless, nooptimization)'
 
 ]

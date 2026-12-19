@@ -37,7 +37,7 @@ class TableEntryPrinter;
  * from within it. When an external entity table is used, objects located
  * inside the sandbox reference outside objects through indices into the table.
  *
- * The ExternalEntityTable class should be seen an an incomplete class that
+ * The ExternalEntityTable class should be seen as an incomplete class that
  * needs to be extended by a concrete implementation class, such as the
  * ExternalPointerTable class, as it is lacking some functionality. In
  * particular, while the ExternalEntityTable implements basic table memory

@@ -33,6 +33,7 @@
 #include "src/heap/spaces-inl.h"
 #include "src/heap/spaces.h"
 #include "src/heap/zapping.h"
+#include "src/objects/free-space-inl.h"
 
 namespace v8 {
 namespace internal {
@@ -53,7 +54,7 @@ NormalPage* SemiSpace::InitializePage(MutablePage* mutable_page) {
 }
 
 SemiSpace::SemiSpace(Heap* heap, SemiSpaceId semispace)
-    : Space(heap, NEW_SPACE, nullptr), id_(semispace) {}
+    : Space(heap, NEW_SPACE), id_(semispace) {}
 
 SemiSpace::~SemiSpace() {
   const bool is_marking = heap_->isolate()->isolate_data()->is_marking();
@@ -85,29 +86,26 @@ void SemiSpace::ShrinkCapacityTo(size_t capacity) {
   const size_t quarantined_pages =
       id_ == kToSpace ? quarantined_pages_count_ : 0;
   // Quarantined pages are not accounted against the capacity of the space.
-  const int pages_available_for_allocation =
-      static_cast<int>(memory_chunk_list_.size() - quarantined_pages);
-  const int num_pages = static_cast<int>((capacity / NormalPage::kPageSize)) -
-                        pages_available_for_allocation;
-  if (num_pages >= 0) {
+  const size_t pages_available_for_allocation =
+      memory_chunk_list_.size() - quarantined_pages;
+  const size_t target_pages = capacity / NormalPage::kPageSize;
+  if (target_pages >= pages_available_for_allocation) {
     // The space is already smaller than it needs to be.
     return;
   }
 
-  RewindPages(-num_pages);
+  RewindPages(pages_available_for_allocation - target_pages);
 
   DCHECK_EQ(capacity + quarantined_pages * NormalPage::kPageSize,
             CommittedMemory());
-  DCHECK_EQ(
-      static_cast<int>(capacity / NormalPage::kPageSize) + quarantined_pages,
-      memory_chunk_list_.size());
+  DCHECK_EQ(target_pages + quarantined_pages, memory_chunk_list_.size());
 }
 
 void SemiSpace::Uncommit() {
   DCHECK_EQ(CommittedMemory(),
             memory_chunk_list_.size() * NormalPage::kPageSize);
   if (!memory_chunk_list_.Empty()) {
-    RewindPages(static_cast<int>(memory_chunk_list_.size()));
+    RewindPages(memory_chunk_list_.size());
   }
   current_page_ = nullptr;
   current_capacity_ = 0;
@@ -133,13 +131,14 @@ bool SemiSpace::AllocateFreshPage() {
   memory_chunk_list_.PushBack(new_page);
   IncrementCommittedPhysicalMemory(new_page->CommittedPhysicalMemory());
   AccountCommitted(NormalPage::kPageSize);
-  heap()->CreateFillerObjectAt(new_page->area_start(),
-                               static_cast<int>(new_page->area_size()));
+  FreeSpace::InitializeFiller(
+      heap(), WritableFreeSpace::ForNonExecutableMemory(new_page->area_start(),
+                                                        new_page->area_size()));
   return true;
 }
 
-void SemiSpace::RewindPages(int num_pages) {
-  DCHECK_GT(num_pages, 0);
+void SemiSpace::RewindPages(size_t num_pages) {
+  DCHECK_GT(num_pages, 0u);
   DCHECK(last_page());
   AccountUncommitted(num_pages * NormalPage::kPageSize);
   size_t uncommitted_physical_memory = 0;
@@ -155,10 +154,9 @@ void SemiSpace::RewindPages(int num_pages) {
 }
 
 void SemiSpace::FixPagesFlags() {
-  const auto to_space_flags =
-      MutablePage::YoungGenerationPageFlags(
-          heap()->incremental_marking()->marking_mode()) |
-      MemoryChunk::TO_PAGE;
+  const auto to_space_flags = MutablePage::YoungGenerationPageFlags(
+                                  heap()->incremental_marking()->IsMarking()) |
+                              MemoryChunk::TO_PAGE;
   for (NormalPage* page : *this) {
     page->set_owner(this);
     if (id_ == kToSpace) {
@@ -274,7 +272,7 @@ void SemiSpace::AddRangeToActiveSystemPages(Address start, Address end) {
 }
 
 std::unique_ptr<ObjectIterator> SemiSpace::GetObjectIterator(Heap* heap) {
-  // Use the SemiSpaceNewSpace::NewObjectIterator to iterate the ToSpace.
+  // Use the NewSpace::GetObjectIterator to iterate the ToSpace.
   UNREACHABLE();
 }
 
@@ -298,7 +296,8 @@ void SemiSpace::VerifyPages() const {
   for (const NormalPage* page : *this) {
     const MemoryChunk* chunk = page->Chunk();
     CHECK_EQ(page->owner(), this);
-    CHECK(chunk->InNewSpace());
+    CHECK(chunk->InYoungGeneration());
+    CHECK(!page->is_large());
     CHECK_IMPLIES(is_from_space, chunk->IsFromPage());
     CHECK_IMPLIES(!is_from_space, chunk->IsToPage());
     CHECK(chunk->PointersToHereAreInteresting());
@@ -307,7 +306,6 @@ void SemiSpace::VerifyPages() const {
       // The pointers-from-here-are-interesting flag isn't updated dynamically
       // on from-space pages, so it might be out of sync with the marking state.
       if (page->heap()->incremental_marking()->IsMarking()) {
-        CHECK(page->heap()->incremental_marking()->IsMajorMarking());
         CHECK(chunk->PointersFromHereAreInteresting());
       } else {
         CHECK(!chunk->PointersFromHereAreInteresting());
@@ -358,7 +356,7 @@ void SemiSpace::MoveQuarantinedPage(NormalPage* metadata) {
   DCHECK(!metadata->will_be_promoted());
   DCHECK(chunk->IsFromPage());
 #endif  // DEBUG
-  SemiSpace& from_space = heap_->semi_space_new_space()->from_space();
+  SemiSpace& from_space = heap_->new_space()->from_space();
   DCHECK_EQ(&from_space, metadata->owner());
   DCHECK_NE(&from_space, this);
   from_space.RemovePage(metadata);
@@ -375,8 +373,22 @@ void SemiSpace::MoveQuarantinedPage(NormalPage* metadata) {
 // -----------------------------------------------------------------------------
 // NewSpace implementation
 
-NewSpace::NewSpace(Heap* heap)
-    : SpaceWithLinearArea(heap, NEW_SPACE, nullptr) {}
+NewSpace::NewSpace(Heap* heap, size_t initial_semispace_capacity,
+                   size_t min_semispace_capacity, size_t max_semispace_capacity)
+    : SpaceWithLinearArea(heap, NEW_SPACE),
+      to_space_(heap, kToSpace),
+      from_space_(heap, kFromSpace),
+      minimum_capacity_(min_semispace_capacity),
+      maximum_capacity_(max_semispace_capacity),
+      target_capacity_(initial_semispace_capacity) {
+  DCHECK(IsAligned(initial_semispace_capacity, NormalPage::kPageSize));
+  DCHECK(IsAligned(minimum_capacity_, NormalPage::kPageSize));
+  DCHECK(IsAligned(maximum_capacity_, NormalPage::kPageSize));
+
+  DCHECK_LE(static_cast<size_t>(NormalPage::kPageSize), minimum_capacity_);
+  DCHECK_LE(minimum_capacity_, target_capacity_);
+  DCHECK_LE(target_capacity_, maximum_capacity_);
+}
 
 void NewSpace::PromotePageToOldSpace(NormalPage* page, FreeMode free_mode) {
   DCHECK(page->will_be_promoted());
@@ -395,29 +407,7 @@ void NewSpace::PromotePageToOldSpace(NormalPage* page, FreeMode free_mode) {
   USE(new_page);
 }
 
-// -----------------------------------------------------------------------------
-// SemiSpaceNewSpace implementation
-
-SemiSpaceNewSpace::SemiSpaceNewSpace(Heap* heap,
-                                     size_t initial_semispace_capacity,
-                                     size_t min_semispace_capacity,
-                                     size_t max_semispace_capacity)
-    : NewSpace(heap),
-      to_space_(heap, kToSpace),
-      from_space_(heap, kFromSpace),
-      minimum_capacity_(min_semispace_capacity),
-      maximum_capacity_(max_semispace_capacity),
-      target_capacity_(initial_semispace_capacity) {
-  DCHECK(IsAligned(initial_semispace_capacity, NormalPage::kPageSize));
-  DCHECK(IsAligned(minimum_capacity_, NormalPage::kPageSize));
-  DCHECK(IsAligned(maximum_capacity_, NormalPage::kPageSize));
-
-  DCHECK_LE(static_cast<size_t>(NormalPage::kPageSize), minimum_capacity_);
-  DCHECK_LE(minimum_capacity_, target_capacity_);
-  DCHECK_LE(target_capacity_, maximum_capacity_);
-}
-
-void SemiSpaceNewSpace::Grow(size_t new_capacity) {
+void NewSpace::Grow(size_t new_capacity) {
   heap()->safepoint()->AssertActive();
   DCHECK(MemoryChunk::IsAligned(new_capacity));
   DCHECK_LE(target_capacity_, new_capacity);
@@ -425,11 +415,9 @@ void SemiSpaceNewSpace::Grow(size_t new_capacity) {
   target_capacity_ = new_capacity;
 }
 
-void SemiSpaceNewSpace::GrowToMaximumCapacityForTesting() {
-  Grow(maximum_capacity_);
-}
+void NewSpace::GrowToMaximumCapacityForTesting() { Grow(maximum_capacity_); }
 
-void SemiSpaceNewSpace::SetAgeMarkAndBelowAgeMarkPageFlags() {
+void NewSpace::SetAgeMarkAndBelowAgeMarkPageFlags() {
   age_mark_ = allocation_top();
 
   NormalPage* current_page = to_space().first_page();
@@ -456,7 +444,7 @@ void SemiSpaceNewSpace::SetAgeMarkAndBelowAgeMarkPageFlags() {
   }
 }
 
-void SemiSpaceNewSpace::Shrink(size_t new_capacity) {
+void NewSpace::Shrink(size_t new_capacity) {
   DCHECK(MemoryChunk::IsAligned(new_capacity));
   DCHECK_LE(minimum_capacity_, new_capacity);
   DCHECK_LE(new_capacity, target_capacity_);
@@ -470,7 +458,7 @@ void SemiSpaceNewSpace::Shrink(size_t new_capacity) {
   from_space_.Uncommit();
 }
 
-size_t SemiSpaceNewSpace::CommittedPhysicalMemory() const {
+size_t NewSpace::CommittedPhysicalMemory() const {
   if (!base::OS::HasLazyCommits()) return CommittedMemory();
   size_t size = to_space_.CommittedPhysicalMemory();
   if (from_space_.IsCommitted()) {
@@ -479,7 +467,7 @@ size_t SemiSpaceNewSpace::CommittedPhysicalMemory() const {
   return size;
 }
 
-bool SemiSpaceNewSpace::AddFreshPage() {
+bool NewSpace::AddFreshPage() {
   DCHECK_IMPLIES(allocation_top(), allocation_top() == to_space_.page_high());
 
   if (to_space_.AdvancePage(target_capacity_)) {
@@ -488,17 +476,18 @@ bool SemiSpaceNewSpace::AddFreshPage() {
   }
   return false;
 }
+
 std::optional<std::pair<Address, Address>>
-SemiSpaceNewSpace::AllocateOnNewPageBeyondCapacity(
-    int size_in_bytes, AllocationAlignment alignment) {
+NewSpace::AllocateOnNewPageBeyondCapacity(int size_in_bytes,
+                                          AllocationAlignment alignment) {
   DCHECK_LT(Available(), size_in_bytes);
   DCHECK(!AddFreshPage());
   if (!to_space_.AllocateFreshPage()) return std::nullopt;
   return Allocate(size_in_bytes, alignment);
 }
 
-bool SemiSpaceNewSpace::AddParkedAllocationBuffer(
-    int size_in_bytes, AllocationAlignment alignment) {
+bool NewSpace::AddParkedAllocationBuffer(int size_in_bytes,
+                                         AllocationAlignment alignment) {
   int parked_size = 0;
   Address start = 0;
   for (auto it = parked_allocation_buffers_.begin();
@@ -521,26 +510,27 @@ bool SemiSpaceNewSpace::AddParkedAllocationBuffer(
   return false;
 }
 
-void SemiSpaceNewSpace::ResetParkedAllocationBuffers() {
+void NewSpace::ResetParkedAllocationBuffers() {
   parked_allocation_buffers_.clear();
 }
 
-int SemiSpaceNewSpace::GetSpaceRemainingOnCurrentPageForTesting() {
+int NewSpace::GetSpaceRemainingOnCurrentPageForTesting() {
   if (!allocation_top()) return 0;
   return static_cast<int>(to_space_.page_high() - allocation_top());
 }
 
-void SemiSpaceNewSpace::FillCurrentPageForTesting() {
+void NewSpace::FillCurrentPageForTesting() {
   int remaining = GetSpaceRemainingOnCurrentPageForTesting();
-  heap()->CreateFillerObjectAt(allocation_top(), remaining);
+  FreeSpace::InitializeFiller(heap(), WritableFreeSpace::ForNonExecutableMemory(
+                                          allocation_top(), remaining));
   IncrementAllocationTop(to_space_.page_high());
 }
 
 #ifdef VERIFY_HEAP
 // We do not use the SemiSpaceObjectIterator because verification doesn't assume
 // that it works (it depends on the invariants we are checking).
-void SemiSpaceNewSpace::Verify(Isolate* isolate,
-                               SpaceVerificationVisitor* visitor) const {
+void NewSpace::Verify(Isolate* isolate,
+                      SpaceVerificationVisitor* visitor) const {
   VerifyObjects(isolate, visitor);
 
   // Check semi-spaces.
@@ -552,8 +542,8 @@ void SemiSpaceNewSpace::Verify(Isolate* isolate,
 
 // We do not use the SemiSpaceObjectIterator because verification doesn't assume
 // that it works (it depends on the invariants we are checking).
-void SemiSpaceNewSpace::VerifyObjects(Isolate* isolate,
-                                      SpaceVerificationVisitor* visitor) const {
+void NewSpace::VerifyObjects(Isolate* isolate,
+                             SpaceVerificationVisitor* visitor) const {
   for (const NormalPage* page = to_space_.first_page(); page;
        page = page->next_page()) {
     visitor->VerifyPage(page);
@@ -576,22 +566,23 @@ void SemiSpaceNewSpace::VerifyObjects(Isolate* isolate,
 }
 #endif  // VERIFY_HEAP
 
-void SemiSpaceNewSpace::MakeIterable() {
+void NewSpace::MakeIterable() {
   MakeAllPagesInFromSpaceIterable();
   MakeUnusedPagesInToSpaceIterable();
 }
 
-void SemiSpaceNewSpace::MakeAllPagesInFromSpaceIterable() {
+void NewSpace::MakeAllPagesInFromSpaceIterable() {
   if (!IsFromSpaceCommitted()) return;
 
   // Fix all pages in the "from" semispace.
   for (NormalPage* page : from_space()) {
-    heap()->CreateFillerObjectAt(page->area_start(),
-                                 static_cast<int>(page->area_size()));
+    FreeSpace::InitializeFiller(
+        heap(), WritableFreeSpace::ForNonExecutableMemory(page->area_start(),
+                                                          page->area_size()));
   }
 }
 
-void SemiSpaceNewSpace::MakeUnusedPagesInToSpaceIterable() {
+void NewSpace::MakeUnusedPagesInToSpaceIterable() {
   if (!to_space().current_page()) {
     DCHECK(to_space().memory_chunk_list().Empty());
     return;
@@ -601,12 +592,13 @@ void SemiSpaceNewSpace::MakeUnusedPagesInToSpaceIterable() {
 
   // Fix the remaining unused pages in the "to" semispace.
   for (NormalPage* page = *(++it); page != nullptr; page = *(++it)) {
-    heap()->CreateFillerObjectAt(page->area_start(),
-                                 static_cast<int>(page->area_size()));
+    FreeSpace::InitializeFiller(
+        heap(), WritableFreeSpace::ForNonExecutableMemory(page->area_start(),
+                                                          page->area_size()));
   }
 }
 
-bool SemiSpaceNewSpace::ShouldPageBePromoted(const MemoryChunk* chunk) const {
+bool NewSpace::ShouldPageBePromoted(const MemoryChunk* chunk) const {
   if (!chunk->InNewSpaceBelowAgeMark()) {
     return false;
   }
@@ -620,23 +612,22 @@ bool SemiSpaceNewSpace::ShouldPageBePromoted(const MemoryChunk* chunk) const {
   return !chunk->Metadata(heap()->isolate())->ContainsLimit(age_mark_);
 }
 
-std::unique_ptr<ObjectIterator> SemiSpaceNewSpace::GetObjectIterator(
-    Heap* heap) {
+std::unique_ptr<ObjectIterator> NewSpace::GetObjectIterator(Heap* heap) {
   return std::unique_ptr<ObjectIterator>(new SemiSpaceObjectIterator(this));
 }
 
-bool SemiSpaceNewSpace::Contains(Tagged<HeapObject> object) const {
+bool NewSpace::Contains(Tagged<HeapObject> object) const {
   // Don't delegate to SemiSpace to avoid the repeated metadata lookup.
   const auto* owner =
       BasePage::FromHeapObject(heap()->isolate(), object)->owner();
   return owner == &to_space_ || owner == &from_space_;
 }
 
-bool SemiSpaceNewSpace::ContainsSlow(Address a) const {
+bool NewSpace::ContainsSlow(Address a) const {
   return from_space_.ContainsSlow(a) || to_space_.ContainsSlow(a);
 }
 
-size_t SemiSpaceNewSpace::Size() const {
+size_t NewSpace::Size() const {
   size_t const top = allocation_top();
   size_t const quarantined = QuarantinedSize();
 
@@ -653,22 +644,20 @@ size_t SemiSpaceNewSpace::Size() const {
   }
 }
 
-size_t SemiSpaceNewSpace::Available() const {
+size_t NewSpace::Available() const {
   DCHECK_GE(Capacity(), Size() - QuarantinedSize());
   return Capacity() - (Size() - QuarantinedSize());
 }
 
-size_t SemiSpaceNewSpace::AllocatedSinceLastGC() const {
+size_t NewSpace::AllocatedSinceLastGC() const {
   size_t current_size = Size();
   DCHECK_GE(current_size, size_after_last_gc_);
   return current_size - size_after_last_gc_;
 }
 
-void SemiSpaceNewSpace::GarbageCollectionPrologue() {
-  ResetParkedAllocationBuffers();
-}
+void NewSpace::GarbageCollectionPrologue() { ResetParkedAllocationBuffers(); }
 
-void SemiSpaceNewSpace::SwapSemiSpaces() {
+void NewSpace::SwapSemiSpaces() {
   // Flip the semispaces. After flipping, to space is empty and from space has
   // live objects.
   SemiSpace::Swap(&from_space_, &to_space_);
@@ -685,7 +674,7 @@ void SemiSpaceNewSpace::SwapSemiSpaces() {
 #endif  // DEBUG
 }
 
-void SemiSpaceNewSpace::GarbageCollectionEpilogue() {
+void NewSpace::GarbageCollectionEpilogue() {
   DCHECK(!heap()->allocator()->new_space_allocator()->IsLabValid());
   SetAgeMarkAndBelowAgeMarkPageFlags();
   size_after_last_gc_ = Size();
@@ -701,7 +690,7 @@ void SemiSpaceNewSpace::GarbageCollectionEpilogue() {
   MakeAllPagesInFromSpaceIterable();
 }
 
-void SemiSpaceNewSpace::ZapUnusedMemory() {
+void NewSpace::ZapUnusedMemory() {
   if (!IsFromSpaceCommitted()) {
     return;
   }
@@ -712,17 +701,17 @@ void SemiSpaceNewSpace::ZapUnusedMemory() {
   }
 }
 
-void SemiSpaceNewSpace::RemovePage(NormalPage* page) {
+void NewSpace::RemovePage(NormalPage* page) {
   DCHECK(!page->Chunk()->IsToPage());
   DCHECK(page->Chunk()->IsFromPage());
   from_space().RemovePage(page);
 }
 
-bool SemiSpaceNewSpace::IsPromotionCandidate(const MutablePage* page) const {
+bool NewSpace::IsPromotionCandidate(const MutablePage* page) const {
   return !page->Contains(age_mark());
 }
 
-std::optional<std::pair<Address, Address>> SemiSpaceNewSpace::Allocate(
+std::optional<std::pair<Address, Address>> NewSpace::Allocate(
     int size_in_bytes, AllocationAlignment alignment) {
   size_in_bytes = ALIGN_TO_ALLOCATION_ALIGNMENT(size_in_bytes);
   Address top = allocation_top();
@@ -738,7 +727,9 @@ std::optional<std::pair<Address, Address>> SemiSpaceNewSpace::Allocate(
     }
 
     int remaining_in_page = static_cast<int>(high - top);
-    heap()->CreateFillerObjectAt(top, remaining_in_page);
+    FreeSpace::InitializeFiller(
+        heap(),
+        WritableFreeSpace::ForNonExecutableMemory(top, remaining_in_page));
     SetAllocationTop(high);
 
     // We park unused allocation buffer space of allocations happening from the
@@ -770,187 +761,22 @@ std::optional<std::pair<Address, Address>> SemiSpaceNewSpace::Allocate(
   return std::nullopt;
 }
 
-void SemiSpaceNewSpace::Free(Address start, Address end) {
+void NewSpace::Free(Address start, Address end) {
   DCHECK_LE(start, end);
-  heap()->CreateFillerObjectAt(start, static_cast<int>(end - start));
+  FreeSpace::InitializeFiller(
+      heap(), WritableFreeSpace::ForNonExecutableMemory(start, end - start));
 
   if (end == allocation_top()) {
     DecrementAllocationTop(start);
   }
 }
 
-AllocatorPolicy* SemiSpaceNewSpace::CreateAllocatorPolicy(
-    MainAllocator* allocator) {
-  return new SemiSpaceNewSpaceAllocatorPolicy(this, allocator);
+AllocatorPolicy* NewSpace::CreateAllocatorPolicy(MainAllocator* allocator) {
+  return new NewSpaceAllocatorPolicy(this, allocator);
 }
 
-void SemiSpaceNewSpace::MoveQuarantinedPage(NormalPage* metadata) {
+void NewSpace::MoveQuarantinedPage(NormalPage* metadata) {
   to_space_.MoveQuarantinedPage(metadata);
-}
-
-// -----------------------------------------------------------------------------
-// PagedSpaceForNewSpace implementation
-
-PagedSpaceForNewSpace::PagedSpaceForNewSpace(Heap* heap,
-                                             size_t initial_capacity,
-                                             size_t min_capacity,
-                                             size_t max_capacity)
-    : PagedSpaceBase(heap, NEW_SPACE, NOT_EXECUTABLE,
-                     FreeList::CreateFreeListForNewSpace(),
-                     CompactionSpaceKind::kNone),
-      min_capacity_(min_capacity),
-      max_capacity_(max_capacity),
-      target_capacity_(initial_capacity) {
-  DCHECK(IsAligned(target_capacity_, NormalPage::kPageSize));
-  DCHECK(IsAligned(min_capacity_, NormalPage::kPageSize));
-  DCHECK(IsAligned(max_capacity_, NormalPage::kPageSize));
-
-  DCHECK_LE(min_capacity_, target_capacity_);
-  DCHECK_LE(target_capacity_, max_capacity_);
-}
-
-NormalPage* PagedSpaceForNewSpace::InitializePage(
-    MutablePage* mutable_page_metadata) {
-  DCHECK_EQ(identity(), NEW_SPACE);
-  MemoryChunk* chunk = mutable_page_metadata->Chunk();
-  NormalPage* page = SbxCast<NormalPage>(mutable_page_metadata);
-  DCHECK_EQ(
-      MemoryChunkLayout::AllocatableMemoryInMemoryChunk(page->owner_identity()),
-      page->area_size());
-  // Make sure that categories are initialized before freeing the area.
-  page->ResetAllocationStatistics();
-  page->SetFlagNonExecutable(MemoryChunk::TO_PAGE);
-  page->ClearLiveness();
-  page->AllocateFreeListCategories();
-  page->InitializeFreeListCategories();
-  page->list_node().Initialize();
-  chunk->InitializationMemoryFence();
-  return page;
-}
-
-void PagedSpaceForNewSpace::Grow(size_t new_capacity) {
-  heap()->safepoint()->AssertActive();
-  DCHECK_LE(TotalCapacity(), MaximumCapacity());
-  DCHECK_LE(new_capacity, MaximumCapacity());
-  target_capacity_ = new_capacity;
-}
-
-void PagedSpaceForNewSpace::GrowToMaximumCapacityForTesting() {
-  Grow(max_capacity_);
-}
-
-bool PagedSpaceForNewSpace::StartShrinking(size_t new_target_capacity) {
-  DCHECK(heap()->tracer()->IsInAtomicPause());
-  if (new_target_capacity > target_capacity_) return false;
-  target_capacity_ = new_target_capacity;
-  return true;
-}
-
-void PagedSpaceForNewSpace::FinishShrinking() {
-  DCHECK(heap()->tracer()->IsInAtomicPause());
-  if (current_capacity_ > target_capacity_) {
-#if DEBUG
-    // If `current_capacity_` is higher than `target_capacity_`, i.e. the
-    // space could not be shrunk all the way down to `target_capacity_`, it
-    // must mean that all pages contain live objects.
-    for (NormalPage* page : *this) {
-      DCHECK_NE(0, page->live_bytes());
-    }
-#endif  // DEBUG
-    // After a minor GC current_capacity_ could be still above max_capacity_
-    // when not enough pages got promoted or died.
-    target_capacity_ = std::min(current_capacity_, max_capacity_);
-  }
-}
-
-size_t PagedSpaceForNewSpace::AddPage(NormalPage* page) {
-  current_capacity_ += NormalPage::kPageSize;
-  return PagedSpaceBase::AddPage(page);
-}
-
-void PagedSpaceForNewSpace::RemovePage(NormalPage* page) {
-  DCHECK_LE(NormalPage::kPageSize, current_capacity_);
-  current_capacity_ -= NormalPage::kPageSize;
-  PagedSpaceBase::RemovePage(page);
-}
-
-void PagedSpaceForNewSpace::RemovePageFromSpace(NormalPage* page) {
-  DCHECK_LE(NormalPage::kPageSize, current_capacity_);
-  current_capacity_ -= NormalPage::kPageSize;
-  PagedSpaceBase::RemovePageFromSpaceImpl(page);
-}
-
-bool PagedSpaceForNewSpace::ShouldReleaseEmptyPage() const {
-  return current_capacity_ > target_capacity_;
-}
-
-void PagedSpaceForNewSpace::AllocatePageUpToCapacityForTesting() {
-  while (current_capacity_ < target_capacity_) {
-    if (!AllocatePage()) return;
-  }
-}
-
-bool PagedSpaceForNewSpace::AllocatePage() {
-  // Verify that the free space map is already initialized. Otherwise, new free
-  // list entries will be invalid.
-  DCHECK_NE(kNullAddress,
-            heap()->isolate()->root(RootIndex::kFreeSpaceMap).ptr());
-  return TryExpand(heap()->main_thread_local_heap(),
-                   AllocationOrigin::kRuntime);
-}
-
-bool PagedSpaceForNewSpace::IsPromotionCandidate(
-    const MutablePage* page) const {
-  DCHECK_EQ(this, page->owner());
-  if (page == last_lab_page_) return false;
-  return page->AllocatedLabSize() <=
-         static_cast<size_t>(
-             NormalPage::kPageSize *
-             v8_flags.minor_ms_page_promotion_max_lab_threshold / 100);
-}
-
-size_t PagedSpaceForNewSpace::AllocatedSinceLastGC() const {
-  return Size() - size_at_last_gc_;
-}
-
-size_t PagedSpaceForNewSpace::Available() const {
-  return PagedSpaceBase::Available();
-}
-
-#ifdef VERIFY_HEAP
-void PagedSpaceForNewSpace::Verify(Isolate* isolate,
-                                   SpaceVerificationVisitor* visitor) const {
-  PagedSpaceBase::Verify(isolate, visitor);
-
-  CHECK_EQ(current_capacity_, NormalPage::kPageSize * CountTotalPages());
-
-  auto sum_allocated_labs = [](size_t sum, const NormalPage* page) {
-    return sum + page->AllocatedLabSize();
-  };
-  CHECK_EQ(AllocatedSinceLastGC(),
-           std::accumulate(begin(), end(), 0, sum_allocated_labs));
-}
-#endif  // VERIFY_HEAP
-
-// -----------------------------------------------------------------------------
-// PagedNewSpace implementation
-
-PagedNewSpace::PagedNewSpace(Heap* heap, size_t initial_capacity,
-                             size_t min_capacity, size_t max_capacity)
-    : NewSpace(heap),
-      paged_space_(heap, initial_capacity, min_capacity, max_capacity) {}
-
-PagedNewSpace::~PagedNewSpace() {
-  paged_space_.TearDown();
-}
-
-AllocatorPolicy* PagedNewSpace::CreateAllocatorPolicy(
-    MainAllocator* allocator) {
-  return new PagedNewSpaceAllocatorPolicy(this, allocator);
-}
-
-bool PagedNewSpace::Contains(Tagged<HeapObject> object) const {
-  return paged_space_.Contains(object);
 }
 
 }  // namespace internal

@@ -11,21 +11,25 @@ const read32 = address => memory.getUint32(address >>> 0, true);
 const write32 = (address, value) =>
     memory.setUint32(address >>> 0, value >>> 0, true);
 
+const kMapDescriptorsOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('MAP_TYPE'), 'instance_descriptors');
+const kDescriptorArrayType =
+    Sandbox.getInstanceTypeIdFor('DESCRIPTOR_ARRAY_TYPE');
+const kDescriptorCountOffset =
+    Sandbox.getFieldOffset(kDescriptorArrayType, 'number_of_descriptors');
+const kDescriptorHeaderSize =
+    Sandbox.getFieldOffset(kDescriptorArrayType, 'entries');
+const kDescriptorEntrySize = 0xc;    // {key, details, value} per entry
+const kDescriptorDetailsOffset = 4;
+const kDescriptorValueOffset = 8;
+
 function mapAddress(object) {
   return (read32(Sandbox.getAddressOf(object) >>> 0) - 1) >>> 0;
 }
 
 function descriptorArrayAddress(object) {
-  return (read32(mapAddress(object) + 0x18) - 1) >>> 0;
+  return (read32(mapAddress(object) + kMapDescriptorsOffset) - 1) >>> 0;
 }
-
-// V8 DescriptorArray layout (compressed pointers, 4-byte slots). These fragile
-// constants live here only, so every access below goes through these helpers.
-const kDescriptorCountOffset = 6;    // uint16 number_of_descriptors
-const kDescriptorHeaderSize = 0x10;  // offset of the first entry
-const kDescriptorEntrySize = 0xc;    // {key, details, value} per entry
-const kDescriptorDetailsOffset = 4;
-const kDescriptorValueOffset = 8;
 
 function descriptorCount(descriptors) {
   return memory.getUint16(descriptors + kDescriptorCountOffset, true);

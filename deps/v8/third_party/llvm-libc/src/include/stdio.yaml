@@ -34,9 +34,25 @@ macros:
     macro_header: stdio-macros.h
   - macro_name: FOPEN_MAX
     macro_header: stdio-macros.h
+  - macro_name: RENAME_NOREPLACE
+    standards:
+      - gnu
+      - linux
+    macro_header: stdio-macros.h
+  - macro_name: RENAME_EXCHANGE
+    standards:
+      - gnu
+      - linux
+    macro_header: stdio-macros.h
+  - macro_name: RENAME_WHITEOUT
+    standards:
+      - gnu
+      - linux
+    macro_header: stdio-macros.h
 types:
   - type_name: rsize_t
   - type_name: size_t
+  - type_name: ssize_t
   - type_name: off_t
   - type_name: cookie_io_functions_t
   - type_name: FILE
@@ -329,6 +345,23 @@ functions:
       - posix
     return_type: int
     arguments: []
+  - name: getdelim
+    standards:
+      - posix
+    return_type: ssize_t
+    arguments:
+      - type: char **__restrict
+      - type: size_t *__restrict
+      - type: int
+      - type: FILE *__restrict
+  - name: getline
+    standards:
+      - posix
+    return_type: ssize_t
+    arguments:
+      - type: char **__restrict
+      - type: size_t *__restrict
+      - type: FILE *__restrict
   - name: pclose
     standards:
       - posix
@@ -364,9 +397,22 @@ functions:
     arguments:
       - type: int
       - type: FILE *
+  - name: putc_unlocked
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: int
+      - type: FILE *
   - name: putchar
     standards:
       - stdc
+    return_type: int
+    arguments:
+      - type: int
+  - name: putchar_unlocked
+    standards:
+      - posix
     return_type: int
     arguments:
       - type: int
@@ -532,3 +578,14 @@ functions:
       - type: const char *__restrict
       - type: const char *__restrict
       - type: va_list
+  - name: renameat2
+    standards:
+      - gnu
+      - linux
+    return_type: int
+    arguments:
+      - type: int
+      - type: const char *
+      - type: int
+      - type: const char *
+      - type: unsigned int

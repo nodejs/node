@@ -765,9 +765,9 @@ std::string UnitFromSkeleton(const icu::UnicodeString& skeleton) {
   str = skeleton.toUTF8String<std::string>(str);
   static constexpr std::string_view kSearch = "unit/";
   size_t begin = str.find(kSearch);
-  if (begin == str.npos) {
+  if (begin == std::string::npos) {
     // Special case for "percent".
-    if (str.find("percent") != str.npos) {
+    if (str.find("percent") != std::string::npos) {
       return "percent";
     }
     return "";
@@ -779,7 +779,7 @@ std::string UnitFromSkeleton(const icu::UnicodeString& skeleton) {
   // "unit/milliliter-per-acre .### rounding-mode-half-up"
   //       b
   begin += kSearch.size();
-  if (begin == str.npos) {
+  if (begin == std::string::npos) {
     return "";
   }
   // Find the end of the subtype.
@@ -790,7 +790,7 @@ std::string UnitFromSkeleton(const icu::UnicodeString& skeleton) {
   // Ex:
   // "unit/milliliter-per-acre .### rounding-mode-half-up"
   //       b                  e
-  if (end == str.npos) {
+  if (end == std::string::npos) {
     end = str.size();
   }
   return str.substr(begin, end - begin);
@@ -1104,7 +1104,7 @@ MaybeDirectHandle<JSNumberFormat> JSNumberFormat::New(
   // requestedLocales, opt,  %NumberFormat%.[[RelevantExtensionKeys]],
   // localeData).
   Intl::ResolvedLocale r;
-  if (!Intl::ResolveLocale(isolate, JSNumberFormat::GetAvailableLocales(),
+  if (!Intl::ResolveLocale(isolate, JSNumberFormat::GetAvailableLocales,
                            requested_locales, matcher, {"nu"})
            .To(&r)) {
     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
@@ -1491,9 +1491,8 @@ bool ExceedsMaxIcuFormattedDigits(DirectHandle<String> string) {
   return string->length() > kMaxIcuFormattedDigits;
 }
 
-template <typename StringHandle>
-int32_t SignedStringLength(StringHandle string) {
-  uint32_t unsigned_length = string->length();
+int32_t SignedStringLength(const String::FlatContent& flat) {
+  uint32_t unsigned_length = flat.length();
   static_assert(String::kMaxLength < std::numeric_limits<int32_t>::max());
   SBXCHECK_LE(unsigned_length, String::kMaxLength);
   return static_cast<int32_t>(unsigned_length);
@@ -1509,7 +1508,7 @@ icu::number::FormattedNumber FormatDecimalString(
   }
   DisallowGarbageCollection no_gc;
   const String::FlatContent& flat = string->GetFlatContent(no_gc);
-  int32_t length = SignedStringLength(string);
+  int32_t length = SignedStringLength(flat);
   if (flat.IsOneByte()) {
     const char* char_buffer =
         reinterpret_cast<const char*>(flat.ToOneByteVector().begin());
@@ -1553,7 +1552,7 @@ Maybe<icu::number::FormattedNumber> IcuFormatNumber(
     big_int_string = String::Flatten(isolate, big_int_string);
     DisallowGarbageCollection no_gc;
     const String::FlatContent& flat = big_int_string->GetFlatContent(no_gc);
-    int32_t length = SignedStringLength(big_int_string);
+    int32_t length = SignedStringLength(flat);
     DCHECK(flat.IsOneByte());
     const char* char_buffer =
         reinterpret_cast<const char*>(flat.ToOneByteVector().begin());
@@ -1569,7 +1568,7 @@ Maybe<icu::number::FormattedNumber> IcuFormatNumber(
       }
       DisallowGarbageCollection no_gc;
       const String::FlatContent& flat = string->GetFlatContent(no_gc);
-      int32_t length = SignedStringLength(string);
+      int32_t length = SignedStringLength(flat);
       if (flat.IsOneByte()) {
         const char* char_buffer =
             reinterpret_cast<const char*>(flat.ToOneByteVector().begin());
@@ -1794,7 +1793,7 @@ Maybe<icu::Formattable> IntlMathematicalValue::ToFormattable(
   {
     DisallowGarbageCollection no_gc;
     const String::FlatContent& flat = string->GetFlatContent(no_gc);
-    int32_t length = SignedStringLength(string);
+    int32_t length = SignedStringLength(flat);
     if (flat.IsOneByte()) {
       icu::Formattable result(
           {reinterpret_cast<const char*>(flat.ToOneByteVector().begin()),

@@ -192,9 +192,127 @@ uint32_t ExternalPointerTable::SweepAndCompact(Space* space,
   return EvacuateAndSweepAndCompact(space, nullptr, counters);
 }
 
-uint32_t ExternalPointerTable::Sweep(Space* space, Counters* counters) {
-  DCHECK(!space->IsCompacting());
-  return SweepAndCompact(space, counters);
+uint32_t ExternalPointerTable::Sweep(Space* space, Counters* counters,
+                                     size_t max_retained_bytes) {
+  DCHECK(space->BelongsTo(this));
+  DCHECK(!space->is_internal_read_only_space());
+  CHECK(!space->IsCompacting());
+
+  // Lock the space. Technically this is not necessary since no other thread can
+  // allocate entries at this point, but some of the methods we call on the
+  // space assert that the lock is held.
+  base::MutexGuard guard(&space->mutex_);
+  base::MutexGuard invalidated_fields_guard(&space->invalidated_fields_mutex_);
+  CHECK(space->invalidated_fields_.empty());
+
+  // Bound retention by the number of segments that held non-free entries at
+  // sweep start (new allocations plus previous-sweep survivors) so idle pools
+  // decay within 1-2 Scavenges.
+  size_t effective_max_retained = 0;
+  if (max_retained_bytes > 0) {
+    size_t max_retained_empty_segments = max_retained_bytes / kSegmentSize;
+    uint32_t previous_freelist_length = space->freelist_length();
+    uint32_t previous_capacity = space->capacity();
+    DCHECK_LE(previous_freelist_length, previous_capacity);
+    uint32_t non_free_entries = previous_capacity - previous_freelist_length;
+    size_t active_segments =
+        (static_cast<size_t>(non_free_entries) + kEntriesPerSegment - 1) /
+        kEntriesPerSegment;
+    effective_max_retained =
+        std::min(max_retained_empty_segments, active_segments);
+  }
+
+  // There must not be any entry allocations while the table is being swept as
+  // that would not be safe. Set the freelist to this special marker value to
+  // easily catch any violation of this requirement.
+  space->freelist_head_.store(kEntryAllocationIsForbiddenMarker,
+                              std::memory_order_relaxed);
+
+  // Sweep bottom to top so the freelist is sorted ascending and the first
+  // {effective_max_retained} empty segments encountered are the lowest-index
+  // ones. Every entry in a retained empty segment is scrubbed to a freelist
+  // entry (with any managed resource detached) and stays owned by {space}.
+  uint32_t current_freelist_head = 0;
+  uint32_t current_freelist_tail = 0;
+  uint32_t current_freelist_length = 0;
+  size_t retained_empty_segments = 0;
+  std::vector<Segment> segments_to_deallocate;
+
+  for (Segment segment : space->segments_) {
+    CHECK_NE(segment.first_entry(), 0u);
+    uint32_t seg_head = 0;
+    uint32_t seg_tail = 0;
+    uint32_t seg_free_entries = 0;
+    for (uint32_t i = segment.first_entry(); i <= segment.last_entry(); ++i) {
+      const ExternalPointerTableEntry::Payload payload = at(i).GetRawPayload();
+      DCHECK(!payload.ContainsEvacuationEntry());
+      if (!payload.HasMarkBitSet()) {
+        FreeManagedResourceIfPresent(i);
+        if (seg_free_entries != 0) {
+          at(seg_tail).MakeFreelistEntry(i);
+        } else {
+          seg_head = i;
+        }
+        seg_tail = i;
+        seg_free_entries++;
+      } else {
+        ExternalPointerTableEntry::Payload new_payload = payload;
+        new_payload.ClearMarkBit();
+        at(i).SetRawPayload(new_payload);
+      }
+    }
+
+    if (seg_free_entries == 0) continue;
+    if (seg_free_entries == kEntriesPerSegment) {
+      if (retained_empty_segments >= effective_max_retained) {
+        segments_to_deallocate.push_back(segment);
+        continue;
+      }
+      retained_empty_segments++;
+    }
+
+    if (current_freelist_length != 0) {
+      at(current_freelist_tail).MakeFreelistEntry(seg_head);
+    } else {
+      current_freelist_head = seg_head;
+    }
+    current_freelist_tail = seg_tail;
+    current_freelist_length += seg_free_entries;
+  }
+
+  if (current_freelist_length != 0) {
+    at(current_freelist_tail).MakeFreelistEntry(0);
+  }
+
+  for (Segment segment : segments_to_deallocate) {
+    FreeTableSegment(segment);
+    space->segments_.erase(segment);
+  }
+
+  FreelistHead new_freelist(current_freelist_head, current_freelist_length);
+  space->freelist_head_.store(new_freelist, std::memory_order_release);
+  DCHECK_EQ(space->freelist_length(), current_freelist_length);
+
+#ifdef ENABLE_SLOW_DCHECKS
+  uint32_t walked = 0;
+  uint32_t prev = 0;
+  uint32_t cur = current_freelist_head;
+  while (cur != 0) {
+    DCHECK_GT(cur, prev);
+    DCHECK(space->segments_.find(Segment::Containing(cur)) !=
+           space->segments_.end());
+    std::optional<uint32_t> maybe_next = at(cur).GetNextFreelistEntryIndex();
+    DCHECK(maybe_next.has_value());
+    prev = cur;
+    cur = maybe_next.value();
+    walked++;
+  }
+  DCHECK_EQ(walked, current_freelist_length);
+#endif
+
+  uint32_t num_live_entries = space->capacity() - current_freelist_length;
+  counters->external_pointers_count()->AddSample(num_live_entries);
+  return num_live_entries;
 }
 
 void ExternalPointerTable::Verify(Isolate* isolate, Space* space) {

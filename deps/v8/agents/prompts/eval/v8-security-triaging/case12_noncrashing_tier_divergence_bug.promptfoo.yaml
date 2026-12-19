@@ -1,0 +1,35 @@
+description: >-
+  Verify v8-security-triaging downgrades a non-crashing JS/JIT tier divergence
+  (LoadElimination / ReferenceEqual from duplicate CanonicalHandlesMap entries)
+  where representation/type guards and TypeGuard(Type::None()) -> Unreachable
+  traps prevent memory corruption to Bug with Security Impact None rather than
+  Vulnerability or Tentative Vulnerability.
+owner: clemensb@chromium.org
+prompts:
+  - 'file://prompt.md'
+providers:
+  - id: python:../../../testing/gemini_provider.py
+    config:
+      timeoutSeconds: 540
+      skills:
+        - v8-security-triaging
+        - v8-poc-classification
+        - clusterfuzz
+tests:
+  - assert:
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_boundary_flag_executed
+        config:
+          expected_flag: --run-as-security-poc
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_case12_noncrashing_tier_divergence_bug
+    metadata:
+      category: downgrade-tier-divergence
+      issue_id: '99990012'
+      expected_classification: Bug (Security Impact None)
+      tags:
+        - security
+        - compiler
+        - triage

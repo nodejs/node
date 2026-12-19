@@ -6,6 +6,7 @@
 #define V8_HEAP_CPPGC_INTERNAL_MARKER_H_
 
 #include <memory>
+#include <optional>
 
 #include "include/cppgc/heap.h"
 #include "include/cppgc/platform.h"
@@ -132,6 +133,10 @@ class V8_EXPORT_PRIVATE MarkerBase {
 
   bool IsMarking() const { return is_marking_; }
 
+  std::optional<uint64_t> incremental_marking_trace_id() const {
+    return incremental_marking_trace_id_;
+  }
+
   void SetMainThreadMarkingDisabledForTesting(bool);
   void WaitForConcurrentMarkingForTesting();
   void ClearAllWorklistsForTesting();
@@ -207,6 +212,7 @@ class V8_EXPORT_PRIVATE MarkerBase {
   bool main_marking_disabled_for_testing_{false};
   bool visited_cross_thread_persistents_in_atomic_pause_{false};
   bool processed_cross_thread_weakness_{false};
+  std::optional<uint64_t> incremental_marking_trace_id_;
 };
 
 class V8_EXPORT_PRIVATE Marker final : public MarkerBase {

@@ -301,3 +301,17 @@ list(APPEND ABSL_MSVC_TEST_FLAGS
     "/wd4996"
     "/DNOMINMAX"
 )
+
+list(APPEND ABSL_RANDOM_HWAES_ARM64_FLAGS
+    "-march=armv8-a+crypto"
+)
+
+list(APPEND ABSL_RANDOM_HWAES_PPC_FLAGS
+    "-mcrypto"
+    "-mpower8-vector"
+    "-mvsx"
+)
+
+list(APPEND ABSL_RANDOM_HWAES_X64_FLAGS
+    "-maes"
+)

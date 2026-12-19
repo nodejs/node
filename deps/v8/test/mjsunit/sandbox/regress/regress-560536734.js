@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// Flags: --sandbox-testing --allow-natives-syntax
+// Flags: --sandbox-testing --allow-natives-syntax --no-turbolev
 
 const kHeapNumberType = Sandbox.getInstanceTypeIdFor("HEAP_NUMBER_TYPE");
 const kHeapNumberValueOffset = Sandbox.getFieldOffset(kHeapNumberType, "value");

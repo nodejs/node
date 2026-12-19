@@ -1564,6 +1564,15 @@ class VariableProxy final : public Expression {
     bit_field_ = IsAssignedField::update(bit_field_, false);
   }
 
+  // A plain `x = ...` assignment outside of loops. Whether it is the only
+  // assignment to a var without initializer is decided during scope analysis.
+  bool is_single_assignment_candidate() const {
+    return IsSingleAssignmentCandidateField::decode(bit_field_);
+  }
+  void set_is_single_assignment_candidate(bool value) {
+    bit_field_ = IsSingleAssignmentCandidateField::update(bit_field_, value);
+  }
+
   bool is_resolved() const { return IsResolvedField::decode(bit_field_); }
   void set_is_resolved() {
     bit_field_ = IsResolvedField::update(bit_field_, true);
@@ -1647,7 +1656,8 @@ class VariableProxy final : public Expression {
                   IsResolvedField::encode(false) |
                   IsRemovedFromUnresolvedField::encode(false) |
                   IsHomeObjectField::encode(false) |
-                  HoleCheckModeField::encode(HoleCheckMode::kElided);
+                  HoleCheckModeField::encode(HoleCheckMode::kElided) |
+                  IsSingleAssignmentCandidateField::encode(false);
   }
 
   explicit VariableProxy(const VariableProxy* copy_from);
@@ -1658,6 +1668,7 @@ class VariableProxy final : public Expression {
   using IsNewTargetField = IsRemovedFromUnresolvedField::Next<bool, 1>;
   using IsHomeObjectField = IsNewTargetField::Next<bool, 1>;
   using HoleCheckModeField = IsHomeObjectField::Next<HoleCheckMode, 1>;
+  using IsSingleAssignmentCandidateField = HoleCheckModeField::Next<bool, 1>;
 
   union {
     const AstRawString* raw_name_;  // if !is_resolved_
@@ -2477,9 +2488,33 @@ class FunctionLiteral final : public Expression {
     return produced_preparse_data_;
   }
 
+  // ClosureFeedbackCellArray slot index assigned during bytecode generation for
+  // functions in a consecutive prototype assignment sequence
+  // (SetPrototypeProperties), used to initialize
+  // SharedFunctionInfo::feedback_slot_ for lazy closure instantiation. Stored
+  // shifted by +1 in bit_field_ so kNoPrototypeFeedbackSlot (0) means unset.
+  bool has_prototype_feedback_slot() const {
+    return EncodedPrototypeFeedbackSlotField::decode(bit_field_) !=
+           kNoPrototypeFeedbackSlot;
+  }
+  int prototype_feedback_slot() const {
+    DCHECK(has_prototype_feedback_slot());
+    return EncodedPrototypeFeedbackSlotField::decode(bit_field_) - 1;
+  }
+  // This should only be called once, before the SharedFunctionInfo is created.
+  void set_prototype_feedback_slot(int slot) {
+    DCHECK(shared_function_info_.is_null());
+    DCHECK(!has_prototype_feedback_slot());
+    DCHECK(base::IsInRange(slot, 0, kMaxUInt16 - 1));
+    bit_field_ = EncodedPrototypeFeedbackSlotField::update(
+        bit_field_, static_cast<uint16_t>(slot + 1));
+  }
+
  private:
   friend class AstNodeFactory;
   friend Zone;
+
+  static constexpr uint16_t kNoPrototypeFeedbackSlot = 0;
 
   FunctionLiteral(Zone* zone, const AstConsString* name,
                   AstValueFactory* ast_value_factory, DeclarationScope* scope,
@@ -2502,12 +2537,14 @@ class FunctionLiteral final : public Expression {
         body_(body.ToConstVector(), zone),
         raw_inferred_name_(ast_value_factory->empty_cons_string()),
         produced_preparse_data_(produced_preparse_data) {
-    bit_field_ |= FunctionSyntaxKindBits::encode(function_syntax_kind) |
-                  HasDuplicateParameters::encode(has_duplicate_parameters ==
-                                                 kHasDuplicateParameters) |
-                  RequiresInstanceMembersInitializer::encode(false) |
-                  HasBracesField::encode(has_braces) |
-                  ShouldParallelCompileField::encode(false);
+    bit_field_ |=
+        FunctionSyntaxKindBits::encode(function_syntax_kind) |
+        HasDuplicateParameters::encode(has_duplicate_parameters ==
+                                       kHasDuplicateParameters) |
+        RequiresInstanceMembersInitializer::encode(false) |
+        HasBracesField::encode(has_braces) |
+        ShouldParallelCompileField::encode(false) |
+        EncodedPrototypeFeedbackSlotField::encode(kNoPrototypeFeedbackSlot);
     if (eager_compile_hint == kShouldEagerCompile) SetShouldEagerCompile();
   }
 
@@ -2520,6 +2557,8 @@ class FunctionLiteral final : public Expression {
       RequiresInstanceMembersInitializer::Next<bool, 1>;
   using HasBracesField = HasStaticPrivateMethodsOrAccessorsField::Next<bool, 1>;
   using ShouldParallelCompileField = HasBracesField::Next<bool, 1>;
+  using EncodedPrototypeFeedbackSlotField =
+      ShouldParallelCompileField::Next<uint16_t, 16>;
 
   // expected_property_count_ is the sum of instance fields and properties.
   // It can vary depending on whether a function is lazily or eagerly parsed.

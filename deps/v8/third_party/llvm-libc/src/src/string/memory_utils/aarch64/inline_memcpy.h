@@ -12,6 +12,7 @@
 #include "src/__support/macros/properties/cpu_features.h"
 #include "src/string/memory_utils/generic/aligned_access.h"
 #include "src/string/memory_utils/op_builtin.h"
+#include "src/string/memory_utils/op_generic.h"
 #include "src/string/memory_utils/utils.h"
 
 #include <stddef.h> // size_t
@@ -20,6 +21,36 @@
 #include <arm_sve.h>
 #endif
 namespace LIBC_NAMESPACE_DECL {
+
+// Carrying two 32-byte halves across the loop backedge and storing before
+// reloading lets loads issue one iteration ahead of stores in ascending address
+// order, hiding L2/DRAM load latency on in-order and shallow out-of-order cores
+// (e.g. Cortex-A53/A73).
+LIBC_INLINE void loop_and_tail_pipelined_forward_aarch64(Ptr dst, CPtr src,
+                                                         size_t count) {
+  CPtr src_end = src + count;
+  Ptr dst_end = dst + count;
+  Ptr dst_limit = dst_end - 64;
+  auto a = generic::load<generic_v256>(src);
+  auto b = generic::load<generic_v256>(src + 32);
+  src += 64;
+  dst += 64;
+  while (dst < dst_limit) {
+    generic::store<generic_v256>(dst - 64, a);
+    a = generic::load<generic_v256>(src);
+    generic::store<generic_v256>(dst - 32, b);
+    b = generic::load<generic_v256>(src + 32);
+    dst += 64;
+    src += 64;
+  }
+  auto tail_a = generic::load<generic_v256>(src_end - 64);
+  auto tail_b = generic::load<generic_v256>(src_end - 32);
+  generic::store<generic_v256>(dst - 64, a);
+  generic::store<generic_v256>(dst - 32, b);
+  generic::store<generic_v256>(dst_limit, tail_a);
+  generic::store<generic_v256>(dst_end - 32, tail_b);
+}
+
 [[maybe_unused]] LIBC_INLINE void
 inline_memcpy_aarch64(Ptr __restrict dst, CPtr __restrict src, size_t count) {
   // Always avoid emit any memory operation if count == 0.
@@ -63,7 +94,7 @@ inline_memcpy_aarch64(Ptr __restrict dst, CPtr __restrict src, size_t count) {
     return builtin::Memcpy<32>::head_tail(dst, src, count);
   if (count < 128)
     return builtin::Memcpy<64>::head_tail(dst, src, count);
-#if !defined(__ARM_FEATURE_UNALIGNED)
+#if !defined(LIBC_TARGET_CPU_HAS_ARM_UNALIGNED)
   // When unaligned access is disabled (-mstrict-align), align_to_next_boundary
   // below only aligns `src`. Because `dst` has type `cpp::byte*`, LLVM cannot
   // statically prove that `dst` is aligned to more than 1 byte. Under strict
@@ -80,7 +111,11 @@ inline_memcpy_aarch64(Ptr __restrict dst, CPtr __restrict src, size_t count) {
   // `dst` at full speed.
   builtin::Memcpy<16>::block(dst, src);
   align_to_next_boundary<16, Arg::Src>(dst, src, count);
+#if defined(LIBC_TARGET_CPU_HAS_ARM_NEON)
+  return loop_and_tail_pipelined_forward_aarch64(dst, src, count);
+#else
   return builtin::Memcpy<64>::loop_and_tail(dst, src, count);
+#endif
 #endif
 }
 

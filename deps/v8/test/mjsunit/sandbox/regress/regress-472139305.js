@@ -5,12 +5,19 @@
 // Flags: --sandbox-testing --expose-gc
 
 const mem = new DataView(new Sandbox.MemoryView(0, 0x100000000));
+const kIcuNumberFormatterOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('JS_NUMBER_FORMAT_TYPE'),
+    'icu_number_formatter');
 let fmt;
 let addr;
 
 const evil = new Proxy({}, {
   get: (t, p) => (p === Symbol.toPrimitive || p === 'valueOf') ? () => {
-    if (!fired) { fired = true; mem.setUint32(addr + 16, 0x1, true); gc(); }
+    if (!fired) {
+      fired = true;
+      mem.setUint32(addr + kIcuNumberFormatterOffset, 0x1, true);
+      gc();
+    }
     return 42;
   } : undefined
 });

@@ -33,7 +33,10 @@ assertFalse(topFrameIsTurboFanned(status));
 let gotMaglevved = false;
 let gotTurbofanned = false;
 for (let i = 0; ; ++i) {
-  if (i == 1 || i == 2) {
+  // Re-request OSR on subsequent iterations in case a deopt (e.g. from
+  // transitioning the `gotMaglevved` script context cell) invalidates the
+  // compiled OSR code; %PrepareFunctionForOptimization disables heuristic OSR.
+  if (i >= 1) {
     %OptimizeOsr();
   }
 

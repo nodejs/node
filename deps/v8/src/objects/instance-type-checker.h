@@ -41,7 +41,6 @@ class Map;
   V(InternalizedString)                  \
   V(JSApiWrapperObject)                  \
   V(MaybeReadOnlyJSObject)               \
-  V(PropertyDictionary)                  \
   V(SeqOneByteString)                    \
   V(SeqString)                           \
   V(SeqTwoByteString)                    \

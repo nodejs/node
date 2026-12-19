@@ -6,6 +6,7 @@ let invalidCalendar = [
   "invalid",
   "abce",
   "abc-defghi",
+  "islamic-rgsa",
 ];
 
 let illFormedCalendar = [
@@ -31,7 +32,6 @@ let validCalendar= [
   "islamic-umalqura",
   "islamic-tbla",
   "islamic-civil",
-  "islamic-rgsa",
   "iso8601",
   "japanese",
   "persian",

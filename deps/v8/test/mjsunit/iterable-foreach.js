@@ -751,3 +751,9 @@ if (typeof Float16Array !== 'undefined') {
     assertEquals(next_called, i);
   });
 })();
+
+// Non-iterable null/undefined inputs throw TypeError in Object::GetMethod.
+(function TestNullOrUndefined() {
+  assertThrows(() => %IterableForEach(null, () => {}), TypeError);
+  assertThrows(() => %IterableForEach(undefined, () => {}), TypeError);
+})();

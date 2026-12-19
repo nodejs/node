@@ -9,7 +9,7 @@ var ran = false;
 var x = {
   get toString() { return undefined; }
 };
-import(x).then(assertUnreachable, 
+import(x).then(assertUnreachable,
     (e) => assertInstanceof(e, TypeError));
 
 var x = {
@@ -17,7 +17,7 @@ var x = {
     throw new Error('42 is the answer');
   }
 };
-import(x).then(assertUnreachable, 
+import(x).then(assertUnreachable,
     (e) => assertEquals(e.message, '42 is the answer'))
 
 var x = {

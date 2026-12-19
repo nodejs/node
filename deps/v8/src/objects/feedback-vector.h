@@ -376,6 +376,10 @@ V8_OBJECT class FeedbackVector : public HeapObject {
 
   inline Tagged<FeedbackCell> parent_feedback_cell() const;
 
+  // In case a function deoptimizes we set invocation_count_before_stable to
+  // this sentinel so PGO inlining heuristics know its feedback was unstable.
+  static constexpr uint8_t kInvocationCountBeforeStableDeoptSentinel = 0xff;
+
   // The [osr_urgency] controls when OSR is attempted, and is incremented as
   // the function becomes hotter. When the current loop depth is less than the
   // osr_urgency, JumpLoop calls into runtime to attempt OSR optimization.
@@ -513,9 +517,6 @@ V8_OBJECT class FeedbackVector : public HeapObject {
 
   // The object that indicates a megamorphic state.
   static inline Handle<Symbol> MegamorphicSentinel(Isolate* isolate);
-
-  // The object that indicates a MegaDOM state.
-  static inline DirectHandle<Symbol> MegaDOMSentinel(Isolate* isolate);
 
   // A raw version of the uninitialized sentinel that's safe to read during
   // garbage collection (e.g., for patching the cache).
@@ -1071,9 +1072,6 @@ class V8_EXPORT_PRIVATE FeedbackNexus final {
                             const MaybeObjectDirectHandle& handler);
   MaybeObjectDirectHandle ExtractHomomorphicHandler();
 
-  void ConfigureMegaDOM(const MaybeObjectDirectHandle& handler);
-  MaybeObjectHandle ExtractMegaDOMHandler();
-
   BinaryOperationHint GetBinaryOperationFeedback() const;
   CompareOperationHint GetCompareOperationFeedback() const;
   TypeOfFeedback::Result GetTypeOfFeedback() const;
@@ -1155,7 +1153,6 @@ class V8_EXPORT_PRIVATE FeedbackNexus final {
 
   inline Tagged<MaybeObject> UninitializedSentinel() const;
   inline Tagged<MaybeObject> MegamorphicSentinel() const;
-  inline Tagged<MaybeObject> MegaDOMSentinel() const;
 
   // Create an array. The caller must install it in a feedback vector slot.
   DirectHandle<WeakFixedArray> CreateArrayOfSize(uint32_t length);

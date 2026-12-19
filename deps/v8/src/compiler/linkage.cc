@@ -431,7 +431,7 @@ CallDescriptor* Linkage::GetRuntimeCallDescriptor(
     LazyDeoptOnThrow lazy_deopt_on_throw) {
   const Runtime::Function* function = Runtime::FunctionForId(function_id);
   const int return_count = function->result_size;
-  const char* debug_name = function->name;
+  const char* debug_name = function->name();
 
   if (!lazy_deopt_on_throw && !Linkage::NeedsFrameStateInput(function_id)) {
     flags = static_cast<CallDescriptor::Flags>(

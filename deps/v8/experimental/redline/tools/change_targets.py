@@ -17,7 +17,7 @@ machine code, with llvm-objdump).
 
 The focus is the code of the directories of the changed files (for example
 src/maglev/). Redline keeps a new program only if it reaches new coverage in
-the focus, in the optimized code features, or on a target.
+the focus or on a target.
 
 The script needs the edge map of the d8 build (tools/edge_map.py; it runs it
 when the map is missing).

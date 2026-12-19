@@ -1,0 +1,26 @@
+Checks that call frame ids only resolve to frames in the session's context group.
+
+Running test: testSameContextGroupCallFrameIds
+group 1 restartFrame: success
+Paused in local after restart
+group 1 getScopeChain: scopes: local, global
+group 1 evaluateOnCallFrame: value: group 1
+group 1 setVariableValue: success
+local() returned: value: changed by group 1
+
+Running test: testCrossContextGroupCallFrameIds
+Paused in context group 2 with frames: inner, (anonymous), outer, (anonymous)
+group 2 getScopeChain: scopes: local, global
+group 2 evaluateOnCallFrame: value: group 2
+group 2 setVariableValue: success
+group 2 (frame 1) getScopeChain: scopes: global
+group 2 (frame 1) evaluateOnCallFrame: value: function
+group 2 (listed id) getScopeChain: error: Cannot find context with specified id
+group 2 (listed id) evaluateOnCallFrame: error: Cannot find context with specified id
+group 2 (listed id) setVariableValue: error: Cannot find context with specified id
+group 2 (forged id) getScopeChain: error: Could not find call frame with given id
+group 2 (forged id) evaluateOnCallFrame: error: Could not find call frame with given id
+group 2 (forged id) setVariableValue: error: Could not find call frame with given id
+group 2 (forged id) restartFrame: error: Restarting frame failed
+inner() returned: value: changed by group 2
+outer() returned: value: group 1

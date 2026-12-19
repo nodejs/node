@@ -16,9 +16,26 @@ class InstructionBlock;
 
 class UnwindingInfoWriter {
  public:
+  // A snapshot of what the writer tracks, opaque to its users.
+  class State {
+   public:
+    State() = default;
+
+    bool is_valid() const { return register_.is_valid(); }
+
+   private:
+    friend class UnwindingInfoWriter;
+
+    State(Register reg, int offset, bool tracking_fp)
+        : offset_(offset), register_(reg), tracking_fp_(tracking_fp) {}
+
+    int offset_ = 0;
+    Register register_ = no_reg;
+    bool tracking_fp_ = false;
+  };
+
   explicit UnwindingInfoWriter(Zone* zone)
-      : zone_(zone),
-        eh_frame_writer_(zone),
+      : eh_frame_writer_(zone),
         tracking_fp_(false),
         block_will_exit_(false),
         block_initial_states_(zone) {
@@ -39,6 +56,20 @@ class UnwindingInfoWriter {
   void BeginInstructionBlock(int pc_offset, const InstructionBlock* block);
   void EndInstructionBlock(const InstructionBlock* block);
 
+  // The state at the current instruction, or an invalid one when no unwinding
+  // info is emitted. Code emitted out of line after the last block restores it
+  // with {RestoreState}, since it runs in the frame of the instruction that
+  // jumps to it, not in the state left by the last block.
+  State CurrentState() const {
+    if (!enabled()) return {};
+    return State(eh_frame_writer_.base_register(),
+                 eh_frame_writer_.base_offset(), tracking_fp_);
+  }
+  void RestoreState(int pc_offset, State state) {
+    if (!enabled() || !state.is_valid()) return;
+    RestoreValidState(pc_offset, state);
+  }
+
   void MarkFrameConstructed(int pc_base);
   void MarkFrameDeconstructed(int pc_base);
 
@@ -55,22 +86,13 @@ class UnwindingInfoWriter {
  private:
   bool enabled() const { return v8_flags.perf_prof_unwinding_info; }
 
-  class BlockInitialState : public ZoneObject {
-   public:
-    BlockInitialState(Register reg, int offset, bool tracking_fp)
-        : register_(reg), offset_(offset), tracking_fp_(tracking_fp) {}
+  void RestoreValidState(int pc_offset, State state);
 
-    Register register_;
-    int offset_;
-    bool tracking_fp_;
-  };
-
-  Zone* zone_;
   EhFrameWriter eh_frame_writer_;
   bool tracking_fp_;
   bool block_will_exit_;
 
-  ZoneVector<const BlockInitialState*> block_initial_states_;
+  ZoneVector<State> block_initial_states_;
 };
 
 }  // namespace compiler

@@ -83,12 +83,6 @@ luci.project(
             groups = ["all"],
         ),
         acl.entry(
-            [acl.SCHEDULER_OWNER],
-            groups = [
-                "project-v8-sheriffs",
-            ],
-        ),
-        acl.entry(
             [acl.LOGDOG_WRITER],
             groups = ["luci-logdog-chromium-writers"],
         ),
@@ -109,6 +103,14 @@ luci.project(
         luci.binding(
             roles = "role/configs.validator",
             users = [V8_TRY_ACCOUNT],
+        ),
+        # Sheriffs can pause, resume, abort and trigger all jobs, but can't
+        # supply custom trigger payloads (e.g. properties or commits). This
+        # project-level binding is inherited by all realms, including the
+        # highly-privileged ci-hp realm. Don't use role/scheduler.owner here.
+        luci.binding(
+            roles = "role/scheduler.operator",
+            groups = "project-v8-sheriffs",
         ),
         luci.binding(
             roles = "role/swarming.poolOwner",
@@ -191,20 +193,30 @@ def pool(*, name, users = None, groups = None, projects = None, bucket_realms = 
             users = users,
         )
 
-# Allow this AoD group to use all pools and trigger all builders
+# Allow this AoD group to use all pools and trigger all builders.
+# NOTE: Bindings in @root are inherited by all realms, including the
+# highly-privileged ci-hp and pools/highly-privileged realms. Don't add any
+# other principals here, but bind them explicitly to the realms they need.
 pool(
     name = "@root",
     bucket_realms = ["@root"],
-    users = [V8_CI_ACCOUNT, V8_PGO_ACCOUNT],
     groups = "google/v8-infra-users-highly-privileged@twosync.google.com",
 )
 
 pool(
     name = "pools/ci",
-    bucket_realms = ["ci"] + ["ci." + v for v in ACTIVE_BRANCHES],
-    users = [V8_CI_ACCOUNT, V8_PGO_ACCOUNT],
+    bucket_realms = ["ci", "ci.experimental"] + ["ci." + v for v in ACTIVE_BRANCHES],
+    users = [V8_CI_ACCOUNT],
     groups = LED_GROUPS,
     projects = "emscripten-releases",
+)
+
+# The PGO account runs the PGO Builder in the internal project, which schedules
+# the PGO compilators in the ci bucket.
+luci.binding(
+    realm = "ci",
+    roles = "role/buildbucket.triggerer",
+    users = [V8_PGO_ACCOUNT],
 )
 
 pool(
@@ -239,11 +251,15 @@ def grantInvocationCreator(realms, users):
             ),
         ])
 
-grantInvocationCreator(["try", "try.triggered", "crossbench.try"], [V8_TRY_ACCOUNT])
-grantInvocationCreator(["ci-hp"], [V8_PGO_ACCOUNT])
-grantInvocationCreator(["ci"], [V8_CI_ACCOUNT])
+grantInvocationCreator(["try", "try.triggered", "crossbench.try", "web_tests.try"], [V8_TRY_ACCOUNT])
+grantInvocationCreator(["ci", "ci.experimental"], [V8_CI_ACCOUNT])
 
 luci.logdog(gs_bucket = "chromium-luci-logdog")
+
+# Notify findit about completed builds for code coverage purposes.
+luci.buildbucket_notification_topic(
+    name = "projects/findit-for-me/topics/buildbucket_notification",
+)
 
 def led_config(service_accounts, pools = None, groups = None):
     return struct(
@@ -278,6 +294,15 @@ bucket(
     acls = waterfall_acls,
     led_config = led_config([V8_CI_ACCOUNT]),
 )
+
+# Experimental CI builders. They share the bots of the main CI pool, but live
+# in a separate bucket to make them distinguishable from the main CI builders
+# in alerts and monitoring queries.
+bucket(
+    name = "ci.experimental",
+    acls = waterfall_acls,
+    led_config = led_config([V8_CI_ACCOUNT], ["luci.v8.ci"]),
+)
 bucket(
     name = "ci-hp",
     acls = waterfall_hp_acls,
@@ -295,7 +320,8 @@ bucket(
 bucket(name = "try.triggered", acls = tryserver_acls)
 [bucket(name = "ci." + v, acls = waterfall_acls) for v in ACTIVE_BRANCHES]
 
-bucket(name = "crossbench.try", acls = tryserver_acls, led_config = led_config([V8_TRY_ACCOUNT], groups = ["project-v8-tryjob-access"] + LED_GROUPS))
+bucket(name = "crossbench.try", acls = tryserver_acls, led_config = led_config([V8_TRY_ACCOUNT], pools = ["luci.v8.try"], groups = ["project-v8-tryjob-access"] + LED_GROUPS))
+bucket(name = "web_tests.try", acls = tryserver_acls, led_config = led_config([V8_TRY_ACCOUNT], pools = ["luci.flex.try"], groups = ["project-v8-tryjob-access"] + LED_GROUPS))
 
 exec("//lib/recipes.star")
 

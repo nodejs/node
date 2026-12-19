@@ -23,7 +23,7 @@
 #include "src/objects/call-site-info.h"
 #include "src/objects/cell.h"
 #include "src/objects/data-handler.h"
-#include "src/objects/embedder-data-array-inl.h"
+#include "src/objects/embedder-data-slot-inl.h"
 #include "src/objects/fixed-array.h"
 #include "src/objects/fixed-primitive-array.h"
 #include "src/objects/foreign-inl.h"
@@ -38,13 +38,11 @@
 #include "src/objects/js-proxy.h"
 #include "src/objects/js-weak-refs.h"
 #include "src/objects/literal-objects.h"
-#include "src/objects/megadom-handler-inl.h"
 #include "src/objects/ordered-hash-table-inl.h"
 #include "src/objects/property-descriptor-object.h"
 #include "src/objects/scope-info-inl.h"
 #include "src/objects/sort-state.h"
 #include "src/objects/source-text-module.h"
-#include "src/objects/swiss-name-dictionary-inl.h"
 #include "src/objects/synthetic-module.h"
 #include "src/objects/tagged-field.h"
 #include "src/objects/template-objects-inl.h"
@@ -53,6 +51,7 @@
 #include "src/objects/turboshaft-types-inl.h"
 
 #if V8_ENABLE_WEBASSEMBLY
+#include "src/base/bits.h"
 #include "src/wasm/wasm-objects-inl.h"
 #endif  // V8_ENABLE_WEBASSEMBLY
 
@@ -677,10 +676,14 @@ class DescriptorArray::BodyDescriptor final : public BodyDescriptorBase {
   template <typename ObjectVisitor>
   static inline void IterateBody(Tagged<Map> map, Tagged<HeapObject> obj,
                                  int object_size, ObjectVisitor* v) {
+#ifdef V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+    static_assert(offsetof(DescriptorArray, enum_cache_) + kTaggedSize ==
+                  offsetof(DescriptorArray, lookup_table_));
+    IteratePointers(obj, offsetof(DescriptorArray, enum_cache_),
+                    offsetof(DescriptorArray, lookup_table_) + kTaggedSize, v);
+#else
     IteratePointer(obj, offsetof(DescriptorArray, enum_cache_), v);
-#ifdef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
-    IteratePointer(obj, offsetof(DescriptorArray, lookup_table_), v);
-#endif  // V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
+#endif  // V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE
     const int nof_all_descriptors =
         UncheckedCast<DescriptorArray>(obj)->number_of_all_descriptors();
     for (int i = 0; i < nof_all_descriptors; ++i) {
@@ -984,26 +987,6 @@ class V8_EXPORT_PRIVATE SmallOrderedHashTableImpl<Derived>::BodyDescriptor final
   static inline int SizeOf(Tagged<Map> map, Tagged<HeapObject> obj) {
     Tagged<Derived> table = Cast<Derived>(obj);
     return Derived::SizeFor(table->Capacity());
-  }
-};
-
-class V8_EXPORT_PRIVATE SwissNameDictionary::BodyDescriptor final
-    : public BodyDescriptorBase {
- public:
-  template <typename ObjectVisitor>
-  static inline void IterateBody(Tagged<Map> map, Tagged<HeapObject> obj,
-                                 int object_size, ObjectVisitor* v) {
-    Tagged<SwissNameDictionary> table = UncheckedCast<SwissNameDictionary>(obj);
-    static_assert(MetaTablePointerOffset() + kTaggedSize ==
-                  DataTableStartOffset());
-    int start_offset = MetaTablePointerOffset();
-    int end_offset = table->DataTableEndOffset(table->Capacity());
-    IteratePointers(obj, start_offset, end_offset, v);
-  }
-
-  static inline int SizeOf(Tagged<Map> map, Tagged<HeapObject> obj) {
-    Tagged<SwissNameDictionary> table = UncheckedCast<SwissNameDictionary>(obj);
-    return SwissNameDictionary::SizeFor(table->Capacity());
   }
 };
 
@@ -1390,7 +1373,10 @@ class WasmImportData::BodyDescriptor final : public BodyDescriptorBase {
   static inline void IterateBody(Tagged<Map> map, Tagged<HeapObject> obj,
                                  int object_size, ObjectVisitor* v) {
     IterateProtectedPointer(
-        obj, offsetof(WasmImportData, protected_importing_instance_data_), v);
+        obj,
+        offsetof(WasmImportData,
+                 protected_importing_instance_data_or_wrapper_handle_),
+        v);
     IteratePointer(obj, offsetof(WasmImportData, native_context_), v);
     IteratePointer(obj, offsetof(WasmImportData, callable_), v);
     IteratePointer(obj, offsetof(WasmImportData, wrapper_budget_), v);
@@ -1619,10 +1605,53 @@ class WasmArray::BodyDescriptor final : public BodyDescriptorBase {
 
 class WasmStruct::BodyDescriptor final : public BodyDescriptorBase {
  public:
+  template <typename StructT, typename ObjectVisitor>
+  static inline bool TryIterateFastBody(Tagged<Map> map,
+                                        Tagged<StructT> wasm_struct,
+                                        int object_size, ObjectVisitor* v) {
+    uint32_t mask = WasmStruct::GcSafeTaggedFieldMask(map);
+    static_assert(WasmTypeInfo::kMaxFastStructTaggedSlots == 31);
+    static_assert(WasmTypeInfo::kStructTaggedFieldMaskOverflow ==
+                  (uint32_t{1} << 31));
+    if (V8_UNLIKELY((mask & WasmTypeInfo::kStructTaggedFieldMaskOverflow) !=
+                    0)) {
+      return false;
+    }
+    if (mask == 0) return true;
+    // Batch contiguous runs of tagged fields into VisitPointers calls.
+    // Bit 31 is 0 (checked above), so `mask + low_bit` carries into
+    // `end <= 31` without overflowing `uint32_t`.
+    do {
+      uint32_t low_bit = mask & (~mask + 1);
+      uint32_t after_run = mask + low_bit;
+      int start = base::bits::CountTrailingZerosNonZero(mask);
+      int end = base::bits::CountTrailingZerosNonZero(after_run);
+      DCHECK_LE(StructT::kHeaderSize + end * kTaggedSize, object_size);
+      v->VisitPointers(wasm_struct, wasm_struct->RawField(start * kTaggedSize),
+                       wasm_struct->RawField(end * kTaggedSize));
+      mask &= after_run;
+    } while (mask != 0);
+    return true;
+  }
+
   template <typename ObjectVisitor>
   static inline void IterateBody(Tagged<Map> map, Tagged<HeapObject> obj,
                                  int object_size, ObjectVisitor* v) {
     Tagged<WasmStruct> wasm_struct = UncheckedCast<WasmStruct>(obj);
+    if (V8_UNLIKELY(!TryIterateFastBody(map, wasm_struct, object_size, v))) {
+      IterateBodySlow(map, wasm_struct, v);
+    }
+  }
+
+  static inline int SizeOf(Tagged<Map> map, Tagged<HeapObject> object) {
+    return WasmStruct::GcSafeSize(map);
+  }
+
+ private:
+  template <typename ObjectVisitor>
+  static V8_NOINLINE void IterateBodySlow(Tagged<Map> map,
+                                          Tagged<WasmStruct> wasm_struct,
+                                          ObjectVisitor* v) {
     const wasm::CanonicalStructType* type = WasmStruct::GcSafeType(map);
     if (type->is_descriptor()) {
       DCHECK(!v8_flags.wasm_merged_descriptors);
@@ -1636,10 +1665,6 @@ class WasmStruct::BodyDescriptor final : public BodyDescriptorBase {
         v->VisitPointer(wasm_struct, wasm_struct->RawField(offset));
       }
     }
-  }
-
-  static inline int SizeOf(Tagged<Map> map, Tagged<HeapObject> object) {
-    return WasmStruct::GcSafeSize(map);
   }
 };
 
@@ -1764,6 +1789,7 @@ class Map::BodyDescriptor final : public BodyDescriptorBase {
 
 class WasmCustomMap::BodyDescriptor final : public BodyDescriptorBase {
  public:
+  template <typename ObjectVisitor>
   static inline void IterateBody(Tagged<Map> map, Tagged<HeapObject> obj,
                                  int object_size, ObjectVisitor* v) {
     static_assert(Map::kSize == offsetof(WasmCustomMap, js_wrapper_));
@@ -1773,6 +1799,22 @@ class WasmCustomMap::BodyDescriptor final : public BodyDescriptorBase {
 
     Tagged<WasmCustomMap> wasm_struct = UncheckedCast<WasmCustomMap>(obj);
     // Not a typo: WasmCustomMap reuses some WasmStruct infrastructure.
+    if (V8_UNLIKELY(!WasmStruct::BodyDescriptor::TryIterateFastBody(
+            map, wasm_struct, object_size, v))) {
+      IterateBodySlow(map, wasm_struct, v);
+    }
+  }
+
+  static inline int SizeOf(Tagged<Map> map, Tagged<HeapObject> obj) {
+    // Not a typo: WasmCustomMap reuses some WasmStruct infrastructure.
+    return WasmStruct::GcSafeSize(map);
+  }
+
+ private:
+  template <typename ObjectVisitor>
+  static V8_NOINLINE void IterateBodySlow(Tagged<Map> map,
+                                          Tagged<WasmCustomMap> wasm_struct,
+                                          ObjectVisitor* v) {
     const wasm::CanonicalStructType* type = WasmStruct::GcSafeType(map);
     DCHECK(type->is_descriptor());
     for (uint32_t i = 0; i < type->field_count(); i++) {
@@ -1780,11 +1822,6 @@ class WasmCustomMap::BodyDescriptor final : public BodyDescriptorBase {
       int offset = static_cast<int>(type->field_offset(i));
       v->VisitPointer(wasm_struct, wasm_struct->RawField(offset));
     }
-  }
-
-  static inline int SizeOf(Tagged<Map> map, Tagged<HeapObject> obj) {
-    // Not a typo: WasmCustomMap reuses some WasmStruct infrastructure.
-    return WasmStruct::GcSafeSize(map);
   }
 };
 
@@ -1811,7 +1848,9 @@ class DataHandler::BodyDescriptor final : public BodyDescriptorBase {
 
 // Covers the non-NativeContext leaves (Block / Script / Function / ...),
 // whose slots are all strong. NativeContext has its own descriptor below
-// to cover the weak tail slots that only exist past MIN_CONTEXT_EXTENDED_SLOTS.
+// to cover the inlined EmbedderDataSlots (including their CppHeapPointer
+// fields) and the weak tail slots that only exist past
+// MIN_CONTEXT_EXTENDED_SLOTS.
 class Context::BodyDescriptor final
     : public SuffixRangeBodyDescriptor<OFFSET_OF_DATA_START(Context)> {
  public:
@@ -1828,6 +1867,15 @@ class NativeContext::BodyDescriptor final : public BodyDescriptorBase {
     // Strong fields start at elements[0]; length_ is a Smi before that and
     // doesn't need visitation.
     IteratePointers(obj, OFFSET_OF_DATA_START(Context),
+                    NativeContext::kEmbedderDataOffset, v);
+    for (int i = 0; i < V8_EMBEDDER_DATA_ARRAY_SIZE; ++i) {
+      int offset = NativeContext::GetEmbedderFieldOffset(i);
+      IteratePointer(obj, offset + EmbedderDataSlot::kTaggedPayloadOffset, v);
+      v->VisitCppHeapPointer(
+          obj, obj->RawCppHeapPointerField(
+                   offset + EmbedderDataSlot::kCppHeapPointerOffset));
+    }
+    IteratePointers(obj, NativeContext::kStartOfNativeContextFieldsOffset,
                     NativeContext::kEndOfStrongFieldsOffset, v);
     IterateCustomWeakPointers(obj, NativeContext::kStartOfWeakFieldsOffset,
                               NativeContext::kEndOfWeakFieldsOffset, v);
@@ -1878,26 +1926,6 @@ class CodeWrapper::BodyDescriptor final : public BodyDescriptorBase {
 
   static inline int SizeOf(Tagged<Map> map, Tagged<HeapObject> obj) {
     return sizeof(CodeWrapper);
-  }
-};
-
-class EmbedderDataArray::BodyDescriptor final : public BodyDescriptorBase {
- public:
-  template <typename ObjectVisitor>
-  static inline void IterateBody(Tagged<Map> map, Tagged<HeapObject> obj,
-                                 int object_size, ObjectVisitor* v) {
-    static_assert(kEmbedderDataSlotSize == 2 * kTaggedSize);
-    for (int offset = EmbedderDataArray::OffsetOfElementAt(0);
-         offset < object_size; offset += kEmbedderDataSlotSize) {
-      IteratePointer(obj, offset + EmbedderDataSlot::kTaggedPayloadOffset, v);
-      v->VisitCppHeapPointer(
-          obj, obj->RawCppHeapPointerField(
-                   offset + EmbedderDataSlot::kCppHeapPointerOffset));
-    }
-  }
-
-  static inline int SizeOf(Tagged<Map> map, Tagged<HeapObject> object) {
-    return object->SizeFromMap(map);
   }
 };
 

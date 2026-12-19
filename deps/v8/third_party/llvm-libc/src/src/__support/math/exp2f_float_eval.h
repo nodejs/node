@@ -55,8 +55,9 @@ LIBC_INLINE float exp2f(float x) {
       if (xbits.is_inf())
         return 0.0f;
       // exp(nan) = nan
+      // x + x quiets a signaling nan and raises FE_INVALID.
       if (xbits.is_nan())
-        return x;
+        return x + x;
       return fputil::set_underflow<float>();
     }
   }
@@ -68,7 +69,7 @@ LIBC_INLINE float exp2f(float x) {
   float kf = fputil::nearest_integer(x);
   int k = static_cast<int>(kf);
 
-  float u = fputil::multiply_add(kf, -1.0f, x);
+  float u = fputil::sub_multiply(x, kf, 1.0f);
   return exp2f_eval(u, k);
 }
 

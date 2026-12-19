@@ -9,6 +9,7 @@
 #error This header should only be included if WebAssembly is enabled.
 #endif  // !V8_ENABLE_WEBASSEMBLY
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <optional>
@@ -74,6 +75,54 @@ class WireBytesRef {
   uint32_t length_ = 0;
 };
 
+// Compact per-function static hints recorded during mandatory upfront
+// validation (`ValidateFunctionBody`) and preserved across module
+// serialization (`WasmSerializer`).
+// All loop hints are function-wide (any loop call disables hints for all loops
+// in the function, and `loop_read_locals_mask` is the union across all loops).
+// A value of 0 (`!is_valid()`) indicates hints were not collected (e.g. test
+// helpers or skipped validation) and consumers must fall back conservatively.
+class FunctionBodyHints {
+ public:
+  enum Flag : uint32_t {
+    kValid = 1u << 0,
+    // Any Wasm or builtin/runtime call that unconditionally spills registers
+    // inside a reachable loop.
+    kHasCallsInLoop = 1u << 1,
+    // Any linear memory load/store inside a reachable loop.
+    kHasMemAccessInLoop = 1u << 2,
+  };
+
+  // Upper 29 bits (`bits 3..31`) store a bitmask of locals (`0..28`) that are
+  // read (`local.get`) inside at least one reachable loop. Keeping these
+  // register locals (both loop-invariant and induction variables) across
+  // call-free loops avoids pre-loop spills, in-loop fills, and back-edge
+  // stores. Default 0 is conservative (keep no locals across loops).
+  static constexpr uint32_t kLoopReadLocalsShift = 3;
+  static constexpr uint32_t kMaxTrackedLoopLocals = 32 - kLoopReadLocalsShift;
+
+  constexpr FunctionBodyHints() = default;
+  explicit constexpr FunctionBodyHints(uint32_t bits) : bits_(bits) {}
+
+  constexpr uint32_t raw_bits() const { return bits_; }
+  constexpr bool is_valid() const { return (bits_ & kValid) != 0; }
+  constexpr bool has_calls_in_loop() const {
+    return !is_valid() || (bits_ & kHasCallsInLoop) != 0;
+  }
+  constexpr bool has_mem_access_in_loop() const {
+    return is_valid() && (bits_ & kHasMemAccessInLoop) != 0;
+  }
+  // Returns a bitmask where bit `i` (`i < kMaxTrackedLoopLocals`) is 1 iff
+  // local `i` is read inside a reachable loop. Returns 0 when `!is_valid()`.
+  constexpr uint32_t loop_read_locals_mask() const {
+    if (!is_valid()) return 0;
+    return bits_ >> kLoopReadLocalsShift;
+  }
+
+ private:
+  uint32_t bits_ = 0;
+};
+
 // Static representation of a wasm function.
 struct WasmFunction {
   const FunctionSig* sig = nullptr;  // signature of the function.
@@ -83,10 +132,25 @@ struct WasmFunction {
   WireBytesRef code = {};            // code of this function.
   bool imported = false;
   bool exported = false;
-  bool declared = false;
+  // Set if this function is referenced outside the Code and Start sections
+  // (`C.refs` in the spec), allowing `ref.func` in function bodies.
+  bool declared_for_ref = false;
   // TODO(jkummerow): Should we merge {sig_index} and {exact} into a
   // {ValueType} field?
   bool exact = false;  // Only meaningful for imported functions.
+  // Bitfield of `FunctionBodyHints` populated during upfront validation
+  // (accessed atomically via `std::atomic_ref` while keeping `WasmFunction` a
+  // movable aggregate).
+  mutable uint32_t body_hints = 0;
+
+  FunctionBodyHints hints() const {
+    return FunctionBodyHints(
+        std::atomic_ref<uint32_t>(body_hints).load(std::memory_order_relaxed));
+  }
+  void set_hints(FunctionBodyHints hints) const {
+    std::atomic_ref<uint32_t>(body_hints)
+        .store(hints.raw_bits(), std::memory_order_relaxed);
+  }
 };
 
 // Static representation of a wasm global variable.
@@ -462,40 +526,36 @@ class CallSiteFeedback {
   CallSiteFeedback() : index_or_count_(-1), frequency_or_ool_(0) {}
   CallSiteFeedback(int function_index, int call_count)
       : index_or_count_(function_index), frequency_or_ool_(call_count) {}
-  CallSiteFeedback(PolymorphicCase* polymorphic_cases, int num_cases)
-      : index_or_count_(-num_cases),
-        frequency_or_ool_(reinterpret_cast<intptr_t>(polymorphic_cases)) {}
+  explicit CallSiteFeedback(
+      base::UniqueArray<PolymorphicCase> polymorphic_cases) {
+    DCHECK_GE(polymorphic_cases.size(), size_t{2});
+    DCHECK_LE(polymorphic_cases.size(), size_t{kMaxInt});
+    index_or_count_ = -static_cast<int>(polymorphic_cases.size());
+    frequency_or_ool_ =
+        reinterpret_cast<intptr_t>(polymorphic_cases.ReleaseData().release());
+    DCHECK_NOT_NULL(polymorphic_storage());
+  }
 
-  // Copying and assignment: prefer moving, as it's cheaper.
-  // The code below makes sure external polymorphic storage is copied and/or
-  // freed as appropriate.
-  CallSiteFeedback(const CallSiteFeedback& other) V8_NOEXCEPT { *this = other; }
-  CallSiteFeedback(CallSiteFeedback&& other) V8_NOEXCEPT { *this = other; }
-  CallSiteFeedback& operator=(const CallSiteFeedback& other) V8_NOEXCEPT {
-    index_or_count_ = other.index_or_count_;
-    if (other.is_polymorphic()) {
-      int num_cases = other.num_cases();
-      PolymorphicCase* polymorphic = new PolymorphicCase[num_cases];
-      for (int i = 0; i < num_cases; i++) {
-        polymorphic[i].function_index = other.function_index(i);
-        polymorphic[i].absolute_call_frequency = other.call_count(i);
-      }
-      frequency_or_ool_ = reinterpret_cast<intptr_t>(polymorphic);
-    } else {
-      frequency_or_ool_ = other.frequency_or_ool_;
-    }
-    has_non_inlineable_targets_ = other.has_non_inlineable_targets_;
-    is_megamorphic_ = other.is_megamorphic_;
-    return *this;
+  // Move-only to avoid accidental copies of external polymorphic storage.
+  CallSiteFeedback(const CallSiteFeedback&) = delete;
+  CallSiteFeedback& operator=(const CallSiteFeedback&) = delete;
+
+  CallSiteFeedback(CallSiteFeedback&& other) V8_NOEXCEPT
+      : index_or_count_(other.index_or_count_),
+        has_non_inlineable_targets_(other.has_non_inlineable_targets_),
+        is_megamorphic_(other.is_megamorphic_),
+        frequency_or_ool_(other.frequency_or_ool_) {
+    other.ClearAfterMove();
   }
   CallSiteFeedback& operator=(CallSiteFeedback&& other) V8_NOEXCEPT {
     if (this != &other) {
+      if (is_polymorphic()) delete[] polymorphic_storage();
       index_or_count_ = other.index_or_count_;
+      has_non_inlineable_targets_ = other.has_non_inlineable_targets_;
+      is_megamorphic_ = other.is_megamorphic_;
       frequency_or_ool_ = other.frequency_or_ool_;
-      other.frequency_or_ool_ = 0;
+      other.ClearAfterMove();
     }
-    has_non_inlineable_targets_ = other.has_non_inlineable_targets_;
-    is_megamorphic_ = other.is_megamorphic_;
     return *this;
   }
 
@@ -538,6 +598,14 @@ class CallSiteFeedback {
   bool is_monomorphic() const { return index_or_count_ >= 0; }
   bool is_polymorphic() const { return index_or_count_ <= -2; }
   bool is_invalid() const { return index_or_count_ == -1 && !is_megamorphic_; }
+  // Resets fields to the invalid state without freeing polymorphic storage;
+  // only call after ownership has been moved out.
+  void ClearAfterMove() {
+    index_or_count_ = -1;
+    has_non_inlineable_targets_ = false;
+    is_megamorphic_ = false;
+    frequency_or_ool_ = 0;
+  }
   const PolymorphicCase* polymorphic_storage() const {
     DCHECK(is_polymorphic());
     return reinterpret_cast<PolymorphicCase*>(frequency_or_ool_);
@@ -579,6 +647,11 @@ struct FunctionTypeFeedback {
   // updated (which is guaranteed to happen before the next tierup trigger).
   bool needs_reprocessing_after_deopt : 1 = false;
 
+  // The maximum number of outgoing argument stack slots pushed by any call
+  // in Liftoff. Used by Turboshaft's deopt stack check so resuming in Liftoff
+  // mid-function still has room for outgoing call arguments.
+  uint16_t liftoff_max_pushed_argument_slots = 0;
+
   static constexpr uint32_t kCallRef = 0xFFFFFFFF;
   static constexpr uint32_t kCallIndirect = kCallRef - 1;
   static_assert(kV8MaxWasmTotalFunctions < kCallIndirect);
@@ -600,6 +673,10 @@ struct TypeFeedbackStorage {
   // - PGO deserializer: writes everything, currently not locked, relies on
   //   being called before multi-threading enters the picture.
   // - Deoptimizer: sets needs_reprocessing_after_deopt.
+  // Lock order: `WasmEngine::mutex_` -> `compilation_hints_mutex` ->
+  // `type_feedback.mutex` -> `NativeModule::allocation_mutex_`. Never destroy a
+  // `WasmCodeRefScope` while holding this mutex (its destructor may acquire
+  // `WasmEngine::mutex_`).
   mutable base::Mutex mutex;
 
   WellKnownImportsList well_known_imports;
@@ -756,7 +833,7 @@ struct V8_EXPORT_PRIVATE WasmModule {
   uint32_t num_imported_functions = 0;
   uint32_t num_imported_tables = 0;
   uint32_t num_imported_tags = 0;
-  uint32_t num_declared_functions = 0;  // excluding imported
+  uint32_t num_defined_functions = 0;  // excluding imported
   // This field is updated when decoding the functions. At this point in time
   // with streaming compilation there can already be background threads running
   // turbofan compilations which will read this to decide on inlining budgets.
@@ -811,9 +888,6 @@ struct V8_EXPORT_PRIVATE WasmModule {
   // index.
   mutable std::unordered_map<uint32_t, std::vector<uint32_t>>
       feedback_slots_to_wire_byte_offsets;
-
-  // Pairs of module offsets and mark id.
-  std::vector<std::pair<uint32_t, uint32_t>> inst_traces;
 
   // TODO(jkummerow): Rename.
   mutable TypeFeedbackStorage type_feedback;
@@ -969,7 +1043,7 @@ struct V8_EXPORT_PRIVATE WasmModule {
                              isorecursive_canonical_type_ids.end());
   }
 
-  base::Vector<const WasmFunction> declared_functions() const {
+  base::Vector<const WasmFunction> defined_functions() const {
     return base::VectorOf(functions) + num_imported_functions;
   }
 
@@ -1077,19 +1151,6 @@ V8_EXPORT_PRIVATE bool IsWasmCodegenAllowed(
 V8_EXPORT_PRIVATE DirectHandle<String> ErrorStringForCodegen(
     Isolate* isolate, DirectHandle<Context> context);
 
-DirectHandle<JSObject> GetTypeForFunction(Isolate* isolate,
-                                          const FunctionSig* sig,
-                                          bool for_exception = false);
-DirectHandle<JSObject> GetTypeForGlobal(Isolate* isolate, bool is_mutable,
-                                        ValueType type);
-DirectHandle<JSObject> GetTypeForMemory(Isolate* isolate, uint32_t min_size,
-                                        std::optional<uint64_t> max_size,
-                                        SharedFlag shared,
-                                        AddressType address_type);
-DirectHandle<JSObject> GetTypeForTable(Isolate* isolate, ValueType type,
-                                       uint32_t min_size,
-                                       std::optional<uint64_t> max_size,
-                                       AddressType address_type);
 V8_EXPORT_PRIVATE DirectHandle<JSArray> GetImports(
     Isolate* isolate, DirectHandle<WasmModuleObject> module);
 DirectHandle<JSArray> GetExports(Isolate* isolate,
@@ -1103,13 +1164,13 @@ DirectHandle<JSArray> GetCustomSections(Isolate* isolate,
 int GetSourcePosition(const WasmModule*, uint32_t func_index,
                       uint32_t byte_offset);
 
-// Translate function index to the index relative to the first declared (i.e.
+// Translate function index to the index relative to the first defined (i.e.
 // non-imported) function.
-inline int declared_function_index(const WasmModule* module, int func_index) {
+inline int defined_function_index(const WasmModule* module, int func_index) {
   DCHECK_LE(module->num_imported_functions, func_index);
-  int declared_idx = func_index - module->num_imported_functions;
-  DCHECK_GT(module->num_declared_functions, declared_idx);
-  return declared_idx;
+  int defined_idx = func_index - module->num_imported_functions;
+  DCHECK_GT(module->num_defined_functions, defined_idx);
+  return defined_idx;
 }
 
 // Translate from function index to jump table offset.

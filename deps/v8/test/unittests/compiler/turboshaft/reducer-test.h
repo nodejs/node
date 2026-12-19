@@ -9,10 +9,10 @@
 #include <memory>
 
 #include "src/codegen/interface-descriptors.h"
-#include "src/codegen/turboshaft-builtins-assembler-inl.h"
 #include "src/compiler/backend/instruction.h"
 #include "src/compiler/turbofan-graph-visualizer.h"
 #include "src/compiler/turboshaft/assembler.h"
+#include "src/compiler/turboshaft/copying-phase.h"
 #include "src/compiler/turboshaft/phase.h"
 #include "src/compiler/turboshaft/variable-reducer.h"
 #include "test/unittests/test-utils.h"
@@ -121,15 +121,7 @@ class TestInstance {
   void Run(bool trace_reductions = v8_flags.turboshaft_trace_reduction) {
     Assembler<GraphVisitor, Reducers...> phase(
         data_, graph(), graph().GetOrCreateCompanion(), zone_);
-#ifdef DEBUG
-    if (trace_reductions) {
-      phase.template VisitGraph<true>();
-    } else {
-      phase.template VisitGraph<false>();
-    }
-#else
-    phase.template VisitGraph<false>();
-#endif
+    phase.VisitGraph(trace_reductions);
     // Map all captured inputs.
     for (auto& [key, captured] : captured_operations_) {
       std::set<OpIndex> temp = std::move(captured.generated_output);
@@ -283,6 +275,15 @@ class ReducerTest : public TestWithNativeContextAndZone {
   }
 
   template <typename Builder>
+  TestInstance CreateFromGraph(int parameter_count, const Builder& builder,
+                               TurboshaftPipelineKind pipeline_kind) {
+    Initialize(pipeline_kind);
+    Handle<Context> context = indirect_handle(native_context());
+    return TestInstance::CreateFromGraph(pipeline_data_.get(), parameter_count,
+                                         builder, isolate(), zone(), context);
+  }
+
+  template <typename Builder>
   TestInstance CreateFromGraph(
       base::Vector<const RegisterRepresentation> parameter_reps,
       const Builder& builder) {
@@ -329,13 +330,32 @@ class ReducerTest : public TestWithNativeContextAndZone {
 
  private:
   void Initialize(bool is_wasm) {
+    Initialize(is_wasm ? TurboshaftPipelineKind::kWasm
+                       : TurboshaftPipelineKind::kJS);
+  }
+
+  void Initialize(TurboshaftPipelineKind pipeline_kind) {
     const testing::TestInfo* test_info =
         testing::UnitTest::GetInstance()->current_test_info();
-    std::stringstream file_name;
-    CodeKind code_kind =
-        is_wasm ? CodeKind::WASM_FUNCTION : CodeKind::FOR_TESTING_JS;
-    TurboshaftPipelineKind pipeline_kind =
-        is_wasm ? TurboshaftPipelineKind::kWasm : TurboshaftPipelineKind::kJS;
+    bool is_wasm = pipeline_kind == TurboshaftPipelineKind::kWasm ||
+                   pipeline_kind == TurboshaftPipelineKind::kJSToWasm;
+    CodeKind code_kind;
+    switch (pipeline_kind) {
+      case TurboshaftPipelineKind::kJS:
+        code_kind = CodeKind::FOR_TESTING_JS;
+        break;
+      case TurboshaftPipelineKind::kWasm:
+        code_kind = CodeKind::WASM_FUNCTION;
+        break;
+      case TurboshaftPipelineKind::kJSToWasm:
+        code_kind = CodeKind::JS_TO_WASM_FUNCTION;
+        break;
+      case TurboshaftPipelineKind::kCSA:
+      case TurboshaftPipelineKind::kTSABuiltin:
+        code_kind = CodeKind::BUILTIN;
+        break;
+    }
+    pipeline_data_.reset();
     info_.reset(new OptimizedCompilationInfo(test_info->name(), this->zone(),
                                              code_kind));
     AssemblerOptions options = AssemblerOptions::Default(this->isolate());

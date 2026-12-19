@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace redline {
 namespace fast {
@@ -171,6 +172,11 @@ class Lexer {
   // Called by the parser when the current token is kRightBrace closing a
   // template substitution.
   bool RescanAsTemplateContinuation();
+  // Fast path for `[0, 97, 115, 109, 1, 0, 0, 0, ...]` after parsing the
+  // initial `0`. On success, consumes bytes through closing `]` and positions
+  // `current()` at `Tok::kRightBracket`. Returns false with `*out` empty and
+  // state unchanged.
+  bool TryScanFastWasmBytes(std::vector<uint8_t>* out);
 
   struct State {
     size_t pos;

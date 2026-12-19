@@ -278,6 +278,7 @@ transitioning macro TryFastFlat(
               Cast<FastJSArrayForRead>(element) otherwise goto Bailout;
           const nextIndex: Smi =
               math::TrySmiAdd(index, 1) otherwise goto Bailout;
+          if (stack.length >= kMaxFlatFastStackEntries) goto Bailout;
           stack.Push(currentArray);
           stack.Push(currentLength);
           stack.Push(nextIndex);
@@ -295,8 +296,10 @@ transitioning macro TryFastFlat(
         if (currentDepth > 0 && Is<JSProxy>(element)) goto Bailout;
         if (Convert<intptr>(targetIndex) >= doubleElements.length_intptr)
           goto Bailout;
+        const numberElement: Number =
+            Cast<Number>(element) otherwise goto Bailout;
         doubleElements.values[targetIndex] =
-            Convert<float64_or_undefined_or_hole>(UnsafeCast<Number>(element));
+            Convert<float64_or_undefined_or_hole>(numberElement);
         targetIndex++;
         index++;
       }
@@ -394,6 +397,10 @@ transitioning macro TryFastFlat(
 
       if (currentDepth > 0 && Is<JSProxy>(element)) goto Bailout;
       if (Convert<intptr>(targetIndex) >= vector.fixedArray.length_intptr) {
+        goto Bailout;
+      }
+      if (info.targetKind == ElementsKind::PACKED_SMI_ELEMENTS &&
+          !TaggedIsSmi(element)) {
         goto Bailout;
       }
       vector.StoreResult(targetIndex, element);

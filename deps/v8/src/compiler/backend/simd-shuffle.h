@@ -322,21 +322,36 @@ class V8_EXPORT_PRIVATE SimdShuffle {
     kS8x4DeinterleaveOddOddOdd,
   };
 
+  // Only patterns[0...count-1] are valid, the others are set to kUnknown. The
+  // first shuffle will use the left and right operands while the following
+  // shuffles only consume the output of the preceding shuffle. Each shuffle
+  // is half the width of the preceding shuffle.
+  struct CanonicalShuffleSequence {
+    std::array<CanonicalShuffle, 3> patterns;
+    uint8_t count;
+  };
+
   template <size_t N = kSimd128Size>
     requires(N == kSimd128QuarterSize || N == kSimd128HalfSize ||
              N == kSimd128Size || N == kSimd256Size)
   using ShuffleArray = std::array<uint8_t, N>;
 
   static CanonicalShuffle TryMatchCanonical(
-      const ShuffleArray<kSimd128Size>& shuffle);
+      const ShuffleArray<kSimd128Size>& shuffle, bool is_swizzle = false);
   static CanonicalShuffle TryMatchCanonical(
-      const ShuffleArray<kSimd128HalfSize>& shuffle);
+      const ShuffleArray<kSimd128HalfSize>& shuffle, bool is_swizzle = false);
   static CanonicalShuffle TryMatchCanonical(
-      const ShuffleArray<kSimd128QuarterSize>& shuffle);
+      const ShuffleArray<kSimd128QuarterSize>& shuffle,
+      bool is_swizzle = false);
 
   // Matches a CanonicalShuffle to a byte mask
   static std::optional<ShuffleArray<kSimd128Size>> TryGetCanonicalMask(
       const CanonicalShuffle canonical);
+
+  // Matches a deinterleave shuffle to the sequence of canonical shuffles
+  // which implements it.
+  static std::optional<CanonicalShuffleSequence>
+  TryGetCanonicalDeinterleaveSequence(const CanonicalShuffle canonical);
 
 #ifdef V8_TARGET_ARCH_X64
   // If matching success, the corresponding instrution should be:

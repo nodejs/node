@@ -24,12 +24,12 @@ BasePage* BasePage::FromAddress(const Isolate* i, Address a) {
 
 // static
 BasePage* BasePage::FromHeapObject(Tagged<HeapObject> o) {
-  return FromAddress(o.ptr());
+  return MemoryChunk::FromHeapObject(o)->Metadata();
 }
 
 // static
 BasePage* BasePage::FromHeapObject(const Isolate* i, Tagged<HeapObject> o) {
-  return FromAddress(i, o.ptr());
+  return MemoryChunk::FromHeapObject(o)->Metadata(i);
 }
 
 // static

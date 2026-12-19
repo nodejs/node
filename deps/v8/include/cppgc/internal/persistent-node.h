@@ -6,6 +6,7 @@
 #define INCLUDE_CPPGC_INTERNAL_PERSISTENT_NODE_H_
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -102,7 +103,7 @@ class V8_EXPORT PersistentRegionBase {
       free_list_head_ = free_list_head_->FreeListNext();
       CPPGC_DCHECK(!node->IsUsed());
       node->InitializeAsUsedNode(owner, trace);
-      nodes_in_use_++;
+      IncrementNodesInUse();
     }
     return node;
   }
@@ -112,8 +113,7 @@ class V8_EXPORT PersistentRegionBase {
     CPPGC_DCHECK(node->IsUsed());
     node->InitializeAsFreeNode(free_list_head_);
     free_list_head_ = node;
-    CPPGC_DCHECK(nodes_in_use_ > 0);
-    nodes_in_use_--;
+    DecrementNodesInUse();
   }
 
   PersistentNode* RefillFreeListAndAllocateNode(void* owner,
@@ -125,9 +125,26 @@ class V8_EXPORT PersistentRegionBase {
 
   void RefillFreeList();
 
+  // PersistentRegion only runs on the creation thread and
+  // CrossThreadPersistentRegion assumes PersistentRegionLock is held, so a
+  // relaxed load/store avoids an atomic RMW while keeping unlocked reads in
+  // CrossThreadPersistentRegion::NodesInUse() race-free.
+  V8_INLINE void IncrementNodesInUse() {
+    nodes_in_use_.store(nodes_in_use_.load(std::memory_order_relaxed) + 1,
+                        std::memory_order_relaxed);
+  }
+
+  // PersistentRegion only runs on the creation thread and
+  // CrossThreadPersistentRegion assumes PersistentRegionLock is held.
+  V8_INLINE void DecrementNodesInUse() {
+    const size_t nodes_in_use = nodes_in_use_.load(std::memory_order_relaxed);
+    CPPGC_DCHECK(nodes_in_use > 0);
+    nodes_in_use_.store(nodes_in_use - 1, std::memory_order_relaxed);
+  }
+
   std::vector<std::unique_ptr<PersistentNodeSlots>> nodes_;
   PersistentNode* free_list_head_ = nullptr;
-  size_t nodes_in_use_ = 0;
+  std::atomic<size_t> nodes_in_use_{0};
   const FatalOutOfMemoryHandler& oom_handler_;
 
   friend class CrossThreadPersistentRegion;
@@ -151,7 +168,9 @@ class V8_EXPORT PersistentRegion final : public PersistentRegionBase {
   V8_INLINE PersistentNode* AllocateNode(void* owner, TraceRootCallback trace) {
     CPPGC_DCHECK(IsCreationThread());
     auto* node = TryAllocateNodeFromFreeList(owner, trace);
-    if (V8_LIKELY(node)) return node;
+    if (node) [[likely]] {
+      return node;
+    }
 
     // Slow path allocation allows for checking thread correspondence.
     CPPGC_CHECK(IsCreationThread());
@@ -195,7 +214,9 @@ class V8_EXPORT CrossThreadPersistentRegion final
   V8_INLINE PersistentNode* AllocateNode(void* owner, TraceRootCallback trace) {
     PersistentRegionLock::AssertLocked();
     auto* node = TryAllocateNodeFromFreeList(owner, trace);
-    if (V8_LIKELY(node)) return node;
+    if (node) [[likely]] {
+      return node;
+    }
 
     return RefillFreeListAndAllocateNode(owner, trace);
   }

@@ -18,7 +18,6 @@ class StructBodyDescriptor;
 class PromiseCapability;
 class PromiseReaction;
 class MicrotaskQueueBuiltinsAssembler;
-class SandboxTesting;
 class JSGeneratorObject;
 
 using PromiseReactionHandler =
@@ -209,7 +208,6 @@ V8_OBJECT class PromiseReaction : public Struct {
   friend class TorqueGeneratedPromiseReactionAsserts;
   friend class MicrotaskQueueBuiltinsAssembler;
   friend class JSPromise;
-  friend class SandboxTesting;
   friend struct ObjectTraits<PromiseReaction>;
 
 #ifdef V8_ENABLE_CONTINUATION_PRESERVED_EMBEDDER_DATA

@@ -410,3 +410,55 @@ MAKE_LATENCY_BENCHMARK(AbslHash, String17, StringRand<17>)
 MAKE_LATENCY_BENCHMARK(AbslHash, String33, StringRand<33>)
 MAKE_LATENCY_BENCHMARK(AbslHash, String65, StringRand<65>)
 MAKE_LATENCY_BENCHMARK(AbslHash, String257, StringRand<257>)
+
+namespace {
+
+template <bool kSaltFirst>
+void ShardedLookup(benchmark::State& state) {
+  static constexpr size_t kSalt = 42;
+  const size_t num_shards = static_cast<size_t>(state.range(0));
+  const size_t per_shard = static_cast<size_t>(state.range(1));
+  assert(num_shards > 0 && (num_shards & (num_shards - 1)) == 0);
+  const size_t shard_mask = num_shards - 1;
+  const size_t num_keys = num_shards * per_shard;
+
+  auto shard_index = [shard_mask](uint64_t key) {
+    size_t h = kSaltFirst ? absl::HashOf(kSalt, key) : absl::HashOf(key, kSalt);
+    return h & shard_mask;
+  };
+
+  std::vector<absl::flat_hash_set<uint64_t>> shards(num_shards);
+  for (auto& shard : shards) {
+    shard.reserve(per_shard);
+  }
+  for (uint64_t k = 0; k < num_keys; ++k) {
+    shards[shard_index(k)].insert(k);
+  }
+
+  uint64_t k = 0;
+  for (auto _ : state) {
+    bool found = shards[shard_index(k)].contains(k);
+    benchmark::DoNotOptimize(found);
+    if (++k == num_keys) {
+      k = 0;
+    }
+  }
+}
+
+void BM_ShardedLookupSaltFirst(benchmark::State& state) {
+  ShardedLookup</*kSaltFirst=*/true>(state);
+}
+BENCHMARK(BM_ShardedLookupSaltFirst)
+    ->Args({16, 512})
+    ->Args({64, 512})
+    ->Args({256, 512});
+
+void BM_ShardedLookupSaltSecond(benchmark::State& state) {
+  ShardedLookup</*kSaltFirst=*/false>(state);
+}
+BENCHMARK(BM_ShardedLookupSaltSecond)
+    ->Args({16, 512})
+    ->Args({64, 512})
+    ->Args({256, 512});
+
+}  // namespace

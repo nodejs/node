@@ -28,6 +28,8 @@ class OutProc(base.OutProc):
         "HEAP_FIRST_PAGES = {",
         "FRAME_MARKERS = (",
         "INTERPRETED",
+        "CODE_KINDS = (",
+        "BYTECODE_HANDLER",
     ]
     for expected_string in PLAUSIBILITY_CHECK_EXPECTED_STRINGS:
       if not expected_string in output.stdout:

@@ -29,6 +29,71 @@
   assertEquals(expected, f());
 })();
 
+// Exercise the immediate divisor and a divisor exposed by inlining.
+(function testPowerOfTwoDivisor() {
+  function div8(x) {
+    return x / 8;
+  }
+  function minusEight() {
+    return -8;
+  }
+  function divMinus8(x) {
+    return x / minusEight();
+  }
+
+  %PrepareFunctionForOptimization(div8);
+  assertEquals(2, div8(16));
+  %OptimizeFunctionOnNextCall(div8);
+  assertEquals(-2, div8(-16));
+  assertSame(0, div8(0));
+  assertOptimized(div8);
+  assertEquals(-1.125, div8(-9));
+
+  %DisableEagerInlining(minusEight);
+  %PrepareFunctionForOptimization(minusEight);
+  %PrepareFunctionForOptimization(divMinus8);
+  assertEquals(2, divMinus8(-16));
+  %OptimizeFunctionOnNextCall(divMinus8);
+  assertEquals(-2, divMinus8(16));
+  assertEquals(2, divMinus8(-16));
+  assertOptimized(divMinus8);
+  assertSame(-0, divMinus8(0));
+})();
+
+(function testOverflowingDividend() {
+  function divSum(x) {
+    return ((x << 1) + (x << 1)) / 8;
+  }
+
+  %PrepareFunctionForOptimization(divSum);
+  assertEquals(1, divSum(2));
+  %OptimizeFunctionOnNextCall(divSum);
+  assertEquals(-1, divSum(-2));
+  assertOptimized(divSum);
+  // The sum is 2^31. Truncating it before division would flip the sign.
+  assertEquals(1 << 28, divSum(1 << 29));
+})();
+
+(function testMinIntDivisor() {
+  function div(x, y, run) {
+    if (!run) return 0;
+    return x / y;
+  }
+  function f(x, run) {
+    return div(x << 30, -0x80000000, run);
+  }
+
+  // Train div on Smis, then inline it with INT32_MIN as the divisor.
+  %PrepareFunctionForOptimization(div);
+  assertEquals(4, div(8, 2, true));
+  %PrepareFunctionForOptimization(f);
+  assertEquals(0, f(-2, false));
+  %OptimizeFunctionOnNextCall(f);
+  assertEquals(1, f(-2, true));
+  assertOptimized(f);
+  assertEquals(0.5, f(-1, true));
+})();
+
 // Non-exact constant division must not fold to truncated Int32.
 (function testNonExactConstantDivide() {
   function div(a, b, run) {

@@ -33,16 +33,21 @@ let memory = new DataView(buffer);
 
 // Get the SharedFunctionInfo (SFI) object addresses for both exported Wasm
 // functions.
+const kJSFunctionSfiOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE'), 'shared_function_info');
+const kSfiTrustedFunctionDataOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO_TYPE'),
+    'trusted_function_data');
+
 let addr1 = Sandbox.getAddressOf(f1);
 let addr2 = Sandbox.getAddressOf(f2);
-// +16 is SFI offset, -1 to untag.
-let sfi1 = memory.getUint32(addr1 + 16, true) - 1;
-let sfi2 = memory.getUint32(addr2 + 16, true) - 1;
+let sfi1 = memory.getUint32(addr1 + kJSFunctionSfiOffset, true) - 1;
+let sfi2 = memory.getUint32(addr2 + kJSFunctionSfiOffset, true) - 1;
 
-// Read the `trusted_function_data` pointer from both SFIs (+4 offset).
+// Read the `trusted_function_data` pointer from both SFIs.
 // These are the pointers we will swap.
-let data1 = memory.getUint32(sfi1 + 4, true);
-let data2 = memory.getUint32(sfi2 + 4, true);
+let data1 = memory.getUint32(sfi1 + kSfiTrustedFunctionDataOffset, true);
+let data2 = memory.getUint32(sfi2 + kSfiTrustedFunctionDataOffset, true);
 
 function caller() {
     return f2();
@@ -54,7 +59,7 @@ caller();
 // We overwrite f2's `trusted_function_data` to point to f1's data.
 // Thus the JavaScript call argument count will be different from the Wasm
 // signature argument count and we won't get inlining anymore.
-memory.setUint32(sfi2 + 4, data1, true);
+memory.setUint32(sfi2 + kSfiTrustedFunctionDataOffset, data1, true);
 
 // Trigger optimization. The background thread will compile `caller`.
 %OptimizeFunctionOnNextCall(caller);

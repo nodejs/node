@@ -363,18 +363,36 @@ INSTANTIATE_TEST_SUITE_P(ExperimentalFlagImplication,
 
 TEST(FlagContradictionsTest, ResolvesContradictions) {
 #ifdef V8_ENABLE_MAGLEV
-  int argc = 4;
-  const char* argv[] = {"Test", "--fuzzing", "--stress-maglev", "--jitless"};
-  FlagList::SetFlagsFromCommandLine(&argc, const_cast<char**>(argv), false);
-  CHECK(v8_flags.fuzzing);
-  CHECK(v8_flags.jitless);
-  CHECK(v8_flags.stress_maglev);
-  FlagList::ResolveContradictionsWhenFuzzing();
-  FlagList::EnforceFlagImplications();
-  CHECK(v8_flags.fuzzing);
-  CHECK(!v8_flags.jitless);
-  CHECK(v8_flags.stress_maglev);
+  {
+    SaveFlags save_flags;
+    int argc = 4;
+    const char* argv[] = {"Test", "--fuzzing", "--stress-maglev", "--jitless"};
+    FlagList::SetFlagsFromCommandLine(&argc, const_cast<char**>(argv), false);
+    CHECK(v8_flags.fuzzing);
+    CHECK(v8_flags.jitless);
+    CHECK(v8_flags.stress_maglev);
+    FlagList::ResolveContradictionsWhenFuzzing();
+    FlagList::EnforceFlagImplications();
+    CHECK(v8_flags.fuzzing);
+    CHECK(!v8_flags.jitless);
+    CHECK(v8_flags.stress_maglev);
+  }
 #endif
+  {
+    SaveFlags save_flags;
+    int argc = 4;
+    const char* argv[] = {"Test", "--fuzzing", "--hole-fuzzing",
+                          "--assert-types"};
+    FlagList::SetFlagsFromCommandLine(&argc, const_cast<char**>(argv), false);
+    CHECK(v8_flags.fuzzing);
+    CHECK(v8_flags.hole_fuzzing);
+    CHECK(v8_flags.assert_types);
+    FlagList::ResolveContradictionsWhenFuzzing();
+    FlagList::EnforceFlagImplications();
+    CHECK(v8_flags.fuzzing);
+    CHECK(v8_flags.hole_fuzzing);
+    CHECK(!v8_flags.assert_types);
+  }
 }
 
 TEST(FlagContradictionsTest, ResolvesNegContradictions) {
@@ -452,6 +470,18 @@ TEST(FlagInternalsTest, LookupFlagByName) {
   CHECK_EQ(0, strcmp("trace_opt", FindFlagByName("trace_opt")->name()));
   CHECK_EQ(0, strcmp("trace_opt", FindFlagByName("trace-opt")->name()));
   CHECK_EQ(nullptr, FindFlagByName("trace?opt"));
+#ifdef V8_ENABLE_TURBOFAN
+  CHECK_EQ(FindFlagByName("turbofan"), FindFlagByName("opt"));
+#endif
+  CHECK_EQ(
+      0, strcmp("float-flag", FindFlagByName("testing_float_flag")->comment()));
+#if defined(V8_ENABLE_WEBASSEMBLY) && !defined(V8_ENABLE_DRUMBRAKE)
+  CHECK_EQ(0, strcmp("", FindFlagByName("wasm_jitless_if_available_for_testing")
+                             ->comment()));
+#endif
+#ifndef V8_ENABLE_DEBUG_CODE
+  CHECK_EQ(0, strcmp("", FindFlagByName("debug_code")->comment()));
+#endif
 }
 
 TEST(FlagInternalsTest, LookupAllFlagsByName) {
@@ -525,6 +555,14 @@ TEST_F(FlagDefinitionsTest, UnsafeFlagImpliesTestOnlyUnsafe) {
     CHECK(v8_flags.expose_trigger_failure);
     CHECK(v8_flags.test_only_unsafe);
   }
+  {
+    SaveFlags save_flags;
+    v8_flags.parallel_compile_tasks_for_eager_toplevel.Set(true);
+    FlagList::EnforceFlagImplications();
+    CHECK(v8_flags.parallel_compile_tasks_for_eager_toplevel);
+    CHECK(v8_flags.lazy_compile_dispatcher);
+    CHECK(v8_flags.test_only_unsafe);
+  }
 #if V8_ENABLE_WEBASSEMBLY
   {
     SaveFlags save_flags;
@@ -581,7 +619,9 @@ TEST_F(FlagDefinitionsTest, FuzzingImpliesDisallowUnsafeFlags) {
 #if V8_ENABLE_WEBASSEMBLY
         " --wasm-max-code-space-size-mb=2000"
 #endif
-        " --expose-trigger-failure --stack-size=40";
+        " --expose-trigger-failure --stack-size=40"
+        " --parallel-compile-tasks-for-eager-toplevel"
+        " --parallel-compile-tasks-for-lazy --lazy-compile-dispatcher";
     CHECK_EQ(0, FlagList::SetFlagsFromString(str, strlen(str)));
     FlagList::ResolveContradictionsWhenFuzzing();
     FlagList::EnforceFlagImplications();
@@ -602,6 +642,9 @@ TEST_F(FlagDefinitionsTest, FuzzingImpliesDisallowUnsafeFlags) {
 #endif
     CHECK(!v8_flags.expose_trigger_failure);
     CHECK_EQ(V8_DEFAULT_STACK_SIZE_KB, v8_flags.stack_size);
+    CHECK(!v8_flags.parallel_compile_tasks_for_eager_toplevel);
+    CHECK(!v8_flags.parallel_compile_tasks_for_lazy);
+    CHECK(!v8_flags.lazy_compile_dispatcher);
     CHECK(!v8_flags.test_only_unsafe);
   }
 }
@@ -612,6 +655,65 @@ TEST_F(FlagDefinitionsTest, CorrectnessFuzzerSuppressionsIsDeveloperOnly) {
   FlagList::EnforceFlagImplications();
   CHECK(v8_flags.correctness_fuzzer_suppressions);
   CHECK(v8_flags.developer_only_features);
+}
+
+#ifdef V8_CODE_COMMENTS
+TEST_F(FlagDefinitionsTest, CodeCommentsIsDeveloperOnly) {
+  SaveFlags save_flags;
+  v8_flags.code_comments.Set(true);
+  FlagList::EnforceFlagImplications();
+  CHECK(v8_flags.code_comments);
+  CHECK(v8_flags.developer_only_features);
+}
+#endif  // V8_CODE_COMMENTS
+
+#ifdef ENABLE_GDB_JIT_INTERFACE
+TEST_F(FlagDefinitionsTest, GdbJitFlagsAreDeveloperOnly) {
+  {
+    SaveFlags save_flags;
+    v8_flags.gdbjit.Set(true);
+    FlagList::EnforceFlagImplications();
+    CHECK(v8_flags.gdbjit);
+    CHECK(v8_flags.developer_only_features);
+  }
+  {
+    SaveFlags save_flags;
+    const char* str =
+        "--fuzzing --disallow-developer-only-features --gdbjit --gdbjit-full "
+        "--gdbjit-dump --maglev-gdbjit --torque-dwarf";
+    CHECK_EQ(0, FlagList::SetFlagsFromString(str, strlen(str)));
+    FlagList::ResolveContradictionsWhenFuzzing();
+    FlagList::EnforceFlagImplications();
+    CHECK(v8_flags.disallow_developer_only_features);
+    CHECK(!v8_flags.gdbjit);
+    CHECK(!v8_flags.gdbjit_full);
+    CHECK(!v8_flags.gdbjit_dump);
+    CHECK(!v8_flags.maglev_gdbjit);
+    CHECK(!v8_flags.torque_dwarf);
+  }
+}
+#endif  // ENABLE_GDB_JIT_INTERFACE
+
+TEST_F(FlagDefinitionsTest, HeapSizeFlagsIgnoredInHash) {
+  SaveFlags save_flags;
+  const uint32_t base_hash = FlagList::Hash();
+  v8_flags.min_semi_space_size.Set(v8_flags.min_semi_space_size + 1);
+  v8_flags.max_semi_space_size.Set(v8_flags.max_semi_space_size + 1);
+  v8_flags.min_old_space_size.Set(v8_flags.min_old_space_size + 1);
+  v8_flags.max_old_space_size.Set(v8_flags.max_old_space_size + 1);
+  v8_flags.max_heap_size.Set(v8_flags.max_heap_size + 1);
+  v8_flags.initial_old_space_size.Set(v8_flags.initial_old_space_size + 1);
+  v8_flags.initial_heap_size.Set(v8_flags.initial_heap_size + 1);
+  EXPECT_EQ(base_hash, FlagList::Hash());
+}
+
+TEST_F(FlagDefinitionsTest, ExposeGcIgnoredInHash) {
+  SaveFlags save_flags;
+  const uint32_t base_hash = FlagList::Hash();
+  v8_flags.expose_gc.Set(true);
+  EXPECT_EQ(base_hash, FlagList::Hash());
+  v8_flags.expose_gc_as.Set("collect");
+  EXPECT_EQ(base_hash, FlagList::Hash());
 }
 
 }  // namespace v8::internal

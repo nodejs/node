@@ -432,6 +432,8 @@ class MetaBuildWrapper():
     # Read the file to make sure it parses.
     self.ReadConfigFile()
 
+    errs.extend(self.FindDuplicateKeys())
+
     # Build a list of all of the configs referenced by builders.
     all_configs = {}
     for builder_group in self.builder_groups:
@@ -486,6 +488,30 @@ class MetaBuildWrapper():
     if print_ok:
       self.Print('mb config file %s looks ok.' % self.args.config_file)
     return 0
+
+  def FindDuplicateKeys(self):
+    """Returns an error for each dict key the config file defines twice.
+
+    ast.literal_eval silently keeps only the last value of a repeated key, so
+    the duplicates are no longer visible in the evaluated config.
+    """
+    errs = []
+    tree = ast.parse(
+        self.ReadFile(self.args.config_file).lstrip(' \t'), mode='eval')
+    for node in ast.walk(tree):
+      if not isinstance(node, ast.Dict):
+        continue
+      seen = {}
+      for key_node in node.keys:
+        if not isinstance(key_node, ast.Constant):
+          continue
+        key = key_node.value
+        if key in seen:
+          errs.append('Duplicate key "%s" on lines %d and %d.' %
+                      (key, seen[key], key_node.lineno))
+        else:
+          seen[key] = key_node.lineno
+    return errs
 
   def GetConfig(self):
     build_dir = self.args.path[0]

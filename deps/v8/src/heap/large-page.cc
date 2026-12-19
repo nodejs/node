@@ -32,8 +32,7 @@ LargePage::LargePage(Heap* heap, BaseSpace* space, size_t chunk_size,
   set_is_large();
   DCHECK(is_large());
 
-  trusted_main_thread_flags_ =
-      MutablePage::ComputeInitialFlags(executable) | MemoryChunk::LARGE_PAGE;
+  trusted_main_thread_flags_ = MutablePage::ComputeInitialFlags(executable);
   *trusted_flags = trusted_main_thread_flags_;
 }
 

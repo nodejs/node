@@ -40,7 +40,7 @@ class RegisterFrameArray {
         frame + info.parameter_count() + frame_size_between_params_and_locals;
   }
 
-  // Disallow copy (use CopyFrom instead).
+  // Disallow copy.
   RegisterFrameArray(const RegisterFrameArray& other) V8_NOEXCEPT = delete;
   RegisterFrameArray& operator=(const RegisterFrameArray& other)
       V8_NOEXCEPT = delete;
@@ -50,30 +50,6 @@ class RegisterFrameArray {
   RegisterFrameArray& operator=(RegisterFrameArray&& other)
       V8_NOEXCEPT = default;
 
-  void CopyFrom(const MaglevCompilationUnit& info,
-                const RegisterFrameArray& other,
-                const compiler::BytecodeLivenessState* liveness) {
-    interpreter::Register last_param =
-        interpreter::Register::FromParameterIndex(info.parameter_count() - 1);
-    int end = 1;
-    if (!liveness) {
-      interpreter::Register last_local =
-          interpreter::Register(info.register_count() - 1);
-      end = last_local.index();
-    }
-    // All parameters are live.
-    for (int index = last_param.index(); index <= end; ++index) {
-      interpreter::Register reg(index);
-      (*this)[reg] = other[reg];
-    }
-    if (liveness) {
-      for (int index : *liveness) {
-        interpreter::Register reg(index);
-        (*this)[reg] = other[reg];
-      }
-    }
-  }
-
   T& operator[](interpreter::Register reg) { return frame_start_[reg.index()]; }
 
   const T& operator[](interpreter::Register reg) const {
@@ -81,25 +57,6 @@ class RegisterFrameArray {
   }
 
  private:
-  static int DataSize(int register_count, int parameter_count) {
-    // The first local is at index zero, parameters are behind it with
-    // negative indices, and the unoptimized frame header is between the two,
-    // so the entire frame state including parameters is the distance from the
-    // last parameter to the last local frame register, plus one to include both
-    // ends.
-    interpreter::Register last_local =
-        interpreter::Register(register_count - 1);
-    interpreter::Register last_param =
-        interpreter::Register::FromParameterIndex(parameter_count - 1);
-    return last_local.index() - last_param.index() + 1;
-  }
-
-  T* data_begin(int parameter_count) const {
-    return frame_start_ +
-           interpreter::Register::FromParameterIndex(parameter_count - 1)
-               .index();
-  }
-
   // Butterfly pointer for registers, pointing into the middle of a
   // Zone-allocated Node array.
   //                                        |

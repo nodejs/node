@@ -17,9 +17,9 @@
 
 namespace v8::internal::maglev {
 
-// We assume that we have visited all the deopt infos at this point.
-// That means that we don't have any uses of ReturnedValue in deopt infos.
-// If the node has an use > 0, we must create a conversion to tagged.
+// Lowers each ReturnedValue in-place to a tagging conversion. Runs before
+// AnyUseMarkingProcessor, so unused conversions are unwrapped from deopt frames
+// during marking and removed by DeadNodeSweepingProcessor.
 class ReturnedValueRepresentationSelector {
  public:
   void PreProcessGraph(Graph* graph) {}
@@ -34,7 +34,8 @@ class ReturnedValueRepresentationSelector {
   ProcessResult Process(NodeBase* node, const ProcessingState& state) {
     return ProcessResult::kContinue;
   }
-  ProcessResult Process(ReturnedValue* node, const ProcessingState& state);
+  V8_EXPORT_PRIVATE ProcessResult Process(ReturnedValue* node,
+                                          const ProcessingState& state);
 };
 
 class MaglevInliner {
@@ -44,7 +45,7 @@ class MaglevInliner {
         tracer_(graph->compilation_info()),
         flags_(graph->compilation_info()->flags()) {}
 
-  bool Run();
+  V8_EXPORT_PRIVATE bool Run();
 
  private:
   Graph* graph_;

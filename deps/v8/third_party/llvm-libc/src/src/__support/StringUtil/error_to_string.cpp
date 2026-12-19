@@ -50,31 +50,29 @@ constexpr MessageMapper<ERR_ARRAY_SIZE, TOTAL_STR_LEN>
 constexpr MessageMapper<ERR_ARRAY_SIZE, TOTAL_STR_LEN>
     ERRNO_NAME_MAPPER(PLATFORM_ERRNO_NAMES);
 
-cpp::string_view build_error_string(int err_num, cpp::span<char> buffer) {
+const char *build_error_string(int err_num,
+                               cpp::span<char> buffer LIBC_LIFETIMEBOUND) {
   // if the buffer can't hold "Unknown error" + ' ' + num_str, then just
   // return "Unknown error".
-  if (buffer.size() <
-      (sizeof("Unknown error") + 1 + IntegerToString<int>::buffer_size()))
-    return const_cast<char *>("Unknown error");
+  if (buffer.size() < ERR_BUFFER_SIZE)
+    return "Unknown error";
 
-  cpp::StringStream buffer_stream(
-      {const_cast<char *>(buffer.data()), buffer.size()});
-  buffer_stream << "Unknown error" << ' ' << err_num << '\0';
-  return buffer_stream.str();
+  cpp::StringStream buffer_stream(buffer);
+  buffer_stream << "Unknown error " << err_num << '\0';
+  return buffer.data();
 }
 
 } // namespace
 
-cpp::string_view get_error_string(int err_num) {
-  return get_error_string(err_num, {error_buffer, ERR_BUFFER_SIZE});
+const char *get_error_string(int err_num) {
+  return get_error_string(err_num, error_buffer);
 }
 
-cpp::string_view get_error_string(int err_num, cpp::span<char> buffer) {
-  auto opt_str = ERROR_MAPPER.get_str(err_num);
-  if (opt_str)
-    return *opt_str;
-  else
-    return build_error_string(err_num, buffer);
+const char *get_error_string(int err_num,
+                             cpp::span<char> buffer LIBC_LIFETIMEBOUND) {
+  if (auto opt_str = ERROR_MAPPER.get_str(err_num))
+    return opt_str->data();
+  return build_error_string(err_num, buffer);
 }
 
 cpp::optional<cpp::string_view> try_get_errno_name(int err_num) {

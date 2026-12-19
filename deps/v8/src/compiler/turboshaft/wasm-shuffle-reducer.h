@@ -14,6 +14,7 @@
 
 #include "src/base/template-utils.h"
 #include "src/builtins/builtins.h"
+#include "src/compiler/backend/simd-shuffle.h"
 #include "src/compiler/turboshaft/assembler.h"
 #include "src/compiler/turboshaft/operations.h"
 #include "src/compiler/turboshaft/opmasks.h"
@@ -201,16 +202,16 @@ class DemandedByteAnalysis {
                      kind) != binary_low_half_ops.end();
   }
   static bool IsUnaryPassThruOp(Simd128UnaryOp::Kind kind) {
-    return v8_flags.future_wasm_simd_opt && Simd128UnaryOp::IsLaneWise(kind);
+    return v8_flags.wasm_deep_shuffle_opt && Simd128UnaryOp::IsLaneWise(kind);
   }
   static bool IsBinaryPassThruOp(Simd128BinopOp::Kind kind) {
-    return v8_flags.future_wasm_simd_opt && Simd128BinopOp::IsLaneWise(kind);
+    return v8_flags.wasm_deep_shuffle_opt && Simd128BinopOp::IsLaneWise(kind);
   }
   static bool IsShiftPassThruOp(Simd128ShiftOp::Kind kind) {
-    return v8_flags.future_wasm_simd_opt && Simd128ShiftOp::IsLaneWise(kind);
+    return v8_flags.wasm_deep_shuffle_opt && Simd128ShiftOp::IsLaneWise(kind);
   }
   static bool IsTernaryPassThruOp(Simd128TernaryOp::Kind kind) {
-    return v8_flags.future_wasm_simd_opt && Simd128TernaryOp::IsLaneWise(kind);
+    return v8_flags.wasm_deep_shuffle_opt && Simd128TernaryOp::IsLaneWise(kind);
   }
 
   using DemandedByteMap =
@@ -408,11 +409,11 @@ class WasmShuffleAnalyzer {
 
   // Represents one candidate dot-product reduction rooted at an
   // I32x4AddReduce. The search walks backwards through a tree of I32x4Add,
-  // Phi, and I32x4DotI8x16S operations, collecting dots whose generated input
-  // shuffles can be removed. For each discovered Dot we may remove the input
-  // shuffles, which are introduced in the machine-optimization-reducer, because
-  // we know that we have a partial sum and each addition can be performed in
-  // any lane.
+  // Phi, and I32x4DotI8x16{S,U} operations, collecting dots whose generated
+  // input shuffles can be removed. For each discovered Dot we may remove the
+  // input shuffles, which are introduced during instruction-selection
+  // normalization, because we know that we have a partial sum and each addition
+  // can be performed in any lane.
   //
   // The use map is intentionally not needed during the backwards search. It is
   // created lazily only after the cheap search finds at least one dot, and is
@@ -439,14 +440,14 @@ class WasmShuffleAnalyzer {
 
    private:
     const Graph& input_graph_;
-    // The set of I32x4DotI8x16S operations that we've previously discovered
+    // The set of I32x4DotI8x16{S,U} operations that we've previously discovered
     // in a different search.
     const ZoneUnorderedSet<OpIndex>& existing_dot_candidates_;
     Zone* phase_zone_;
     // All the operations that we've discovered during the search.
     ZoneUnorderedSet<OpIndex> visited_{phase_zone_};
     // All the operations that are considered a part of the reduction, which
-    // are: I32x4Add, I32x4DotI8x16S and Phis.
+    // are: I32x4Add, I32x4DotI8x16{S,U} and Phis.
     ZoneUnorderedSet<OpIndex> nodes_{phase_zone_};
     // The list of candidates that this search discovers.
     base::SmallVector<DotCandidate, 2> dot_candidates_;
@@ -623,6 +624,93 @@ class WasmShuffleReducer : public Next {
  private:
   WasmShuffleAnalyzer* analyzer_ = nullptr;
 
+#if V8_TARGET_ARCH_ARM64
+  struct GeneratedShuffleKey {
+    BlockIndex block;
+    V<Simd128> left;
+    V<Simd128> right;
+    Simd128ShuffleOp::Kind kind;
+    SimdShuffle::CanonicalShuffle pattern;
+
+    bool operator==(const GeneratedShuffleKey&) const = default;
+    template <typename H>
+    friend H AbslHashValue(H h, const GeneratedShuffleKey& key) {
+      return H::combine(std::move(h), key.block, key.left, key.right, key.kind,
+                        key.pattern);
+    }
+  };
+
+  ZoneAbslFlatHashMap<GeneratedShuffleKey, V<Simd128>> generated_shuffles_{
+      __ phase_zone()};
+
+  V<Simd128> GetOrCreateShuffle(V<Simd128> left, V<Simd128> right,
+                                Simd128ShuffleOp::Kind kind,
+                                SimdShuffle::CanonicalShuffle pattern) {
+    GeneratedShuffleKey key{__ current_block()->index(), left, right, kind,
+                            pattern};
+    auto [it, inserted] = generated_shuffles_.try_emplace(key);
+    if (!inserted) return it->second;
+    std::optional<SimdShuffle::ShuffleArray<kSimd128Size>> stage_shuffle =
+        SimdShuffle::TryGetCanonicalMask(pattern);
+    DCHECK(stage_shuffle.has_value());
+    V<Simd128> result =
+        __ Simd128Shuffle(left, right, kind, stage_shuffle->data());
+    it->second = result;
+    return result;
+  }
+
+  // Decompose the deinterleaving shuffles which map to a sequence of UZP
+  // instructions. Keeping the sequence in the graph allows common prefixes
+  // of several deinterleaves to be shared.
+  OptionalV<Simd128> TryDecomposeDeinterleave(
+      V<Simd128> left, V<Simd128> right, Simd128ShuffleOp::Kind kind,
+      const std::array<uint8_t, kSimd128Size>& shuffle) {
+    bool needs_swap;
+    bool is_swizzle;
+    auto try_match_sequence = [&]<int shuffle_size>() {
+      std::array<uint8_t, shuffle_size> bytes;
+      std::copy_n(shuffle.begin(), bytes.size(), bytes.begin());
+      SimdShuffle::CanonicalizeShuffle<kSimd128Size, shuffle_size>(
+          left == right, bytes.data(), &needs_swap, &is_swizzle);
+      return SimdShuffle::TryGetCanonicalDeinterleaveSequence(
+          SimdShuffle::TryMatchCanonical(bytes, is_swizzle));
+    };
+    std::optional<SimdShuffle::CanonicalShuffleSequence> sequence;
+    if (kind == Simd128ShuffleOp::Kind::kI8x8) {
+      sequence = try_match_sequence.template operator()<kSimd128HalfSize>();
+    } else if (kind == Simd128ShuffleOp::Kind::kI8x4) {
+      sequence = try_match_sequence.template operator()<kSimd128QuarterSize>();
+    } else {
+      return {};
+    }
+    if (!sequence) return {};
+    if (needs_swap) std::swap(left, right);
+    if (is_swizzle) right = left;
+
+    static constexpr std::array kinds = {Simd128ShuffleOp::Kind::kI8x16,
+                                         Simd128ShuffleOp::Kind::kI8x8,
+                                         Simd128ShuffleOp::Kind::kI8x4};
+    // Each stage halves the number of output bytes. A two-stage four-byte
+    // swizzle reads a single input, so the low eight bytes of the first stage
+    // contain everything the second stage needs. Start at kI8x8 in that case.
+    // For an eight-byte result, start at kI8x16 so the second stage defines
+    // all eight bytes. A three-stage sequence uses all three widths.
+    const uint8_t kind_offset = kind == Simd128ShuffleOp::Kind::kI8x4 &&
+                                        is_swizzle && sequence->count == 2
+                                    ? 1
+                                    : 0;
+    DCHECK_GT(sequence->count, 0);
+    DCHECK_LE(sequence->count + kind_offset, kinds.size());
+    V<Simd128> result = GetOrCreateShuffle(left, right, kinds[kind_offset],
+                                           sequence->patterns[0]);
+    for (uint8_t stage = 1; stage < sequence->count; ++stage) {
+      result = GetOrCreateShuffle(result, result, kinds[stage + kind_offset],
+                                  sequence->patterns[stage]);
+    }
+    return result;
+  }
+#endif  // V8_TARGET_ARCH_ARM64
+
   struct DeinterleaveLoadShuffle {
     const Simd128ShuffleOp* shuffle;
     OpIndex og_index;
@@ -688,9 +776,10 @@ class WasmShuffleReducer : public Next {
     if (ShouldSkipOptimizationStep()) goto no_change;
 
     if (auto maybe_dot = analyzer_->GetDotCandidate(ig_index)) {
+      DCHECK(binop.kind == any_of(Simd128BinopOp::Kind::kI32x4DotI8x16S,
+                                  Simd128BinopOp::Kind::kI32x4DotI8x16U));
       return __ Simd128Binop(__ MapToNewGraph(maybe_dot->left),
-                             __ MapToNewGraph(maybe_dot->right),
-                             Simd128BinopOp::Kind::kI32x4DotI8x16S);
+                             __ MapToNewGraph(maybe_dot->right), binop.kind);
     }
 
     if (const std::optional<WasmShuffleAnalyzer::NarrowShuffleCandidate>
@@ -821,7 +910,7 @@ class WasmShuffleReducer : public Next {
     std::copy(shuffle.shuffle.begin(), shuffle.shuffle.end(),
               shuffle_bytes.begin());
     DemandedBytes demanded_bytes = analyzer_->GetDemandedBytes(&shuffle);
-    bool emit_new_shuffle = !demanded_bytes.IsLow(kSimd128Size);
+    bool emit_new_shuffle = !demanded_bytes.IsAll();
 
     // For the shuffles that have shifted shuffles as operands, we need to
     // update the shuffle to read from the LSBs.
@@ -846,6 +935,11 @@ class WasmShuffleReducer : public Next {
     }
 
     if (emit_new_shuffle) {
+#if V8_TARGET_ARCH_ARM64
+      OptionalV<Simd128> decomposed = TryDecomposeDeinterleave(
+          og_left, og_right, demanded_bytes.GetShuffleKind(), shuffle_bytes);
+      if (decomposed.has_value()) return decomposed.value();
+#endif  // V8_TARGET_ARCH_ARM64
       return __ Simd128Shuffle(og_left, og_right,
                                demanded_bytes.GetShuffleKind(),
                                shuffle_bytes.data());

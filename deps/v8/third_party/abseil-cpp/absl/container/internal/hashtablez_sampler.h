@@ -76,8 +76,7 @@ struct HashtablezInfo : public profiling_internal::Sample<HashtablezInfo> {
   // blocking for any readers that are currently sampling the object.
   void PrepareForSampling(int64_t stride, size_t inline_element_size_value,
                           size_t key_size, size_t value_size,
-                          uint16_t soo_capacity_value)
-      ABSL_EXCLUSIVE_LOCKS_REQUIRED(init_mu);
+                          uint16_t soo_capacity_value);
 
   // These fields are mutated by the various Record* APIs and need to be
   // thread-safe.
@@ -90,6 +89,8 @@ struct HashtablezInfo : public profiling_internal::Sample<HashtablezInfo> {
   std::atomic<size_t> hashes_bitwise_or;
   std::atomic<size_t> hashes_bitwise_and;
   std::atomic<size_t> max_reserve;
+  std::atomic<size_t> num_compactions;
+  std::atomic<size_t> bytes_reclaimed;
 
   // All of the fields below are set by `PrepareForSampling`, they must not be
   // mutated in `Record*` functions.  They are logically `const` in that sense.
@@ -100,9 +101,10 @@ struct HashtablezInfo : public profiling_internal::Sample<HashtablezInfo> {
   absl::Time create_time;
   uint32_t depth;
   // The SOO capacity for this table in elements (not bytes). Note that sampled
-  // tables are never SOO because we need to store the infoz handle on the heap.
-  // Tables that would be SOO if not sampled should have: soo_capacity > 0 &&
-  // size <= soo_capacity && max_reserve <= soo_capacity.
+  // tables are never SOO because we need to store the infoz handle on the heap,
+  // but tables that would be SOO if not sampled report `capacity ==
+  // soo_capacity` (and have `soo_capacity > 0 && size <= soo_capacity &&
+  // max_reserve <= soo_capacity`).
   uint16_t soo_capacity;
   void* stack[kMaxStackDepth];
   size_t inline_element_size;  // How big is the slot in bytes?
@@ -123,6 +125,8 @@ void RecordInsertMissSlow(HashtablezInfo* info, size_t hash,
                           size_t distance_from_desired);
 
 void RecordEraseSlow(HashtablezInfo* info);
+
+void RecordCompactionSlow(HashtablezInfo* info, size_t bytes);
 
 struct SamplingState {
   int64_t next_sample;
@@ -185,6 +189,11 @@ class HashtablezInfoHandle {
     RecordEraseSlow(info_);
   }
 
+  void RecordCompaction(size_t bytes) {
+    if (ABSL_PREDICT_TRUE(info_ == nullptr)) return;
+    RecordCompactionSlow(info_, bytes);
+  }
+
   friend inline void swap(HashtablezInfoHandle& lhs,
                           HashtablezInfoHandle& rhs) {
     std::swap(lhs.info_, rhs.info_);
@@ -211,6 +220,7 @@ class HashtablezInfoHandle {
   inline void RecordInsertMiss(size_t /*hash*/,
                                size_t /*distance_from_desired*/) {}
   inline void RecordErase() {}
+  void RecordCompaction(size_t /*bytes*/) {}
 
   friend inline void swap(HashtablezInfoHandle& /*lhs*/,
                           HashtablezInfoHandle& /*rhs*/) {}

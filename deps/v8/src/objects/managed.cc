@@ -5,6 +5,7 @@
 #include "src/objects/managed.h"
 
 #include "src/handles/global-handles-inl.h"
+#include "src/sandbox/check.h"
 #include "src/sandbox/external-pointer-table-inl.h"
 
 namespace v8::internal {
@@ -16,6 +17,20 @@ void ManagedObjectFinalizerSecondPass(const v8::WeakCallbackInfo<void>& data) {
   auto destructor =
       reinterpret_cast<ManagedPtrDestructor*>(data.GetParameter());
   Isolate* isolate = reinterpret_cast<Isolate*>(data.GetIsolate());
+#ifdef V8_COMPRESS_POINTERS
+  if (destructor->shared_) {
+    // Shared Managed resources can be accessed concurrently by other isolates
+    // via the shared ExternalPointerTable. By the time this finalizer runs,
+    // SweepAndCompact must have already freed the EPT entry during the global
+    // safepoint (resetting ept_entry_ to kNullExternalPointerHandle). If the
+    // entry is still live (e.g. due to in-sandbox EPT handle aliasing or
+    // corrupted MemoryChunk flags), zapping and deleting the destructor here
+    // would race with concurrent readers.
+    SBXCHECK(!destructor->HasExternalPointerTableEntry());
+  } else {
+    destructor->ZapExternalPointerTableEntry();
+  }
+#endif  // V8_COMPRESS_POINTERS
   isolate->UnregisterManagedPtrDestructor(destructor);
   destructor->destructor_(destructor->shared_ptr_ptr_);
   Isolate* accounter_isolate =
@@ -23,9 +38,6 @@ void ManagedObjectFinalizerSecondPass(const v8::WeakCallbackInfo<void>& data) {
   destructor->external_memory_accounter_.Decrease(
       reinterpret_cast<v8::Isolate*>(accounter_isolate),
       destructor->estimated_size_);
-#ifdef V8_COMPRESS_POINTERS
-  destructor->ZapExternalPointerTableEntry();
-#endif  // V8_COMPRESS_POINTERS
   delete destructor;
 }
 }  // namespace

@@ -43,9 +43,11 @@
 #define V8_HAS_PTHREAD_JIT_WRITE_PROTECT 0
 #endif
 
-// BrowserEngineCore JIT write protect is only available on iOS 17.4 and later.
+// BrowserEngineCore JIT write protect is only available on iOS 17.4 and later,
+// and is unnecessary in jitless builds (avoiding a BrowserEngineCore dependency
+// for non-browser embedders).
 #if defined(V8_HOST_ARCH_ARM64) && defined(V8_OS_IOS) && \
-    defined(__IPHONE_17_4) &&                            \
+    !defined(V8_JITLESS) && defined(__IPHONE_17_4) &&    \
     __IPHONE_OS_VERSION_MIN_REQUIRED >= __IPHONE_17_4
 #define V8_HAS_BECORE_JIT_WRITE_PROTECT 1
 #else

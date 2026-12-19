@@ -80,8 +80,6 @@ class NormalPage final : public MutablePage {
     return &categories_[type];
   }
 
-  V8_EXPORT_PRIVATE void CreateBlackArea(Address start, Address end);
-  void DestroyBlackArea(Address start, Address end);
   void ClearBlackAllocation();
 
   void InitializeFreeListCategories();

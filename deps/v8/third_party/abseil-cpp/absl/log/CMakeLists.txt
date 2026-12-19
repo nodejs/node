@@ -194,11 +194,10 @@ absl_cc_library(
     ${ABSL_DEFAULT_LINKOPTS}
   DEPS
     absl::base
+    absl::cleanup
     absl::config
     absl::core_headers
-    absl::errno_saver
     absl::examine_stack
-    absl::inlined_vector
     absl::log_entry
     absl::log_globals
     absl::log_internal_append_truncated

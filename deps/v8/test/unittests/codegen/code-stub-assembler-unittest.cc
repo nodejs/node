@@ -64,9 +64,9 @@ namespace {
 
 void ExpectArrayListsEqual(DirectHandle<ArrayList> array1,
                            DirectHandle<ArrayList> array2) {
-  const uint32_t array1_len = array1->ulength().value();
+  const uint32_t array1_len = array1->length().value();
   EXPECT_EQ(array1->capacity(), array2->capacity());
-  EXPECT_EQ(array1_len, array2->ulength().value());
+  EXPECT_EQ(array1_len, array2->length().value());
   for (uint32_t i = 0; i < array1_len; i++) {
     EXPECT_EQ(array1->get(i), array2->get(i));
   }

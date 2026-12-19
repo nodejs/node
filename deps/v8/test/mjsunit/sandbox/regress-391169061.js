@@ -6,12 +6,15 @@
 
 // Prepare corruption utilities.
 const kHeapObjectTag = 1;
-const kJSArrayBufferBackingStoreOffset = 0x24;
+const kJSArrayBufferBackingStoreOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('JS_ARRAY_BUFFER_TYPE'), 'backing_store');
 const kSandboxSizeLog2 = 40;
 const kSandboxedPointerShift = 64 - kSandboxSizeLog2;
-const kHeapNumberValueOffset = 4;
-const kJSArrayLengthOffset = 0xc;
-const kMapOffset = 0;
+const kHeapNumberValueOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('HEAP_NUMBER_TYPE'), 'value');
+const kJSArrayType = Sandbox.getInstanceTypeIdFor('JS_ARRAY_TYPE');
+const kJSArrayLengthOffset = Sandbox.getFieldOffset(kJSArrayType, 'length');
+const kMapOffset = Sandbox.getFieldOffset(kJSArrayType, 'map');
 let memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 function getPtr(obj) {
   return Sandbox.getAddressOf(obj) + kHeapObjectTag;
@@ -65,7 +68,7 @@ setField(getPtr(u64s), kMapOffset, kJSArrayMap);
 let workerScript = `
   // Prepare corruption utilities.
   const kHeapObjectTag = 1;
-  const kMapOffset = 0;
+  const kMapOffset = ${kMapOffset};
   let memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
   function setField(obj, offset, value) {
     memory.setUint32(obj + offset - kHeapObjectTag, value, true);
@@ -75,14 +78,14 @@ let workerScript = `
   let kJSArrayMap = ${kJSArrayMap};
   while (true) {
     for (let i = 0; i < 0x10; i++) {
-      setField(u64s_ptr, 0, kBigUint64ArrayMap);
+      setField(u64s_ptr, kMapOffset, kBigUint64ArrayMap);
     }
-    setField(u64s_ptr, 0, kBigUint64ArrayMap);
+    setField(u64s_ptr, kMapOffset, kBigUint64ArrayMap);
     // Only make it a JSArray for TypedArrayPrototypeSetArray.
-    setField(u64s_ptr, 0, kJSArrayMap);
-    setField(u64s_ptr, 0, kBigUint64ArrayMap);
+    setField(u64s_ptr, kMapOffset, kJSArrayMap);
+    setField(u64s_ptr, kMapOffset, kBigUint64ArrayMap);
     for (let i = 0; i < 0x10; i++) {
-      setField(u64s_ptr, 0, kBigUint64ArrayMap);
+      setField(u64s_ptr, kMapOffset, kBigUint64ArrayMap);
     }
   }
 `;

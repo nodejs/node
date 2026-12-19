@@ -19,7 +19,7 @@ assertNotNull(elements, 'Could not get elements FixedDoubleArray');
 
 const kFixedDoubleArrayType =
     Sandbox.getInstanceTypeIdFor('FIXED_DOUBLE_ARRAY_TYPE');
-const kDataOffset = Sandbox.getFieldOffset(kFixedDoubleArrayType, 'data');
+const kDataOffset = Sandbox.getFieldOffset(kFixedDoubleArrayType, 'values');
 
 // Watch multiple elements in the middle of the array to increase the
 // chance of hitting a YMM load. YMM moves 32 bytes (4 doubles).

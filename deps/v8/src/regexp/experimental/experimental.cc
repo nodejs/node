@@ -135,8 +135,8 @@ bool ExperimentalRegExp::Compile(Isolate* isolate,
 base::Vector<Instruction> AsInstructionSequence(
     Tagged<TrustedByteArray> raw_bytes) {
   Instruction* inst_begin = reinterpret_cast<Instruction*>(raw_bytes->begin());
-  uint32_t raw_bytes_len = raw_bytes->ulength().value();
-  uint32_t inst_num = raw_bytes_len / sizeof(Instruction);
+  const uint32_t raw_bytes_len = raw_bytes->length().value();
+  const uint32_t inst_num = raw_bytes_len / sizeof(Instruction);
   DCHECK_EQ(sizeof(Instruction) * inst_num, raw_bytes_len);
   return base::Vector<Instruction>(inst_begin, inst_num);
 }

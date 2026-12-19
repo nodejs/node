@@ -74,12 +74,6 @@ ABSL_DLL extern const char kToUpper[256];
 // Declaration for the array of characters to lower-case characters.
 ABSL_DLL extern const char kToLower[256];
 
-void AsciiStrToLower(char* absl_nonnull dst, const char* absl_nullable src,
-                     size_t n);
-
-void AsciiStrToUpper(char* absl_nonnull dst, const char* absl_nullable src,
-                     size_t n);
-
 }  // namespace ascii_internal
 
 // ascii_isalpha()

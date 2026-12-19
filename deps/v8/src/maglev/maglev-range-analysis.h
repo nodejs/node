@@ -5,7 +5,9 @@
 #ifndef V8_MAGLEV_MAGLEV_RANGE_ANALYSIS_H_
 #define V8_MAGLEV_MAGLEV_RANGE_ANALYSIS_H_
 
+#include <algorithm>
 #include <optional>
+#include <utility>
 
 #include "src/base/logging.h"
 #include "src/common/operation.h"
@@ -17,6 +19,7 @@
 #include "src/maglev/maglev-interpreter-frame-state.h"
 #include "src/maglev/maglev-ir.h"
 #include "src/maglev/maglev-node-type.h"
+#include "src/zone/zone-containers.h"
 
 #define TRACE_RANGE(...)                                      \
   do {                                                        \
@@ -27,54 +30,45 @@
 
 namespace v8::internal::maglev {
 
-class LessEqualConstraint {
- public:
-  LessEqualConstraint(ValueNode* lhs, ValueNode* rhs)
-      : lhs_(lhs), rhs_(rhs), next_(nullptr) {}
-
-  bool is(ValueNode* lhs, ValueNode* rhs) { return lhs_ == lhs && rhs_ == rhs; }
-
-  using List = base::ThreadedList<LessEqualConstraint>;
-
- private:
-  ValueNode* lhs_;
-  ValueNode* rhs_;
-  LessEqualConstraint* next_;
-
-  LessEqualConstraint** next() { return &next_; }
-  friend List;
-  friend base::ThreadedListTraits<LessEqualConstraint>;
-};
-
+// Stores flow insensitive ranges in global_ and per block narrowings by
+// branches and deopting checks in blocks_, which is reset on every fixpoint
+// pass.
 class NodeRanges {
  public:
   using RangeMap = HAMT<ValueNode*, Range>;
 
   explicit NodeRanges(Graph* graph)
       : graph_(graph),
-        block_states_(graph->zone()->NewVector<BlockState>(
-            graph->max_block_id(), BlockState::kUninitialized)),
-        ranges_(graph->zone()->NewVector<RangeMap>(graph->max_block_id())),
-        less_equals_(graph->zone()->NewVector<LessEqualConstraint::List>(
-            graph->max_block_id())) {}
+        global_(graph->zone()),
+        blocks_(graph->zone()->NewVector<BlockState>(graph->max_block_id())) {}
 
-  Range Get(BasicBlock* block, ValueNode* node) {
+  Range Get(BasicBlock* block, ValueNode* node) const {
+    node = node->UnwrapAliases();
     if (!IsBlockTracked(block)) return node->GetStaticRange();
     DCHECK(IsInitialized(block));
-    RangeMap& map = ranges_[block->id()];
-    const Range* range = map.find(node);
-    if (!range) {
-      return node->GetStaticRange();
-    }
-    return *range;
+    return Lookup(blocks_[block->id()].overrides, node);
+  }
+
+  // Returns the range of `node` at the current position in `block` while the
+  // block is being processed, and at its exit afterwards.
+  Range GetExit(BasicBlock* block, ValueNode* node) const {
+    node = node->UnwrapAliases();
+    if (!IsBlockTracked(block)) return node->GetStaticRange();
+    DCHECK(IsProcessed(block));
+    return Lookup(blocks_[block->id()].exit_overrides, node);
+  }
+
+  RangeMap overrides(BasicBlock* block) const {
+    if (!IsBlockTracked(block)) return RangeMap();
+    return blocks_[block->id()].overrides;
   }
 
   void InitializeRangeIfMissing(BasicBlock* block, ValueNode* node,
                                 Range range) {
+    DCHECK(!node->IsAlias());
     DCHECK(IsInitialized(block));
-    RangeMap& map = ranges_[block->id()];
-    if (!map.find(node)) {
-      map = map.insert(zone(), node, range);
+    if (global_.try_emplace(node, range).second) {
+      DCHECK(is_first_pass_);
       TRACE_RANGE("Initializing in Block b" << block->id() << ": "
                                             << PrintNodeBrief(node) << ": "
                                             << range);
@@ -82,79 +76,114 @@ class NodeRanges {
   }
 
   void UnionUpdate(BasicBlock* block, ValueNode* node, Range range) {
+    DCHECK(!node->IsAlias());
     DCHECK(IsInitialized(block));
-    RangeMap& map = ranges_[block->id()];
-    const Range* current_range = map.find(node);
-    if (!current_range) {
-      map = map.insert(zone(), node, range);
+    DCHECK(!IsConstantNode(node->opcode()));
+    DCHECK_NULL(blocks_[block->id()].overrides.find(node));
+
+    auto [it, inserted] = global_.try_emplace(node, range);
+    if (inserted) {
+      // Every pass visits the same values, so only the first pass inserts.
+      DCHECK(is_first_pass_);
       TRACE_RANGE("Adding to Block b" << block->id() << ": "
                                       << PrintNodeBrief(node) << ": " << range);
-    } else {
-      Range new_range = Range::Union(*current_range, range);
-      map = map.insert(zone(), node, new_range);
-      TRACE_RANGE("Union update in Block b"
-                  << block->id() << ": " << PrintNodeBrief(node)
-                  << ", from: " << *current_range << " to: " << new_range);
+      return;
     }
+
+    const auto new_range = Range::Union(it->second, range);
+    if (new_range == it->second) return;
+
+    TRACE_RANGE("Union update in Block b"
+                << block->id() << ": " << PrintNodeBrief(node)
+                << ", from: " << it->second << " to: " << new_range);
+
+    it->second = new_range;
   }
 
   inline void ProcessGraph();
 
-  void PrintRangesForBlock(int id) {
+  void PrintRangesForBlock(int id) const {
+    const BlockState& state = blocks_[id];
     std::cout << "Block b" << id << ":";
-    if (block_states_[id] == BlockState::kUninitialized) {
+    if (state.status == BlockState::Status::kUninitialized) {
       std::cout << " ranges not initialized.\n";
     }
     std::cout << "\n";
-    RangeMap map = ranges_[id];
-    for (auto [node, range] : map) {
-      std::cout << "  " << PrintNodeBrief(node) << ": " << range << std::endl;
+    for (auto [node, range] : state.overrides) {
+      std::cout << "  " << PrintNodeBrief(node) << ": " << range
+                << " (narrowed)" << std::endl;
+    }
+    for (auto [node, range] : state.exit_overrides) {
+      const Range* entry = state.overrides.find(node);
+      if (entry && *entry == range) continue;
+      std::cout << "  " << PrintNodeBrief(node) << ": " << range
+                << " (narrowed at exit)" << std::endl;
     }
   }
 
-  void Print() {
-    std::cout << "Node ranges:\n";
+  void Print() const {
+    std::cout << "Node ranges (flow insensitive):\n";
+    for (auto [node, range] : global_) {
+      std::cout << "  " << PrintNodeBrief(node) << ": " << range << std::endl;
+    }
+    std::cout << "Narrowings per block:\n";
     for (BasicBlock* block : graph_->blocks()) {
       PrintRangesForBlock(block->id());
     }
   }
 
   bool IsInitialized(BasicBlock* block) const {
-    return block_states_[block->id()] != BlockState::kUninitialized;
+    return blocks_[block->id()].status != BlockState::Status::kUninitialized;
   }
 
   bool IsProcessed(BasicBlock* block) const {
-    return block_states_[block->id()] == BlockState::kProcessed;
+    return blocks_[block->id()].status == BlockState::Status::kProcessed;
   }
 
   void MarkBlockProcessed(BasicBlock* block) {
-    block_states_[block->id()] = BlockState::kProcessed;
+    BlockState& state = blocks_[block->id()];
+    state.exit_overrides = state.overrides;
+    state.status = BlockState::Status::kProcessed;
   }
 
   void Join(BasicBlock* block, BasicBlock* pred) {
-    RangeMap& map = ranges_[block->id()];
-    RangeMap pred_map = ranges_[pred->id()];
-    auto union_ranges = [](Range r1, Range r2) { return Range::Union(r1, r2); };
-    switch (block_states_[block->id()]) {
-      case BlockState::kUninitialized:
-        map = pred_map;
-        block_states_[block->id()] = BlockState::kInitialized;
+    DCHECK(IsProcessed(pred));
+
+    const BlockState& pred_state = blocks_[pred->id()];
+    const RangeMap& pred_map = pred_state.exit_overrides;
+
+    BlockState& state = blocks_[block->id()];
+    switch (state.status) {
+      case BlockState::Status::kUninitialized:
+        state.overrides = pred_map;
+        state.less_than = pred_state.less_than;
+        state.status = BlockState::Status::kInitialized;
         if (V8_UNLIKELY(v8_flags.trace_maglev_range_analysis)) {
           TRACE_RANGE("Initializing Block b" << block->id() << " from Block b"
                                              << pred->id());
           PrintRangesForBlock(block->id());
         }
         return;
-      case BlockState::kInitialized:
-        // Absent keys mean GetStaticRange(), so drop non-shared keys.
-        map = map.intersect(zone(), pred_map, union_ranges);
+
+      case BlockState::Status::kInitialized:
+        // A key missing on either side reads the wider global range, so the
+        // intersection drops it.
+        state.overrides = state.overrides.intersect(
+            zone(), pred_map,
+            [](Range r1, Range r2) { return Range::Union(r1, r2); });
+        // A constraint holds at the merge only if it holds on every incoming
+        // edge.
+        state.less_than = state.less_than.intersect(
+            zone(), pred_state.less_than, [](Empty a, Empty) { return a; });
         break;
-      case BlockState::kProcessed:
-        // Inherited keys are already shared by all preds (which never lose
-        // keys), so merge_into is equivalent and keeps `block`'s definitions.
-        map = map.merge_into(zone(), pred_map, union_ranges);
-        break;
+
+      case BlockState::Status::kProcessed:
+        // Per-block state is propagated in forward block order and every Join
+        // target, including exception handlers, comes after all its
+        // predecessors, so a processed block never receives a Join.
+        UNREACHABLE();
     }
+
     if (V8_UNLIKELY(v8_flags.trace_maglev_range_analysis)) {
       TRACE_RANGE("Merging Block b" << pred->id() << " into Block b"
                                     << block->id());
@@ -162,48 +191,106 @@ class NodeRanges {
     }
   }
 
+  // Narrows `node` for the whole of `block`, which must not be processed yet.
   void NarrowUpdate(BasicBlock* block, ValueNode* node, Range narrowed_range) {
-    if (IsConstantNode(node->opcode())) {
-      // Don't narrow update constants.
+    DCHECK(IsInitialized(block));
+    DCHECK(!IsProcessed(block));
+    Narrow(block, &blocks_[block->id()].overrides, node, narrowed_range);
+  }
+
+  // Narrows `node` from the current position in `block` onwards.
+  void NarrowExitUpdate(BasicBlock* block, ValueNode* node,
+                        Range narrowed_range) {
+    DCHECK(IsProcessed(block));
+    Narrow(block, &blocks_[block->id()].exit_overrides, node, narrowed_range);
+  }
+
+  // Records strict signed `lhs < rhs` for Int32 operands over the whole of
+  // `block` (from entry). Must be called only on an initialized, unprocessed
+  // block (after Join on a single-predecessor edge, since there is no
+  // exit-only counterpart and adding after a merge would bypass intersection).
+  void AddLessThanConstraint(BasicBlock* block, ValueNode* lhs,
+                             ValueNode* rhs) {
+    DCHECK(IsInitialized(block));
+    DCHECK(!IsProcessed(block));
+    DCHECK(lhs->UnwrapAliases()->is_int32());
+    DCHECK(rhs->UnwrapAliases()->is_int32());
+    // Unwrap aliases and conversions so constraints survive conversions folded
+    // to Identity in PostOptimizerPhase (e.g. CheckedSmiSizedInt32 on loop
+    // phis) and match across separate untaggings of the same value. Sound for
+    // Int32 operands: although CheckedObjectToIndex coerces array-index
+    // strings, every non-deopting chain from the same root to Int32 yields the
+    // same int32_t.
+    lhs = lhs->Unwrap();
+    rhs = rhs->Unwrap();
+    // Skip self-comparisons and constant bounds: overrides already tracks one
+    // interval per node, whereas storing (const, x) pairs would grow the HAMT
+    // linearly across sequential constant guards and cause quadratic joins.
+    if (lhs == rhs || IsConstantNode(lhs->opcode()) ||
+        IsConstantNode(rhs->opcode())) {
       return;
     }
-    RangeMap& map = ranges_[block->id()];
-    DCHECK(IsInitialized(block));
-    const Range* current_range = map.find(node);
-    if (!current_range) {
-      TRACE_RANGE("Narrow update in Block b" << block->id() << ": "
-                                             << PrintNodeBrief(node) << ": "
-                                             << narrowed_range);
-      map = map.insert(zone(), node, narrowed_range);
-    } else {
-      if (!narrowed_range.is_empty()) {
-        TRACE_RANGE("Narrow update in Block b"
-                    << block->id() << ": " << PrintNodeBrief(node) << ", from: "
-                    << *current_range << ", to: " << narrowed_range);
-        map = map.insert(zone(), node, narrowed_range);
-      } else {
-        TRACE_RANGE("Failed narrowing update in Block b"
-                    << block->id() << PrintNodeBrief(node) << ", from: "
-                    << *current_range << ", to: " << narrowed_range);
-      }
-    }
+    BlockState& state = blocks_[block->id()];
+    state.less_than = state.less_than.insert(zone(), {lhs, rhs}, Empty{});
   }
 
-  void AddLessEqualConstraint(BasicBlock* block, ValueNode* lhs,
-                              ValueNode* rhs) {
-    less_equals_[block->id()].Add(zone()->New<LessEqualConstraint>(lhs, rhs));
-  }
-
-  bool IsLessEqualConstraint(BasicBlock* block, ValueNode* lhs,
-                             ValueNode* rhs) {
+  // Returns true if strict signed `lhs < rhs` is known to hold for Int32
+  // operands throughout `block`.
+  bool IsLessThanConstraint(BasicBlock* block, ValueNode* lhs,
+                            ValueNode* rhs) const {
     if (!IsBlockTracked(block)) return false;
-    for (LessEqualConstraint* constraint : less_equals_[block->id()]) {
-      if (constraint->is(lhs, rhs)) return true;
-    }
-    return false;
+    DCHECK(IsInitialized(block));
+    DCHECK(lhs->UnwrapAliases()->is_int32());
+    DCHECK(rhs->UnwrapAliases()->is_int32());
+    const LessThanSet& less_than = blocks_[block->id()].less_than;
+    if (less_than.empty()) return false;
+    return less_than.find({lhs->Unwrap(), rhs->Unwrap()}) != nullptr;
   }
 
  private:
+  struct Empty {
+    bool operator==(const Empty&) const = default;
+  };
+  using LessThanSet = HAMT<std::pair<ValueNode*, ValueNode*>, Empty>;
+
+  Graph* graph_;
+
+  struct BlockState {
+    // A block is kInitialized once it inherits per-block state from a
+    // predecessor and kProcessed once it has been visited in the current pass.
+    enum class Status : uint8_t { kUninitialized, kInitialized, kProcessed };
+
+    // Strict signed `lhs < rhs` constraints between Int32 SSA values holding at
+    // block entry (and throughout the block). Keys are normalized on insertion
+    // only (via Unwrap(), whereas `global_` and `overrides` use
+    // UnwrapAliases()), so non-conversion nodes demoted to aliases later only
+    // lose precision.
+    LessThanSet less_than;
+    RangeMap overrides;
+    RangeMap exit_overrides;
+    Status status = Status::kUninitialized;
+
+    void Reset() {
+      less_than = LessThanSet();
+      overrides = RangeMap();
+      exit_overrides = RangeMap();
+      status = Status::kUninitialized;
+    }
+  };
+
+  // Holds one flow insensitive range per value and persists across passes.
+  // Keys are normalized on insertion only; nodes demoted to aliases later are
+  // resolved to their input on Get(), so stale entries only lose precision.
+  ZoneAbslFlatHashMap<ValueNode*, Range> global_;
+
+  // Holds per block state indexed by block id, including branch narrowings in
+  // overrides and strict less-than constraints in less_than.
+  base::Vector<BlockState> blocks_;
+
+#ifdef DEBUG
+  bool is_first_pass_ = true;
+#endif
+
   // The graph optimizer that consumes these ranges can splice in new basic
   // blocks (e.g. when expanding a node into a subgraph). Since range analysis
   // does not run again over those blocks, they fall outside the analyzed id
@@ -211,19 +298,49 @@ class NodeRanges {
   // conservatively by returning the widest possible (static) range for their
   // nodes.
   bool IsBlockTracked(BasicBlock* block) const {
-    return block->id() < static_cast<BasicBlock::Id>(block_states_.size());
+    return block->id() < static_cast<BasicBlock::Id>(blocks_.size());
   }
 
-  Graph* graph_;
-  // A block's RangeMap is first copied from a predecessor (kInitialized),
-  // then also holds the block's own Phis and definitions (kProcessed).
-  enum class BlockState : uint8_t { kUninitialized, kInitialized, kProcessed };
-  base::Vector<BlockState> block_states_;
-  base::Vector<RangeMap> ranges_;
+  Range Lookup(const RangeMap& overrides, ValueNode* node) const {
+    if (IsConstantNode(node->opcode())) return node->GetStaticRange();
+    if (const Range* narrowed = overrides.find(node)) return *narrowed;
+    const auto it = global_.find(node);
+    if (it == global_.end()) return node->GetStaticRange();
+    return it->second;
+  }
 
-  // This is a very naive way to avoid CheckInt32Condition after a
-  // BranchIfInt32Compare(LessThan).
-  base::Vector<LessEqualConstraint::List> less_equals_;
+  void Narrow(BasicBlock* block, RangeMap* overrides, ValueNode* node,
+              Range narrowed_range) {
+    node = node->UnwrapAliases();
+    if (IsConstantNode(node->opcode())) {
+      // Don't narrow update constants.
+      return;
+    }
+    Range current = Lookup(*overrides, node);
+    narrowed_range = Range::Intersect(current, narrowed_range);
+    if (narrowed_range.is_empty()) {
+      // An empty narrowing means the guarded edge is unreachable or the check
+      // always deopts; keep the wider range.
+      TRACE_RANGE("Failed narrowing update in Block b"
+                  << block->id() << ": " << PrintNodeBrief(node)
+                  << ", to: " << narrowed_range);
+      return;
+    }
+
+    if (narrowed_range != current) {
+      TRACE_RANGE("Narrow update in Block b" << block->id() << ": "
+                                             << PrintNodeBrief(node) << ": "
+                                             << narrowed_range);
+      *overrides = overrides->insert(zone(), node, narrowed_range);
+    }
+
+    // Also narrow the underlying Int32 of CheckedSmiSizedInt32 so bounds stay
+    // visible after PostOptimizerPhase folds the check to Identity (e.g.
+    // constant-bound loops, since less_than skips constant operands).
+    if (node->Is<CheckedSmiSizedInt32>()) {
+      Narrow(block, overrides, node->input_node(0), narrowed_range);
+    }
+  }
 
   Zone* zone() const { return graph_->zone(); }
 };
@@ -237,6 +354,7 @@ class RangeProcessor {
 
   BlockProcessResult PreProcessBasicBlock(BasicBlock* block) {
     current_block_ = block;
+    last_joined_exception_handler_ = nullptr;
     ranges_.MarkBlockProcessed(block);
     if (block->has_phi()) {
       ProcessPhis(block);
@@ -254,8 +372,7 @@ class RangeProcessor {
   BlockProcessResult PostProcessBasicBlock(BasicBlock* block) {
     if (JumpLoop* control = block->control_node()->TryCast<JumpLoop>()) {
       if (!ProcessLoopPhisBackedge(control->target(), block)) {
-        // We didn't reach a fixpoint for this loop, try this loop header
-        // again.
+        // We didn't reach a fixpoint for this loop so run another pass.
         is_done_ = false;
       }
     } else if (UnconditionalControlNode* unconditional =
@@ -291,8 +408,60 @@ class RangeProcessor {
     UnionUpdate(node, Range::Intersect(Get(node->input_node(0)), Range::Smi()));
     return ProcessResult::kContinue;
   }
-  ProcessResult Process(TruncateCheckedNumberOrOddballToInt32* node) {
-    UnionUpdateInt32(node, Get(node->input_node(0)));
+  ProcessResult Process(CheckInt32Condition* node, const ProcessingState&) {
+    NarrowForCondition(
+        node->condition(), node->input_node(0), node->input_node(1),
+        [this](ValueNode* n, Range range) { NarrowAfterCheck(n, range); });
+    return ProcessResult::kContinue;
+  }
+  ProcessResult Process(CheckTypedArrayBounds* node, const ProcessingState&) {
+    ValueNode* index = node->IndexInput().node();
+    ValueNode* length = node->LengthInput().node();
+    // The length is never negative, so the index is not negative either.
+    Range index_range = Range::Intersect(Get(index), Range(0, INT32_MAX));
+    NarrowForLess(
+        index, index_range, length, Get(length), false,
+        [this](ValueNode* n, Range range) { NarrowAfterCheck(n, range); });
+    return ProcessResult::kContinue;
+  }
+  ProcessResult Process(CheckInt32IsSmi* node, const ProcessingState&) {
+    NarrowAfterSmiCheck(node->input_node(0));
+    return ProcessResult::kContinue;
+  }
+  ProcessResult Process(CheckUint32IsSmi* node, const ProcessingState&) {
+    ValueNode* input = node->input_node(0);
+    NarrowAfterCheck(input,
+                     Range::Intersect(Get(input), Range::NonNegativeSmi()));
+    return ProcessResult::kContinue;
+  }
+  ProcessResult Process(CheckIntPtrIsSmi* node, const ProcessingState&) {
+    NarrowAfterSmiCheck(node->input_node(0));
+    return ProcessResult::kContinue;
+  }
+  ProcessResult Process(CheckValueEqualsInt32* node, const ProcessingState&) {
+    ValueNode* input = node->input_node(0);
+    NarrowAfterCheck(input, Range::Intersect(Get(input), Range(node->value())));
+    return ProcessResult::kContinue;
+  }
+  // Out-of-range values wrap modulo 2^32 instead of deopting, so only keep
+  // the input range when it already fits in Int32.
+  ProcessResult Process(TruncateCheckedNumberOrOddballToInt32* node,
+                        const ProcessingState&) {
+    UnionUpdateTruncatingInt32(node, Get(node->input_node(0)));
+    return ProcessResult::kContinue;
+  }
+  ProcessResult Process(TruncateUnsafeNumberOrOddballToInt32* node,
+                        const ProcessingState&) {
+    UnionUpdateTruncatingInt32(node, Get(node->input_node(0)));
+    return ProcessResult::kContinue;
+  }
+  ProcessResult Process(TruncateFloat64ToInt32* node, const ProcessingState&) {
+    UnionUpdateTruncatingInt32(node, Get(node->input_node(0)));
+    return ProcessResult::kContinue;
+  }
+  ProcessResult Process(TruncateHoleyFloat64ToInt32* node,
+                        const ProcessingState&) {
+    UnionUpdateTruncatingInt32(node, Get(node->input_node(0)));
     return ProcessResult::kContinue;
   }
   ProcessResult Process(Int32Increment* node, const ProcessingState&) {
@@ -336,6 +505,16 @@ class RangeProcessor {
         node, Range::Sub(Get(node->input_node(0)), Get(node->input_node(1))));
     return ProcessResult::kContinue;
   }
+  ProcessResult Process(Int32Min* node, const ProcessingState&) {
+    UnionUpdateInt32(
+        node, Range::Min(Get(node->input_node(0)), Get(node->input_node(1))));
+    return ProcessResult::kContinue;
+  }
+  ProcessResult Process(Int32Max* node, const ProcessingState&) {
+    UnionUpdateInt32(
+        node, Range::Max(Get(node->input_node(0)), Get(node->input_node(1))));
+    return ProcessResult::kContinue;
+  }
   ProcessResult Process(Float64Add* node, const ProcessingState&) {
     UnionUpdate(node,
                 Range::Add(Get(node->input_node(0)), Get(node->input_node(1))));
@@ -373,6 +552,11 @@ class RangeProcessor {
         node, Range::Mod(Get(node->input_node(0)), Get(node->input_node(1))));
     return ProcessResult::kContinue;
   }
+  ProcessResult Process(Int32Modulus* node, const ProcessingState&) {
+    UnionUpdateInt32(node, Range::TruncatingMod(Get(node->input_node(0)),
+                                                Get(node->input_node(1))));
+    return ProcessResult::kContinue;
+  }
   ProcessResult Process(Int32BitwiseAnd* node, const ProcessingState&) {
     UnionUpdateInt32(node, Range::BitwiseAnd(Get(node->input_node(0)),
                                              Get(node->input_node(1))));
@@ -399,8 +583,19 @@ class RangeProcessor {
     return ProcessResult::kContinue;
   }
   ProcessResult Process(Int32ShiftRightLogical* node, const ProcessingState&) {
-    UnionUpdateUint32(node, Range::ShiftRightLogical(Get(node->input_node(0)),
-                                                     Get(node->input_node(1))));
+    Range r = Range::ShiftRightLogical(Get(node->input_node(0)),
+                                       Get(node->input_node(1)));
+    UnionUpdateUint32(node, Range::Intersect(r, node->range()));
+    return ProcessResult::kContinue;
+  }
+  ProcessResult Process(UnsafeUint32ToInt32* node, const ProcessingState&) {
+    UnionUpdate(
+        node, Range::Intersect(Get(node->input_node(0)), Range(0, INT32_MAX)));
+    return ProcessResult::kContinue;
+  }
+  ProcessResult Process(BitcastUint32ToInt32* node, const ProcessingState&) {
+    Range r = Get(node->input_node(0));
+    UnionUpdate(node, Range(0, INT32_MAX).contains(r) ? r : Range::Int32());
     return ProcessResult::kContinue;
   }
   ProcessResult Process(BuiltinStringPrototypeCharCodeOrCodePointAt* node,
@@ -414,14 +609,12 @@ class RangeProcessor {
   }
   ProcessResult Process(LoadUnsignedIntTypedArrayElement* node,
                         const ProcessingState&) {
-    UnionUpdateUint32(node,
-                      UnsignedTypedArrayElementRange(node->elements_kind()));
+    UnionUpdateUint32(node, node->range());
     return ProcessResult::kContinue;
   }
   ProcessResult Process(LoadUnsignedIntConstantTypedArrayElement* node,
                         const ProcessingState&) {
-    UnionUpdateUint32(node,
-                      UnsignedTypedArrayElementRange(node->elements_kind()));
+    UnionUpdateUint32(node, node->range());
     return ProcessResult::kContinue;
   }
   ProcessResult Process(LoadTaggedField* node, const ProcessingState&) {
@@ -441,18 +634,19 @@ class RangeProcessor {
 
   template <typename NodeT>
   ProcessResult Process(NodeT* node, const ProcessingState&) {
-    if constexpr (!IsConstantNode(Node::opcode_of<NodeT>) &&
-                  NodeT::kProperties.value_representation() ==
-                      ValueRepresentation::kInt32) {
-      UnionUpdate(node, Range::Int32());
-    }
     if constexpr (NodeT::kProperties.can_throw()) {
       ExceptionHandlerInfo* info = node->exception_handler_info();
       if (info->HasExceptionHandler() && !info->ShouldLazyDeopt()) {
         BasicBlock* exception_handler =
             node->exception_handler_info()->catch_block();
         DCHECK(exception_handler->is_exception_handler_block());
-        ranges_.Join(exception_handler, current_block_);
+        // Within a block, exit_overrides only narrows monotonically (and
+        // per-block constraints are fixed at block entry), so re-joining into
+        // the same catch block cannot widen overrides or drop constraints.
+        if (exception_handler != last_joined_exception_handler_) {
+          last_joined_exception_handler_ = exception_handler;
+          ranges_.Join(exception_handler, current_block_);
+        }
       }
     }
     return ProcessResult::kContinue;
@@ -460,44 +654,20 @@ class RangeProcessor {
 
   void ProcessControlNodeFor(BranchIfInt32Compare* node, BasicBlock* succ) {
     DCHECK_EQ(succ->predecessor_count(), 1);
+    DCHECK_NE(node->if_true(), node->if_false());
     ValueNode* lhs = node->input_node(0);
     ValueNode* rhs = node->input_node(1);
-    Range lhs_range = Get(lhs);
-    Range rhs_range = Get(rhs);
-    switch (node->operation()) {
-#define CASE(Op, InvOp, NegOp, NegInvOp)                                      \
-  case Operation::k##Op:                                                      \
-    if (node->if_true() == succ) {                                            \
-      ranges_.NarrowUpdate(succ, lhs,                                         \
-                           lhs_range.Constrain##Op(lhs_range, rhs_range));    \
-      ranges_.NarrowUpdate(succ, rhs,                                         \
-                           rhs_range.Constrain##InvOp(rhs_range, lhs_range)); \
-    } else {                                                                  \
-      DCHECK_EQ(node->if_false(), succ);                                      \
-      ranges_.NarrowUpdate(succ, lhs,                                         \
-                           lhs_range.Constrain##NegOp(lhs_range, rhs_range)); \
-      ranges_.NarrowUpdate(                                                   \
-          succ, rhs, rhs_range.Constrain##NegInvOp(rhs_range, lhs_range));    \
-    }                                                                         \
-    break;
-      CASE(LessThan, GreaterThan, GreaterThanOrEqual, LessThanOrEqual)
-      CASE(LessThanOrEqual, GreaterThanOrEqual, GreaterThan, LessThan)
-      CASE(GreaterThan, LessThan, LessThanOrEqual, GreaterThanOrEqual)
-      CASE(GreaterThanOrEqual, LessThanOrEqual, LessThan, GreaterThan)
-#undef CASE
-      case Operation::kEqual:
-      case Operation::kStrictEqual:
-        if (node->if_true() == succ) {
-          Range eq = Range::Intersect(lhs_range, rhs_range);
-          ranges_.NarrowUpdate(succ, lhs, eq);
-          ranges_.NarrowUpdate(succ, rhs, eq);
-        }
-        break;
-      default:
-        UNREACHABLE();
-    }
-    if (node->operation() == Operation::kLessThan && node->if_true() == succ) {
-      ranges_.AddLessEqualConstraint(succ, lhs, rhs);
+    const bool is_true = node->if_true() == succ;
+    DCHECK_IMPLIES(!is_true, node->if_false() == succ);
+    AssertCondition condition = BranchCondition(node->operation(), is_true);
+    NarrowForCondition(condition, lhs, rhs,
+                       [this, succ](ValueNode* n, Range range) {
+                         ranges_.NarrowUpdate(succ, n, range);
+                       });
+    if (condition == AssertCondition::kLessThan) {
+      ranges_.AddLessThanConstraint(succ, lhs, rhs);
+    } else if (condition == AssertCondition::kGreaterThan) {
+      ranges_.AddLessThanConstraint(succ, rhs, lhs);
     }
   }
 
@@ -521,11 +691,113 @@ class RangeProcessor {
  private:
   NodeRanges& ranges_;
   BasicBlock* current_block_ = nullptr;
+  BasicBlock* last_joined_exception_handler_ = nullptr;
   bool is_done_ = false;
 
   Range Get(ValueNode* node) {
     DCHECK_NOT_NULL(current_block_);
-    return ranges_.Get(current_block_, node);
+    return ranges_.GetExit(current_block_, node);
+  }
+
+  // Narrows `node` after a deopting check.
+  void NarrowAfterCheck(ValueNode* node, Range range) {
+    DCHECK_NOT_NULL(current_block_);
+    ranges_.NarrowExitUpdate(current_block_, node, range);
+  }
+
+  void NarrowAfterSmiCheck(ValueNode* node) {
+    NarrowAfterCheck(node, Range::Intersect(Get(node), Range::Smi()));
+  }
+
+  // Returns the condition that holds on the true or false edge of a branch on
+  // `operation`.
+  static AssertCondition BranchCondition(Operation operation, bool is_true) {
+    switch (operation) {
+      case Operation::kEqual:
+      case Operation::kStrictEqual:
+        return is_true ? AssertCondition::kEqual : AssertCondition::kNotEqual;
+      case Operation::kLessThan:
+        return is_true ? AssertCondition::kLessThan
+                       : AssertCondition::kGreaterThanEqual;
+      case Operation::kLessThanOrEqual:
+        return is_true ? AssertCondition::kLessThanEqual
+                       : AssertCondition::kGreaterThan;
+      case Operation::kGreaterThan:
+        return is_true ? AssertCondition::kGreaterThan
+                       : AssertCondition::kLessThanEqual;
+      case Operation::kGreaterThanOrEqual:
+        return is_true ? AssertCondition::kGreaterThanEqual
+                       : AssertCondition::kLessThan;
+      default:
+        UNREACHABLE();
+    }
+  }
+
+  // Passes the ranges of `lhs` and `rhs` to `narrow`, given that `condition`
+  // holds for them.
+  template <typename Function>
+  void NarrowForCondition(AssertCondition condition, ValueNode* lhs,
+                          ValueNode* rhs, Function&& narrow) {
+    Range lhs_range = Get(lhs);
+    Range rhs_range = Get(rhs);
+    switch (condition) {
+      case AssertCondition::kEqual: {
+        Range eq = Range::Intersect(lhs_range, rhs_range);
+        narrow(lhs, eq);
+        narrow(rhs, eq);
+        break;
+      }
+      case AssertCondition::kNotEqual:
+        break;
+      case AssertCondition::kLessThan:
+        NarrowForLess(lhs, lhs_range, rhs, rhs_range, false, narrow);
+        break;
+      case AssertCondition::kLessThanEqual:
+        NarrowForLess(lhs, lhs_range, rhs, rhs_range, true, narrow);
+        break;
+      case AssertCondition::kGreaterThan:
+        NarrowForLess(rhs, rhs_range, lhs, lhs_range, false, narrow);
+        break;
+      case AssertCondition::kGreaterThanEqual:
+        NarrowForLess(rhs, rhs_range, lhs, lhs_range, true, narrow);
+        break;
+      case AssertCondition::kUnsignedLessThan:
+        NarrowForUnsignedLess(lhs, lhs_range, rhs, rhs_range, false, narrow);
+        break;
+      case AssertCondition::kUnsignedLessThanEqual:
+        NarrowForUnsignedLess(lhs, lhs_range, rhs, rhs_range, true, narrow);
+        break;
+      case AssertCondition::kUnsignedGreaterThan:
+        NarrowForUnsignedLess(rhs, rhs_range, lhs, lhs_range, false, narrow);
+        break;
+      case AssertCondition::kUnsignedGreaterThanEqual:
+        NarrowForUnsignedLess(rhs, rhs_range, lhs, lhs_range, true, narrow);
+        break;
+    }
+  }
+
+  // Narrows for `lhs < rhs`, or `lhs <= rhs` if `or_equal`.
+  template <typename Function>
+  void NarrowForLess(ValueNode* lhs, Range lhs_range, ValueNode* rhs,
+                     Range rhs_range, bool or_equal, Function&& narrow) {
+    if (or_equal) {
+      narrow(lhs, Range::ConstrainLessThanOrEqual(lhs_range, rhs_range));
+      narrow(rhs, Range::ConstrainGreaterThanOrEqual(rhs_range, lhs_range));
+    } else {
+      narrow(lhs, Range::ConstrainLessThan(lhs_range, rhs_range));
+      narrow(rhs, Range::ConstrainGreaterThan(rhs_range, lhs_range));
+    }
+  }
+
+  // Narrows for an unsigned `lhs < rhs`, or `lhs <= rhs` if `or_equal`.
+  template <typename Function>
+  void NarrowForUnsignedLess(ValueNode* lhs, Range lhs_range, ValueNode* rhs,
+                             Range rhs_range, bool or_equal,
+                             Function&& narrow) {
+    // With rhs >= 0, the unsigned check is a signed check plus lhs >= 0.
+    if (!rhs_range.IsInt32() || *rhs_range.min() < 0) return;
+    lhs_range = Range::Intersect(lhs_range, Range(0, INT32_MAX));
+    NarrowForLess(lhs, lhs_range, rhs, rhs_range, or_equal, narrow);
   }
 
   void UnionUpdate(ValueNode* node, Range range) {
@@ -550,18 +822,6 @@ class RangeProcessor {
                         range.IsInt32() ? range : Range::Int32());
   }
 
-  static Range UnsignedTypedArrayElementRange(ElementsKind kind) {
-    switch (kind) {
-      case UINT8_ELEMENTS:
-      case UINT8_CLAMPED_ELEMENTS:
-        return Range(0, kMaxUInt8);
-      case UINT16_ELEMENTS:
-        return Range(0, kMaxUInt16);
-      default:
-        return Range::Uint32();
-    }
-  }
-
   void UnionUpdateUint32(ValueNode* node, Range range) {
     // WARNING: This entails that the current range analysis cannot be used to
     // identify truncation, since we always intersect Int32 operations range.
@@ -574,6 +834,9 @@ class RangeProcessor {
     int pred_count = block->is_loop() ? block->predecessor_count() - 1
                                       : block->predecessor_count();
     for (Phi* phi : *block->phis()) {
+      // Alias phis have no entry of their own; Get() resolves them to their
+      // input.
+      if (phi->IsAlias()) continue;
       // Union all inputs first, so the phi is inserted only once.
       std::optional<Range> phi_range;
       for (int i = 0; i < pred_count; ++i) {
@@ -583,7 +846,7 @@ class RangeProcessor {
           DCHECK(pred->is_dead());
           continue;
         }
-        Range input_range = ranges_.Get(pred, phi->input_node(i));
+        Range input_range = ranges_.GetExit(pred, phi->input_node(i));
         if (phi->is_int32()) {
           // Since phi representation selector promoted this phi to Int32,
           // take its range into consideration.
@@ -613,7 +876,7 @@ class RangeProcessor {
     bool is_done = true;
     for (Phi* phi : *block->phis()) {
       Range range = ranges_.Get(block, phi);
-      Range backedge = ranges_.Get(backedge_pred, phi->backedge());
+      Range backedge = ranges_.GetExit(backedge_pred, phi->backedge());
       Range widened = Range::Widen(range, backedge);
       if (phi->is_int32()) {
         // Since phi representation selector promoted this phi to Int32,
@@ -640,7 +903,15 @@ inline void NodeRanges::ProcessGraph() {
   // TODO(victorgomes): The first pass could be shared with another
   // optimization.
   GraphProcessor<RangeProcessor> processor(*this);
+  processor.ProcessGraph(graph_);
   while (!processor.node_processor().is_done()) {
+#ifdef DEBUG
+    is_first_pass_ = false;
+#endif
+
+    // Discard per block state from the previous pass so narrowings and
+    // constraints are recomputed from the widened global ranges.
+    std::ranges::for_each(blocks_, &BlockState::Reset);
     processor.ProcessGraph(graph_);
   }
 }

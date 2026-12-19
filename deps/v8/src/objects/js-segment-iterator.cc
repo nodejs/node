@@ -90,7 +90,7 @@ MaybeDirectHandle<JSReceiver> JSSegmentIterator::Next(
   //   2) Rewriting the loop to include an outer loop, which performs periodic
   //   stack checks every N loop bodies (where N is some arbitrary heuristic
   //   selected to allow short loop counts to run with few interruptions).
-  STACK_CHECK(isolate, MaybeDirectHandle<JSReceiver>());
+  STACK_CHECK(isolate);
 
   Factory* factory = isolate->factory();
   CppGCManaged<IcuBreakIteratorWithText>::Ptr iterator_with_text =

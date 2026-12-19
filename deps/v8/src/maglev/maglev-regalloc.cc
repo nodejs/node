@@ -77,14 +77,9 @@ ControlNode* NearestPostDominatingHole(ControlNode* node) {
   // If the node is a Jump, it may be a hole, but only if it is not a
   // fallthrough (jump to the immediately next block). Otherwise, it will point
   // to the nearest post-dominating hole in its own "next" field.
-  if (node->Is<Jump>() || node->Is<CheckpointedJump>()) {
-    BasicBlock* target;
-    if (auto jmp = node->TryCast<Jump>()) {
-      target = jmp->target();
-    } else {
-      target = node->Cast<CheckpointedJump>()->target();
-    }
-    if (IsTargetOfNodeFallthrough(node, target)) {
+  DCHECK(!node->Is<CheckpointedJump>());
+  if (Jump* jmp = node->TryCast<Jump>()) {
+    if (IsTargetOfNodeFallthrough(node, jmp->target())) {
       return node->next_post_dominating_hole();
     }
   }
@@ -228,7 +223,7 @@ StraightForwardRegisterAllocator::StraightForwardRegisterAllocator(
     //    live OSR-in values.
     for (auto val : graph_->osr_values()) {
       // If an OSR value has no uses, then the node was removed from the graph.
-      if (val->is_unused()) continue;
+      if (!val->is_used()) continue;
       if (val->result().operand().IsAllocated() &&
           val->stack_slot() >= tagged_stack_slots) {
         tagged_stack_slots = val->stack_slot() + 1;
@@ -1665,8 +1660,7 @@ void StraightForwardRegisterAllocator::ClearRegisters() {
 void StraightForwardRegisterAllocator::SaveRegisterSnapshot(NodeBase* node) {
   RegisterSnapshot snapshot;
   general_registers_.ForEachUsedRegister([&](Register reg, ValueNode* node) {
-    if (node->properties().value_representation() ==
-        ValueRepresentation::kTagged) {
+    if (node->is_tagged()) {
       snapshot.live_tagged_registers.set(reg);
     }
   });
@@ -1711,8 +1705,7 @@ void StraightForwardRegisterAllocator::SaveRegisterSnapshot(NodeBase* node) {
 void StraightForwardRegisterAllocator::AllocateSpillSlot(ValueNode* node) {
   DCHECK(!node->regalloc_info()->is_loadable());
   uint32_t free_slot;
-  bool is_tagged = (node->properties().value_representation() ==
-                    ValueRepresentation::kTagged);
+  bool is_tagged = node->is_tagged();
   uint32_t slot_size = 1;
   bool double_slot =
       IsDoubleRepresentation(node->properties().value_representation());
@@ -1847,7 +1840,7 @@ void StraightForwardRegisterAllocator::EnsureFreeRegisterAtEnd(
     return;
   }
   // Only search in the used-blocked list, since we don't want to assign the
-  // result register to a temporary (free + blocked).
+  // result register to a temporary or clobbered input (free + blocked).
   for (RegisterT reg : (registers.blocked() - registers.free())) {
     if (IsCurrentNodeLastUseOf(registers.GetValue(reg))) {
       DropRegisterValueAtEnd(reg);
@@ -1855,10 +1848,12 @@ void StraightForwardRegisterAllocator::EnsureFreeRegisterAtEnd(
     }
   }
 
-  // Pick any input-blocked register based on regular heuristics.
-  RegisterT reg = hint.IsInvalid()
-                      ? PickRegisterToFree<RegisterT>(registers.empty())
-                      : GetRegisterHint<RegisterT>(hint);
+  // Pick any used register based on regular heuristics, avoiding free + blocked
+  // registers (temporaries and clobbered inputs).
+  RegisterT reg = registers.used().has(hint_reg)
+                      ? hint_reg
+                      : PickRegisterToFree<RegisterT>(registers.empty());
+  DCHECK(registers.used().has(reg));
   DropRegisterValueAtEnd(reg);
 }
 
@@ -1866,11 +1861,25 @@ compiler::AllocatedOperand
 StraightForwardRegisterAllocator::AllocateRegisterAtEnd(ValueNode* node) {
   auto hint = node->regalloc_info()->hint();
   if (node->use_double_register()) {
+#ifdef DEBUG
+    DoubleRegList blocked_free =
+        double_registers_.free() & double_registers_.blocked();
+#endif
     EnsureFreeRegisterAtEnd<DoubleRegister>(hint);
-    return double_registers_.AllocateRegister(node, hint);
+    compiler::AllocatedOperand res =
+        double_registers_.AllocateRegister(node, hint);
+    DCHECK(!blocked_free.has(res.GetDoubleRegister()));
+    return res;
   } else {
+#ifdef DEBUG
+    RegList blocked_free =
+        general_registers_.free() & general_registers_.blocked();
+#endif
     EnsureFreeRegisterAtEnd<Register>(hint);
-    return general_registers_.AllocateRegister(node, hint);
+    compiler::AllocatedOperand res =
+        general_registers_.AllocateRegister(node, hint);
+    DCHECK(!blocked_free.has(res.GetRegister()));
+    return res;
   }
 }
 
@@ -2131,9 +2140,9 @@ void StraightForwardRegisterAllocator::ClearRegisterValues() {
 
   // All registers should be free by now.
   DCHECK_EQ(general_registers_.unblocked_free(),
-            MaglevAssembler::GetAllocatableRegisters());
+            AllocatableRegisters<Register>::kRegisters);
   DCHECK_EQ(double_registers_.unblocked_free(),
-            MaglevAssembler::GetAllocatableDoubleRegisters());
+            AllocatableRegisters<DoubleRegister>::kRegisters);
 }
 
 void StraightForwardRegisterAllocator::InitializeRegisterValues(

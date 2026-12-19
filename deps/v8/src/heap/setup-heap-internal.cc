@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <iterator>
+
 #include "src/api/api-natives.h"
 #include "src/api/api.h"
 #include "src/builtins/accessors.h"
@@ -35,7 +37,6 @@
 #include "src/objects/literal-objects-inl.h"
 #include "src/objects/lookup-cache.h"
 #include "src/objects/map.h"
-#include "src/objects/megadom-handler.h"
 #include "src/objects/microtask.h"
 #include "src/objects/object-conversions-inl.h"
 #include "src/objects/objects-inl.h"
@@ -59,7 +60,7 @@
 #include "src/utils/allocation.h"
 
 #if V8_ENABLE_WEBASSEMBLY
-#include "src/wasm/wasm-objects.h"
+#include "src/wasm/wasm-objects-inl.h"
 #endif  // V8_ENABLE_WEBASSEMBLY
 
 namespace v8 {
@@ -107,7 +108,7 @@ struct ConstantStringInit {
 constexpr std::initializer_list<ConstantStringInit>
     kImportantConstantStringTable{
 #define CONSTANT_STRING_ELEMENT(_, name, contents) \
-  {{contents, arraysize(contents) - 1}, RootIndex::k##name},
+  {{contents, std::size(contents) - 1}, RootIndex::k##name},
         EXTRA_IMPORTANT_INTERNALIZED_STRING_LIST_GENERATOR(
             CONSTANT_STRING_ELEMENT, /* not used */)
             IMPORTANT_INTERNALIZED_STRING_LIST_GENERATOR(
@@ -118,7 +119,7 @@ constexpr std::initializer_list<ConstantStringInit>
 constexpr std::initializer_list<ConstantStringInit>
     kNotImportantConstantStringTable{
 #define CONSTANT_STRING_ELEMENT(_, name, contents) \
-  {{contents, arraysize(contents) - 1}, RootIndex::k##name},
+  {{contents, std::size(contents) - 1}, RootIndex::k##name},
         NOT_IMPORTANT_INTERNALIZED_STRING_LIST_GENERATOR(
             CONSTANT_STRING_ELEMENT, /* not used */)
 #undef CONSTANT_STRING_ELEMENT
@@ -648,8 +649,6 @@ bool Heap::CreateEarlyReadOnlyMapsAndObjects() {
     ALLOCATE_MAP(TRUSTED_FOREIGN_TYPE, sizeof(TrustedForeign), trusted_foreign)
     ALLOCATE_MAP(HASH_SEED_WRAPPER_TYPE, sizeof(HashSeedWrapper),
                  hash_seed_wrapper)
-    ALLOCATE_MAP(MEGA_DOM_HANDLER_TYPE, sizeof(MegaDomHandler),
-                 mega_dom_handler)
 
     ALLOCATE_VARSIZE_MAP(FIXED_DOUBLE_ARRAY_TYPE, fixed_double_array)
     roots.fixed_double_array_map()->set_elements_kind(HOLEY_DOUBLE_ELEMENTS);
@@ -694,7 +693,6 @@ bool Heap::CreateEarlyReadOnlyMapsAndObjects() {
     ALLOCATE_VARSIZE_MAP(HASH_TABLE_TYPE, hash_table)
     ALLOCATE_VARSIZE_MAP(ORDERED_NAME_DICTIONARY_TYPE, ordered_name_dictionary)
     ALLOCATE_VARSIZE_MAP(NAME_DICTIONARY_TYPE, name_dictionary)
-    ALLOCATE_VARSIZE_MAP(SWISS_NAME_DICTIONARY_TYPE, swiss_name_dictionary)
     ALLOCATE_VARSIZE_MAP(GLOBAL_DICTIONARY_TYPE, global_dictionary)
     ALLOCATE_VARSIZE_MAP(NUMBER_DICTIONARY_TYPE, number_dictionary)
 
@@ -780,7 +778,6 @@ bool Heap::CreateLateReadOnlyNonJSReceiverMaps() {
                          name_to_index_hash_table)
     ALLOCATE_VARSIZE_MAP(DOUBLE_STRING_CACHE_TYPE, double_string_cache)
 
-    ALLOCATE_VARSIZE_MAP(EMBEDDER_DATA_ARRAY_TYPE, embedder_data_array)
     ALLOCATE_VARSIZE_MAP(EPHEMERON_HASH_TABLE_TYPE, ephemeron_hash_table)
 
     ALLOCATE_VARSIZE_MAP(SCRIPT_CONTEXT_TABLE_TYPE, script_context_table)
@@ -813,7 +810,6 @@ bool Heap::CreateLateReadOnlyNonJSReceiverMaps() {
             WasmExportedFunctionData::kSize, wasm_exported_function_data)
     IF_WASM(ALLOCATE_MAP, WASM_INTERNAL_FUNCTION_TYPE,
             WasmInternalFunction::kSize, wasm_internal_function)
-    IF_WASM(ALLOCATE_MAP, WASM_FUNC_REF_TYPE, WasmFuncRef::kSize, wasm_func_ref)
     IF_WASM(ALLOCATE_MAP, WASM_RESUME_DATA_TYPE, WasmResumeData::kSize,
             wasm_resume_data)
     IF_WASM(ALLOCATE_MAP, WASM_SUSPENDER_OBJECT_TYPE,
@@ -909,6 +905,7 @@ void Heap::StaticRootsEnsureAllocatedSize(DirectHandle<HeapObject> obj,
             filler_size, AllocationType::kReadOnly, AllocationOrigin::kRuntime,
             AllocationAlignment::kTaggedAligned);
     CreateFillerObjectAt(filler.address(), filler_size,
+                         Executability::NOT_EXECUTABLE,
                          ClearFreedMemoryMode{true});
 
     CHECK_EQ(filler.address(), obj->address() + obj_size);
@@ -1111,13 +1108,6 @@ bool Heap::CreateReadOnlyObjects() {
 
   DCHECK(!HeapLayout::InYoungGeneration(roots.empty_fixed_array()));
 
-  // Allocate the empty SwissNameDictionary
-  DirectHandle<SwissNameDictionary> empty_swiss_property_dictionary =
-      factory->CreateCanonicalEmptySwissNameDictionary();
-  set_empty_swiss_property_dictionary(*empty_swiss_property_dictionary);
-  StaticRootsEnsureAllocatedSize(empty_swiss_property_dictionary,
-                                 8 * kTaggedSize);
-
   roots.bigint_map()->SetConstructorFunctionIndex(
       Context::BIGINT_FUNCTION_INDEX);
 
@@ -1128,7 +1118,7 @@ bool Heap::CreateReadOnlyObjects() {
   }
 
 #define ENSURE_SINGLE_CHAR_STRINGS_ARE_SINGLE_CHAR(_, name, contents) \
-  static_assert(arraysize(contents) - 1 == 1);
+  static_assert(std::size(contents) - 1 == 1);
   SINGLE_CHARACTER_INTERNALIZED_STRING_LIST_GENERATOR(
       ENSURE_SINGLE_CHAR_STRINGS_ARE_SINGLE_CHAR,
       /* not used */)
@@ -1278,7 +1268,7 @@ bool Heap::CreateReadOnlyObjects() {
                                AllocationType::kReadOnly);
 
     char arr[16];
-    base::Vector<char> buffer(arr, arraysize(arr));
+    base::Vector<char> buffer(arr, std::size(arr));
 
     static_assert(kPreallocatedNumberStringTableSize >= 10);
     for (int i = 0; i < 10; ++i) {
@@ -1299,6 +1289,12 @@ bool Heap::CreateReadOnlyObjects() {
     }
     set_preallocated_number_string_table(*preallocated_number_string_table);
   }
+
+#ifdef V8_ENABLE_WEBASSEMBLY
+  // Single read-only exception tag backing WebAssembly.JSTag across all realms.
+  set_wasm_js_exception_tag(
+      *factory->New<WasmExceptionTag, AllocationType::kReadOnly>(0));
+#endif  // V8_ENABLE_WEBASSEMBLY
 
   auto make_hole = [this, roots, factory]() {
     USE(factory);
@@ -1476,7 +1472,6 @@ void Heap::CreateInitialMutableObjects() {
   set_is_concat_spreadable_protector(*factory->NewProtector());
   set_map_iterator_protector(*factory->NewProtector());
   set_no_elements_protector(*factory->NewProtector());
-  set_mega_dom_protector(*factory->NewProtector());
   set_no_profiling_protector(*factory->NewProtector());
   set_no_undetectable_objects_protector(*factory->NewProtector());
   set_promise_hook_protector(*factory->NewProtector());
@@ -1488,7 +1483,6 @@ void Heap::CreateInitialMutableObjects() {
   set_string_iterator_protector(*factory->NewProtector());
   set_string_length_protector(*factory->NewProtector());
   set_string_wrapper_to_primitive_protector(*factory->NewProtector());
-  set_number_string_not_regexp_like_protector(*factory->NewProtector());
   set_typed_array_species_protector(*factory->NewProtector());
 
   set_serialized_objects(roots.empty_fixed_array());
@@ -1643,6 +1637,18 @@ void Heap::CreateInitialMutableObjects() {
     info = CreateSharedFunctionInfo(
         isolate_, Builtin::kPromiseAnyRejectElementClosure, 1);
     set_promise_any_reject_element_closure_shared_fun(*info);
+
+    info = CreateSharedFunctionInfo(
+        isolate_, Builtin::kPromiseAllKeyedResolveElementClosure, 1);
+    set_promise_all_keyed_resolve_element_closure_shared_fun(*info);
+
+    info = CreateSharedFunctionInfo(
+        isolate_, Builtin::kPromiseAllSettledKeyedResolveElementClosure, 1);
+    set_promise_all_settled_keyed_resolve_element_closure_shared_fun(*info);
+
+    info = CreateSharedFunctionInfo(
+        isolate_, Builtin::kPromiseAllSettledKeyedRejectElementClosure, 1);
+    set_promise_all_settled_keyed_reject_element_closure_shared_fun(*info);
   }
 
   // ProxyRevoke:

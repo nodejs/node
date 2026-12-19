@@ -259,14 +259,14 @@ void BytecodeExpectationsPrinter::PrintBytecodeOperand(
         *stream << 'U' << size_tag << '(';
         Runtime::FunctionId id =
             bytecode_iterator.GetRuntimeIdOperand(op_index);
-        *stream << "Runtime::k" << i::Runtime::FunctionForId(id)->name;
+        *stream << "Runtime::k" << i::Runtime::FunctionForId(id)->name();
         break;
       }
       case OperandType::kIntrinsicId: {
         *stream << 'U' << size_tag << '(';
         Runtime::FunctionId id =
             bytecode_iterator.GetIntrinsicIdOperand(op_index);
-        *stream << "Runtime::k" << i::Runtime::FunctionForId(id)->name;
+        *stream << "Runtime::k" << i::Runtime::FunctionForId(id)->name();
         break;
       }
       case OperandType::kNativeContextIndex: {

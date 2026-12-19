@@ -51,9 +51,14 @@ class Demangler {
   size_t buffer_len_ = 0;
 };
 
-void TypeStats::Dump() const {
+void TypeStats::Dump(const Isolate* isolate) const {
   Demangler d;
-  PrintF("===== TypeStats =====\n");
+  if (isolate) {
+    PrintF("===== TypeStats (isolate %p) =====\n",
+           static_cast<const void*>(isolate));
+  } else {
+    PrintF("===== TypeStats (isolate-independent) =====\n");
+  }
   PrintF("-------------+--------------+------------+--------+--------------\n");
   PrintF("       alloc |      dealloc |      count | sizeof | name\n");
   PrintF("-------------+--------------+------------+--------+--------------\n");

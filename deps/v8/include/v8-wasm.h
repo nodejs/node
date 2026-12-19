@@ -21,7 +21,6 @@
 
 namespace v8 {
 
-class ArrayBuffer;
 class ArrayBufferBase;
 class Promise;
 
@@ -33,39 +32,38 @@ class NativeModule;
  * An owned byte buffer with associated size.
  */
 struct OwnedBuffer {
-  V8_DEPRECATED("Use as_span() instead")
-  std::unique_ptr<const uint8_t[]> buffer;
-  V8_DEPRECATED("Use as_span() instead")
-  size_t size = 0;
-
-  START_ALLOW_USE_DEPRECATED()
   OwnedBuffer() = default;
   ~OwnedBuffer() = default;
-
-  V8_DEPRECATED("Use as_span() instead; external construction is deprecated")
-  OwnedBuffer(std::unique_ptr<const uint8_t[]> buffer, size_t size)
-      : buffer(std::move(buffer)), size(size) {}
 
   OwnedBuffer(const OwnedBuffer&) = delete;
   OwnedBuffer& operator=(const OwnedBuffer&) = delete;
 
   OwnedBuffer(OwnedBuffer&& other) noexcept
-      : buffer(std::move(other.buffer)), size(std::exchange(other.size, 0)) {}
+      : buffer_(std::move(other.buffer_)),
+        size_(std::exchange(other.size_, 0)) {}
 
   OwnedBuffer& operator=(OwnedBuffer&& other) noexcept {
     if (this != &other) {
-      buffer = std::move(other.buffer);
-      size = std::exchange(other.size, 0);
+      buffer_ = std::move(other.buffer_);
+      size_ = std::exchange(other.size_, 0);
     }
     return *this;
   }
 
-  constexpr bool empty() const { return size == 0; }
+  constexpr bool empty() const { return size_ == 0; }
 
   constexpr std::span<const uint8_t> as_span() const {
-    return {buffer.get(), size};
+    return {buffer_.get(), size_};
   }
-  END_ALLOW_USE_DEPRECATED()
+
+ private:
+  friend class CompiledWasmModule;
+
+  OwnedBuffer(std::unique_ptr<const uint8_t[]> buffer, size_t size)
+      : buffer_(std::move(buffer)), size_(size) {}
+
+  std::unique_ptr<const uint8_t[]> buffer_;
+  size_t size_ = 0;
 };
 
 /**
@@ -104,11 +102,6 @@ class V8_EXPORT WasmMemoryObject : public Object {
  public:
   WasmMemoryObject() = delete;
 
-  /**
-   * Returns underlying ArrayBuffer.
-   */
-  V8_DEPRECATED("Use GetBuffer instead")
-  Local<ArrayBuffer> Buffer();
   /**
    * Returns underlying ArrayBuffer or SharedArrayBuffer.
    */
@@ -183,6 +176,34 @@ class V8_EXPORT WasmModuleObject : public Object {
   static MaybeLocal<WasmModuleObject> Compile(
       Isolate* isolate, std::span<const uint8_t> wire_bytes,
       const CompileOptions& options);
+
+  /**
+   * Deserialize a Wasm module from previously serialized bytes (produced by
+   * `CompiledWasmModule::Serialize()`) and the matching uncompiled wire bytes.
+   * Both `wire_bytes` and `serialized_bytes` must come from trusted,
+   * integrity-verified storage where the embedder guarantees `serialized_bytes`
+   * was produced by `Serialize()` for the exact same `wire_bytes` (mismatched
+   * or corrupted payloads are not safely rejected and will crash or cause
+   * undefined behavior). Both spans must remain valid and unmodified for the
+   * duration of the call (must not point into concurrently mutable or untrusted
+   * in-sandbox memory such as a JS `ArrayBuffer` or `SharedArrayBuffer`).
+   * Returns an empty `MaybeLocal` without throwing an exception if the
+   * serialized header is rejected (e.g. due to a V8 version, flag, or compile
+   * options mismatch) or if Wasm code generation is disallowed, in which case
+   * the caller should fall back to compiling the wire bytes.
+   */
+  static MaybeLocal<WasmModuleObject> Deserialize(
+      Isolate* isolate, std::span<const uint8_t> wire_bytes,
+      std::span<const uint8_t> serialized_bytes);
+
+  /**
+   * Deserialize a Wasm module from previously serialized bytes and the matching
+   * uncompiled wire bytes, applying the given compile options. See the 3-arg
+   * overload for trust, lifetime, and rejection semantics.
+   */
+  static MaybeLocal<WasmModuleObject> Deserialize(
+      Isolate* isolate, std::span<const uint8_t> wire_bytes,
+      std::span<const uint8_t> serialized_bytes, const CompileOptions& options);
 
   V8_INLINE static WasmModuleObject* Cast(Value* value) {
 #ifdef V8_ENABLE_CHECKS

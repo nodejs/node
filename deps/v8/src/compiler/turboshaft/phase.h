@@ -5,30 +5,22 @@
 #ifndef V8_COMPILER_TURBOSHAFT_PHASE_H_
 #define V8_COMPILER_TURBOSHAFT_PHASE_H_
 
+#include <iosfwd>
+#include <memory>
 #include <optional>
+#include <string>
 #include <type_traits>
 
-#include "src/base/contextual.h"
-#include "src/base/strong-alias.h"
 #include "src/base/template-meta-programming/functional.h"
 #include "src/codegen/assembler.h"
-#include "src/codegen/optimized-compilation-info.h"
 #include "src/common/globals.h"
-#include "src/compiler/access-info.h"
-#include "src/compiler/backend/instruction.h"
-#include "src/compiler/compilation-dependencies.h"
-#include "src/compiler/compiler-source-position-table.h"
-#include "src/compiler/node-origin-table.h"
-#include "src/compiler/osr.h"
 #include "src/compiler/phase.h"
-#include "src/compiler/turboshaft/builtin-compiler.h"
 #include "src/compiler/turboshaft/graph.h"
-#include "src/compiler/turboshaft/sidetable.h"
 #include "src/compiler/turboshaft/zone-with-name.h"
+#include "src/handles/handles.h"
+#include "src/handles/maybe-handles.h"
 #include "src/interpreter/interpreter.h"
 #include "src/logging/runtime-call-stats.h"
-#include "src/zone/accounting-allocator.h"
-#include "src/zone/zone.h"
 
 #define DECL_TURBOSHAFT_PHASE_CONSTANTS_IMPL(Name, CallStatsName,             \
                                              SynchronizationPointName)        \
@@ -57,12 +49,34 @@
   }
 
 namespace v8::internal {
+class AccountingAllocator;
+class CodeTracer;
+class Isolate;
+class OptimizedCompilationInfo;
+class RegisterConfiguration;
 class WasmTrustedInstanceData;
-}
+class Zone;
+#if V8_ENABLE_WEBASSEMBLY
+namespace wasm {
+struct WasmModule;
+}  // namespace wasm
+#endif
+}  // namespace v8::internal
 
 namespace v8::internal::compiler {
+class CallDescriptor;
+class CodeGenerator;
+class CompilationDependencies;
+class CompilationDependency;
+class Frame;
+class InstructionSequence;
+class JSHeapBroker;
+class Linkage;
+class NodeOriginTable;
+class OsrHelper;
 class RegisterAllocationData;
 class Schedule;
+class SourcePositionTable;
 class TurbofanPipelineStatistics;
 }  // namespace v8::internal::compiler
 
@@ -147,7 +161,8 @@ struct GraphComponent : public ComponentWithZone<kGraphZoneName> {
 };
 
 struct CodegenComponent : public ComponentWithZone<kCodegenZoneName> {
-  using ComponentWithZone::ComponentWithZone;
+  V8_EXPORT_PRIVATE explicit CodegenComponent(ZoneStats* zone_stats);
+  V8_EXPORT_PRIVATE ~CodegenComponent();
 
   Pointer<Frame> frame = nullptr;
   std::unique_ptr<CodeGenerator> code_generator;
@@ -196,22 +211,8 @@ class V8_EXPORT_PRIVATE PipelineData {
                         TurboshaftPipelineKind pipeline_kind, Isolate* isolate,
                         OptimizedCompilationInfo* info,
                         const AssemblerOptions& assembler_options,
-                        int start_source_position = kNoSourcePosition)
-      : zone_stats_(zone_stats),
-        compilation_zone_(zone_stats, kCompilationZoneName),
-        pipeline_kind_(pipeline_kind),
-        isolate_(isolate),
-        info_(info),
-        debug_name_(info_ ? info_->GetDebugName() : std::unique_ptr<char[]>{}),
-        start_source_position_(start_source_position),
-        assembler_options_(assembler_options) {
-#if V8_ENABLE_WEBASSEMBLY
-    if (info != nullptr) {
-      DCHECK_EQ(assembler_options_.is_wasm,
-                info->IsWasm() || info->IsWasmBuiltin());
-    }
-#endif
-  }
+                        int start_source_position = kNoSourcePosition);
+  ~PipelineData();
 
   void InitializeBrokerAndDependencies(std::shared_ptr<JSHeapBroker> broker,
                                        CompilationDependencies* dependencies) {
@@ -233,33 +234,13 @@ class V8_EXPORT_PRIVATE PipelineData {
   }
 
   void InitializeGraphComponent(SourcePositionTable* source_positions,
-                                Graph::Origin origin) {
-    DCHECK(!graph_component_.has_value());
-    graph_component_.emplace(zone_stats_);
-    auto& zone = graph_component_->zone;
-    graph_component_->graph = zone.New<Graph>(zone, origin);
-    graph_component_->source_positions =
-        GraphComponent::Pointer<SourcePositionTable>(source_positions);
-    if (info_ && info_->trace_turbo_json()) {
-      graph_component_->node_origins = zone.New<NodeOriginTable>(zone);
-    }
-  }
+                                Graph::Origin origin);
 
   void InitializeGraphComponentWithGraphZone(
       ZoneWithName<kGraphZoneName> graph_zone,
       ZoneWithNamePointer<SourcePositionTable, kGraphZoneName> source_positions,
       ZoneWithNamePointer<NodeOriginTable, kGraphZoneName> node_origins,
-      Graph::Origin origin) {
-    DCHECK(!graph_component_.has_value());
-    graph_component_.emplace(std::move(graph_zone));
-    auto& zone = graph_component_->zone;
-    graph_component_->graph = zone.New<Graph>(zone, origin);
-    graph_component_->source_positions = source_positions;
-    graph_component_->node_origins = node_origins;
-    if (!graph_component_->node_origins && info_ && info_->trace_turbo_json()) {
-      graph_component_->node_origins = zone.New<NodeOriginTable>(zone);
-    }
-  }
+      Graph::Origin origin);
 
   void ClearGraphComponent() {
     DCHECK(graph_component_.has_value());
@@ -280,39 +261,9 @@ class V8_EXPORT_PRIVATE PipelineData {
     codegen_component_.reset();
   }
 
-  void InitializeCodeGenerator(Linkage* linkage) {
-    DCHECK(codegen_component_.has_value());
-    CodegenComponent& cg = *codegen_component_;
-    DCHECK_NULL(codegen_component_->code_generator);
-#if V8_ENABLE_WEBASSEMBLY
-    DCHECK_EQ(assembler_options_.is_wasm,
-              info()->IsWasm() || info()->IsWasmBuiltin());
-#endif
-    std::optional<OsrHelper> osr_helper;
-    if (cg.osr_helper) osr_helper = *cg.osr_helper;
-    cg.code_generator = std::make_unique<CodeGenerator>(
-        cg.zone, cg.frame, linkage, sequence(), info_, isolate_,
-        std::move(osr_helper), start_source_position_,
-        cg.jump_optimization_info, assembler_options_, info_->builtin(),
-        cg.max_unoptimized_frame_height, cg.max_pushed_argument_count,
-        v8_flags.trace_turbo_stack_accesses ? debug_name_.get() : nullptr);
-  }
+  void InitializeCodeGenerator(Linkage* linkage);
 
-  void InitializeInstructionComponent(const CallDescriptor* call_descriptor) {
-    DCHECK(!instruction_component_.has_value());
-    instruction_component_.emplace(zone_stats());
-    auto& zone = instruction_component_->zone;
-    InstructionBlocks* instruction_blocks =
-        InstructionSequence::InstructionBlocksFor(zone, graph());
-    instruction_component_->sequence =
-        zone.New<InstructionSequence>(isolate(), zone, instruction_blocks);
-    if (call_descriptor && call_descriptor->RequiresFrameAsIncoming()) {
-      instruction_component_->sequence->instruction_blocks()[0]
-          ->mark_needs_frame();
-    } else {
-      DCHECK(call_descriptor->CalleeSavedFPRegisters().is_empty());
-    }
-  }
+  void InitializeInstructionComponent(const CallDescriptor* call_descriptor);
 
   void InitializeInstructionComponentWithSequence(
       InstructionSequence* sequence) {
@@ -542,20 +493,7 @@ class V8_EXPORT_PRIVATE PipelineData {
     return pipeline_kind() == TurboshaftPipelineKind::kJSToWasm;
   }
 
-  void InitializeFrameData(CallDescriptor* call_descriptor) {
-    DCHECK(codegen_component_.has_value());
-    DCHECK_NULL(codegen_component_->frame);
-    int fixed_frame_size = 0;
-    if (call_descriptor != nullptr) {
-      fixed_frame_size =
-          call_descriptor->CalculateFixedFrameSize(info()->code_kind());
-    }
-    codegen_component_->frame = codegen_component_->zone.New<Frame>(
-        fixed_frame_size, codegen_component_->zone);
-    if (codegen_component_->osr_helper) {
-      codegen_component_->osr_helper->SetupFrame(codegen_component_->frame);
-    }
-  }
+  void InitializeFrameData(CallDescriptor* call_descriptor);
 
   void set_source_position_output(std::string source_position_output) {
     source_position_output_ = std::move(source_position_output);

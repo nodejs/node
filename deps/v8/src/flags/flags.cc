@@ -9,9 +9,12 @@
 #include <cctype>
 #include <cerrno>
 #include <cinttypes>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
+#include <iterator>
+#include <limits>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -337,36 +340,33 @@ Flag flags[] = {
 #undef FLAG_MODE_META
 };
 
-constexpr size_t kNumFlags = arraysize(flags);
+constexpr size_t kNumFlags = std::size(flags);
 
 base::Vector<Flag> Flags() { return base::ArrayVector(flags); }
 
 namespace {
 
-// Metadata for every flag (including aliases).
-struct FlagMetadata {
-  // The name of the flag (primary or alias).
-  const char* name;
-  // The description of the flag.
-  const char* comment;
-  // Index of the primary flag in the global 'flags' array (skipping aliases).
-  int flag_index;
-  // Index of the primary flag in this 'kFlagsMetadata' array.
-  int canonical_index;
+// Pack NUL-terminated `name\0comment\0` pairs into `kFlagsStringPool` and use
+// offsets into it within `kFlagsMetadata`.
+// The string pool is more efficient than raw strings (by avoiding pointers).
+// `ComputeFlagsMetadata()` is `consteval`, so raw pointer tables are never
+// emitted into the binary.
+struct RawFlagMetadata {
+  std::string_view name;
+  std::string_view primary;
+  std::string_view comment;
 };
 
-constexpr auto kFlagsMetadata = []() {
-  struct RawMetadata {
-    const char* name;
-    const char* primary;
-    const char* comment;
-  };
-  constexpr RawMetadata raw[] = {
-#define FLAG_MODE_APPLY(ctype, nam, primary, cmt)    \
-  [] {                                               \
-    static_assert(#nam[0] != 'n' || #nam[1] != 'o',  \
-                  "Flags must not start with 'no'"); \
-    return RawMetadata{#nam, #primary, cmt};         \
+// `comment ? comment : ""` normalizes null descriptions so every entry maps to
+// a valid NUL-terminated string in `kFlagsStringPool`.
+consteval auto MakeRawFlagsMetadata() {
+  return std::to_array<RawFlagMetadata>({
+#define FLAG_MODE_APPLY(ctype, nam, primary, cmt)                   \
+  [] {                                                              \
+    static_assert(#nam[0] != 'n' || #nam[1] != 'o',                 \
+                  "Flags must not start with 'no'");                \
+    const char* comment = cmt;                                      \
+    return RawFlagMetadata{#nam, #primary, comment ? comment : ""}; \
   }(),
 #define FLAG_MODE_INCLUDE_READONLY
 #define FLAG_MODE_INCLUDE_ALIASES
@@ -374,51 +374,117 @@ constexpr auto kFlagsMetadata = []() {
 #undef FLAG_MODE_INCLUDE_ALIASES
 #undef FLAG_MODE_INCLUDE_READONLY
 #undef FLAG_MODE_APPLY
-  };
+  });
+}
 
-  constexpr size_t kNumFlagsPlusAliases = arraysize(raw);
-  std::array<FlagMetadata, kNumFlagsPlusAliases> metadata{};
+// Number of flags plus aliases.
+constexpr size_t kNumAllFlags =
+    std::tuple_size<decltype(MakeRawFlagsMetadata())>::value;
+static_assert(kNumFlags <= kNumAllFlags);
+static_assert(kNumAllFlags <= std::numeric_limits<int16_t>::max());
 
-  // First pass: identify and initialize primary flags.
-  int next_flag_index = 0;
-  for (size_t i = 0; i < kNumFlagsPlusAliases; ++i) {
-    if (raw[i].primary[0] != '\0') continue;  // Skip aliases.
-    metadata[i] = {raw[i].name, raw[i].comment, next_flag_index++,
-                   static_cast<int>(i)};
+// Metadata for every flag (including aliases). Each entry's `name\0comment\0`
+// pair is packed into `kFlagsStringPool` at `name_offset`, so this table
+// contains no pointers and needs no dynamic relocations.
+struct CompactFlagMetadata {
+  constexpr const char* name() const;
+  constexpr const char* comment() const;
+
+  uint32_t name_offset;
+  // Index of the primary flag in the global 'flags' array (skipping aliases).
+  int16_t flag_index;
+  // Index of the primary flag in this 'kFlagsMetadata' array.
+  int16_t canonical_index;
+};
+static_assert(sizeof(CompactFlagMetadata) == 8);
+
+// Holds both the offset table and required pool byte count because
+// `kFlagsStringPool`'s `std::array<char, N>` length must be a compile-time
+// constant known before copying the strings into the buffer.
+struct ComputedFlagsMetadata {
+  std::array<CompactFlagMetadata, kNumAllFlags> metadata;
+  size_t string_pool_bytes;
+};
+
+consteval ComputedFlagsMetadata ComputeFlagsMetadata() {
+  auto raw = MakeRawFlagsMetadata();
+  ComputedFlagsMetadata result{};
+  int16_t next_flag_index = 0;
+
+  // First pass: assign string offsets and initialize primary flags.
+  for (size_t i = 0; i < kNumAllFlags; ++i) {
+    result.metadata[i].name_offset =
+        static_cast<uint32_t>(result.string_pool_bytes);
+    result.string_pool_bytes +=
+        raw[i].name.size() + 1 + raw[i].comment.size() + 1;
+    if (raw[i].primary.empty()) {
+      result.metadata[i].flag_index = next_flag_index++;
+      result.metadata[i].canonical_index = static_cast<int16_t>(i);
+    }
   }
 
   // Second pass: initialize aliases by finding their primary flag.
-  for (size_t i = 0; i < kNumFlagsPlusAliases; ++i) {
-    if (raw[i].primary[0] == '\0') continue;  // Skip primary flags.
-    int primary_index = -1;
-    for (size_t j = 0; j < kNumFlagsPlusAliases; ++j) {
-      if (raw[j].primary[0] != '\0') continue;  // Skip aliases.
-      if (FlagHelpers::FlagNamesCmp(raw[j].name, raw[i].primary) == 0) {
-        primary_index = static_cast<int>(j);
+  for (size_t i = 0; i < kNumAllFlags; ++i) {
+    if (raw[i].primary.empty()) continue;
+    int16_t primary_index = -1;
+    for (size_t j = 0; j < kNumAllFlags; ++j) {
+      if (!raw[j].primary.empty()) continue;
+      if (FlagHelpers::FlagNamesCmp(raw[j].name.data(),
+                                    raw[i].primary.data()) == 0) {
+        primary_index = static_cast<int16_t>(j);
         break;
       }
     }
-    DCHECK_NE(-1, primary_index);
-    metadata[i] = {raw[i].name, raw[i].comment,
-                   metadata[primary_index].flag_index,
-                   static_cast<int>(primary_index)};
+    DCHECK_NE(int16_t{-1}, primary_index);
+    result.metadata[i].flag_index = result.metadata[primary_index].flag_index;
+    result.metadata[i].canonical_index = primary_index;
   }
 
-  return metadata;
+  return result;
+}
+
+constexpr ComputedFlagsMetadata kComputedFlagsMetadata = ComputeFlagsMetadata();
+constexpr auto kFlagsMetadata = kComputedFlagsMetadata.metadata;
+constexpr size_t kFlagsStringPoolBytes =
+    kComputedFlagsMetadata.string_pool_bytes;
+
+// Value-initializing `pool{}` fills every byte with '\0', so copying
+// `name.size()` / `comment.size()` characters leaves every string
+// NUL-terminated without writing terminators explicitly.
+constexpr auto kFlagsStringPool = []() consteval {
+  static_assert(uint64_t{kFlagsStringPoolBytes} <=
+                std::numeric_limits<uint32_t>::max());
+  auto raw = MakeRawFlagsMetadata();
+  std::array<char, kFlagsStringPoolBytes> pool{};
+  for (size_t i = 0; i < kNumAllFlags; ++i) {
+    char* dst = pool.data() + kFlagsMetadata[i].name_offset;
+    raw[i].name.copy(dst, raw[i].name.size());
+    raw[i].comment.copy(dst + raw[i].name.size() + 1, raw[i].comment.size());
+  }
+  return pool;
 }();
 
-// Number of flags plus aliases.
-constexpr size_t kNumAllFlags = kFlagsMetadata.size();
+constexpr const char* CompactFlagMetadata::name() const {
+  return &kFlagsStringPool[name_offset];
+}
+
+constexpr const char* CompactFlagMetadata::comment() const {
+  const char* n = name();
+  return n + std::char_traits<char>::length(n) + 1;
+}
 
 // Pre-computed tables for efficient flag management.
 constexpr std::array<int, kNumAllFlags> kSortedFlagIndices = []() {
   std::array<int, kNumAllFlags> indices{};
+  // Pre-populating `names` avoids repeated `CompactFlagMetadata::name()` calls
+  // inside the `std::sort` comparator during `constexpr` evaluation.
+  std::array<const char*, kNumAllFlags> names{};
   for (size_t i = 0; i < kNumAllFlags; ++i) {
     indices[i] = static_cast<int>(i);
+    names[i] = kFlagsMetadata[i].name();
   }
-  std::sort(indices.begin(), indices.end(), [](int i, int j) {
-    return FlagHelpers::FlagNamesCmp(kFlagsMetadata[i].name,
-                                     kFlagsMetadata[j].name) < 0;
+  std::sort(indices.begin(), indices.end(), [&](int i, int j) {
+    return FlagHelpers::FlagNamesCmp(names[i], names[j]) < 0;
   });
   return indices;
 }();
@@ -438,7 +504,7 @@ constexpr std::array<int, kNumFlags> kPrimaryToAllIndices = []() {
 // Crashes for not existing names.
 constexpr int FindFlagIndexByName(const char* name) {
   for (size_t i = 0; i < kNumAllFlags; ++i) {
-    if (FlagHelpers::EqualNames(kFlagsMetadata[i].name, name)) {
+    if (FlagHelpers::EqualNames(kFlagsMetadata[i].name(), name)) {
       return kFlagsMetadata[i].flag_index;
     }
   }
@@ -450,13 +516,13 @@ constexpr int FindFlagIndexByName(const char* name) {
 const char* Flag::name() const {
   size_t index = this - flags;
   DCHECK_LT(index, kNumFlags);
-  return kFlagsMetadata[kPrimaryToAllIndices[index]].name;
+  return kFlagsMetadata[kPrimaryToAllIndices[index]].name();
 }
 
 const char* Flag::comment() const {
   size_t index = this - flags;
   DCHECK_LT(index, kNumFlags);
-  return kFlagsMetadata[kPrimaryToAllIndices[index]].comment;
+  return kFlagsMetadata[kPrimaryToAllIndices[index]].comment();
 }
 
 // Optimized look-up of flags by name using binary search. Returns the canonical
@@ -466,11 +532,11 @@ Flag* GetFlagByName(const char* name, bool allow_suffix) {
   auto it = std::upper_bound(
       kSortedFlagIndices.begin(), kSortedFlagIndices.end(), name,
       [](const char* name, int idx) {
-        return FlagHelpers::FlagNamesCmp(name, kFlagsMetadata[idx].name) < 0;
+        return FlagHelpers::FlagNamesCmp(name, kFlagsMetadata[idx].name()) < 0;
       });
   if (it == kSortedFlagIndices.begin()) return nullptr;
   int idx = *(--it);
-  const char* found_name = kFlagsMetadata[idx].name;
+  const char* found_name = kFlagsMetadata[idx].name();
   if (allow_suffix) {
     if (!FlagHelpers::EqualNameWithSuffix(found_name, name)) return nullptr;
   } else {
@@ -664,13 +730,19 @@ uint32_t ComputeFlagListHash() {
     // code caching.
     if (flag.PointsTo(&v8_flags.random_seed)) continue;
     if (flag.PointsTo(&v8_flags.predictable)) continue;
+    // --expose-gc only adds the gc() extension and permits testing GCs.
+    if (flag.PointsTo(&v8_flags.expose_gc)) continue;
+    if (flag.PointsTo(&v8_flags.expose_gc_as)) continue;
 
     // These flags are not relevant for code caching and are often set by
     // embedders to tune memory usage.
-    if (flag.PointsTo(&v8_flags.max_old_space_size) ||
+    if (flag.PointsTo(&v8_flags.min_old_space_size) ||
+        flag.PointsTo(&v8_flags.max_old_space_size) ||
         flag.PointsTo(&v8_flags.min_semi_space_size) ||
         flag.PointsTo(&v8_flags.max_semi_space_size) ||
-        flag.PointsTo(&v8_flags.max_heap_size)) {
+        flag.PointsTo(&v8_flags.max_heap_size) ||
+        flag.PointsTo(&v8_flags.initial_old_space_size) ||
+        flag.PointsTo(&v8_flags.initial_heap_size)) {
       continue;
     }
 
@@ -690,7 +762,6 @@ uint32_t ComputeFlagListHash() {
 #endif
         flag.PointsTo(&v8_flags.parallel_scavenge) ||
         flag.PointsTo(&v8_flags.concurrent_marking) ||
-        flag.PointsTo(&v8_flags.concurrent_minor_ms_marking) ||
         flag.PointsTo(&v8_flags.concurrent_array_buffer_sweeping) ||
         flag.PointsTo(&v8_flags.parallel_marking) ||
         flag.PointsTo(&v8_flags.concurrent_sweeping) ||
@@ -1061,19 +1132,21 @@ void FlagList::PrintHelp() {
         "  --            (captures all remaining args in JavaScript)\n\n";
   os << "Options:\n";
 
-  for (const FlagMetadata& entry : kFlagsMetadata) {
+  for (const CompactFlagMetadata& entry : kFlagsMetadata) {
     Flag* f = &flags[entry.flag_index];
-    os << "  " << FlagName{entry.name};
-    const FlagMetadata& canonical_entry = kFlagsMetadata[entry.canonical_index];
+    os << "  " << FlagName{entry.name()};
+    const CompactFlagMetadata& canonical_entry =
+        kFlagsMetadata[entry.canonical_index];
+    const char* comment = entry.comment();
     if (&entry != &canonical_entry) {
-      os << " (alias for " << FlagName{canonical_entry.name};
-      if (entry.comment && entry.comment[0] != '\0') {
-        os << ", " << entry.comment;
+      os << " (alias for " << FlagName{canonical_entry.name()};
+      if (comment[0] != '\0') {
+        os << ", " << comment;
       }
       os << ")\n";
     } else {
-      if (entry.comment && entry.comment[0] != '\0') {
-        os << " (" << entry.comment << ")";
+      if (comment[0] != '\0') {
+        os << " (" << comment << ")";
       }
       os << "\n        type: " << Type2String(f->type()) << "  default: " << *f
          << "\n";
@@ -1329,16 +1402,17 @@ class ImplicationProcessor {
   }
 
   // Called from {DEFINE_*_IMPLICATION} in flag-definitions.h, when the
-  // conclusion flag is read-only (note this is the const overload of the
-  // function just above).
-  template <class T>
+  // conclusion flag is read-only.
+  template <class ReadOnlyFlag>
+    requires requires { typename ReadOnlyFlag::is_readonly_flag; }
   bool TriggerImplication(bool premise, const char* premise_name,
-                          const FlagValue<T>* conclusion_value,
-                          const char* conclusion_name, T value,
+                          const ReadOnlyFlag* conclusion_value,
+                          const char* conclusion_name,
+                          typename ReadOnlyFlag::underlying_type value,
                           ImplicationStrength strength) {
     if (!premise) return false;
     Flag* conclusion_flag = FindImplicationFlagByName(conclusion_name);
-    // Because this is the `const FlagValue*` overload:
+    // Because this is the read-only flag overload:
     DCHECK(conclusion_flag->IsReadOnly());
     if (!conclusion_flag->CheckFlagChange(
             strength == kWeakImplication ? Flag::SetBy::kWeakImplication
@@ -1348,7 +1422,10 @@ class ImplicationProcessor {
     }
     // Must equal the default value, otherwise CheckFlagChange should've
     // returned false.
-    DCHECK(FlagValueEquals(value, conclusion_flag->GetDefaultValue<T>()));
+    DCHECK(FlagValueEquals(
+        value,
+        conclusion_flag
+            ->GetDefaultValue<typename ReadOnlyFlag::underlying_type>()));
     return true;
   }
 
@@ -1481,7 +1558,6 @@ void FlagList::ResolveContradictionsWhenFuzzing() {
                 turboshaft_assert_types);
   CONTRADICTION(turboshaft, stress_concurrent_inlining);
   CONTRADICTION(turboshaft, stress_concurrent_inlining_attach_code);
-  CONTRADICTION(minor_ms, handle_weak_ref_weakly_in_minor_gc);
 
   // These stresses enable additional CHECKs that are classified as
   // non-issues by the sandbox fuzzer crash filters, and hence may result in
@@ -1490,6 +1566,12 @@ void FlagList::ResolveContradictionsWhenFuzzing() {
   CONTRADICTION(stress_lazy_source_positions, sandbox_testing);
   CONTRADICTION(stress_lazy, sandbox_fuzzing);
   CONTRADICTION(stress_lazy, sandbox_testing);
+
+  // --hole-fuzzing intentionally leaks Hole values into JS expressions,
+  // violating the type invariants checked by --assert-types and
+  // --maglev-assert-types.
+  CONTRADICTION(assert_types, hole_fuzzing);
+  CONTRADICTION(maglev_assert_types, hole_fuzzing);
 
   // List of flags that shouldn't be used when --fuzzing or
   // --correctness-fuzzer-suppressions is passed. These flags will be reset
@@ -1526,9 +1608,6 @@ void FlagList::ResolveContradictionsWhenFuzzing() {
   // https://crbug.com/369974230
   RESET_WHEN_FUZZING(expose_async_hooks);
 
-  // https://crbug.com/371061101
-  RESET_WHEN_FUZZING(parallel_compile_tasks_for_lazy);
-
   // https://crbug.com/366671002
   RESET_WHEN_FUZZING(stress_snapshot);
 
@@ -1544,6 +1623,7 @@ void FlagList::ResolveContradictionsWhenFuzzing() {
     CHECK(!flag1->PointsTo(&v8_flags.correctness_fuzzer_suppressions));
     CHECK(
         !flag1->PointsTo(&v8_flags.correctness_fuzzer_cross_arch_suppressions));
+    CHECK(!flag1->PointsTo(&v8_flags.hole_fuzzing));
     CHECK(!flag1->PointsTo(&v8_flags.sandbox_fuzzing));
     CHECK(!flag1->PointsTo(&v8_flags.sandbox_testing));
     CHECK(!flag1->PointsTo(&v8_flags.run_as_security_poc));

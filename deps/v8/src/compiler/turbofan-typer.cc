@@ -264,7 +264,6 @@ class Typer::Visitor : public Reducer {
       DECLARE_IMPOSSIBLE_CASE(SignExtendWord16ToInt64)
       DECLARE_IMPOSSIBLE_CASE(SignExtendWord32ToInt64)
       DECLARE_IMPOSSIBLE_CASE(StackPointerGreaterThan)
-      DECLARE_IMPOSSIBLE_CASE(TraceInstruction)
 
 #undef DECLARE_IMPOSSIBLE_CASE
       UNREACHABLE();
@@ -2231,7 +2230,7 @@ Type Typer::Visitor::TypeJSGeneratorRestoreRegister(Node* node) {
   return Type::Any();
 }
 
-Type Typer::Visitor::TypeJSGeneratorRestoreInputOrDebugPos(Node* node) {
+Type Typer::Visitor::TypeJSGeneratorRestoreInput(Node* node) {
   return Type::Any();
 }
 

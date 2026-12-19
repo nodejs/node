@@ -34,6 +34,12 @@ class Counters;
  *  - An evacuation entry, tagged with the kEvacuationEntryTag and containing
  *    the address of the CppHeapPointerSlot referencing the entry that will be
  *    evacuated into this entry.
+ *
+ * When V8_COMPRESS_CPPHEAP_POINTERS is enabled (x64 with pointer compression
+ * and LA57), a 57-bit address cannot fit alongside the 15-bit tag and 1-bit
+ * mark bit. Regular entries therefore store an offset from CagedHeapBase, and
+ * evacuation entries store the handle location compressed relative to the V8
+ * heap cage base.
  */
 struct CppHeapPointerTableEntry {
   // Make this entry a cpp heap pointer entry containing the given pointer
@@ -76,13 +82,9 @@ struct CppHeapPointerTableEntry {
   // Returns true if this entry contains an evacuation entry.
   inline bool HasEvacuationEntry() const;
 
-  // Copy the content of the provided entry into this entry.
-  inline void CopyFrom(const CppHeapPointerTableEntry& other);
-
-  // Move the content of this entry into the provided entry, possibly clearing
-  // the marking bit. Used during table compaction and during promotion.
-  // Invalidates the source entry.
-  inline void Evacuate(CppHeapPointerTableEntry& dest, EvacuateMarkMode mode);
+  // Move the content of this entry into the provided entry. Used during table
+  // compaction and during promotion. Invalidates the source entry.
+  inline void Evacuate(CppHeapPointerTableEntry& dest);
 
   // Mark this entry as alive during table garbage collection. Returns true if
   // the entry transitioned from un-marked to marked, and false otherwise.
@@ -108,7 +110,36 @@ struct CppHeapPointerTableEntry {
     static constexpr TagType kEvacuationEntryTag =
         CppHeapPointerTag::kEvacuationEntryTag;
   };
-  using Payload = TaggedPayload<CppHeapPointerTablePayloadTaggingScheme>;
+  struct Payload
+      : private TaggedPayload<CppHeapPointerTablePayloadTaggingScheme> {
+    using Base = TaggedPayload<CppHeapPointerTablePayloadTaggingScheme>;
+
+    using Base::ClearMarkBit;
+    using Base::ContainsEvacuationEntry;
+    using Base::ContainsFreelistLink;
+    using Base::ContainsPointer;
+    using Base::ExtractFreelistLink;
+    using Base::ExtractTag;
+    using Base::HasMarkBitSet;
+    using Base::IsTaggedWith;
+    using Base::IsTaggedWithTagIn;
+    using Base::kTagAndMarkBitMask;
+    using Base::SetMarkBit;
+
+    static inline Payload ForPointer(Address value, CppHeapPointerTag tag);
+    static inline Payload ForEvacuationEntry(Address handle_location);
+    static inline Payload ForFreelistEntry(uint32_t next_entry_index);
+    static inline Payload ForZappedEntry();
+
+    inline Address DecodePointer(CppHeapPointerTagRange tag_range) const;
+    inline Address ExtractEvacuationEntryHandleLocation() const;
+
+    bool operator==(Payload other) const { return Base::operator==(other); }
+    bool operator!=(Payload other) const { return Base::operator!=(other); }
+
+   private:
+    using Base::Base;
+  };
 
  public:
   static constexpr uint64_t kTagAndMarkBitMask = Payload::kTagAndMarkBitMask;
@@ -198,12 +229,6 @@ class V8_EXPORT_PRIVATE CppHeapPointerTable
   inline CppHeapPointerHandle AllocateAndInitializeEntry(Space* space,
                                                          Address initial_value,
                                                          CppHeapPointerTag tag);
-
-  // Duplicates an entry, returning a handle to the new entry.
-  //
-  // This method is atomic and can be called from background threads.
-  inline CppHeapPointerHandle DuplicateEntry(Space* space,
-                                             CppHeapPointerHandle handle);
 
   // Marks the specified entry as alive.
   //

@@ -108,7 +108,8 @@ namespace compiler {
   V(Loong64Ctz_w)                                    \
   V(Loong64Popcnt_d)                                 \
   V(Loong64Popcnt_w)                                 \
-  V(Loong64Mov)                                      \
+  V(Loong64Mov64)                                    \
+  V(Loong64Mov32)                                    \
   V(Loong64Tst)                                      \
   V(Loong64Cmp32)                                    \
   V(Loong64Cmp32Eq)                                  \
@@ -179,7 +180,6 @@ namespace compiler {
   V(Loong64Dbar)                                     \
   V(Loong64S128Const)                                \
   V(Loong64S128Zero)                                 \
-  V(Loong64S128AllOnes)                              \
   V(Loong64I32x4Splat)                               \
   V(Loong64I32x4ExtractLane)                         \
   V(Loong64I32x4ReplaceLane)                         \

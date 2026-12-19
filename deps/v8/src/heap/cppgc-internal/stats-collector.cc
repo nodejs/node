@@ -70,36 +70,29 @@ void StatsCollector::NotifySafePointForTesting() {
 }
 
 void StatsCollector::AllocatedObjectSizeSafepointImpl() {
-  allocated_bytes_since_end_of_marking_ +=
-      static_cast<int64_t>(allocated_bytes_since_safepoint_) -
-      static_cast<int64_t>(explicitly_freed_bytes_since_safepoint_);
+  const int64_t delta = allocated_bytes_since_safepoint_ -
+                        explicitly_freed_bytes_since_safepoint_;
+  allocated_bytes_since_end_of_marking_ += delta;
+  allocated_bytes_since_safepoint_ = 0;
+  explicitly_freed_bytes_since_safepoint_ = 0;
 
-  // Save the epoch to avoid clearing counters when a GC happened, see below.
-  const auto saved_epoch = current_.epoch;
+  // Save the count of completed markings so that if an observer finishes
+  // marking (and resets observers via `ResetAllocatedObjectSize()`), remaining
+  // observers receive a '0' update instead of the stale pre-GC delta.
+  const size_t saved_marking_completed_count = marking_completed_count_;
 
-  // These observer methods may start or finalize GC. In case they trigger a
-  // final GC pause, the delta counters are reset there and the following
-  // observer calls are called with '0' updates.
-  ForAllAllocationObservers([this](AllocationObserver* observer) {
-    // Recompute delta here so that a GC finalization is able to clear the
-    // delta for other observer calls.
-    int64_t delta = allocated_bytes_since_safepoint_ -
-                    explicitly_freed_bytes_since_safepoint_;
-    if (delta < 0) {
-      observer->AllocatedObjectSizeDecreased(static_cast<size_t>(-delta));
+  ForAllAllocationObservers([this, delta, saved_marking_completed_count](
+                                AllocationObserver* observer) {
+    const int64_t observer_delta =
+        saved_marking_completed_count == marking_completed_count_ ? delta : 0;
+    if (observer_delta < 0) {
+      observer->AllocatedObjectSizeDecreased(
+          static_cast<size_t>(-observer_delta));
     } else {
-      observer->AllocatedObjectSizeIncreased(static_cast<size_t>(delta));
+      observer->AllocatedObjectSizeIncreased(
+          static_cast<size_t>(observer_delta));
     }
   });
-  // Only clear the counters when no garbage collection happened. In case of a
-  // garbage collection in the callbacks, the counters have been cleared by
-  // `NotifyMarkingFinished()`. In addition, atomic sweeping may have already
-  // allocated new memory which would be dropped from accounting in case
-  // of clearing here.
-  if (saved_epoch == current_.epoch) {
-    allocated_bytes_since_safepoint_ = 0;
-    explicitly_freed_bytes_since_safepoint_ = 0;
-  }
 }
 
 StatsCollector::Event::Event() {
@@ -135,6 +128,7 @@ void StatsCollector::NotifyMarkingCompleted(size_t marked_bytes) {
       explicitly_freed_bytes_since_safepoint_;
   allocated_bytes_since_safepoint_ = 0;
   explicitly_freed_bytes_since_safepoint_ = 0;
+  marking_completed_count_++;
 
   if (current_.collection_type == CollectionType::kMajor) {
     marked_bytes_so_far_ = 0;
@@ -352,34 +346,28 @@ void StatsCollector::NotifyFreedMemory(int64_t size) {
 #endif  // DEBUG
 }
 
-void StatsCollector::IncrementDiscardedMemory(size_t value) {
-  const size_t old =
-      discarded_bytes_.fetch_add(value, std::memory_order_relaxed);
+void StatsCollector::IncrementPurgedMemory(size_t value) {
+  const size_t old = purged_bytes_.fetch_add(value, std::memory_order_relaxed);
   DCHECK_GE(old + value, old);
   USE(old);
 }
 
-void StatsCollector::DecrementDiscardedMemory(size_t value) {
-  const size_t old =
-      discarded_bytes_.fetch_sub(value, std::memory_order_relaxed);
+void StatsCollector::DecrementPurgedMemory(size_t value) {
+  const size_t old = purged_bytes_.fetch_sub(value, std::memory_order_relaxed);
   DCHECK_GE(old, old - value);
   USE(old);
 }
 
-void StatsCollector::ResetDiscardedMemory() {
-  discarded_bytes_.store(0, std::memory_order_relaxed);
-}
-
-size_t StatsCollector::discarded_memory_size() const {
-  return discarded_bytes_.load(std::memory_order_relaxed);
+size_t StatsCollector::purged_memory_size() const {
+  return purged_bytes_.load(std::memory_order_relaxed);
 }
 
 size_t StatsCollector::resident_memory_size() const {
   const auto allocated = allocated_memory_size();
-  const auto discarded = discarded_memory_size();
-  DCHECK_IMPLIES(allocated == 0, discarded == 0);
-  DCHECK_IMPLIES(allocated > 0, allocated > discarded);
-  return allocated - discarded;
+  const auto purged = purged_memory_size();
+  DCHECK_IMPLIES(allocated == 0, purged == 0);
+  DCHECK_IMPLIES(allocated > 0, allocated > purged);
+  return allocated - purged;
 }
 
 void StatsCollector::RecordHistogramSample(ScopeId scope_id_,

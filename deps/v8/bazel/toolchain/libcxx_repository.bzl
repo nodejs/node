@@ -88,17 +88,35 @@ cc_library(
         "-DLIBCXX_BUILDING_LIBCXXABI",
         "-iquote", "{REPO_PATH}/libc++/src/src",
         "-iquote", "{REPO_PATH}/libc++/src/src/filesystem",
-    ],
-    linkopts = [
-        "-lpthread",
-        "-lm",
-    ],
-    deps = [
-        ":libc++abi",
-    ],
+    ] + select({
+        "@platforms//os:macos": ["-fvisibility-global-new-delete=force-hidden"],
+        "@platforms//os:ios": ["-fvisibility-global-new-delete=force-hidden"],
+        "//conditions:default": [],
+    }),
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-lc++abi",
+            "-lpthread",
+        ],
+        "@platforms//os:ios": [
+            "-lc++abi",
+            "-lpthread",
+        ],
+        "//conditions:default": [
+            "-lpthread",
+            "-lm",
+        ],
+    }),
+    # Apple platforms link against the system libc++abi.dylib rather than
+    # building an in-tree copy (matching buildtools/third_party/libc++/BUILD.gn).
+    deps = select({
+        "@platforms//os:macos": [],
+        "@platforms//os:ios": [],
+        "//conditions:default": [":libc++abi"],
+    }),
     linkstatic = True,
 )
-'''.format(REPO_PATH=repo_path)
+'''.replace("{REPO_PATH}", repo_path)
     ctx.file("BUILD.bazel", build_content)
 
 libcxx_repository = repository_rule(

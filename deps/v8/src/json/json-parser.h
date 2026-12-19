@@ -371,9 +371,10 @@ class JsonParser final {
     HandleScope scope;
     uint32_t max_index;
     uint32_t elements;
-    // True if ParseFastJsonObjectProperties matched all property keys against
-    // the feedback map in exact sequence with no trailing properties. Used by
-    // BuildJsonObject for direct layout allocation.
+    // True if ParseFastJsonObjectProperties or ParseUnknownJsonObjectProperties
+    // matched all property keys against the feedback map in exact sequence with
+    // no trailing properties. Used by BuildJsonObject for direct layout
+    // allocation.
     bool fast_keys_matched;
 
    private:
@@ -644,9 +645,9 @@ class JsonParser final {
   MaybeHandle<Object> ParseJsonValue();
 
   V8_INLINE MaybeHandle<Object> ParseJsonValueRecursive(
-      Handle<Map> feedback = {});
+      DirectHandle<Map> feedback = {});
   MaybeHandle<Object> ParseJsonArray();
-  MaybeHandle<Object> ParseJsonObject(Handle<Map> feedback);
+  MaybeHandle<Object> ParseJsonObject(DirectHandle<Map> feedback);
   V8_INLINE bool ParseFastJsonObjectProperties(
       JsonContinuation* cont, MessageTemplate first_token_msg,
       Handle<DescriptorArray> descriptors, uint16_t nof_descriptors);
@@ -655,14 +656,23 @@ class JsonParser final {
   V8_INLINE bool ParseUnknownJsonObjectProperties(
       JsonContinuation* cont, MessageTemplate first_token_msg,
       Handle<DescriptorArray> descriptors, uint16_t nof_descriptors);
-  V8_INLINE bool ParseFastJsonPropertyValue(LocalCursor<Char>& cursor,
-                                            const JsonString& key);
+  V8_INLINE bool ParseFastJsonPropertyValue(
+      LocalCursor<Char>& cursor, const JsonString& key,
+      DirectHandle<DescriptorArray> descriptors,
+      InternalIndex descriptor_index);
   V8_INLINE MaybeHandle<Object> ParseFastJsonString(LocalCursor<Char>& cursor);
-  V8_INLINE bool ParseJsonPropertyValue(const JsonString& key);
+  V8_INLINE bool ParseJsonPropertyValue(const JsonString& key,
+                                        DirectHandle<Map> feedback = {});
   V8_INLINE bool FastKeyMatch(const uint8_t* key_chars, uint32_t key_length,
                               const Char* cursor);
   V8_INLINE bool FastKeyMatch(const uint8_t* key_chars, uint32_t key_length,
                               JsonString scanned_key);
+
+  V8_INLINE bool IsValidJsonFeedbackMap(Tagged<Map> map,
+                                        const DisallowGarbageCollection& no_gc);
+  V8_INLINE DirectHandle<Map> TryGetFieldTypeFeedback(
+      DirectHandle<DescriptorArray> descriptors,
+      InternalIndex descriptor_index);
 
   template <bool should_track_json_source>
   Handle<JSObject> BuildJsonObject(const JsonContinuation& cont,

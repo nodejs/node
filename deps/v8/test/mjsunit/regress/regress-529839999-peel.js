@@ -6,8 +6,8 @@
 
 // Same miscompile as regress-529839999.js, but with non-eager loop peeling
 // enabled: the deopt-frame use hints must still block truncation of `carried`
-// after the loop is peeled (the peeler's cloned deopt frames are registered so
-// RecomputePhiUseHintsProcessor sees them).
+// after the loop is peeled (RecomputePhiUseHintsProcessor walks the peeler's
+// cloned deopt frames directly).
 
 result = Infinity;
 function foo() {

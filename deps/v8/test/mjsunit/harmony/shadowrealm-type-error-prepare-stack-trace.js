@@ -117,7 +117,7 @@ Error.prepareStackTrace = (error) => {
 
     throw new Error('foo');
   `), [
-    "Error stack is not a string in ShadowRealm ([object Object]) (outside realm)",
+    "Error stack is not a string in ShadowRealm (#<Object>) (outside realm)",
   ]);
   assertEquals(1, shadowRealm.evaluate(`globalThis.prepareStackTraceCount`));
 }

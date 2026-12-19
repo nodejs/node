@@ -6,6 +6,8 @@ add_header_library(
     libc.src.__support.CPP.array
     libc.src.__support.CPP.string_view
     libc.src.__support.CPP.optional
+    libc.src.__support.macros.attributes
+    libc.src.__support.macros.config
 )
 
 # The table maps depend on message_mapper.
@@ -49,6 +51,8 @@ add_object_library(
     libc.src.__support.CPP.string_view
     libc.src.__support.CPP.stringstream
     libc.src.__support.integer_to_string
+    libc.src.__support.macros.attributes
+    libc.src.__support.macros.config
 )
 
 if(TARGET libc.include.signal)
@@ -67,5 +71,7 @@ if(TARGET libc.include.signal)
       libc.src.__support.CPP.string_view
       libc.src.__support.CPP.stringstream
       libc.src.__support.integer_to_string
+      libc.src.__support.macros.attributes
+      libc.src.__support.macros.config
   )
 endif()

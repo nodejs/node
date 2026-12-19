@@ -34,6 +34,7 @@
 
 #include "src/codegen/riscv/assembler-riscv.h"
 
+#include <algorithm>
 #include <array>
 
 #include "src/base/bits.h"
@@ -258,10 +259,10 @@ Assembler::Assembler(const AssemblerOptions& options,
       constpool_(this) {
   reloc_info_writer.Reposition(buffer_start_ + buffer_->size(), pc_);
 
+  trampoline_emitted_ = v8_flags.force_long_branches;
   trampoline_check_ = v8_flags.force_long_branches
                           ? kMaxInt
                           : kMaxBranchOffset - BlockPoolsScope::kGap;
-  CHECK(!v8_flags.force_long_branches || is_trampoline_emitted());
 }
 
 void Assembler::StartBlockPools(int margin) {
@@ -661,6 +662,11 @@ void Assembler::bind_to(Label* L, int pos) {
   }
 
   int trampoline_pos = kInvalidSlotPos;
+  // The far-jump pool the last far jump went through, and this label's slot
+  // in it. Fixups are visited latest first, so the pools come in descending
+  // order and a slot serves every far jump in front of its pool.
+  size_t far_pool = far_jump_pools_.size();
+  int far_slot = kInvalidSlotPos;
   while (L->is_linked()) {
     int fixup_pos = L->pos();
     int dist = pos - fixup_pos;
@@ -673,6 +679,13 @@ void Assembler::bind_to(Label* L, int pos) {
       target_at_put(fixup_pos, pos, is_internal);
     } else {
       if (IsBranch(instr)) {
+        if (is_trampoline_emitted() && fixup_pos >= trampoline_.end()) {
+          // A BranchShort past the trampoline pool is counted from emission
+          // until here, which kept the far-jump pools off it (see
+          // EmitFarJumpPool). Branches emitted before the pool were not
+          // counted and are still handled by it below.
+          UnrecordShortBranch();
+        }
         if (dist > kMaxBranchOffset) {
           if (trampoline_pos == kInvalidSlotPos) {
             trampoline_pos = GetTrampolineEntry(fixup_pos);
@@ -684,7 +697,31 @@ void Assembler::bind_to(Label* L, int pos) {
         }
         target_at_put(fixup_pos, pos, false);
       } else if (IsJal(instr)) {
-        if (dist > kMaxJumpOffset) {
+        if (is_trampoline_emitted() && fixup_pos >= trampoline_.end()) {
+          // A jump emitted after the trampoline pool. The first far-jump
+          // pool after it is within its reach; with none yet, the label is.
+          size_t k = std::upper_bound(far_jump_pools_.begin(),
+                                      far_jump_pools_.end(), fixup_pos,
+                                      [](int fixup, const Trampoline& pool) {
+                                        return fixup < pool.start();
+                                      }) -
+                     far_jump_pools_.begin();
+          if (k == far_jump_pools_.size()) {
+            far_jumps_pending_--;
+            UpdateFarJumpCheck();
+            CHECK_LE(dist, kMaxJumpOffset);
+          } else if (dist > kMaxJumpOffset) {
+            if (k != far_pool) {
+              far_pool = k;
+              far_slot = far_jump_pools_[k].take_slot();
+              CHECK_NE(far_slot, kInvalidSlotPos);
+            }
+            CHECK_LE(far_slot - fixup_pos, kMaxJumpOffset);
+            DEBUG_PRINTF("\t\tfar jump pool: %d\n", far_slot);
+            target_at_put(fixup_pos, far_slot, false);
+            fixup_pos = far_slot;
+          }
+        } else if (dist > kMaxJumpOffset) {
           if (trampoline_pos == kInvalidSlotPos) {
             trampoline_pos = GetTrampolineEntry(fixup_pos);
           }
@@ -817,7 +854,19 @@ int32_t Assembler::branch_long_offset(Label* L) {
 }
 
 int32_t Assembler::branch_offset_helper(Label* L, OffsetSize bits) {
+  bool post_trampoline = !L->is_bound() && is_trampoline_emitted();
+  // Past the trampoline pool, a jump to a label not yet bound relies on a
+  // far-jump pool in case the label is bound beyond its reach.
+  bool far_jump = bits == OffsetSize::kOffset21 && post_trampoline;
+  if (far_jump) RecordFarJump();
+  // A conditional branch past the trampoline pool cannot go through a pool,
+  // so bind_to() has to reach the label directly. Keep the pools off until
+  // then.
+  if (bits == OffsetSize::kOffset13 && post_trampoline) RecordShortBranch();
   int32_t offset = branch_long_offset(L);
+  // The jump also holds the link to the label's previous use, which must be
+  // in reach; a caller that cannot tell has to use BranchLong.
+  CHECK(!far_jump || is_intn(offset, bits));
   DCHECK(is_intn(offset, bits));
   DEBUG_PRINTF("\toffset = %d\n", offset);
   return offset;
@@ -855,6 +904,16 @@ inline int64_t SignExtend(uint64_t V, int N) {
 
 #if V8_TARGET_ARCH_RISCV64
 void Assembler::RV_li(Register rd, int64_t imm) {
+  // A non-zero multiple of 4KiB whose page index fits the signed 6-bit
+  // immediate of c.lui (values within +/-128KiB) is materialized with a single
+  // compressed instruction instead of a full-width lui. Handle it here, before
+  // the GeneralLi/RecursiveLi dispatch, so the choice does not depend on which
+  // of the two (equal instruction count) paths would be selected.
+  if (CpuFeatures::IsSupported(RVC) && rd != zero_reg && rd != sp && imm != 0 &&
+      (imm & 0xfff) == 0 && is_int6(imm >> 12)) {
+    c_lui(rd, static_cast<int8_t>(imm >> 12));
+    return;
+  }
   UseScratchRegisterScope temps(this);
   if (RecursiveLiCount(imm) > GeneralLiCount(imm, temps.CanAcquire())) {
     GeneralLi(rd, imm);
@@ -868,6 +927,30 @@ int Assembler::RV_li_count(int64_t imm, bool is_get_temp_reg) {
     return GeneralLiCount(imm, is_get_temp_reg);
   } else {
     return RecursiveLiCount(imm);
+  }
+}
+
+// Shift emitted inside RV_li constant materialization. rd == rs always holds
+// at the call sites. These sequences are never reloc-tracked (see the li()
+// dispatch in MacroAssembler), so shrinking them cannot break a patch point.
+void Assembler::TryCSlli(Register rd, uint8_t shamt) {
+  if (CpuFeatures::IsSupported(RVC) && rd != zero_reg && shamt != 0 &&
+      is_uint6(shamt)) {
+    c_slli(rd, shamt);
+  } else {
+    slli(rd, rd, shamt);
+  }
+}
+
+void Assembler::TryCLi(Register rd, int64_t imm12) {
+  // addi sign-extends the 12-bit immediate; test that value for c.li. Only
+  // addi-legal immediates compress, so out-of-range values keep addi's DCHECK.
+  int64_t sext = imm12 << 52 >> 52;
+  if (CpuFeatures::IsSupported(RVC) && rd != zero_reg && is_int6(sext) &&
+      (is_int12(imm12) || is_uint12(imm12))) {
+    c_li(rd, static_cast<int8_t>(sext));
+  } else {
+    addi(rd, zero_reg, imm12);
   }
 }
 
@@ -895,7 +978,7 @@ void Assembler::GeneralLi(Register rd, int64_t imm) {
         addi(rd, rd, low_12);
       }
     } else {
-      addi(rd, zero_reg, low_12);
+      TryCLi(rd, low_12);
     }
     return;
   } else {
@@ -928,14 +1011,14 @@ void Assembler::GeneralLi(Register rd, int64_t imm) {
           }
         } else {
           sim_low = low_12;
-          addi(rd, zero_reg, low_12);
+          TryCLi(rd, low_12);
         }
       }
       if (sim_low & 0x100000000) {
         // Bit 31 is 1. Either an overflow or a negative 64 bit
         if (up_32 == 0) {
           // Positive number, but overflow because of the add 0x800
-          slli(rd, rd, 32);
+          TryCSlli(rd, 32);
           srli(rd, rd, 32);
           return;
         }
@@ -960,10 +1043,10 @@ void Assembler::GeneralLi(Register rd, int64_t imm) {
           addi(temp_reg, temp_reg, low_12);
         }
       } else {
-        addi(temp_reg, zero_reg, low_12);
+        TryCLi(temp_reg, low_12);
       }
       // Put it at the bgining of register
-      slli(temp_reg, temp_reg, 32);
+      TryCSlli(temp_reg, 32);
       if (low_32 != 0) {
         add(rd, rd, temp_reg);
       }
@@ -983,7 +1066,7 @@ void Assembler::GeneralLi(Register rd, int64_t imm) {
         addi(rd, rd, low_12);
       }
     } else {
-      addi(rd, zero_reg, low_12);
+      TryCLi(rd, low_12);
     }
     // upper part already in rd. Each part to be added to rd, has maximum of 11
     // bits, and always starts with a 1. rd is shifted by the size of the part
@@ -998,7 +1081,7 @@ void Assembler::GeneralLi(Register rd, int64_t imm) {
         shift_val++;
         if (i == 31) {
           // rest is zero
-          slli(rd, rd, shift_val);
+          TryCSlli(rd, static_cast<uint8_t>(shift_val));
         }
         continue;
       }
@@ -1007,13 +1090,13 @@ void Assembler::GeneralLi(Register rd, int64_t imm) {
       if ((i + 11) < 32) {
         // Pick 11 bits
         part = (static_cast<uint32_t>(low_32 << i) >> i) >> (32 - (i + 11));
-        slli(rd, rd, shift_val + 11);
+        TryCSlli(rd, static_cast<uint8_t>(shift_val + 11));
         ori(rd, rd, part);
         i += 10;
         mask >>= 11;
       } else {
         part = static_cast<uint32_t>(low_32 << i) >> i;
-        slli(rd, rd, shift_val + (32 - i));
+        TryCSlli(rd, static_cast<uint8_t>(shift_val + (32 - i)));
         ori(rd, rd, part);
         break;
       }
@@ -1196,14 +1279,26 @@ void Assembler::AdjustBaseAndOffset(MemOperand* src, Register scratch,
              src->offset() < 0) {
     addi(scratch, src->rm(), -kMinOffsetForSimpleAdjustment);
     src->offset_ += kMinOffsetForSimpleAdjustment;
-  } else if (access_type == OffsetAccessType::SINGLE_ACCESS) {
-    RV_li(scratch, (static_cast<intptr_t>(src->offset()) + 0x800) >> 12 << 12);
-    add(scratch, scratch, src->rm());
-    src->offset_ = src->offset() << 20 >> 20;
   } else {
-    RV_li(scratch, src->offset());
-    add(scratch, scratch, src->rm());
-    src->offset_ = 0;
+    if (access_type == OffsetAccessType::SINGLE_ACCESS) {
+      intptr_t page_offset =
+          (static_cast<intptr_t>(src->offset()) + 0x800) >> 12 << 12;
+      // The rounded offset is a non-zero multiple of 4KiB; RV_li emits c.lui
+      // for it when the page index fits the compressed immediate.
+      RV_li(scratch, page_offset);
+      src->offset_ = src->offset() << 20 >> 20;
+    } else {
+      RV_li(scratch, src->offset());
+      src->offset_ = 0;
+    }
+    // The destination equals the first source operand, so c.add (CR format,
+    // any non-zero register pair) can replace the full-width add.
+    if (CpuFeatures::IsSupported(RVC) && scratch != zero_reg &&
+        src->rm() != zero_reg) {
+      c_add(scratch, src->rm());
+    } else {
+      add(scratch, scratch, src->rm());
+    }
   }
   src->rm_ = scratch;
 }
@@ -1349,9 +1444,12 @@ void Assembler::RecordRelocInfo(RelocInfo::Mode rmode, intptr_t data) {
 }
 
 void Assembler::CheckTrampolinePool() {
-  // Once we've emitted the trampoline pool, we bump the next check position,
-  // so we shouldn't get here again.
-  CHECK(!is_trampoline_emitted());
+  // Once we've emitted the trampoline pool, the only checks left are for the
+  // far-jump pools that keep later jumps in range.
+  if (is_trampoline_emitted()) {
+    EmitFarJumpPool();
+    return;
+  }
 
   // Some small sequences of instructions must not be broken up by the
   // insertion of a trampoline pool; such sequences are protected by increasing
@@ -1378,10 +1476,11 @@ void Assembler::CheckTrampolinePool() {
     USE(pc_offset_for_safepoint_before);  // Only used in DCHECK below.
 
     // As we are only going to emit the trampoline pool once, we do not have
-    // to check ever again. To avoid recursive emissions occurring when the
-    // pools are blocked below, we *eagerly* set the next check position to
-    // something we will never reach.
+    // to check for it ever again. To avoid recursive emissions occurring when
+    // the pools are blocked below, we *eagerly* set the next check position
+    // to something we will never reach.
     trampoline_check_ = kMaxInt;
+    trampoline_emitted_ = true;
 
     // By construction, we know that any branch or jump up until this point
     // can reach the last entry in the trampoline pool. Therefore, we can
@@ -1415,6 +1514,96 @@ void Assembler::CheckTrampolinePool() {
     // move next trampoline check to maximum.
     trampoline_check_ = pc_offset() + kMaxBranchOffset - BlockPoolsScope::kGap;
   }
+}
+
+void Assembler::RecordFarJump() {
+  if (far_jumps_pending_++ == 0) far_jumps_start_ = pc_offset();
+  UpdateFarJumpCheck();
+}
+
+void Assembler::RecordShortBranch() {
+  short_branches_pending_++;
+  UpdateFarJumpCheck();
+}
+
+void Assembler::UnrecordShortBranch() {
+  DCHECK_GT(short_branches_pending_, 0);
+  short_branches_pending_--;
+  UpdateFarJumpCheck();
+}
+
+void Assembler::UpdateFarJumpCheck() {
+  DCHECK(is_trampoline_emitted());
+  DCHECK_GE(far_jumps_pending_, 0);
+  // The pool has to end within a jump's reach of the first pending jump,
+  // leaving room for what a scope blocking the pools may still emit, and for
+  // a pending short branch to bind: EmitFarJumpPool() holds the pool back
+  // until then, so the pool may come up to kShortBranchWaitReserve later
+  // than it otherwise would.
+  trampoline_check_ = far_jumps_pending_ == 0
+                          ? kMaxInt
+                          : far_jumps_start_ + kMaxJumpOffset -
+                                kTrampolinePoolOverhead -
+                                far_jumps_pending_ * kTrampolineSlotsSize -
+                                kShortBranchWaitReserve - BlockPoolsScope::kGap;
+}
+
+void Assembler::EmitFarJumpPool() {
+  // While the pools are blocked, the check runs again when they are not.
+  if (pools_blocked()) return;
+  int count = far_jumps_pending_;
+  if (count == 0) {
+    trampoline_check_ = kMaxInt;
+    return;
+  }
+  // A short branch must not be split from its label, and has no slot to fall
+  // back on. Emitting the pool moves the label further away, so wait for the
+  // branch to be bound. bind_to() re-arms the check when that happens, and
+  // UpdateFarJumpCheck() reserved kShortBranchWaitReserve for the wait.
+  if (short_branches_pending_ > 0) {
+    // Deferring is only safe while the pending jumps can still reach a pool
+    // emitted after the next instruction, even if a BlockPoolsScope opens
+    // there and emits up to kGap more bytes before the pool. They can for as
+    // long as the reserved kShortBranchWaitReserve allows, and a short branch
+    // binds within kMaxBranchOffset bytes of its emission, so this only ends
+    // the wait early if a caller left a label unbound past the branch's own
+    // reach, or overlapped short branches across the deadline.
+    if (pc_offset() + kInstrSize + BlockPoolsScope::kGap +
+            kTrampolinePoolOverhead +
+            far_jumps_pending_ * kTrampolineSlotsSize <=
+        far_jumps_start_ + kMaxJumpOffset) {
+      trampoline_check_ = pc_offset() + kInstrSize;
+      return;
+    }
+    // The wait runs out: the pool has to be emitted here to keep the pending
+    // jumps in reach. A pending branch may still be in reach afterwards, as
+    // the pool is often far smaller than the branch's reach, so emit it and
+    // let bind_to() fail if a label really does end up out of reach.
+  }
+  // One slot per pending jump, which is at least one per label they jump to,
+  // laid out like the trampoline pool's.
+  int size = kTrampolinePoolOverhead + count * kTrampolineSlotsSize;
+  DEBUG_PRINTF("inserting far jump pool at %p (%d) with size %d\n",
+               reinterpret_cast<Instr*>(buffer_start_ + pc_offset()),
+               pc_offset(), size);
+  int pc_offset_for_safepoint_before = pc_offset_for_safepoint();
+  USE(pc_offset_for_safepoint_before);  // Only used in DCHECK below.
+
+  // Every pending jump can reach this pool, so the next one waits for new
+  // jumps. Clearing the count first also keeps the emission below from
+  // triggering another.
+  far_jumps_pending_ = 0;
+  trampoline_check_ = kMaxInt;
+  BlockPoolsScope block_pools(this, size);
+  j(size);
+  int pool_start = pc_offset();
+  for (int i = 0; i < count; i++) {
+    auipc(t6, 0);
+    jr(t6, 0);
+  }
+  far_jump_pools_.emplace_back(pool_start, count);
+  DCHECK_EQ(pc_offset() - pool_start, count * kTrampolineSlotsSize);
+  DCHECK_EQ(pc_offset_for_safepoint(), pc_offset_for_safepoint_before);
 }
 
 void Assembler::set_target_address_at(Address pc, Address constant_pool,
@@ -1785,7 +1974,7 @@ void Assembler::RecursiveLiImpl(Register rd, int64_t Val) {
       if (Hi20) {
         addiw(rd, rd, Lo12);
       } else {
-        addi(rd, zero_reg, Lo12);
+        TryCLi(rd, Lo12);
       }
     }
     return;
@@ -1836,7 +2025,7 @@ void Assembler::RecursiveLiImpl(Register rd, int64_t Val) {
 
   if (Unsigned) {
   } else {
-    slli(rd, rd, ShiftAmount);
+    TryCSlli(rd, static_cast<uint8_t>(ShiftAmount));
   }
   if (Lo12) {
     addi(rd, rd, Lo12);

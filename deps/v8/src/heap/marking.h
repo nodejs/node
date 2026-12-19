@@ -5,6 +5,7 @@
 #ifndef V8_HEAP_MARKING_H_
 #define V8_HEAP_MARKING_H_
 
+#include <array>
 #include <cstdint>
 
 #include "src/base/atomic-utils.h"
@@ -14,6 +15,7 @@
 
 namespace v8::internal {
 
+class MemoryChunk;
 class NormalPage;
 
 class MarkBit final {
@@ -137,15 +139,6 @@ class V8_EXPORT_PRIVATE MarkingBitmap final {
     return static_cast<CellType>(1u) << IndexInCell(index);
   }
 
-  // Retrieves the cell containing the provided markbit index.
-  V8_INLINE static constexpr uint32_t CellAlignIndex(uint32_t index) {
-    return index & ~kBitIndexMask;
-  }
-
-  V8_INLINE static MarkingBitmap* Cast(Address addr) {
-    return reinterpret_cast<MarkingBitmap*>(addr);
-  }
-
   // Gets the MarkBit for an `address` which may be unaligned (include the tag
   // bit).
   V8_INLINE static MarkBit MarkBitFromAddress(MarkingBitmap* bitmap,
@@ -168,24 +161,10 @@ class V8_EXPORT_PRIVATE MarkingBitmap final {
   bool AllBitsClearInRange(MarkBitIndex start_index,
                            MarkBitIndex end_index) const;
 
-  // Returns true if all bits in the range [start_index, end_index) are set.
-  bool AllBitsSetInRange(MarkBitIndex start_index,
-                         MarkBitIndex end_index) const;
-
-  template <AccessMode mode>
   inline void Clear();
 
-  // Sets all bits in the range [start_index, end_index). If the access is
-  // atomic, the cells at the boundary of the range are updated with atomic
-  // compare and swap operation. The inner cells are updated with relaxed write.
-  template <AccessMode mode>
-  inline void SetRange(MarkBitIndex start_index, MarkBitIndex end_index);
-
-  // Clears all bits in the range [start_index, end_index). If the access is
-  // atomic, the cells at the boundary of the range are updated with atomic
-  // compare and swap operation. The inner cells are updated with relaxed write.
-  template <AccessMode mode>
-  inline void ClearRange(MarkBitIndex start_index, MarkBitIndex end_index);
+  // Clears all bits in the range [0, end_index).
+  inline void ClearUntil(MarkBitIndex end_index);
 
   // Returns true if all bits are cleared.
   bool IsClean() const;
@@ -201,8 +180,7 @@ class V8_EXPORT_PRIVATE MarkingBitmap final {
 
   // This method provides a basis for inner-pointer resolution. It expects a
   // page and a maybe_inner_ptr that is contained in that page. It returns the
-  // highest address in the page that is not larger than maybe_inner_ptr, has
-  // its markbit set, and whose previous address (if it exists) does not have
+  // highest address in the page that is not larger than maybe_inner_ptr and has
   // its markbit set. If no such address exists, it returns the page area start.
   // If the page is iterable, the returned address is guaranteed to be the start
   // of a valid object in the page.
@@ -213,26 +191,9 @@ class V8_EXPORT_PRIVATE MarkingBitmap final {
   V8_INLINE static MarkingBitmap* FromAddress(const Isolate* isolate,
                                               Address address);
 
-  // Sets bits in the given cell. The mask specifies bits to set: if a
-  // bit is set in the mask then the corresponding bit is set in the cell.
-  template <AccessMode mode>
-  inline void SetBitsInCell(uint32_t cell_index, MarkBit::CellType mask);
-
-  // Clears bits in the given cell. The mask specifies bits to clear: if a
-  // bit is set in the mask then the corresponding bit is cleared in the cell.
-  template <AccessMode mode>
-  inline void ClearBitsInCell(uint32_t cell_index, MarkBit::CellType mask);
-
-  // Set all bits in the cell range [start_cell_index, end_cell_index). If the
-  // access is atomic then *still* use a relaxed memory ordering.
-  template <AccessMode mode>
-  void SetCellRangeRelaxed(uint32_t start_cell_index, uint32_t end_cell_index);
-
-  template <AccessMode mode>
-  // Clear all bits in the cell range [start_cell_index, end_cell_index). If the
-  // access is atomic then *still* use a relaxed memory ordering.
-  inline void ClearCellRangeRelaxed(uint32_t start_cell_index,
-                                    uint32_t end_cell_index);
+  // Clears all bits in the cell range [start_cell_index, end_cell_index).
+  inline void ClearCellRange(uint32_t start_cell_index,
+                             uint32_t end_cell_index);
 
   CellType cells_[kCellsCount] = {0};
 };
@@ -251,8 +212,6 @@ struct MarkingHelper final : public AllStatic {
 
   // Returns whether an object should be marked and if so also returns the
   // worklist that must be used to do so.
-  //
-  //  Can be used with full GC and young GC using sticky markbits.
   static V8_INLINE std::optional<WorklistTarget> ShouldMarkObject(
       Heap* heap, Tagged<HeapObject> object);
 
@@ -275,13 +234,51 @@ struct MarkingHelper final : public AllStatic {
       Tagged<HeapObject> object);
 
   // Convenience helper around marking and pushing an object.
-  //
-  //  Can be used with full GC and young GC using sticky markbits.
   template <typename MarkingState>
   static V8_INLINE bool TryMarkAndPush(
       Heap* heap, MarkingWorklists::Local* marking_worklist,
       MarkingState* marking_state, WorklistTarget target_worklis,
       Tagged<HeapObject> object);
+};
+
+// Caches page live bytes during marking to avoid per-object metadata lookups
+// and atomic updates on MutablePage::live_byte_count_.
+//
+// Page live bytes are cached in a fixed-size direct-mapped table. On
+// collision, the existing entry is written back to
+// MutablePage::live_byte_count_ atomically and replaced with the new entry.
+class V8_EXPORT_PRIVATE MemoryChunkLiveBytesMap final {
+ public:
+  MemoryChunkLiveBytesMap() = default;
+
+  MemoryChunkLiveBytesMap(const MemoryChunkLiveBytesMap&) = delete;
+  MemoryChunkLiveBytesMap& operator=(const MemoryChunkLiveBytesMap&) = delete;
+
+  V8_INLINE void Increment(const Isolate* isolate, MemoryChunk* chunk,
+                           intptr_t bytes);
+
+  void FlushAndClear(const Isolate* isolate);
+
+#ifdef DEBUG
+  void AssertEmpty() const;
+#endif  // DEBUG
+
+ private:
+  struct Entry {
+    MemoryChunk* chunk;
+    intptr_t live_bytes;
+  };
+
+  static constexpr size_t kTableSize = 32;
+
+  V8_INLINE Entry& lookup_entry(MemoryChunk* chunk);
+
+  V8_NOINLINE V8_PRESERVE_MOST void IncrementSlow(const Isolate* isolate,
+                                                  Entry& entry,
+                                                  MemoryChunk* chunk,
+                                                  intptr_t bytes);
+
+  std::array<Entry, kTableSize> map_ = {};
 };
 
 }  // namespace v8::internal

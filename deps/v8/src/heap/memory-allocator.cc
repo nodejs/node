@@ -36,14 +36,13 @@ size_t MemoryAllocator::commit_page_size_bits_ = 0;
 MemoryAllocator::MemoryAllocator(Isolate* isolate,
                                  v8::PageAllocator* code_page_allocator,
                                  v8::PageAllocator* trusted_page_allocator,
-                                 MemoryPool* page_pool, size_t capacity)
+                                 MemoryPool* page_pool)
     : isolate_(isolate),
       data_page_allocator_(isolate->page_allocator()),
       read_only_page_allocator_(
           IsolateGroup::current()->read_only_page_allocator()),
       code_page_allocator_(code_page_allocator),
       trusted_page_allocator_(trusted_page_allocator),
-      capacity_(RoundUp(capacity, NormalPage::kPageSize)),
       pool_(page_pool) {
   DCHECK_NOT_NULL(data_page_allocator_);
   DCHECK_NOT_NULL(read_only_page_allocator_);
@@ -61,7 +60,6 @@ void MemoryAllocator::TearDown() {
   DCHECK_EQ(size_, 0u);
   // TODO(gc) this will be true again when we fix FreeMemory.
   // DCHECK_EQ(0, size_executable_);
-  capacity_ = 0;
 
   if (reserved_chunk_at_virtual_memory_limit_) {
     reserved_chunk_at_virtual_memory_limit_->Free();
@@ -114,8 +112,7 @@ Address MemoryAllocator::AllocateAlignedMemory(
     size_t chunk_size, size_t area_size, size_t alignment,
     AllocationSpace space, Executability executable, void* address_hint,
     VirtualMemory* controller, PageSize page_size, AllocationHint hint) {
-  DCHECK_EQ(space == CODE_SPACE || space == CODE_LO_SPACE,
-            executable == EXECUTABLE);
+  DCHECK_EQ(GetExecutability(space), executable);
   v8::PageAllocator* page_allocator = this->page_allocator(space);
   DCHECK_LT(area_size, chunk_size);
 
@@ -699,10 +696,11 @@ bool MemoryAllocator::SetPermissionsOnExecutableMemoryChunk(VirtualMemory* vm,
 const MemoryChunk* MemoryAllocator::LookupChunkContainingAddress(
     Address addr) const {
   base::MutexGuard guard(&chunks_mutex_);
-  return LookupChunkContainingAddressInSafepoint(addr);
+  const BasePage* page = LookupPageContainingAddressInSafepoint(addr);
+  return page ? page->Chunk() : nullptr;
 }
 
-const MemoryChunk* MemoryAllocator::LookupChunkContainingAddressInSafepoint(
+const BasePage* MemoryAllocator::LookupPageContainingAddressInSafepoint(
     Address addr) const {
   // All threads should be either parked or in a safepoint whenever this method
   // is called, thus pages cannot be allocated or freed at the same time and a
@@ -714,9 +712,10 @@ const MemoryChunk* MemoryAllocator::LookupChunkContainingAddressInSafepoint(
   if (auto normal_page_it = normal_pages_.find(chunk);
       normal_page_it != normal_pages_.end()) {
     DCHECK_LE((*normal_page_it)->address(), addr);
-    // This code can run from the shared heap isolate and the slot may point
-    // into a client heap isolate, so ignore the isolate check.
-    if (chunk->MetadataNoIsolateCheck()->Contains(addr)) return chunk;
+    // Pass `isolate_` explicitly since this code can run from the shared heap
+    // isolate while scanning a client heap isolate.
+    const BasePage* page = chunk->Metadata(isolate_);
+    if (page->Contains(addr)) return page;
   } else if (auto large_page_it = large_pages_.upper_bound(chunk);
              large_page_it != large_pages_.begin()) {
     // The chunk could be inside a large page.
@@ -725,10 +724,11 @@ const MemoryChunk* MemoryAllocator::LookupChunkContainingAddressInSafepoint(
     auto* large_page_chunk = *std::next(large_page_it, -1);
     DCHECK_NOT_NULL(large_page_chunk);
     DCHECK_LE(large_page_chunk->address(), addr);
-    // This code can run from the shared heap isolate and the slot may point
-    // into a client heap isolate, so ignore the isolate check.
-    if (large_page_chunk->MetadataNoIsolateCheck()->Contains(addr)) {
-      return large_page_chunk;
+    // Pass `isolate_` explicitly since this code can run from the shared heap
+    // isolate while scanning a client heap isolate.
+    const BasePage* page = large_page_chunk->Metadata(isolate_);
+    if (page->Contains(addr)) {
+      return page;
     }
   }
   // Not found in any page.

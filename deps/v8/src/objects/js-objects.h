@@ -33,7 +33,6 @@ class PropertyKey;
 class NativeContext;
 class IsCompiledScope;
 class StackTraceInfo;
-class SwissNameDictionary;
 class GlobalDictionary;
 class ElementsAccessor;
 class Undefined;
@@ -46,10 +45,8 @@ V8_OBJECT class JSReceiver : public HeapObject {
   V8_IT_ORDER(LAST);
 
  public:
-  using Properties =
-      UnionOf<SwissNameDictionary, FixedArrayBase, PropertyArray>;
-  using PropertiesOrHash =
-      UnionOf<SwissNameDictionary, FixedArrayBase, PropertyArray, Smi>;
+  using Properties = UnionOf<FixedArrayBase, PropertyArray>;
+  using PropertiesOrHash = UnionOf<FixedArrayBase, PropertyArray, Smi>;
 
   // Returns true if there is no slow (ie, dictionary) backing store.
   DECL_GETTER(HasFastProperties, bool)
@@ -60,13 +57,8 @@ V8_OBJECT class JSReceiver : public HeapObject {
   // map.
   DECL_GETTER(property_array, Tagged<PropertyArray>)
 
-  // Gets slow properties for non-global objects (if
-  // v8_enable_swiss_name_dictionary is not set).
+  // Gets slow properties for non-global objects.
   DECL_GETTER(property_dictionary, Tagged<NameDictionary>)
-
-  // Gets slow properties for non-global objects (if
-  // v8_enable_swiss_name_dictionary is set).
-  DECL_GETTER(property_dictionary_swiss, Tagged<SwissNameDictionary>)
 
   // Sets the properties backing store and makes sure any existing hash is moved
   // to the new properties store. To clear out the properties store, pass in the
@@ -176,6 +168,11 @@ V8_OBJECT class JSReceiver : public HeapObject {
       DirectHandle<Name> name);
   V8_WARN_UNUSED_RESULT static inline MaybeHandle<Object> GetElement(
       Isolate* isolate, DirectHandle<JSReceiver> receiver, uint32_t index);
+
+  // ES6 section 7.3.9 GetMethod
+  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<Object> GetMethod(
+      Isolate* isolate, DirectHandle<JSReceiver> receiver,
+      DirectHandle<Name> name);
 
   // Implementation of ES6 [[Delete]]
   V8_EXPORT_PRIVATE V8_WARN_UNUSED_RESULT static Maybe<bool>
@@ -735,6 +732,13 @@ V8_OBJECT class JSObject : public JSReceiver {
   static V8_EXPORT_PRIVATE int GetHeaderSize(InstanceType instance_type);
   static inline int GetHeaderSize(Tagged<Map> map);
 
+  // Reads a JSObject's instance size from `map` concurrently with in-object
+  // slack tracking (see `MapUpdater::CompleteInobjectSlackTracking`). Returns
+  // the size in bytes if `object->map()` still equals `map`, or std::nullopt if
+  // the object's map changed and the caller must reload it.
+  static V8_INLINE std::optional<int> TryReadSizeFromMapConcurrently(
+      Tagged<HeapObject> object, Tagged<Map> map);
+
   static inline bool MayHaveEmbedderFields(Tagged<Map> map);
   inline bool MayHaveEmbedderFields() const;
 
@@ -959,8 +963,6 @@ V8_OBJECT class JSObject : public JSReceiver {
   // kMaxInstanceSize in words must fit in one byte.
   static_assert((kMaxInstanceSize >> kTaggedSizeLog2) <= kMaxUInt8);
 
-  static const int kMapCacheSize = 128;
-
   // When extending the backing storage for property values, we increase
   // its size by more than the 1 entry necessary, so sequentially adding fields
   // to the same object requires fewer allocations and copies.
@@ -969,6 +971,7 @@ V8_OBJECT class JSObject : public JSReceiver {
                 PropertyArray::kMaxLength);
 
   static const int kMaxInObjectProperties;
+  static const int kMapCacheSize;
   static const int kMaxFirstInobjectPropertyOffset =
       (1 << kFirstInobjectPropertyOffsetBitCount) - 1;
   static const int kMaxEmbedderFields;
@@ -1022,6 +1025,8 @@ inline constexpr int JSObject::kHeaderSize = sizeof(JSObject);
 
 inline constexpr int JSObject::kMaxInObjectProperties =
     (JSObject::kMaxInstanceSize - JSObject::kHeaderSize) >> kTaggedSizeLog2;
+inline constexpr int JSObject::kMapCacheSize =
+    JSObject::kMaxInObjectProperties + 1;
 inline constexpr int JSObject::kMaxEmbedderFields =
     (JSObject::kMaxFirstInobjectPropertyOffset - JSObject::kHeaderSize) /
     kEmbedderDataSlotSize;

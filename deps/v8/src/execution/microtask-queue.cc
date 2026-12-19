@@ -44,7 +44,7 @@ void MicrotaskQueue::SetUpDefaultMicrotaskQueue(Isolate* isolate) {
   DCHECK_NULL(isolate->default_microtask_queue());
 
   cppgc::AllocationHandle& handle =
-      isolate->heap()->cpp_heap()->GetAllocationHandle();
+      isolate->heap()->v8_cpp_heap()->GetAllocationHandle();
   MicrotaskQueue* microtask_queue =
       cppgc::MakeGarbageCollected<MicrotaskQueue>(handle);
   isolate->RegisterMicrotaskQueue(microtask_queue);
@@ -56,7 +56,7 @@ MicrotaskQueue* MicrotaskQueue::New(Isolate* isolate) {
   DCHECK_NOT_NULL(isolate->default_microtask_queue());
 
   cppgc::AllocationHandle& handle =
-      isolate->heap()->cpp_heap()->GetAllocationHandle();
+      isolate->heap()->v8_cpp_heap()->GetAllocationHandle();
   MicrotaskQueue* microtask_queue =
       cppgc::MakeGarbageCollected<MicrotaskQueue>(handle);
 
@@ -229,6 +229,24 @@ MicrotaskAttribution ExtractMicrotaskAttribution(Tagged<Microtask> task) {
   return attr;
 }
 
+// Returns the owning NativeContext for Promise/async microtasks that must run
+// on their NativeContext's queue, or null for CallableTask/CallbackTask.
+Tagged<NativeContext> TryGetContextBoundMicrotaskNativeContext(
+    Tagged<Microtask> task) {
+  if (Tagged<PromiseReactionJobTask> reaction; TryCast(task, &reaction)) {
+    return reaction->context()->native_context();
+  }
+  if (Tagged<PromiseResolveThenableJobTask> thenable;
+      TryCast(task, &thenable)) {
+    return thenable->context()->native_context();
+  }
+  if (Tagged<AsyncResumeTask> resume; TryCast(task, &resume)) {
+    return resume->generator()->context()->native_context();
+  }
+  DCHECK(IsCallableTask(task) || IsCallbackTask(task));
+  return Tagged<NativeContext>();
+}
+
 }  // namespace
 
 int MicrotaskQueue::RunMicrotasks(Isolate* isolate) {
@@ -345,6 +363,27 @@ void MicrotaskQueue::ClearMicrotasks() {
   capacity_ = 0;
   size_ = 0;
   start_ = 0;
+}
+
+void MicrotaskQueue::MoveMicrotasksForContext(
+    Tagged<NativeContext> native_context, MicrotaskQueue* target) {
+  DisallowGarbageCollection no_gc;
+  DCHECK(!IsRunningMicrotasks());
+  DCHECK_NOT_NULL(target);
+  if (size_ == 0 || target == this) return;
+
+  intptr_t write_index = 0;
+  for (intptr_t i = 0; i < size_; ++i) {
+    Address raw_task = ring_buffer_[(start_ + i) % capacity_];
+    Tagged<Microtask> task = Cast<Microtask>(Tagged<Object>(raw_task));
+    if (TryGetContextBoundMicrotaskNativeContext(task) == native_context) {
+      target->EnqueueMicrotask(task);
+    } else {
+      ring_buffer_[(start_ + write_index) % capacity_] = raw_task;
+      ++write_index;
+    }
+  }
+  size_ = write_index;
 }
 
 void MicrotaskQueue::AddMicrotasksCompletedCallback(

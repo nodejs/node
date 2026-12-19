@@ -721,9 +721,6 @@ Response V8RuntimeAgentImpl::runIfWaitingForDebugger() {
     m_debuggerBarrier.reset();
     return Response::Success();
   }
-  // TODO(chromium:1352175): the below is provisional until client-side changes
-  // land. The call should come through the barrier only once client properly
-  // communicates whether the session is waiting for debugger.
   m_inspector->client()->runIfWaitingForDebugger(m_session->contextGroupId());
   return Response::Success();
 }
@@ -962,9 +959,30 @@ void V8RuntimeAgentImpl::terminateExecution(
     return;
   }
   v8::HandleScope handles(m_inspector->isolate());
-  v8::Local<v8::Context> defaultContext =
-      m_inspector->client()->ensureDefaultContextInGroup(
+  v8::Local<v8::Context> defaultContext;
+  if (m_inspector->isolate()->InContext()) {
+    v8::Local<v8::Context> currentContext =
+        m_inspector->isolate()->GetCurrentContext();
+    if (m_inspector->contextGroupId(currentContext) ==
+        m_session->contextGroupId()) {
+      defaultContext = currentContext;
+    }
+  }
+  if (defaultContext.IsEmpty()) {
+    if (v8::debug::IsJavascriptExecutionAllowed(m_inspector->isolate())) {
+      defaultContext = m_inspector->client()->ensureDefaultContextInGroup(
           m_session->contextGroupId());
+    } else if (m_inspector->isolate()->InContext()) {
+      defaultContext = m_inspector->isolate()->GetCurrentContext();
+    } else {
+      m_inspector->forEachContext(m_session->contextGroupId(),
+                                  [&](InspectedContext* context) {
+                                    if (defaultContext.IsEmpty()) {
+                                      defaultContext = context->context();
+                                    }
+                                  });
+    }
+  }
 
   m_inspector->debugger()->terminateExecution(defaultContext,
                                               std::move(callback));
@@ -1046,7 +1064,7 @@ void V8RuntimeAgentImpl::bindingCallback(
   int contextGroupId = inspector->contextGroupId(contextId);
 
   String16 name =
-      toProtocolString(isolate, info.DataV2().As<v8::Value>().As<v8::String>());
+      toProtocolString(isolate, info.Data().As<v8::Value>().As<v8::String>());
   String16 payload = toProtocolString(isolate, info[0].As<v8::String>());
 
   inspector->forEachSession(
@@ -1252,7 +1270,7 @@ Response V8RuntimeAgentImpl::disable() {
   m_inspector->client()->endEnsureAllContextsInGroup(
       m_session->contextGroupId());
   if (m_session->debuggerAgent() && !m_session->debuggerAgent()->enabled()) {
-    m_session->debuggerAgent()->setAsyncCallStackDepth(0);
+    m_session->debuggerAgent()->setAsyncCallStackDepthImpl(0);
   }
   return Response::Success();
 }

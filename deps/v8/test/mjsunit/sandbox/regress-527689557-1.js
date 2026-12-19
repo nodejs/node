@@ -37,7 +37,9 @@ instanceB.exports.main(0n);
 
 // Sandbox memory-corruption helpers.
 const kHeapObjectTag = 1;
-const kValue2Offset = 8;  // Tuple2::value2 (Managed<InterpreterHandle>).
+const kTuple2Type = Sandbox.getInstanceTypeIdFor('TUPLE2_TYPE');
+const kValue1Offset = Sandbox.getFieldOffset(kTuple2Type, 'value1');
+const kValue2Offset = Sandbox.getFieldOffset(kTuple2Type, 'value2');
 const kScanSize = 0x10000;
 
 const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
@@ -57,10 +59,10 @@ function write32(addr, value) {
 function findInterpreterTuples(start, taggedA, taggedB) {
   const bByMap = new Map();
   for (let b = start; b < start + kScanSize; b += 4) {
-    if (read32(b + 4) === taggedB) bByMap.set(read32(b), b);
+    if (read32(b + kValue1Offset) === taggedB) bByMap.set(read32(b), b);
   }
   for (let a = start; a < start + kScanSize; a += 4) {
-    if (read32(a + 4) !== taggedA) continue;
+    if (read32(a + kValue1Offset) !== taggedA) continue;
     const map = read32(a);
     if (bByMap.has(map)) return [a, bByMap.get(map)];
   }

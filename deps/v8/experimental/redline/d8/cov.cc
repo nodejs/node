@@ -50,7 +50,8 @@
 #include "src/base/platform/mutex.h"
 #include "src/base/platform/platform.h"
 
-#if defined(V8_USE_ADDRESS_SANITIZER) || defined(V8_USE_MEMORY_SANITIZER)
+#if defined(V8_USE_ADDRESS_SANITIZER) || defined(V8_USE_MEMORY_SANITIZER) || \
+    defined(V8_IS_TSAN)
 // For __sanitizer_set_death_callback, see
 // sanitizer_cov_install_crash_flush_handlers.
 #include <sanitizer/common_interface_defs.h>
@@ -362,7 +363,8 @@ void InstallCrashFlushHandlers() {
     return;
   }
   installed = true;
-#if defined(V8_USE_ADDRESS_SANITIZER) || defined(V8_USE_MEMORY_SANITIZER)
+#if defined(V8_USE_ADDRESS_SANITIZER) || defined(V8_USE_MEMORY_SANITIZER) || \
+    defined(V8_IS_TSAN)
   // Errors detected by a sanitizer only end in a signal (SIGABRT) with
   // abort_on_error=1. Flush from the sanitizer's death callback as well, which
   // runs in any case.

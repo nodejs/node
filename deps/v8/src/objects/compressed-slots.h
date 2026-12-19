@@ -110,6 +110,7 @@ class CompressedMaybeObjectSlot
   static inline Tagged<Object> RawToTagged(PtrComprCageBase cage_base,
                                            Tagged_t raw);
   inline void Relaxed_Store(Tagged<MaybeObject> value) const;
+  inline void Release_Store(Tagged<MaybeObject> value) const;
   inline void Release_CompareAndSwap(Tagged<MaybeObject> old,
                                      Tagged<MaybeObject> target) const;
 };

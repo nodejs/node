@@ -6,6 +6,7 @@
 
 #include "include/cppgc/macros.h"
 #include "src/api/api-inl.h"
+#include "src/codegen/interface-descriptors-inl.h"
 #include "src/debug/debug.h"
 #include "src/execution/frames.h"
 #include "src/execution/isolate-inl.h"
@@ -61,6 +62,10 @@ struct InvokeParams {
   static InvokeParams SetUpForRunMicrotasks(Isolate* isolate,
                                             MicrotaskQueue* microtask_queue);
 
+  static InvokeParams SetUpForBuiltin(
+      Isolate* isolate, Builtin builtin,
+      base::Vector<const DirectHandle<Object>> args);
+
   bool IsScript() const {
     if (!IsJSFunction(*target)) return false;
     auto function = Cast<JSFunction>(target);
@@ -87,6 +92,7 @@ struct InvokeParams {
 
   bool is_construct;
   Execution::Target execution_target;
+  Builtin builtin = Builtin::kNoBuiltinId;
   SideEffectType overrider_side_effect_type = SideEffectType::kHasSideEffect;
 };
 
@@ -172,6 +178,25 @@ InvokeParams InvokeParams::SetUpForRunMicrotasks(
   return params;
 }
 
+// static
+InvokeParams InvokeParams::SetUpForBuiltin(
+    Isolate* isolate, Builtin builtin,
+    base::Vector<const DirectHandle<Object>> args) {
+  auto undefined = isolate->factory()->undefined_value();
+  InvokeParams params;
+  params.target = undefined;
+  params.receiver = undefined;
+  params.args = args;
+  params.new_target = undefined;
+  params.microtask_queue = nullptr;
+  params.message_handling = Execution::MessageHandling::kReport;
+  params.exception_out = nullptr;
+  params.is_construct = false;
+  params.execution_target = Execution::Target::kBuiltin;
+  params.builtin = builtin;
+  return params;
+}
+
 DirectHandle<Code> JSEntry(Isolate* isolate, Execution::Target execution_target,
                            bool is_construct) {
   if (is_construct) {
@@ -183,6 +208,9 @@ DirectHandle<Code> JSEntry(Isolate* isolate, Execution::Target execution_target,
   } else if (execution_target == Execution::Target::kRunMicrotasks) {
     DCHECK(!is_construct);
     return BUILTIN_CODE(isolate, JSRunMicrotasksEntry);
+  } else if (execution_target == Execution::Target::kBuiltin) {
+    DCHECK(!is_construct);
+    return BUILTIN_CODE(isolate, JSBuiltinEntry);
   }
   UNREACHABLE();
 }
@@ -419,7 +447,8 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
   }
   isolate->IncrementJavascriptExecutionCounter();
 
-  if (params.execution_target == Execution::Target::kCallable) {
+  if (params.execution_target == Execution::Target::kCallable ||
+      params.execution_target == Execution::Target::kBuiltin) {
     DirectHandle<NativeContext> context = isolate->native_context();
     if (!IsUndefined(context->script_execution_callback())) {
       v8::Context::AbortScriptExecutionCallback callback =
@@ -440,9 +469,12 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
           if (IsHeapObject(maybe_microtask)) {
             maybe_microtask_map = Cast<HeapObject>(maybe_microtask)->map();
           }
+          void* target = params.execution_target == Execution::Target::kCallable
+                             ? reinterpret_cast<void*>((*params.target).ptr())
+                             : reinterpret_cast<void*>(
+                                   static_cast<intptr_t>(params.builtin));
           isolate->PushStackTraceAndContinue(
-              reinterpret_cast<void*>((*params.target).ptr()),
-              reinterpret_cast<void*>(maybe_microtask.ptr()),
+              target, reinterpret_cast<void*>(maybe_microtask.ptr()),
               reinterpret_cast<void*>(maybe_microtask_map.ptr()),
               reinterpret_cast<void*>(callback));
         }
@@ -502,9 +534,7 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
       value = Tagged<Object>(
           stub_entry.Call(isolate->isolate_data()->isolate_root(), orig_func,
                           func, recv, JSParameterCount(argc), argv));
-    } else {
-      DCHECK_EQ(Execution::Target::kRunMicrotasks, params.execution_target);
-
+    } else if (params.execution_target == Execution::Target::kRunMicrotasks) {
       // clang-format off
       // return value: tagged pointers
       // {microtask_queue}: pointer to a C++ object
@@ -520,6 +550,66 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
       RCS_SCOPE(isolate, RuntimeCallCounterId::kJS_Execution);
       value = Tagged<Object>(stub_entry.Call(
           isolate->isolate_data()->isolate_root(), params.microtask_queue));
+    } else {
+      DCHECK_EQ(Execution::Target::kBuiltin, params.execution_target);
+
+      // Run builtins in the isolate's native context.
+      isolate->set_context(*isolate->native_context());
+
+#ifdef DEBUG
+      DCHECK(!Builtins::HasJSLinkage(params.builtin));
+      CallInterfaceDescriptor descriptor =
+          Builtins::CallInterfaceDescriptorFor(params.builtin);
+      DCHECK(descriptor.HasContextParameter());
+      DCHECK_EQ(descriptor.GetParameterCount(),
+                descriptor.GetRegisterParameterCount() +
+                    descriptor.GetStackParameterCount());
+      DCHECK_EQ(descriptor.GetParameterCount(),
+                static_cast<int>(params.args.size()));
+      DCHECK_LE(params.args.size(), Execution::kMaxCallBuiltinArgs);
+#if defined(V8_TARGET_ARCH_IA32)
+      DCHECK_LE(descriptor.GetRegisterParameterCount(),
+                kMaxTFSBuiltinRegisterParams);
+      DCHECK(descriptor.GetStackParameterCount() == 0 ||
+             (descriptor.GetStackParameterCount() == 1 &&
+              descriptor.GetRegisterParameterCount() ==
+                  kMaxTFSBuiltinRegisterParams));
+#else
+      DCHECK_EQ(descriptor.GetStackParameterCount(), 0);
+#endif
+      // The descriptor must use the default parameter registers because
+      // JSBuiltinEntryTrampoline is a generic builtin that does not know which
+      // target builtin it is calling.
+      DCHECK(descriptor.HasDefaultRegisterParameters());
+      for (int i = 0; i < descriptor.GetParameterCount(); ++i) {
+        DCHECK(descriptor.GetParameterType(i).IsTagged());
+      }
+      DCHECK_EQ(Builtins::SandboxingModeOf(params.builtin),
+                CodeSandboxingMode::kSandboxed);
+#endif  // DEBUG
+
+      // clang-format off
+      using JSBuiltinEntryFunction = GeneratedCode<Address(
+          Address root_register_value, Address builtin_entry, Address arg0,
+          Address arg1, Address arg2, Address arg3)>;
+      // clang-format on
+      JSBuiltinEntryFunction stub_entry = JSBuiltinEntryFunction::FromAddress(
+          isolate, code->instruction_start());
+
+      Address builtin_entry =
+          isolate->builtin_entry_table()[Builtins::ToInt(params.builtin)];
+      auto arg = [&](size_t i) -> Address {
+        return i < params.args.size() ? (*params.args[i]).ptr()
+                                      : Smi::zero().ptr();
+      };
+
+      // Block the allocation of handles without explicit handle scopes.
+      SealHandleScope shs(isolate);
+
+      RCS_SCOPE(isolate, RuntimeCallCounterId::kJS_Execution);
+      value = Tagged<Object>(
+          stub_entry.Call(isolate->isolate_data()->isolate_root(),
+                          builtin_entry, arg(0), arg(1), arg(2), arg(3)));
     }
   }
 
@@ -614,6 +704,13 @@ MaybeHandle<Object> Execution::CallBuiltin(
   DisableBreak no_break(isolate->debug());
   return Invoke(isolate,
                 InvokeParams::SetUpForCall(isolate, builtin, receiver, args));
+}
+
+MaybeHandle<Object> Execution::CallBuiltin(
+    Isolate* isolate, Builtin builtin,
+    base::Vector<const DirectHandle<Object>> args) {
+  DisableBreak no_break(isolate->debug());
+  return Invoke(isolate, InvokeParams::SetUpForBuiltin(isolate, builtin, args));
 }
 
 // static

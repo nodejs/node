@@ -40,6 +40,7 @@
 #include "include/v8-function.h"
 #include "include/v8-inspector.h"
 #include "include/v8-microtask-queue.h"
+#include "include/v8-platform.h"
 #include "src/debug/debug-interface.h"
 #include "src/inspector/custom-preview.h"
 #include "src/inspector/inspected-context.h"
@@ -50,7 +51,6 @@
 #include "src/inspector/v8-debugger.h"
 #include "src/inspector/v8-inspector-impl.h"
 #include "src/inspector/v8-inspector-session-impl.h"
-#include "src/inspector/v8-serialization-duplicate-tracker.h"
 #include "src/inspector/v8-stack-trace-impl.h"
 #include "src/inspector/v8-value-utils.h"
 #include "src/inspector/value-mirror.h"
@@ -164,46 +164,44 @@ class InjectedScript::ProtocolPromiseHandler {
   static void thenCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     PromiseHandlerTracker::Id handlerId =
         static_cast<PromiseHandlerTracker::Id>(
-            info.DataV2().As<v8::Value>().As<v8::Number>()->Value());
-    PromiseHandlerTracker& handlerTracker =
-        static_cast<V8InspectorImpl*>(
-            v8::debug::GetInspector(info.GetIsolate()))
-            ->promiseHandlerTracker();
+            info.Data().As<v8::Value>().As<v8::Number>()->Value());
+    V8InspectorImpl* inspector = static_cast<V8InspectorImpl*>(
+        v8::debug::GetInspector(info.GetIsolate()));
     // We currently store the handlers with the inspector. In rare cases the
     // inspector dies (discarding the handler) with the micro task queue
     // running after. Don't do anything in that case.
-    ProtocolPromiseHandler* handler = handlerTracker.get(handlerId);
+    if (!inspector) return;
+    std::unique_ptr<ProtocolPromiseHandler> handler =
+        inspector->promiseHandlerTracker().take(handlerId);
     if (!handler) return;
     v8::Local<v8::Value> value =
         info.Length() > 0 ? info[0]
                           : v8::Undefined(info.GetIsolate()).As<v8::Value>();
     handler->thenCallback(value);
-    handlerTracker.discard(handlerId,
-                           PromiseHandlerTracker::DiscardReason::kFulfilled);
   }
 
   static void catchCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     PromiseHandlerTracker::Id handlerId =
         static_cast<PromiseHandlerTracker::Id>(
-            info.DataV2().As<v8::Value>().As<v8::Number>()->Value());
-    PromiseHandlerTracker& handlerTracker =
-        static_cast<V8InspectorImpl*>(
-            v8::debug::GetInspector(info.GetIsolate()))
-            ->promiseHandlerTracker();
+            info.Data().As<v8::Value>().As<v8::Number>()->Value());
+    V8InspectorImpl* inspector = static_cast<V8InspectorImpl*>(
+        v8::debug::GetInspector(info.GetIsolate()));
     // We currently store the handlers with the inspector. In rare cases the
     // inspector dies (discarding the handler) with the micro task queue
     // running after. Don't do anything in that case.
-    ProtocolPromiseHandler* handler = handlerTracker.get(handlerId);
+    if (!inspector) return;
+    std::unique_ptr<ProtocolPromiseHandler> handler =
+        inspector->promiseHandlerTracker().take(handlerId);
     if (!handler) return;
     v8::Local<v8::Value> value =
         info.Length() > 0 ? info[0]
                           : v8::Undefined(info.GetIsolate()).As<v8::Value>();
     handler->catchCallback(value);
-    handlerTracker.discard(handlerId,
-                           PromiseHandlerTracker::DiscardReason::kFulfilled);
   }
 
-  ProtocolPromiseHandler(V8InspectorSessionImpl* session,
+  ProtocolPromiseHandler(PromiseHandlerTracker::Id id,
+                         std::weak_ptr<PromiseHandlerTracker*> tracker,
+                         V8InspectorSessionImpl* session,
                          int executionContextId, const String16& objectGroup,
                          std::unique_ptr<WrapOptions> wrapOptions,
                          bool replMode,
@@ -217,31 +215,54 @@ class InjectedScript::ProtocolPromiseHandler {
         m_wrapOptions(std::move(wrapOptions)),
         m_replMode(replMode),
         m_callback(std::move(callback)),
-        m_evaluationResult(m_inspector->isolate(), evaluationResult) {}
+        m_evaluationResult(m_inspector->isolate(), evaluationResult),
+        m_id(id),
+        m_tracker(std::move(tracker)) {}
 
-  void makeWeak(PromiseHandlerTracker::Id id) {
-    if (m_isActive || m_evaluationResult.IsEmpty() ||
-        m_evaluationResult.IsWeak()) {
+  class DiscardCollectedPromiseTask final : public v8::Task {
+   public:
+    DiscardCollectedPromiseTask(std::weak_ptr<PromiseHandlerTracker*> tracker,
+                                PromiseHandlerTracker::Id id)
+        : m_tracker(std::move(tracker)), m_id(id) {}
+
+    void Run() override {
+      auto tracker = m_tracker.lock();
+      if (!tracker || !*tracker) return;
+      (*tracker)->discard(
+          m_id, PromiseHandlerTracker::DiscardReason::kPromiseCollected);
+    }
+
+   private:
+    std::weak_ptr<PromiseHandlerTracker*> m_tracker;
+    PromiseHandlerTracker::Id m_id;
+  };
+
+  void makeWeak() {
+    if (m_evaluationResult.IsEmpty() || m_evaluationResult.IsWeak()) {
       return;
     }
-    m_evaluationResult.SetWeak(reinterpret_cast<PromiseHandlerTracker::Id*>(id),
-                               cleanup, v8::WeakCallbackType::kParameter);
+    m_evaluationResult.SetWeak(this, cleanup, v8::WeakCallbackType::kParameter);
   }
 
   static void cleanup(
-      const v8::WeakCallbackInfo<PromiseHandlerTracker::Id>& data) {
-    auto id = reinterpret_cast<PromiseHandlerTracker::Id>(data.GetParameter());
-    PromiseHandlerTracker& handlerTracker =
-        static_cast<V8InspectorImpl*>(
-            v8::debug::GetInspector(data.GetIsolate()))
-            ->promiseHandlerTracker();
-    // {discard} deletes the {ProtocolPromiseHandler} which resets the handle.
-    handlerTracker.discard(
-        id, PromiseHandlerTracker::DiscardReason::kPromiseCollected);
+      const v8::WeakCallbackInfo<ProtocolPromiseHandler>& data) {
+    ProtocolPromiseHandler* handler = data.GetParameter();
+    handler->m_evaluationResult.Reset();
+    // Skip posting if ~PromiseHandlerTracker already invalidated the token.
+    if (handler->m_tracker.expired()) return;
+    // Defer sending the CDP response out of the GC pause. If no platform or
+    // foreground task runner is available, leave the handler in
+    // m_promiseHandlers until ~PromiseHandlerTracker tears it down.
+    v8::Platform* platform = v8::debug::GetCurrentPlatform();
+    if (!platform) return;
+    std::shared_ptr<v8::TaskRunner> taskRunner =
+        platform->GetForegroundTaskRunner(data.GetIsolate());
+    if (!taskRunner) return;
+    taskRunner->PostTask(std::make_unique<DiscardCollectedPromiseTask>(
+        handler->m_tracker, handler->m_id));
   }
 
   void thenCallback(v8::Local<v8::Value> value) {
-    m_isActive = true;
     // We don't need the m_evaluationResult in the `thenCallback`, but we also
     // don't want `cleanup` running in case we re-enter JS.
     m_evaluationResult.Reset();
@@ -289,7 +310,6 @@ class InjectedScript::ProtocolPromiseHandler {
   }
 
   void catchCallback(v8::Local<v8::Value> result) {
-    m_isActive = true;
     // Hold strongly onto m_evaluationResult now to prevent `cleanup` from
     // running in case any code below triggers GC.
     if (m_evaluationResult.IsWeak()) m_evaluationResult.ClearWeak<void>();
@@ -398,9 +418,10 @@ class InjectedScript::ProtocolPromiseHandler {
   String16 m_objectGroup;
   std::unique_ptr<WrapOptions> m_wrapOptions;
   bool m_replMode;
-  bool m_isActive = false;
   std::weak_ptr<EvaluateCallback> m_callback;
   v8::Global<v8::Promise> m_evaluationResult;
+  const PromiseHandlerTracker::Id m_id;
+  const std::weak_ptr<PromiseHandlerTracker*> m_tracker;
 };
 
 InjectedScript::InjectedScript(InspectedContext* context, int sessionId)
@@ -691,19 +712,16 @@ Response InjectedScript::wrapObject(
   v8::Local<v8::Context> context = m_context->context();
   v8::Context::Scope contextScope(context);
   v8::Isolate* isolate = m_context->isolate();
-  bool terminated = false;
+  v8::TryCatch tryCatch(isolate);
   Response response = Response::InternalError();
-  {
-    v8::TryCatch tryCatch(isolate);
-    std::unique_ptr<ValueMirror> mirror = ValueMirror::create(context, value);
-    if (mirror) {
-      response =
-          wrapObjectMirror(*mirror, groupName, wrapOptions, customPreviewConfig,
-                           maxCustomPreviewDepth, budget, result);
-    }
-    terminated = tryCatch.HasTerminated();
+  std::unique_ptr<ValueMirror> mirror = ValueMirror::create(context, value);
+  if (mirror) {
+    response =
+        wrapObjectMirror(*mirror, groupName, wrapOptions, customPreviewConfig,
+                         maxCustomPreviewDepth, budget, result);
   }
-  if (terminated && !isolate->IsExecutionTerminating()) {
+  if (tryCatch.HasTerminated() &&
+      !v8::debug::MustPropagateTerminationException(isolate, tryCatch)) {
     m_context->inspector()->debugger()->reportTermination();
   }
   return response;
@@ -760,36 +778,12 @@ Response InjectedScript::wrapObjectMirror(
     if (customPreview) (*result)->setCustomPreview(std::move(customPreview));
   }
   if (wrapOptions.mode == WrapMode::kDeep) {
-    V8SerializationDuplicateTracker duplicateTracker{context};
-
-    std::unique_ptr<protocol::DictionaryValue> deepSerializedValueDict;
+    std::unique_ptr<protocol::Runtime::DeepSerializedValue> deepSerializedValue;
     response = mirror.buildDeepSerializedValue(
         context, wrapOptions.serializationOptions.maxDepth,
         wrapOptions.serializationOptions.additionalParameters.Get(
             m_context->isolate()),
-        duplicateTracker, &deepSerializedValueDict);
-    if (!response.IsSuccess()) return response;
-
-    String16 type;
-    deepSerializedValueDict->getString("type", &type);
-
-    std::unique_ptr<protocol::Runtime::DeepSerializedValue>
-        deepSerializedValue = protocol::Runtime::DeepSerializedValue::create()
-                                  .setType(type)
-                                  .build();
-
-    protocol::Value* maybeValue = deepSerializedValueDict->get("value");
-    if (maybeValue != nullptr) {
-      deepSerializedValue->setValue(maybeValue->clone());
-    }
-
-    int weakLocalObjectReference;
-    if (deepSerializedValueDict->getInteger("weakLocalObjectReference",
-                                            &weakLocalObjectReference)) {
-      deepSerializedValue->setWeakLocalObjectReference(
-          weakLocalObjectReference);
-    }
-
+        &deepSerializedValue);
     if (!response.IsSuccess()) return response;
     (*result)->setDeepSerializedValue(std::move(deepSerializedValue));
   }
@@ -980,6 +974,7 @@ Response InjectedScript::resolveCallArgument(
         value = unserializableValue;
       }
     }
+    v8::TryCatch tryCatch(m_context->isolate());
     if (!m_context->inspector()
              ->compileAndRunInternalScript(
                  m_context->context(), toV8String(m_context->isolate(), value))
@@ -1105,6 +1100,9 @@ Response InjectedScript::wrapEvaluateResult(
   Response response = Response::Success();
   if (throwOnSideEffect) {
     v8::TryCatch sideEffectTryCatch(m_context->isolate());
+    std::unique_ptr<protocol::Runtime::RemoteObject> wrappedException;
+    std::unique_ptr<protocol::Runtime::ExceptionDetails>
+        wrappedExceptionDetails;
     {
       v8::debug::SideEffectCheckScope sideEffectCheckScope(
           m_context->isolate());
@@ -1112,24 +1110,47 @@ Response InjectedScript::wrapEvaluateResult(
                             exception->IsNativeError()
                                 ? WrapOptions({WrapMode::kIdOnly})
                                 : WrapOptions({WrapMode::kPreview}),
-                            result);
+                            &wrappedException);
+      if (response.IsSuccess()) {
+        response = createExceptionDetails(tryCatch, objectGroup,
+                                          &wrappedExceptionDetails);
+      }
     }
     if (!response.IsSuccess()) {
-      if (sideEffectTryCatch.HasCaught()) {
-        v8::debug::SideEffectCheckScope sideEffectCheckScope(
-            m_context->isolate());
-        response = wrapObject(sideEffectTryCatch.Exception(), objectGroup,
-                              WrapOptions({WrapMode::kIdOnly}), result);
-        if (!response.IsSuccess()) return response;
-        return createExceptionDetails(sideEffectTryCatch, objectGroup,
-                                      exceptionDetails);
-      }
       if (sideEffectTryCatch.HasTerminated() ||
           !sideEffectTryCatch.CanContinue()) {
         return Response::ServerError("Execution was terminated");
       }
+      if (sideEffectTryCatch.HasCaught()) {
+        std::unique_ptr<protocol::Runtime::RemoteObject> fallbackException;
+        std::unique_ptr<protocol::Runtime::ExceptionDetails>
+            fallbackExceptionDetails;
+        {
+          v8::debug::SideEffectCheckScope sideEffectCheckScope(
+              m_context->isolate());
+          response =
+              wrapObject(sideEffectTryCatch.Exception(), objectGroup,
+                         WrapOptions({WrapMode::kIdOnly}), &fallbackException);
+          if (response.IsSuccess()) {
+            response = createExceptionDetails(sideEffectTryCatch, objectGroup,
+                                              &fallbackExceptionDetails);
+          }
+        }
+        if (!response.IsSuccess()) {
+          if (m_context->isolate()->IsExecutionTerminating()) {
+            return Response::ServerError("Execution was terminated");
+          }
+          return response;
+        }
+        *result = std::move(fallbackException);
+        *exceptionDetails = std::move(fallbackExceptionDetails);
+        return Response::Success();
+      }
       return response;
     }
+    *result = std::move(wrappedException);
+    *exceptionDetails = std::move(wrappedExceptionDetails);
+    return Response::Success();
   } else {
     response = wrapObject(exception, objectGroup,
                           exception->IsNativeError()
@@ -1175,6 +1196,11 @@ Response InjectedScript::Scope::initialize() {
   Response response = findInjectedScript(session);
   if (!response.IsSuccess()) return response;
   m_context = m_injectedScript->context()->context();
+  if (m_context.IsEmpty()) {
+    m_injectedScript.reset();
+    m_inspectedContext.reset();
+    return Response::ServerError("Cannot find context with specified id");
+  }
   m_context->Enter();
   if (m_allowEval) m_context->AllowCodeGenerationFromStrings(true);
   return Response::Success();
@@ -1327,21 +1353,21 @@ Response InjectedScript::bindRemoteObjectIfNeeded(
     const String16& groupName, protocol::Runtime::RemoteObject* remoteObject) {
   if (!remoteObject) return Response::Success();
   if (remoteObject->hasValue()) return Response::Success();
-  if (remoteObject->hasUnserializableValue()) return Response::Success();
-  if (remoteObject->getType() != RemoteObject::TypeEnum::Undefined) {
-    v8::Isolate* isolate = v8::Isolate::GetCurrent();
-    V8InspectorImpl* inspector =
-        static_cast<V8InspectorImpl*>(v8::debug::GetInspector(isolate));
-    std::shared_ptr<InspectedContext> inspectedContext =
-        inspector->getContext(InspectedContext::contextId(context));
-    std::shared_ptr<InjectedScript> injectedScript =
-        inspectedContext ? inspectedContext->getInjectedScript(sessionId)
-                         : nullptr;
-    if (!injectedScript) {
-      return Response::ServerError("Cannot find context with specified id");
-    }
-    remoteObject->setObjectId(injectedScript->bindObject(value, groupName));
+  // Primitives other than symbols are reported by value (in `deep`
+  // serialization mode in `deepSerializedValue`), so they get no object id.
+  if (value->IsPrimitive() && !value->IsSymbol()) return Response::Success();
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  V8InspectorImpl* inspector =
+      static_cast<V8InspectorImpl*>(v8::debug::GetInspector(isolate));
+  std::shared_ptr<InspectedContext> inspectedContext =
+      inspector->getContext(InspectedContext::contextId(context));
+  std::shared_ptr<InjectedScript> injectedScript =
+      inspectedContext ? inspectedContext->getInjectedScript(sessionId)
+                       : nullptr;
+  if (!injectedScript) {
+    return Response::ServerError("Cannot find context with specified id");
   }
+  remoteObject->setObjectId(injectedScript->bindObject(value, groupName));
   return Response::Success();
 }
 
@@ -1350,69 +1376,77 @@ void InjectedScript::unbindObject(int id) {
   m_idToObjectGroupName.erase(id);
 }
 
-PromiseHandlerTracker::PromiseHandlerTracker() = default;
+PromiseHandlerTracker::PromiseHandlerTracker()
+    : m_self(std::make_shared<PromiseHandlerTracker*>(this)) {}
 
-PromiseHandlerTracker::~PromiseHandlerTracker() { discardAll(); }
+PromiseHandlerTracker::~PromiseHandlerTracker() {
+  *m_self = nullptr;
+  m_self.reset();
+  discardAll();
+}
 
 template <typename... Args>
 PromiseHandlerTracker::Id PromiseHandlerTracker::create(Args&&... args) {
   Id id = m_lastUsedId++;
   InjectedScript::ProtocolPromiseHandler* handler =
-      new InjectedScript::ProtocolPromiseHandler(std::forward<Args>(args)...);
+      new InjectedScript::ProtocolPromiseHandler(id, m_self,
+                                                 std::forward<Args>(args)...);
   m_promiseHandlers.emplace(id, handler);
   return id;
 }
 
 void PromiseHandlerTracker::discard(Id id, DiscardReason reason) {
-  auto iter = m_promiseHandlers.find(id);
-  CHECK_NE(iter, m_promiseHandlers.end());
-  InjectedScript::ProtocolPromiseHandler* handler = iter->second.get();
+  std::unique_ptr<InjectedScript::ProtocolPromiseHandler> handler = take(id);
+  if (!handler) {
+    // A deferred kPromiseCollected task can run after the promise settled
+    // via a queued microtask and already took this entry.
+    DCHECK_EQ(reason, DiscardReason::kPromiseCollected);
+    return;
+  }
 
   switch (reason) {
     case DiscardReason::kPromiseCollected:
-      sendFailure(handler, Response::ServerError("Promise was collected"));
+      sendFailure(handler.get(),
+                  Response::ServerError("Promise was collected"));
       break;
     case DiscardReason::kTearDown:
-      sendFailure(handler, Response::ServerError(
-                               "Tearing down inspector/session/context"));
-      break;
-    case DiscardReason::kFulfilled:
-      // Do nothing.
+      sendFailure(handler.get(), Response::ServerError(
+                                     "Tearing down inspector/session/context"));
       break;
   }
-
-  m_promiseHandlers.erase(id);
 }
 
-InjectedScript::ProtocolPromiseHandler* PromiseHandlerTracker::get(
-    Id id) const {
+std::unique_ptr<InjectedScript::ProtocolPromiseHandler>
+PromiseHandlerTracker::take(Id id) {
   auto iter = m_promiseHandlers.find(id);
   if (iter == m_promiseHandlers.end()) return nullptr;
-
-  return iter->second.get();
+  std::unique_ptr<InjectedScript::ProtocolPromiseHandler> handler =
+      std::move(iter->second);
+  m_promiseHandlers.erase(iter);
+  return handler;
 }
 
 void PromiseHandlerTracker::makeWeakForContext(int executionContextId) {
-  for (auto& [id, handler] : m_promiseHandlers) {
-    if (handler->m_executionContextId == executionContextId) {
-      handler->makeWeak(id);
+  for (auto& entry : m_promiseHandlers) {
+    if (entry.second->m_executionContextId == executionContextId) {
+      entry.second->makeWeak();
     }
   }
 }
 
 void PromiseHandlerTracker::makeWeakForObjectGroup(
     int sessionId, const String16& objectGroup) {
-  for (auto& [id, handler] : m_promiseHandlers) {
-    if (handler->m_sessionId == sessionId &&
-        handler->m_objectGroup == objectGroup) {
-      handler->makeWeak(id);
+  for (auto& entry : m_promiseHandlers) {
+    if (entry.second->m_sessionId == sessionId &&
+        entry.second->m_objectGroup == objectGroup) {
+      entry.second->makeWeak();
     }
   }
 }
 
 void PromiseHandlerTracker::makeWeakForSession(int sessionId) {
-  for (auto& [id, handler] : m_promiseHandlers) {
-    if (handler->m_sessionId == sessionId) handler->makeWeak(id);
+  for (auto& entry : m_promiseHandlers) {
+    if (entry.second->m_sessionId == sessionId) entry.second->makeWeak();
   }
 }
 
@@ -1423,10 +1457,14 @@ void PromiseHandlerTracker::sendFailure(
   V8InspectorSessionImpl* session =
       inspector->sessionById(handler->m_contextGroupId, handler->m_sessionId);
   if (!session) return;
-  InjectedScript::ContextScope scope(session, handler->m_executionContextId);
-  Response res = scope.initialize();
-  if (!res.IsSuccess()) return;
-  EvaluateCallback::sendFailure(handler->m_callback, scope.injectedScript(),
+  V8InspectorSessionImpl::KeepSessionAliveScope keepAlive(*session);
+  std::shared_ptr<InspectedContext> inspectedContext = inspector->getContext(
+      handler->m_contextGroupId, handler->m_executionContextId);
+  if (!inspectedContext) return;
+  std::shared_ptr<InjectedScript> injectedScript =
+      inspectedContext->getInjectedScript(handler->m_sessionId);
+  if (!injectedScript) return;
+  EvaluateCallback::sendFailure(handler->m_callback, injectedScript.get(),
                                 response);
 }
 

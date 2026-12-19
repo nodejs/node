@@ -248,10 +248,9 @@ BUILTIN(CallSitePrototypeGetThis) {
   }
 
   if (frame->IsStrict()) return ReadOnlyRoots(isolate).undefined_value();
-  isolate->CountUsage(v8::Isolate::kCallSiteAPIGetThisSloppyCall);
 
-  Tagged<Object> this_obj = frame->receiver_or_instance();
-  if (IsJSReceiver(this_obj)) {
+  if (Tagged<Object> this_obj = frame->receiver_or_instance();
+      IsJSReceiver(this_obj)) {
     // Get receiver's creation context. Return undefined if not available.
     Tagged<JSReceiver> receiver_obj = Cast<JSReceiver>(this_obj);
     std::optional<Tagged<NativeContext>> maybe_creation_context =
@@ -269,7 +268,9 @@ BUILTIN(CallSitePrototypeGetThis) {
     CHECK_SHADOW_REALM_BOUNDARY_OR_RETURN_FAILURE(
         isolate, current_native_context, creation_context, method_name);
   }
-  return this_obj;
+
+  isolate->CountUsage(v8::Isolate::kCallSiteAPIGetThisSloppyCall);
+  return frame->receiver_or_instance();
 }
 
 BUILTIN(CallSitePrototypeGetTypeName) {

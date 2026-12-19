@@ -526,7 +526,7 @@ void S390Debugger::Debug() {
           if (strcmp(arg1, "info") == 0) {
             if (strcmp(arg2, "all") == 0) {
               PrintF("Stop information:\n");
-              for (uint32_t i = 0; i < sim_->kNumOfWatchedStops; i++) {
+              for (uint32_t i = 0; i < Simulator::kNumOfWatchedStops; i++) {
                 sim_->PrintStopInfo(i);
               }
             } else if (GetValue(arg2, &value)) {
@@ -537,7 +537,7 @@ void S390Debugger::Debug() {
           } else if (strcmp(arg1, "enable") == 0) {
             // Enable all/the specified breakpoint(s).
             if (strcmp(arg2, "all") == 0) {
-              for (uint32_t i = 0; i < sim_->kNumOfWatchedStops; i++) {
+              for (uint32_t i = 0; i < Simulator::kNumOfWatchedStops; i++) {
                 sim_->EnableStop(i);
               }
             } else if (GetValue(arg2, &value)) {
@@ -548,7 +548,7 @@ void S390Debugger::Debug() {
           } else if (strcmp(arg1, "disable") == 0) {
             // Disable all/the specified breakpoint(s).
             if (strcmp(arg2, "all") == 0) {
-              for (uint32_t i = 0; i < sim_->kNumOfWatchedStops; i++) {
+              for (uint32_t i = 0; i < Simulator::kNumOfWatchedStops; i++) {
                 sim_->DisableStop(i);
               }
             } else if (GetValue(arg2, &value)) {
@@ -665,6 +665,39 @@ static bool AllOnOnePage(uintptr_t start, int size) {
   intptr_t start_page = (start & ~CachePage::kPageMask);
   intptr_t end_page = ((start + size) & ~CachePage::kPageMask);
   return start_page == end_page;
+}
+
+static uint64_t ComputeRisbResult(uint64_t src, uint64_t dst, uint32_t i3,
+                                  uint32_t i4, uint32_t i5) {
+  // Starting Bit Position is Bits 2-7 of I3 field
+  uint32_t start_bit = i3 & 0x3F;
+  // Ending Bit Position is Bits 2-7 of I4 field
+  uint32_t end_bit = i4 & 0x3F;
+  // Shift Amount is Bits 2-7 of I5 field
+  uint32_t shift_amount = i5 & 0x3F;
+  // Zero out Remaining (unslected) bits if Bit 0 of I4 is 1.
+  bool zero_remaining = (0 != (i4 & 0x80));
+
+  // Rotate Left by Shift Amount first
+  uint64_t rotated_val = (src << shift_amount) | (src >> (64 - shift_amount));
+  int32_t width = end_bit - start_bit + 1;
+
+  uint64_t selection_mask = 0;
+  if (width < 64) {
+    selection_mask = (static_cast<uint64_t>(1) << width) - 1;
+  } else {
+    selection_mask = static_cast<uint64_t>(static_cast<int64_t>(-1));
+  }
+  selection_mask = selection_mask << (63 - end_bit);
+
+  uint64_t selected_val = rotated_val & selection_mask;
+
+  if (!zero_remaining) {
+    // Merged the unselected bits from the original value
+    selected_val = (dst & ~selection_mask) | selected_val;
+  }
+
+  return selected_val;
 }
 
 void Simulator::set_last_debugger_input(char* input) {
@@ -1104,6 +1137,7 @@ void Simulator::EvalTableInit() {
   EvalTable[LTEBR] = &Simulator::Evaluate_LTEBR;
   EvalTable[LCEBR] = &Simulator::Evaluate_LCEBR;
   EvalTable[LDEBR] = &Simulator::Evaluate_LDEBR;
+  EvalTable[LDER] = &Simulator::Evaluate_LDER;
   EvalTable[LXDBR] = &Simulator::Evaluate_LXDBR;
   EvalTable[LXEBR] = &Simulator::Evaluate_LXEBR;
   EvalTable[MXDBR] = &Simulator::Evaluate_MXDBR;
@@ -1534,6 +1568,7 @@ void Simulator::EvalTableInit() {
   EvalTable[CGRB] = &Simulator::Evaluate_CGRB;
   EvalTable[CGIB] = &Simulator::Evaluate_CGIB;
   EvalTable[CIB] = &Simulator::Evaluate_CIB;
+  EvalTable[LDE] = &Simulator::Evaluate_LDE;
   EvalTable[LDEB] = &Simulator::Evaluate_LDEB;
   EvalTable[LXDB] = &Simulator::Evaluate_LXDB;
   EvalTable[LXEB] = &Simulator::Evaluate_LXEB;
@@ -2553,7 +2588,8 @@ void Simulator::Execute() {
 
 void Simulator::CallInternal(Address entry, int reg_arg_count) {
   // Adjust JS-based stack limit to C-based stack limit.
-  isolate_->stack_guard()->AdjustStackLimitForSimulator();
+  StackGuard::AdjustStackLimitForSimulatorScope adjust_stack_limit(
+      isolate_->stack_guard());
 
   // Prepare to execute the code at entry
   if (ABI_USES_FUNCTION_DESCRIPTORS) {
@@ -2626,7 +2662,8 @@ void Simulator::CallInternal(Address entry, int reg_arg_count) {
 intptr_t Simulator::CallImpl(Address entry, int argument_count,
                              const intptr_t* arguments) {
   // Adjust JS-based stack limit to C-based stack limit.
-  isolate_->stack_guard()->AdjustStackLimitForSimulator();
+  StackGuard::AdjustStackLimitForSimulatorScope adjust_stack_limit(
+      isolate_->stack_guard());
 
   // Remember the values of non-volatile registers.
   int64_t r6_val = get_register(r6);
@@ -4911,37 +4948,8 @@ EVALUATE(RLL) {
 EVALUATE(RISBG) {
   DCHECK_OPCODE(RISBG);
   DECODE_RIE_F_INSTRUCTION(r1, r2, i3, i4, i5);
-  // Starting Bit Position is Bits 2-7 of I3 field
-  uint32_t start_bit = i3 & 0x3F;
-  // Ending Bit Position is Bits 2-7 of I4 field
-  uint32_t end_bit = i4 & 0x3F;
-  // Shift Amount is Bits 2-7 of I5 field
-  uint32_t shift_amount = i5 & 0x3F;
-  // Zero out Remaining (unslected) bits if Bit 0 of I4 is 1.
-  bool zero_remaining = (0 != (i4 & 0x80));
-
-  uint64_t src_val = get_register(r2);
-
-  // Rotate Left by Shift Amount first
-  uint64_t rotated_val =
-      (src_val << shift_amount) | (src_val >> (64 - shift_amount));
-  int32_t width = end_bit - start_bit + 1;
-
-  uint64_t selection_mask = 0;
-  if (width < 64) {
-    selection_mask = (static_cast<uint64_t>(1) << width) - 1;
-  } else {
-    selection_mask = static_cast<uint64_t>(static_cast<int64_t>(-1));
-  }
-  selection_mask = selection_mask << (63 - end_bit);
-
-  uint64_t selected_val = rotated_val & selection_mask;
-
-  if (!zero_remaining) {
-    // Merged the unselected bits from the original value
-    selected_val = (get_register(r1) & ~selection_mask) | selected_val;
-  }
-
+  uint64_t selected_val =
+      ComputeRisbResult(get_register(r2), get_register(r1), i3, i4, i5);
   // Condition code is set by treating result as 64-bit signed int
   SetS390ConditionCode<int64_t>(selected_val, 0);
   set_register(r1, selected_val);
@@ -7183,6 +7191,15 @@ EVALUATE(LDEBR) {
   return length;
 }
 
+EVALUATE(LDER) {
+  DCHECK_OPCODE(LDER);
+  DECODE_RRE_INSTRUCTION(r1, r2);
+  float fval = get_fpr<float>(r2);
+  set_fpr<uint64_t>(r1, 0);
+  set_fpr<float>(r1, fval);
+  return length;
+}
+
 EVALUATE(LXDBR) {
   UNIMPLEMENTED();
   USE(instr);
@@ -9069,20 +9086,23 @@ EVALUATE(CHLR) {
 
 EVALUATE(POPCNT_Z) {
   DCHECK_OPCODE(POPCNT_Z);
-  DECODE_RRE_INSTRUCTION(r1, r2);
+  DECODE_RRF_C_INSTRUCTION(r1, r2, m3);
+
   int64_t r2_val = get_register(r2);
   int64_t r1_val = 0;
 
-  uint8_t* r2_val_ptr = reinterpret_cast<uint8_t*>(&r2_val);
-  uint8_t* r1_val_ptr = reinterpret_cast<uint8_t*>(&r1_val);
-  for (int i = 0; i < 8; i++) {
-    uint32_t x = static_cast<uint32_t>(r2_val_ptr[i]);
-#if defined(__GNUC__)
-    r1_val_ptr[i] = __builtin_popcount(x);
-#else
-#error unsupport __builtin_popcount
-#endif
+  if (m3 == 8) {
+    uint64_t x = static_cast<uint64_t>(r2_val);
+    r1_val = base::bits::CountPopulation(x);
+  } else {
+    uint8_t* r2_val_ptr = reinterpret_cast<uint8_t*>(&r2_val);
+    uint8_t* r1_val_ptr = reinterpret_cast<uint8_t*>(&r1_val);
+    for (int i = 0; i < 8; i++) {
+      uint32_t x = static_cast<uint32_t>(r2_val_ptr[i]);
+      r1_val_ptr[i] = base::bits::CountPopulation(x);
+    }
   }
+
   set_register(r1, static_cast<uint64_t>(r1_val));
   return length;
 }
@@ -10956,9 +10976,12 @@ EVALUATE(RXSBG) {
 }
 
 EVALUATE(RISBGN) {
-  UNIMPLEMENTED();
-  USE(instr);
-  return 0;
+  DCHECK_OPCODE(RISBGN);
+  DECODE_RIE_F_INSTRUCTION(r1, r2, i3, i4, i5);
+  uint64_t selected_val =
+      ComputeRisbResult(get_register(r2), get_register(r1), i3, i4, i5);
+  set_register(r1, selected_val);
+  return length;
 }
 
 EVALUATE(RISBHG) {
@@ -11031,6 +11054,18 @@ EVALUATE(CIB) {
   UNIMPLEMENTED();
   USE(instr);
   return 0;
+}
+
+EVALUATE(LDE) {
+  DCHECK_OPCODE(LDE);
+  DECODE_RXE_INSTRUCTION(r1, b2, x2, d2);
+  int64_t b2_val = (b2 == 0) ? 0 : get_register(b2);
+  int64_t x2_val = (x2 == 0) ? 0 : get_register(x2);
+  intptr_t addr = b2_val + x2_val + d2;
+  float fval = ReadFloat(addr);
+  set_fpr<uint64_t>(r1, 0);
+  set_fpr<float>(r1, fval);
+  return length;
 }
 
 EVALUATE(LDEB) {

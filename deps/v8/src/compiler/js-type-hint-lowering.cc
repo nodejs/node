@@ -656,11 +656,10 @@ JSTypeHintLowering::ReduceForInPrepareOperation(Node* enumerator, Node* effect,
 }
 
 JSTypeHintLowering::LoweringResult JSTypeHintLowering::ReduceToNumberOperation(
-    Node* input, Node* effect, Node* control, FeedbackSlot slot) const {
-  DCHECK(!slot.IsInvalid());
+    Node* input, Node* effect, Node* control,
+    BinaryOperationHint feedback_hint) const {
   NumberOperationHint hint;
-  if (BinaryOperationHintToNumberOperationHint(GetBinaryOperationHint(slot),
-                                               &hint)) {
+  if (BinaryOperationHintToNumberOperationHint(feedback_hint, &hint)) {
     Node* node = jsgraph()->graph()->NewNode(
         jsgraph()->simplified()->SpeculativeToNumber(hint, FeedbackSource()),
         input, effect, control);

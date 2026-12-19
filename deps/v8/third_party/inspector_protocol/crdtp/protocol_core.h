@@ -36,6 +36,16 @@ class DeserializerState {
   // Registers |name| as a segment of the field path.
   void RegisterFieldPath(span<char> name);
 
+  // If the current token is an envelope, enters it and returns the position
+  // of the first byte after the envelope. Otherwise returns std::nullopt.
+  std::optional<size_t> EnterEnvelopeIfPresent();
+  // Call this when the tokenizer is at the STOP token of the map or array
+  // in the envelope that EnterEnvelopeIfPresent() entered. Returns true if
+  // |pos_past_envelope| is std::nullopt, or if the STOP token is the last
+  // byte of the envelope. Otherwise registers
+  // Error::CBOR_ENVELOPE_CONTENTS_LENGTH_MISMATCH and returns false.
+  bool CheckEnvelopeEnd(std::optional<size_t> pos_past_envelope);
+
   // Produces an error message considering |tokenizer.Status()|,
   // status_, and field_path_.
   std::string ErrorMessage(span<char> message_name) const;
@@ -149,8 +159,8 @@ template <typename T>
 struct ProtocolTypeTraits<std::vector<T>> {
   static bool Deserialize(DeserializerState* state, std::vector<T>* value) {
     auto* tokenizer = state->tokenizer();
-    if (tokenizer->TokenTag() == cbor::CBORTokenTag::ENVELOPE)
-      tokenizer->EnterEnvelope();
+    const std::optional<size_t> pos_past_envelope =
+        state->EnterEnvelopeIfPresent();
     if (tokenizer->TokenTag() != cbor::CBORTokenTag::ARRAY_START) {
       state->RegisterError(Error::CBOR_ARRAY_START_EXPECTED);
       return false;
@@ -159,11 +169,19 @@ struct ProtocolTypeTraits<std::vector<T>> {
     tokenizer->Next();
     for (; tokenizer->TokenTag() != cbor::CBORTokenTag::STOP;
          tokenizer->Next()) {
+      // Next() does not advance at DONE or ERROR_VALUE. Stop here, so that
+      // the loop ends for all element types.
+      if (tokenizer->TokenTag() == cbor::CBORTokenTag::DONE) {
+        state->RegisterError(Error::CBOR_UNEXPECTED_EOF_IN_ARRAY);
+        return false;
+      }
+      if (tokenizer->TokenTag() == cbor::CBORTokenTag::ERROR_VALUE)
+        return false;
       value->emplace_back();
       if (!ProtocolTypeTraits<T>::Deserialize(state, &value->back()))
         return false;
     }
-    return true;
+    return state->CheckEnvelopeEnd(pos_past_envelope);
   }
 
   static void Serialize(const std::vector<T>& value,

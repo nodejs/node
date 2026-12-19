@@ -1,20 +1,21 @@
 # Copyright 2026 the V8 project authors. All rights reserved.
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
-"""Typed IR and JSON schema for object layouts defined in C++.
+"""Data classes and JSON schema for the object layouts defined in C++.
 
-layout_extract.py produces these layouts from the parsed translation
-unit and serializes them to layouts.json. They describe C++ storage,
-member types, and the build configuration. Torque maps storage to field
-types in layout-loader.cc; V8_TQ_* annotations pass through uninterpreted.
+layout_extract.py creates the layouts and metagen.py writes them to
+layouts.json. They describe how each member is stored, its C++ type, and
+the build configuration. Torque maps them to its own field types in
+layout-loader.cc. V8_TQ_* annotations are passed on without being
+interpreted.
 
-The dataclasses validate on construction and raise LayoutError on failure.
-Serialization is deterministic; parse_document validates the emitted
-schema independently of Torque's loader. Source positions are serialized
-separately so moving declarations does not change layouts.json.
+The data classes check their contents when constructed and raise
+LayoutError. The JSON is deterministic, and parse_document checks a
+document against the schema. Source positions go to a separate file, so
+that moving a declaration does not change layouts.json.
 
-SCHEMA_VERSION is bumped on any change to the emitted shape; a consumer
-rejects a version it does not know.
+Increment SCHEMA_VERSION when the JSON format changes. Consumers reject
+versions they do not know.
 """
 
 from __future__ import annotations
@@ -22,15 +23,16 @@ from __future__ import annotations
 import dataclasses
 import json
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
-# Keep this set closed so unknown storage wrappers fail during extraction.
+# The complete set of storage kinds. A member with any other storage is an
+# error.
 STORAGE_KINDS = frozenset({
     # `arg` holds the structured TaggedMember type argument.
     "tagged",
     "protected_tagged",
-    # TrustedPointerMember<T, tag>: an indirect pointer handle; `tag`
-    # names the TrustedPointerTag constant.
+    # TrustedPointerMember<T, tag>: a trusted pointer handle. `tag` is the
+    # name of the TrustedPointerTag constant.
     "trusted_pointer",
     "external_pointer",
     "cpp_heap_pointer",
@@ -39,17 +41,16 @@ STORAGE_KINDS = frozenset({
     "bitfield",
     # A SmiBitFieldMember: a tagged slot containing at most 31 bits.
     "smi_bitfield",
-    # Integral storage: `width` bytes, `signed` flag, and
-    # `pointer_width_alias` when the member was written through one
-    # (uintptr_t, size_t, ...), which its width alone does not say.
+    # An integer of `width` bytes. `pointer_width_alias` is set if the
+    # member is declared as uintptr_t, size_t or similar.
     "int",
-    # An enum with integral storage; `name` is the unqualified C++ enum
-    # name, `width`/`signed` describe the underlying type.
+    # An enum. `name` is the unqualified C++ enum name. `width` and
+    # `signed` describe the underlying type.
     "enum",
     "bool",
     "unaligned",
-    # A plain nested struct member; `name` is the C++ struct type
-    # name, `width` its size.
+    # A struct member. `name` is the C++ struct name and `width` its
+    # size.
     "struct",
     "js_dispatch_handle",
 })
@@ -58,7 +59,7 @@ ANNOTATION_PREFIX = "V8_TQ_"
 
 
 class LayoutError(Exception):
-  """Invalid layout data that must not be emitted. Always fatal."""
+  """Invalid layout data. metagen exits without output."""
 
 
 def _check(cond: bool, what: str) -> None:
@@ -80,14 +81,12 @@ def _check_class_scoped_name(s: str, what: str) -> None:
 
 @dataclasses.dataclass(frozen=True)
 class Config:
-  """The build configuration the layouts were extracted under.
+  """The build configuration that the layouts were extracted with.
 
-  Offsets and sizes are only valid for a matching configuration, and
-  the JSON is generated per build directory, so a consumer must be
-  able to check that it got the right one: a 64-bit document read by a
-  32-bit consumer would otherwise describe wrong layouts without any
-  error. Every size is read from the type that defines it in the parsed
-  translation unit, not from a flag.
+  Offsets and sizes are only valid for this configuration. A consumer
+  compares it with its own, so that for example a 32-bit build rejects
+  the layouts of a 64-bit build. Each size is the sizeof of a type in
+  the parsed translation unit.
   """
 
   tagged_size: int  # sizeof(Tagged_t); < pointer_size iff compressed
@@ -129,14 +128,13 @@ class Config:
 
 @dataclasses.dataclass(frozen=True)
 class Annotation:
-  """One V8_TQ_* annotation as written on a C++ declaration.
+  """One V8_TQ_* annotation on a C++ declaration.
 
-  Metagen does not interpret annotations: it splits the name from the
-  parenthesized argument and passes both through. What an annotation means,
-  which declarations it may appear on and whether it takes an argument
-  is defined by the consumer (for Torque, kAnnotations in layout-loader.cc),
-  so an annotation can be added or changed without touching metagen or this
-  schema.
+  metagen only splits an annotation into its name and its argument. The
+  consumers define what it means, where it is allowed and whether it takes
+  an argument: for Torque, see `kAnnotations` in `layout-loader.cc`.
+  `sandbox_offsets.py` reads `V8_TQ_NAME` for field names. A new Torque
+  annotation therefore needs no change here.
   """
 
   name: str
@@ -171,8 +169,7 @@ def annotations_json(annotations: tuple["Annotation", ...]) -> list:
 
 
 def canonical_annotations(annotations, what: str) -> tuple["Annotation", ...]:
-  """Sorted by name so the document is stable. A repeated annotation is
-  rejected here regardless of its meaning."""
+  """The annotations sorted by name. Raises if one is repeated."""
   out = tuple(sorted(annotations, key=lambda a: (a.name, a.arg or "")))
   names = [a.name for a in out]
   dupes = sorted({n for n in names if names.count(n) > 1})
@@ -188,16 +185,15 @@ def annotations_from_json(d, what: str) -> tuple["Annotation", ...]:
 
 @dataclasses.dataclass(frozen=True)
 class CppType:
-  """A C++ type argument: a named type with optional template
-  arguments, or a flattened union of these.
+  """A C++ type: a named type with optional template arguments, or a
+  flattened union of such types.
 
-  Names are always C++ names: `double`, `uintptr_t`, `Map`,
-  `MaybeObject`. A consumer with its own names for primitives maps them
-  itself.
+  Names are C++ names such as `double`, `uintptr_t`, `Map` and
+  `MaybeObject`. Consumers map them to their own.
 
-  Structured rather than a string so a consumer builds its type
-  representation directly instead of parsing C++ type syntax. The
-  verbatim string is available too, on Field.cpp_type."""
+  This is a tree and not a string so that consumers do not have to parse
+  C++ type syntax. Field.cpp_type has the type as written.
+  """
 
   kind: str  # "name" | "union"
   name: str | None = None  # for "name"
@@ -218,6 +214,9 @@ class CppType:
       _check(
           all(m.kind == "name" for m in self.members),
           "cpp union members must be named types")
+      _check(
+          len(self.members) == len(set(self.members)),
+          "cpp union with duplicate members")
     else:
       raise LayoutError(f"unknown cpp type kind: {self.kind!r}")
 
@@ -262,10 +261,11 @@ def union_type(*members: CppType) -> CppType:
 
 @dataclasses.dataclass(frozen=True)
 class BitFieldEntry:
-  """One field of a "bitfield" storage: a base::BitField alias.
+  """One base::BitField alias of a "bitfield" storage.
 
-  `cpp_name` is the alias name; the consumer derives its own field name
-  from it (Torque: IsCallableBit -> is_callable)."""
+  `cpp_name` is the alias name. Consumers derive their field name from
+  it; Torque turns IsCallableBit into is_callable.
+  """
 
   cpp_name: str
   type: str
@@ -303,15 +303,15 @@ class StorageType:
   """A field's storage, one of STORAGE_KINDS."""
 
   kind: str
-  # "tagged" / "protected_tagged" / "unaligned": the structured type
-  # argument. "trusted_pointer": the pointee as CppType.
+  # "tagged" / "protected_tagged" / "unaligned": the type argument.
+  # "trusted_pointer": the pointee type.
   arg: CppType | None = None
   # "trusted_pointer" / "external_pointer": the C++ tag constant name.
   tag: str | None = None
   # "int" / "enum": underlying width in bytes and signedness.
   width: int | None = None
   is_signed: bool | None = None
-  # Preserve pointer-width aliases; their canonical width is ABI-specific.
+  # "int": the pointer-width alias the member is declared with, if any.
   pointer_width_alias: str | None = None
   # C++ type name without namespaces; includes enclosing classes for bitfields.
   name: str | None = None
@@ -324,8 +324,8 @@ class StorageType:
     if self.kind in ("tagged", "protected_tagged", "unaligned"):
       _check(self.arg is not None, f"{self.kind} storage without type arg")
     if self.kind == "trusted_pointer":
-      # Both absent for an object's own pointer-table entry (the
-      # atomic TrustedPointerHandle member).
+      # An object's own pointer table entry (a TrustedPointerHandle
+      # member) has neither.
       _check((self.arg is None) == (self.tag is None),
              "trusted_pointer storage needs pointee and tag together")
     if self.kind == "external_pointer":
@@ -406,9 +406,9 @@ class Field:
   storage: StorageType
   # Element count of a fixed-extent C++ array member. None for scalars.
   array_extent: int | None = None
-  # The V8_TQ_* annotations written on the member, uninterpreted.
+  # The V8_TQ_* annotations on the member.
   annotations: tuple[Annotation, ...] = ()
-  # Stored only in the positions document and excluded from equality.
+  # Only written to the positions document. Not compared.
   position: str | None = dataclasses.field(default=None, compare=False)
 
   def __post_init__(self) -> None:
@@ -419,7 +419,7 @@ class Field:
     object.__setattr__(self, "annotations",
                        canonical_annotations(self.annotations, self.cpp_name))
     _check(self.offset >= 0, f"{self.cpp_name}: negative offset")
-    # Zero only for the zero-length-array padding idiom.
+    # Only zero-length array padding has size zero.
     _check(self.size >= 0, f"{self.cpp_name}: negative size")
     if self.array_extent is not None:
       _check(self.array_extent > 0, f"{self.cpp_name}: invalid array extent")
@@ -457,19 +457,19 @@ class Field:
 
 @dataclasses.dataclass(frozen=True)
 class Tail:
-  """A trailing variable-length section (one FLEXIBLE_ARRAY_MEMBER).
+  """The variable-length part at the end of an object, declared as a
+  FLEXIBLE_ARRAY_MEMBER.
 
-  ClassLayout.annotations describes how Torque represents the tail.
-  Member annotations are stored here. The tail is recorded even without
-  annotations.
+  `annotations` are those on the member. The class annotations in
+  ClassLayout.annotations say how Torque represents the tail.
   """
 
   cpp_name: str
   cpp_element_type: str  # see Field.cpp_type
-  offset: int  # == ClassLayout.size, the fixed-header end
+  offset: int  # == ClassLayout.size
   element_size: int
   element_storage: StorageType
-  # The V8_TQ_* annotations written on the flexible array member itself.
+  # The V8_TQ_* annotations on the flexible array member.
   annotations: tuple[Annotation, ...] = ()
   # See Field.position.
   position: str | None = dataclasses.field(default=None, compare=False)
@@ -514,24 +514,25 @@ class Tail:
 
 @dataclasses.dataclass(frozen=True)
 class ClassLayout:
-  """One exported class layout.
+  """The layout of one class.
 
-  `fields` holds only the fields this class introduces -- everything at
-  offsets in [base_size, size), flattened across intermediate
-  C++ bases without exported layouts. Inherited fields live on the base's own
-  layout. Contiguity is enforced: V8_OBJECT bodies compile with -Wpadded
-  as an error, so a gap can only mean an unmodeled member.
+  `fields` are the fields at offsets in [base_size, size): those of the
+  class itself and of bases between it and `base_cpp_name`, which have no
+  layout of their own. The fields of `base_cpp_name` are in its layout.
+
+  Fields must be contiguous. V8_OBJECT classes are compiled with -Wpadded
+  as an error, so a gap means that a member is missing.
   """
 
   cpp_name: str  # fully qualified, e.g. "v8::internal::Cell"
   # None only for the hierarchy root, HeapObject.
   base_cpp_name: str | None
   base_size: int  # sizeof(base_cpp_name); 0 for the root
-  size: int  # sizeof(class); for tailed classes the fixed-header size
+  size: int  # sizeof(class), which excludes the tail
   alignment: int
   fields: tuple[Field, ...]
   tail: Tail | None = None
-  # The V8_TQ_* annotations written on the class itself, uninterpreted.
+  # The V8_TQ_* annotations on the class.
   annotations: tuple[Annotation, ...] = ()
   # See Field.position.
   position: str | None = dataclasses.field(default=None, compare=False)
@@ -551,8 +552,7 @@ class ClassLayout:
     _check(self.alignment > 0 and (self.alignment & (self.alignment - 1)) == 0,
            f"{self.cpp_name}: alignment not a power of two")
 
-    # Fields are ordered, in range, and contiguous from the base to the
-    # end of the fixed header.
+    # Fields are ordered and contiguous from base_size to size.
     pos = self.base_size
     for f in self.fields:
       _check(
@@ -614,14 +614,57 @@ def _check_keys(d: dict, required: set, optional: set, what: str) -> None:
   _check(not unknown, f"{what}: unknown keys {sorted(unknown)}")
 
 
-def canonical_order(classes: list[ClassLayout]) -> list[ClassLayout]:
-  """The canonical emission order: a pre-order walk of the inheritance
-  forest, siblings and roots by fully-qualified C++ name.
+@dataclasses.dataclass(frozen=True)
+class TaggedType:
+  """A C++ tagged type alias.
 
-  A class whose base is absent from the set roots its own tree, so a
-  partial harvest still orders. The order depends only on the layouts
-  themselves, which is what lets parse_document check that a document
-  is in canonical form.
+  These are the tagged type aliases declared in v8::internal, such as
+  Union, UnionOf and MaybeWeak aliases and aliases of a single type (Zero,
+  NaN, BuiltinPtr), and the detail::normalize_type<T> specializations
+  (Object, FieldType). `type` contains no aliases: only unions, Weak<T>,
+  Smi, TaggedIndex and heap object classes.
+  """
+
+  cpp_name: str  # fully qualified, e.g. "v8::internal::JSAny"
+  type: CppType
+
+  def __post_init__(self) -> None:
+    _check("::" in self.cpp_name, f"{self.cpp_name}: cpp_name not qualified")
+    _check_class_scoped_name(self.cpp_name, "tagged type cpp_name")
+    _check(
+        isinstance(self.type, CppType),
+        f"{self.cpp_name}: type is not a CppType")
+
+  def to_json(self):
+    return {
+        "cpp_name": self.cpp_name,
+        "type": self.type.to_json(),
+    }
+
+  @staticmethod
+  def from_json(d) -> "TaggedType":
+    _check(isinstance(d, dict), f"tagged type: expected object, got {d!r}")
+    _check_keys(d, {"cpp_name", "type"}, set(), "tagged type")
+    return TaggedType(cpp_name=d["cpp_name"], type=CppType.from_json(d["type"]))
+
+
+def canonical_tagged_type_order(
+    tagged_types: list[TaggedType] | tuple[TaggedType, ...],
+) -> list[TaggedType]:
+  """Sort tagged types by fully-qualified C++ name and reject duplicates."""
+  names = [t.cpp_name for t in tagged_types]
+  if len(names) != len(set(names)):
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    raise LayoutError("duplicate tagged types: " + ", ".join(dupes))
+  return sorted(tagged_types, key=lambda t: t.cpp_name)
+
+
+def canonical_order(classes: list[ClassLayout]) -> list[ClassLayout]:
+  """The order of classes in the document: base classes before derived
+  classes, siblings and roots by fully-qualified C++ name.
+
+  A class whose base is not in `classes` is a root. The order depends
+  only on the layouts, so parse_document can check it.
   """
   names = [c.cpp_name for c in classes]
   if len(names) != len(set(names)):
@@ -648,26 +691,37 @@ def canonical_order(classes: list[ClassLayout]) -> list[ClassLayout]:
   return ordered
 
 
-def serialize_document(config: Config, classes: list[ClassLayout]) -> str:
-  """Deterministic JSON for a set of class layouts.
+def serialize_document(
+    config: Config,
+    classes: list[ClassLayout],
+    tagged_types: list[TaggedType] | tuple[TaggedType, ...],
+) -> str:
+  """The layouts document as JSON.
 
-  Classes emit in canonical_order; key order is the fixed to_json order.
+  Classes are in canonical_order and tagged types in
+  canonical_tagged_type_order, so the output is deterministic.
   """
   _check(isinstance(config, Config), "document: config is not a Config")
   doc = {
-      "schema_version": SCHEMA_VERSION,
-      "config": config.to_json(),
+      "schema_version":
+          SCHEMA_VERSION,
+      "config":
+          config.to_json(),
       "classes": [c.to_json() for c in canonical_order(classes)],
+      "tagged_types": [
+          t.to_json() for t in canonical_tagged_type_order(tagged_types)
+      ],
   }
   return json.dumps(doc, indent=1) + "\n"
 
 
 def serialize_positions(classes: list[ClassLayout]) -> str:
-  """Deterministic positions document: C++ source positions for every
-  class and member, keyed by cpp_name. Separate from the layout
-  document so that only consumers that need positions (diagnostics,
-  cross-references) read it, and the layout document does not change
-  when declarations merely move."""
+  """The positions document as JSON: the C++ source position of every
+  class and member, keyed by cpp_name.
+
+  It is separate from the layouts document, which then does not change
+  when a declaration moves.
+  """
   entries = []
   for c in canonical_order(classes):
     _check(bool(c.position), f"{c.cpp_name}: no source position")
@@ -691,26 +745,32 @@ def serialize_positions(classes: list[ClassLayout]) -> str:
   return json.dumps(doc, indent=1) + "\n"
 
 
-def parse_document(text: str) -> tuple[Config, list[ClassLayout]]:
-  """Parse and validate a serialized document.
+def parse_document(
+    text: str) -> tuple[Config, list[ClassLayout], list[TaggedType]]:
+  """Parse a layouts document and check it against the schema.
 
-  Torque's C++ loader reads the document independently; this parser
-  pins the schema contract in tests and gives tools a validated
-  reader.
+  Torque has its own loader in C++. This one is for tests and tools.
   """
   try:
     doc = json.loads(text)
   except json.JSONDecodeError as e:
     raise LayoutError(f"not valid JSON: {e}") from e
   _check(isinstance(doc, dict), "document: expected object")
-  _check_keys(doc, {"schema_version", "config", "classes"}, set(), "document")
+  _check_keys(doc, {"schema_version", "config", "classes", "tagged_types"},
+              set(), "document")
   version = doc["schema_version"]
   _check(version == SCHEMA_VERSION,
          f"schema version {version!r} != supported {SCHEMA_VERSION}")
   config = Config.from_json(doc["config"])
-  classes = [ClassLayout.from_json(c) for c in doc["classes"]]
-  # Reject documents that are valid but not canonical.
+  _check(isinstance(doc["classes"], list), "document: classes is not a list")
   _check(
-      serialize_document(config, classes) == text,
+      isinstance(doc["tagged_types"], list),
+      "document: tagged_types is not a list")
+  classes = [ClassLayout.from_json(c) for c in doc["classes"]]
+  tagged_types = [TaggedType.from_json(t) for t in doc["tagged_types"]]
+  # Reject a document that differs from its canonical serialization
+  # (formatting, key order, omitted defaults).
+  _check(
+      serialize_document(config, classes, tagged_types) == text,
       "document is not in canonical serialized form")
-  return config, classes
+  return config, classes, tagged_types

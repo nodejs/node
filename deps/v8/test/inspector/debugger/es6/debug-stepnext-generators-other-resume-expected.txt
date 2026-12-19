@@ -1,0 +1,14 @@
+Tests that stepping over a yield only breaks in the stepped generator.
+
+Running test: testResumeOtherGeneratorWhileStepping
+paused at: debugger;  // B0
+paused at: yield 1;   // B1
+paused at: yield 2;   // B2
+paused at: return 3;  // B3 stop
+breaks: 4
+
+Running test: testDisableWhileSteppingOverYield
+paused at: debugger;  // B0
+paused at: yield 1;   // B1
+breaks: 2
+i3.next().value: 2

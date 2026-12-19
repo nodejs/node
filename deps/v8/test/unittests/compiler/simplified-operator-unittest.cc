@@ -24,6 +24,7 @@ struct PureOperator {
   IrOpcode::Value opcode;
   Operator::Properties properties;
   int value_input_count;
+  int control_input_count;
 };
 
 
@@ -32,11 +33,16 @@ std::ostream& operator<<(std::ostream& os, const PureOperator& pop) {
 }
 
 const PureOperator kPureOperators[] = {
-#define PURE(Name, properties, input_count)              \
-  {                                                      \
-    &SimplifiedOperatorBuilder::Name, IrOpcode::k##Name, \
-        Operator::kPure | properties, input_count        \
+#define PURE_CONTROL(Name, properties, input_count, control_count) \
+  {                                                                \
+      &SimplifiedOperatorBuilder::Name,                            \
+      IrOpcode::k##Name,                                           \
+      Operator::kPure | properties,                                \
+      input_count,                                                 \
+      control_count,                                               \
   }
+#define PURE(Name, properties, input_count) \
+  PURE_CONTROL(Name, properties, input_count, 0)
     PURE(BooleanNot, Operator::kNoProperties, 1),
     PURE(NumberEqual, Operator::kCommutative, 2),
     PURE(NumberLessThan, Operator::kNoProperties, 2),
@@ -54,7 +60,7 @@ const PureOperator kPureOperators[] = {
     PURE(NumberShiftRightLogical, Operator::kNoProperties, 2),
     PURE(NumberToInt32, Operator::kNoProperties, 1),
     PURE(NumberToUint32, Operator::kNoProperties, 1),
-    PURE(ChangeTaggedSignedToInt32, Operator::kNoProperties, 1),
+    PURE_CONTROL(ChangeTaggedSignedToInt32, Operator::kNoProperties, 1, 1),
     PURE(ChangeTaggedToInt32, Operator::kNoProperties, 1),
     PURE(ChangeTaggedToUint32, Operator::kNoProperties, 1),
     PURE(ChangeTaggedToFloat64, Operator::kNoProperties, 1),
@@ -69,6 +75,7 @@ const PureOperator kPureOperators[] = {
     PURE(ObjectIsNumber, Operator::kNoProperties, 1),
     PURE(ObjectIsReceiver, Operator::kNoProperties, 1),
     PURE(ObjectIsSmi, Operator::kNoProperties, 1),
+#undef PURE_CONTROL
 #undef PURE
 };
 
@@ -93,8 +100,9 @@ TEST_P(SimplifiedPureOperatorTest, NumberOfInputsAndOutputs) {
 
   EXPECT_EQ(pop.value_input_count, op->ValueInputCount());
   EXPECT_EQ(0, op->EffectInputCount());
-  EXPECT_EQ(0, op->ControlInputCount());
-  EXPECT_EQ(pop.value_input_count, OperatorProperties::GetTotalInputCount(op));
+  EXPECT_EQ(pop.control_input_count, op->ControlInputCount());
+  EXPECT_EQ(pop.value_input_count + pop.control_input_count,
+            OperatorProperties::GetTotalInputCount(op));
 
   EXPECT_EQ(1, op->ValueOutputCount());
   EXPECT_EQ(0, op->EffectOutputCount());

@@ -111,7 +111,9 @@ MaglevCompilationJob::MaglevCompilationJob(
   DCHECK(maglev::IsMaglevEnabled());
 }
 
-MaglevCompilationJob::~MaglevCompilationJob() = default;
+MaglevCompilationJob::~MaglevCompilationJob() {
+  DCHECK(!has_deferred_compilation_stats_);
+}
 
 CompilationJob::Status MaglevCompilationJob::AbortOptimization(
     Isolate* isolate, BailoutReason reason) {
@@ -203,6 +205,25 @@ CompilationJob::Status MaglevCompilationJob::FinalizeJobImpl(Isolate* isolate) {
   return CompilationJob::SUCCEEDED;
 }
 
+void MaglevCompilationJob::RecordDeferredCompilationStats(Isolate* isolate) {
+  if (!has_deferred_compilation_stats_) return;
+  has_deferred_compilation_stats_ = false;
+  RecordCompilationHistograms(isolate);
+}
+
+void MaglevCompilationJob::RecordCompilationHistograms(Isolate* isolate) const {
+  DCHECK(base::TimeTicks::IsHighResolution());
+  Counters* const counters = isolate->counters();
+  counters->maglev_optimize_prepare()->AddSample(
+      static_cast<int>(time_taken_to_prepare_.InMicroseconds()));
+  counters->maglev_optimize_execute()->AddSample(
+      static_cast<int>(time_taken_to_execute_.InMicroseconds()));
+  counters->maglev_optimize_finalize()->AddSample(
+      static_cast<int>(time_taken_to_finalize_.InMicroseconds()));
+  counters->maglev_optimize_total_time()->AddSample(
+      static_cast<int>(total_time_.InMicroseconds()));
+}
+
 void MaglevCompilationJob::DisposeOnMainThread(Isolate* isolate) {
   DCHECK_EQ(base::ThreadId::Current(), isolate->thread_id());
   if (auto canonical_handles = info()->DetachCanonicalHandles()) {
@@ -228,20 +249,17 @@ bool MaglevCompilationJob::specialize_to_function_context() const {
   return info_->specialize_to_function_context();
 }
 
-void MaglevCompilationJob::RecordCompilationStats(Isolate* isolate) const {
+void MaglevCompilationJob::RecordCompilationStats(Isolate* isolate) {
   // Don't record samples from machines without high-resolution timers,
   // as that can cause serious reporting issues. See the thread at
   // http://g/chrome-metrics-team/NwwJEyL8odU/discussion for more details.
   if (base::TimeTicks::IsHighResolution()) {
-    Counters* const counters = isolate->counters();
-    counters->maglev_optimize_prepare()->AddSample(
-        static_cast<int>(time_taken_to_prepare_.InMicroseconds()));
-    counters->maglev_optimize_execute()->AddSample(
-        static_cast<int>(time_taken_to_execute_.InMicroseconds()));
-    counters->maglev_optimize_finalize()->AddSample(
-        static_cast<int>(time_taken_to_finalize_.InMicroseconds()));
-    counters->maglev_optimize_total_time()->AddSample(
-        static_cast<int>(ElapsedTime().InMicroseconds()));
+    total_time_ = ElapsedTime();
+    if (defer_compilation_stats_) {
+      has_deferred_compilation_stats_ = true;
+    } else {
+      RecordCompilationHistograms(isolate);
+    }
   }
   if (v8_flags.trace_opt_stats) {
     static double compilation_time = 0.0;
@@ -322,6 +340,7 @@ class MaglevConcurrentDispatcher::JobTask final : public v8::JobTask {
         // Maglev jobs aren't cheap to destruct, so destroy them here in the
         // background thread rather than on the main thread.
         DCHECK_NOT_NULL(job);
+        job->RecordDeferredCompilationStats(isolate());
         TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.compile"),
                     "V8.MaglevDestructBackground",
                     perfetto::TerminatingFlow::ProcessScoped(job->trace_id()));
@@ -379,6 +398,9 @@ MaglevConcurrentDispatcher::~MaglevConcurrentDispatcher() {
     // pointers are safe.
     job_handle_->Cancel();
   }
+  // Isolate::Deinit() doesn't call Flush(), so jobs may still be queued for
+  // destruction here.
+  DrainDestructionQueue();
 }
 
 void MaglevConcurrentDispatcher::EnqueueJob(
@@ -390,6 +412,7 @@ void MaglevConcurrentDispatcher::EnqueueJob(
 
 void MaglevConcurrentDispatcher::FinalizeFinishedJobs() {
   HandleScope handle_scope(isolate_);
+  bool enqueued_for_destruction = false;
   while (!outgoing_queue_.IsEmpty()) {
     std::unique_ptr<MaglevCompilationJob> job;
     outgoing_queue_.Dequeue(&job);
@@ -398,18 +421,26 @@ void MaglevConcurrentDispatcher::FinalizeFinishedJobs() {
                 perfetto::Flow::ProcessScoped(job->trace_id()));
     RCS_SCOPE(isolate_,
               RuntimeCallCounterId::kOptimizeConcurrentFinalizeMaglev);
+    if (v8_flags.maglev_destroy_on_background) {
+      // Record the histograms where the job is destroyed, off the main thread.
+      job->set_defer_compilation_stats();
+    }
     Compiler::FinalizeMaglevCompilationJob(job.get(), isolate_);
     job->DisposeOnMainThread(isolate_);
     if (v8_flags.maglev_destroy_on_background) {
       // Maglev jobs aren't cheap to destruct, so re-enqueue them for
       // destruction on a background thread.
       destruction_queue_.Enqueue(std::move(job));
-      job_handle_->NotifyConcurrencyIncrease();
+      enqueued_for_destruction = true;
     } else {
       TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.compile"), "V8.MaglevDestruct",
                   perfetto::TerminatingFlow::ProcessScoped(job->trace_id()));
       job.reset();
     }
+  }
+  // Wake a worker once for the whole batch rather than once per job.
+  if (enqueued_for_destruction) {
+    job_handle_->NotifyConcurrencyIncrease();
   }
 }
 
@@ -429,6 +460,15 @@ void MaglevConcurrentDispatcher::AwaitCompileJobs() {
   DCHECK(incoming_queue_.IsEmpty());
 }
 
+void MaglevConcurrentDispatcher::DrainDestructionQueue() {
+  while (!destruction_queue_.IsEmpty()) {
+    std::unique_ptr<MaglevCompilationJob> job;
+    if (destruction_queue_.Dequeue(&job)) {
+      job->RecordDeferredCompilationStats(isolate_);
+    }
+  }
+}
+
 void MaglevConcurrentDispatcher::Flush(BlockingBehavior behavior) {
   while (!incoming_queue_.IsEmpty()) {
     std::unique_ptr<MaglevCompilationJob> job;
@@ -436,10 +476,7 @@ void MaglevConcurrentDispatcher::Flush(BlockingBehavior behavior) {
       Compiler::DisposeMaglevCompilationJob(job.get(), isolate_);
     }
   }
-  while (!destruction_queue_.IsEmpty()) {
-    std::unique_ptr<MaglevCompilationJob> job;
-    destruction_queue_.Dequeue(&job);
-  }
+  DrainDestructionQueue();
   if (behavior == BlockingBehavior::kBlock && job_handle_->IsValid()) {
     AwaitCompileJobs();
   }

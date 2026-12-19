@@ -133,6 +133,10 @@ extern template EXPORT_TEMPLATE_DECLARE(V8_EXPORT_PRIVATE)
                                           const Signature<wasm::ValueType>*,
                                           WasmCallKind, bool);
 
+#if V8_TARGET_ARCH_X64
+CallDescriptor* GetInlineWasmFXResumeCallDescriptor(Zone* zone);
+#endif  // V8_TARGET_ARCH_X64
+
 template <typename T>
 LocationSignature* BuildLocations(Zone* zone, const Signature<T>* sig,
                                   bool extra_callable_param,
@@ -146,6 +150,14 @@ LocationSignature* BuildLocations(Zone* zone, const Signature<T>* sig,
                              nullptr /* untagged_return_slots */, return_slots);
   return locations.Get();
 }
+
+class V8_EXPORT_PRIVATE V8_NODISCARD WasmDetailedTraceScope {
+ public:
+  explicit WasmDetailedTraceScope(const char* name);
+  ~WasmDetailedTraceScope();
+  WasmDetailedTraceScope(const WasmDetailedTraceScope&) = delete;
+  WasmDetailedTraceScope& operator=(const WasmDetailedTraceScope&) = delete;
+};
 }  // namespace compiler
 }  // namespace internal
 }  // namespace v8

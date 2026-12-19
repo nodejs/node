@@ -688,6 +688,15 @@ class UnitTest(unittest.TestCase):
     mbw = self.fake_mbw()
     self.check(['validate'], mbw=mbw, ret=0)
 
+  def test_validate_duplicate_keys(self):
+    mbw = self.fake_mbw()
+    mbw.files[mbw.default_config] = TEST_CONFIG.replace(
+        "    'rel_bot': ['rel', 'remoteexec', 'fake_feature1'],\n",
+        "    'rel_bot': ['rel', 'remoteexec', 'fake_feature1'],\n"
+        "    'rel_bot': ['rel', 'remoteexec'],\n")
+    self.check(['validate'], mbw=mbw, ret=1)
+    self.assertIn('Duplicate key "rel_bot" on lines 16 and 17.', mbw.out)
+
   def test_buildbucket(self):
     mbw = self.fake_mbw()
     mbw.files[mbw.default_config] = TRYSERVER_CONFIG

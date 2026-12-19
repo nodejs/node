@@ -5,7 +5,6 @@
 exec("/multibranch/main.star")
 exec("/multibranch/memory.star")
 exec("/multibranch/ports.star")
-exec("/chromium.star")
 exec("/clusterfuzz.star")
 exec("/experiments.star")
 exec("/integration.star")
@@ -18,3 +17,4 @@ exec("/pgo.star")
 exec("/tools.star")
 
 exec("/crossbench.star")
+exec("/web_tests.star")

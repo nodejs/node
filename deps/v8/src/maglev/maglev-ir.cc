@@ -31,6 +31,7 @@
 #include "src/heap/parked-scope.h"
 #include "src/interpreter/bytecode-flags-and-tokens.h"
 #include "src/maglev/maglev-node-type.h"
+#include "src/objects/contexts.h"
 #include "src/objects/descriptor-array.h"
 #include "src/objects/elements-kind.h"
 #include "src/objects/fixed-array.h"
@@ -46,6 +47,7 @@
 #include "src/maglev/maglev-assembler-inl.h"
 #include "src/maglev/maglev-assembler.h"
 #include "src/maglev/maglev-code-gen-state.h"
+#include "src/maglev/maglev-regalloc-data.h"
 #endif
 #include "src/maglev/maglev-compilation-unit.h"
 #include "src/maglev/maglev-graph-builder.h"
@@ -90,118 +92,66 @@ CONVERSION_NODE_LIST(ASSERT_IS_CONV)
 
 }  // namespace
 
-void ValueNode::AddDeoptUse(const VirtualObjectList& virtual_objects) {
-  DCHECK(!Is<VirtualObject>());
-  if (InlinedAllocation* alloc = TryCast<InlinedAllocation>()) {
-    VirtualObject* vobject = virtual_objects.FindAllocatedWith(alloc);
-    if (vobject) {
-      vobject->AddDeoptUse(virtual_objects);
-      // Add an escaping use for the allocation.
-      alloc->AddNonEscapingUses(1);
-    }
-    alloc->add_use();
-  } else {
-    add_use();
-  }
-}
-
-void VirtualObject::AddDeoptUse(const VirtualObjectList& virtual_objects) {
-  ForEachSlot([&](ValueNode* value, vobj::Field desc) -> bool {
-    if (InlinedAllocation* nested_allocation =
-            value->TryCast<InlinedAllocation>()) {
-      VirtualObject* nested_object =
-          virtual_objects.FindAllocatedWith(nested_allocation);
-      if (nested_object == nullptr) {
-        CHECK(v8_flags.turbolev_non_eager_inlining ||
-              v8_flags.maglev_non_eager_inlining);
-        // The nested object must have been created by a different inlining
-        // and we cannot see it here in the virtual object list.
-        // TODO(victorgomes): Propagate somehow virtual object lists? For
-        // now, we force the allocation to escape.
-        nested_allocation->ForceEscaping();
-      } else {
-        nested_object->AddDeoptUse(virtual_objects);
-      }
-    } else if (!IsConstantNode(value->opcode()) &&
-               value->opcode() != Opcode::kArgumentsElements &&
-               value->opcode() != Opcode::kArgumentsLength &&
-               value->opcode() != Opcode::kRestLength) {
-      value->AddDeoptUse(virtual_objects);
-    }
-    return true;
-  });
-}
-
 #ifdef DEBUG
 
 void NodeBase::CheckCanOverwriteWith(Opcode new_opcode,
                                      OpProperties new_properties) {
-  if (new_opcode == Opcode::kDead) return;
-
   DCHECK_LE(SizeOfNodeForOpcode(new_opcode), SizeOfNodeForOpcode(opcode()));
 
   // Memory layout before a Node (cf. NodeBase::Allocate):
-  // +---------------------------------------------+
-  // [ ExceptionHandlerInfo (if needed)            ]
-  // [ RegisterSnapshot (if needed)                ]
-  // [ DeoptInfo (if needed, either eager or lazy) ]
-  // [ Inputs                                      ]
-  // +---------------------------------------------+
+  // +---------------------------------------------------+
+  // [ ExceptionHandlerInfo (if can_throw)               ]
+  // [ RegisterSnapshot     (if needs_register_snapshot) ]
+  // [ EagerDeoptInfo       (if has_eager_deopt_info)    ]
+  // [ LazyDeoptInfo        (if can_lazy_deopt)          ]
+  // [ Inputs                                            ]
+  // +---------------------------------------------------+
+  // No new prefix section may be added, and if a section shrinks or is removed,
+  // no section further from `this` may be retained because its negative offset
+  // would shift.
 
+  DCHECK_EQ(IsControlNode(new_opcode), IsControlNode(opcode()));
+  DCHECK_EQ(IsValueNode(new_opcode), IsValueNode(opcode()));
+
+  OpProperties old_properties = properties();
   int old_input_count = input_count();
   int new_input_count = StaticInputCountForOpcode(new_opcode);
-  if (old_input_count != new_input_count) {
-    // Do not reuse DeoptInfo, RegisterSnapshot and ExceptionHandlerInfo, since
-    // their locations are no longer valid.
-    // TODO(victorgomes): support moving them.
-    DCHECK_LT(new_input_count, old_input_count);
-    DCHECK(!new_properties.can_eager_deopt());
-    DCHECK(!new_properties.can_lazy_deopt());
-    DCHECK(!new_properties.needs_register_snapshot());
-    DCHECK(!new_properties.can_throw());
-    return;
-  }
-  if ((properties().can_eager_deopt() && !new_properties.can_eager_deopt()) ||
-      (properties().can_lazy_deopt() && !new_properties.can_lazy_deopt())) {
-    // Do not reuse RegisterSnapshot and ExceptionHandlerInfo, since their
-    // locations are no longer valid.
-    DCHECK(!new_properties.needs_register_snapshot());
-    DCHECK(!new_properties.can_throw());
-    return;
-  }
-  if (properties().needs_register_snapshot() &&
-      !new_properties.needs_register_snapshot()) {
-    // Do not reuse ExceptionHandlerInfo, since its location is no longer valid.
-    DCHECK(!new_properties.can_throw());
-    return;
-  }
-  DCHECK_IMPLIES(new_properties.can_eager_deopt(),
-                 properties().can_eager_deopt());
+
   DCHECK_IMPLIES(new_properties.can_lazy_deopt(),
-                 properties().can_lazy_deopt());
+                 old_properties.can_lazy_deopt());
+  DCHECK_IMPLIES(new_properties.has_eager_deopt_info(),
+                 old_properties.has_eager_deopt_info());
   DCHECK_IMPLIES(new_properties.needs_register_snapshot(),
-                 properties().needs_register_snapshot());
-  DCHECK_IMPLIES(new_properties.can_throw(), properties().can_throw());
+                 old_properties.needs_register_snapshot());
+  DCHECK_IMPLIES(new_properties.can_throw(), old_properties.can_throw());
 
-  size_t old_sizeof = -1;
-  switch (opcode()) {
-#define CASE(op)             \
-  case Opcode::k##op:        \
-    old_sizeof = sizeof(op); \
-    break;
-    NODE_BASE_LIST(CASE);
-#undef CASE
-  }
-
-  switch (new_opcode) {
-#define CASE(op)                                        \
-  case Opcode::k##op: {                                 \
-    DCHECK_LE(StaticInputCount<op>(), old_input_count); \
-    DCHECK_LE(sizeof(op), old_sizeof);                  \
-    break;                                              \
-  }
-    NODE_BASE_LIST(CASE)
-#undef CASE
+  if (old_input_count != new_input_count) {
+    // Allow growing inputs only when all prefix metadata is dropped and the
+    // new inputs fit within the originally allocated prefix bytes (e.g.,
+    // trading RegisterSnapshot space for a single base-allocation input).
+    size_t old_prefix_size = ExceptionHandlerInfoSize(old_properties) +
+                             RegisterSnapshotSize(old_properties) +
+                             EagerDeoptInfoSize(old_properties) +
+                             LazyDeoptInfoSize(old_properties) +
+                             old_input_count * sizeof(ValueNode*);
+    size_t new_prefix_size = new_input_count * sizeof(ValueNode*);
+    DCHECK_LE(new_prefix_size, old_prefix_size);
+    DCHECK(!new_properties.can_lazy_deopt());
+    DCHECK(!new_properties.has_eager_deopt_info());
+    DCHECK(!new_properties.needs_register_snapshot());
+    DCHECK(!new_properties.can_throw());
+  } else if (old_properties.can_lazy_deopt() !=
+             new_properties.can_lazy_deopt()) {
+    DCHECK(!new_properties.has_eager_deopt_info());
+    DCHECK(!new_properties.needs_register_snapshot());
+    DCHECK(!new_properties.can_throw());
+  } else if (old_properties.has_eager_deopt_info() !=
+             new_properties.has_eager_deopt_info()) {
+    DCHECK(!new_properties.needs_register_snapshot());
+    DCHECK(!new_properties.can_throw());
+  } else if (old_properties.needs_register_snapshot() !=
+             new_properties.needs_register_snapshot()) {
+    DCHECK(!new_properties.can_throw());
   }
 }
 
@@ -225,16 +175,8 @@ std::ostream& operator<<(std::ostream& os, UseRepresentation repr) {
       return os << "HoleyFloat64";
     case UseRepresentation::kNonTruncated:
       return os << "NonTruncated";
-  }
-  UNREACHABLE();
-}
-
-std::ostream& operator<<(std::ostream& os, NumberConversionMode mode) {
-  switch (mode) {
-    case NumberConversionMode::kForceHeapNumber:
-      return os << "kForceHeapNumber";
-    case NumberConversionMode::kCanonicalizeSmi:
-      return os << "kCanonicalizeSmi";
+    case UseRepresentation::kAnyUntagged:
+      return os << "AnyUntagged";
   }
   UNREACHABLE();
 }
@@ -251,6 +193,21 @@ std::ostream& operator<<(std::ostream& os, const StringEqualInputMode mode) {
 
 bool Phi::is_loop_phi() const { return merge_state()->is_loop(); }
 
+bool Phi::is_unwrappable_single_input() const {
+  // Single-input loop phis are either resumable or unreachable loops whose sole
+  // input is the backedge (potentially defined inside the loop or
+  // self-referential).
+  return input_count() == 1 && !is_loop_phi();
+}
+
+NodeType Phi::type(compiler::JSHeapBroker* broker) {
+  DCHECK(is_tagged());
+  if (is_unwrappable_single_input()) {
+    return IntersectType(type_, input_node(0)->GetStaticType(broker));
+  }
+  return type_;
+}
+
 namespace {
 template <typename UnwrapFunction>
 ValueNode* UnwrapSinglePhis(ValueNode* node, UnwrapFunction&& unwrap) {
@@ -259,10 +216,7 @@ ValueNode* UnwrapSinglePhis(ValueNode* node, UnwrapFunction&& unwrap) {
     prev = node;
     node = unwrap(node);
     if (Phi* phi = node->TryCast<Phi>()) {
-      // We skip resumable loop phis since their single input could actually be
-      // defined within the loop itself.
-      if (phi->input_count() == 1 && !phi->is_exception_phi() &&
-          !(phi->is_loop_phi() && phi->merge_state()->is_resumable_loop())) {
+      if (phi->is_unwrappable_single_input()) {
         // This is a Phi with a single input ==> replacing with the input
         // itself.
         node = phi->input_node(0);
@@ -273,13 +227,20 @@ ValueNode* UnwrapSinglePhis(ValueNode* node, UnwrapFunction&& unwrap) {
 }
 }  // namespace
 
-ValueNode* ValueNode::UnwrapIdentitiesAndPhis() {
-  return UnwrapSinglePhis(
-      this, [](ValueNode* node) { return node->UnwrapIdentities(); });
+ValueNode* ValueNode::UnwrapAliasesSlow() {
+  return UnwrapSinglePhis(this, [](ValueNode* node) {
+    while (node->Is<Identity>()) node = node->input(0).node();
+    return node;
+  });
 }
 
-ValueNode* ValueNode::UnwrapForDeopt() {
-  return UnwrapSinglePhis(this, [](ValueNode* node) { return node->Unwrap(); });
+ValueNode* ValueNode::UnwrapSlow() {
+  return UnwrapSinglePhis(this, [](ValueNode* node) {
+    while (node->Is<Identity>() || node->is_conversion()) {
+      node = node->input(0).node();
+    }
+    return node;
+  });
 }
 
 bool Phi::is_unmerged_loop_phi() const {
@@ -320,8 +281,8 @@ namespace {
 bool IsStoreToNonEscapedObject(const NodeBase* node) {
   if (CanBeStoreToNonEscapedObject(node->opcode())) {
     DCHECK_GT(node->input_count(), 0);
-    if (const InlinedAllocation* alloc =
-            node->input(0).node()->template TryCast<InlinedAllocation>()) {
+    if (const Allocation* alloc =
+            node->input(0).node()->template TryCast<Allocation>()) {
       return alloc->HasBeenAnalysed() && alloc->HasBeenElided();
     }
   }
@@ -358,29 +319,27 @@ void PrintResult(std::ostream& os, const ValueNode* node,
       os << ", live range: [" << node_info->live_range().start << "-"
          << node_info->live_range().end << "]";
     }
-  } else {
-    if (node->unused_inputs_were_visited()) {
-      // This node is dead, node sweeper will remove it.
-      os << "🪦";
-    } else {
-      os << ", " << node->use_count() << " uses";
-      if (const InlinedAllocation* alloc = node->TryCast<InlinedAllocation>()) {
-        os << " (" << alloc->non_escaping_use_count() << " non escaping uses)";
-        if (alloc->HasBeenAnalysed() && alloc->HasBeenElided()) {
-          os << " 🪦";
-        }
-      } else if (!node->is_used()) {
-        if (node->opcode() != Opcode::kAllocationBlock &&
-            node->properties().is_required_when_unused()) {
-          os << ", but required";
-        } else {
-          os << " 🪦";
-        }
-      }
+  }
+  if (const Allocation* alloc = node->TryCast<Allocation>()) {
+    if (alloc->forced_escaping()) {
+      os << " (forced escaping)";
     }
+    if ((alloc->HasBeenAnalysed() && alloc->HasBeenElided()) ||
+        !node->is_used()) {
+      os << " 🪦";
+    }
+  } else if (!node->is_used()) {
+    if (node->opcode() != Opcode::kArgumentsElements &&
+        node->properties().is_required_when_unused()) {
+      os << ", unused, but required";
+    } else {
+      os << " 🪦";
+    }
+  }
+  if (!has_regalloc_data) {
     // Don't print to tagged nodes, nor to nodes that we bypass the flag.
-    if (node->value_representation() != ValueRepresentation::kTagged &&
-        !node->Is<Float64Constant>() && !node->Is<ChangeInt32ToFloat64>()) {
+    if (!node->is_tagged() && !node->Is<Float64Constant>() &&
+        !node->Is<ChangeInt32ToFloat64>()) {
       if (node->can_truncate_to_int32()) {
         os << ", can truncate to int32 " << node->GetStaticRange();
       } else {
@@ -483,15 +442,6 @@ bool CheckToBooleanOnAllRoots(LocalIsolate* local_isolate) {
 
 }  // namespace
 
-void VirtualObjectList::Print(std::ostream& os, const char* prefix) const {
-  os << prefix;
-  for (const VirtualObject* vo : *this) {
-    GetCurrentGraphLabeller()->PrintNodeLabel(os, vo, false);
-    os << "; ";
-  }
-  os << std::endl;
-}
-
 void DeoptInfo::InitializeInputLocations(Zone* zone, size_t count) {
   DCHECK_NULL(input_locations_);
   input_locations_ = zone->AllocateArray<InputLocation>(count);
@@ -526,8 +476,10 @@ bool RootConstant::ToBoolean(LocalIsolate* local_isolate) const {
   return RootToBoolean(index_);
 }
 
-bool FromConstantToBool(LocalIsolate* local_isolate, ValueNode* node) {
+std::optional<bool> FromConstantToBool(LocalIsolate* local_isolate,
+                                       ValueNode* node) {
   DCHECK(IsConstantNode(node->opcode()));
+  if (node->IsAnyHoleConstant()) return {};
   switch (node->opcode()) {
 #define CASE(Name)                                       \
   case Opcode::k##Name: {                                \
@@ -670,7 +622,6 @@ bool ValueNode::MayBeHoleOrUndefinedNan() const {
     case Opcode::kChangeUint32ToFloat64:
     case Opcode::kChangeUint32ToHoleyFloat64:
     case Opcode::kChangeFloat64ToHoleyFloat64:
-    case Opcode::kFloat64ToSilencedFloat64:
     case Opcode::kCheckedHoleyFloat64ToFloat64:
       return false;
 
@@ -679,6 +630,9 @@ bool ValueNode::MayBeHoleOrUndefinedNan() const {
     // NaN produced out of non-NaN operands is the default quiet NaN. This says
     // nothing about the operations implemented as a call into C, which can
     // hand back the NaN they were given.
+    // Note: Turbolev relies on Turboshaft's MachineOptimizationReducer keeping
+    // `signalling_nan_possible = true` so these operations are not folded away
+    // after Maglev chose to skip silencing at a FixedDoubleArray sink.
     case Opcode::kFloat64Add:
     case Opcode::kFloat64SpeculateSafeAdd:
     case Opcode::kFloat64Subtract:
@@ -697,7 +651,7 @@ bool ValueNode::MayBeHoleOrUndefinedNan() const {
     case Opcode::kReturnedValue:
     case Opcode::kUnsafeHoleyFloat64ToFloat64:
     case Opcode::kUnsafeFloat64ToHoleyFloat64:
-      return input_node(0)->MayBeHoleOrUndefinedNan();
+      return input_node(0)->UnwrapAliases()->MayBeHoleOrUndefinedNan();
 
     // Reads of memory that anyone can write the patterns into, and operations
     // on the bits rather than on the value: negating 0x7FF7'FFFF'FFF7'FFFF
@@ -765,7 +719,8 @@ compiler::OptionalHeapObjectRef ValueNode::TryGetConstant(
     return c->object();
   }
   if (RootConstant* c = TryCast<RootConstant>()) {
-    return MakeRef(broker, broker->local_isolate()->root_handle(c->index()))
+    return MakeRef(broker,
+                   broker->local_isolate_or_isolate()->root_handle(c->index()))
         .AsHeapObject();
   }
   return {};
@@ -794,39 +749,68 @@ NodeType GetStaticTypeFor(compiler::JSHeapBroker* broker, NodeT* node) {
 
 template <typename NodeT>
 Range GetStaticRangeFor(const NodeT* node) {
+  Range range = Range::All();
   if constexpr (ValueNodeWithRange<NodeT>) {
-    return node->range();
-  } else if constexpr (NodeT::kProperties.value_representation() ==
-                       ValueRepresentation::kInt32) {
-    // TODO(victorgomes): we could be more precise for Int32 operations.
-    return Range::Int32();
+    range = node->range();
+  } else if constexpr (NodeT::kProperties.is_conversion()) {
+    range = node->input_node(0)->GetStaticRange();
+  }
+  // Value-preserving conversions and Checked*Float64ToIndex forward input
+  // ranges that may exceed the node's representation. Fall back to the full
+  // representation range on an empty intersection (unreachable or
+  // always-deopting input) because callers such as MaglevReducer::UpdateRange
+  // require non-empty ranges.
+  if constexpr (NodeT::kProperties.value_representation() ==
+                ValueRepresentation::kInt32) {
+    Range clamped = Range::Intersect(range, Range::Int32());
+    return clamped.is_empty() ? Range::Int32() : clamped;
   } else if constexpr (NodeT::kProperties.value_representation() ==
                        ValueRepresentation::kUint32) {
-    return Range::Uint32();
+    Range clamped = Range::Intersect(range, Range::Uint32());
+    return clamped.is_empty() ? Range::Uint32() : clamped;
+  } else if constexpr (NodeT::kProperties.value_representation() ==
+                       ValueRepresentation::kTaggedSigned) {
+    Range clamped = Range::Intersect(range, Range::Smi());
+    return clamped.is_empty() ? Range::Smi() : clamped;
   } else {
-    return Range::All();
+    return range;
   }
 }
 }  // namespace
 
 NodeType ValueNode::GetStaticType(compiler::JSHeapBroker* broker) {
-  switch (properties().value_representation()) {
+  ValueRepresentation repr = properties().value_representation();
+  switch (repr) {
     case ValueRepresentation::kInt32:
     case ValueRepresentation::kUint32:
     case ValueRepresentation::kFloat64:
     case ValueRepresentation::kIntPtr:
-      return NodeType::kNumber;
-    case ValueRepresentation::kHoleyFloat64:
-      if (const HoleyFloat64Constant* cst = TryCast<HoleyFloat64Constant>()) {
-        return cst->value().is_undefined_or_hole_nan() ? NodeType::kUndefined
-                                                       : NodeType::kNumber;
+    case ValueRepresentation::kHoleyFloat64: {
+      NodeType type = NodeType::kNumber;
+      if (repr == ValueRepresentation::kHoleyFloat64) {
+        if (const HoleyFloat64Constant* cst = TryCast<HoleyFloat64Constant>()) {
+          return cst->value().is_undefined_or_hole_nan() ? NodeType::kUndefined
+                                                         : NodeType::kNumber;
+        }
+        type = NodeType::kNumberOrOddball;
       }
-      return NodeType::kNumberOrOddball;
-    case ValueRepresentation::kTagged:
+      if (is_conversion()) {
+        ValueNode* input = input_node(0)->UnwrapAliases();
+        if (!input->is_tagged()) {
+          return IntersectType(type, input->GetStaticType(broker));
+        }
+      } else if (IsAlias()) {
+        return IntersectType(type, UnwrapAliases()->GetStaticType(broker));
+      }
+      return type;
+    }
+    case ValueRepresentation::kAnyTagged:
+    case ValueRepresentation::kTaggedSigned:
+    case ValueRepresentation::kTaggedPointer:
       break;
     case ValueRepresentation::kNone:
       if (opcode() == Opcode::kIdentity) {
-        return UnwrapIdentities()->GetStaticType(broker);
+        return UnwrapAliases()->GetStaticType(broker);
       }
       [[fallthrough]];
     case ValueRepresentation::kRawPtr:
@@ -844,8 +828,37 @@ NodeType ValueNode::GetStaticType(compiler::JSHeapBroker* broker) {
   UNREACHABLE();
 }
 
+Range Int32ShiftRightLogical::range() const {
+  if (std::optional<int32_t> shift = TryGetInt32ConstantInput(kRightIndex)) {
+    int32_t s = *shift & 0x1f;
+    return Range(0, int64_t{UINT32_MAX} >> s);
+  }
+  return Range::Uint32();
+}
+
+Range UnsafeInt32ToUint32::range() const {
+  Range r =
+      Range::Intersect(input_node(0)->GetStaticRange(), Range(0, INT32_MAX));
+  return r.is_empty() ? Range(0, INT32_MAX) : r;
+}
+
+Range UnsafeUint32ToInt32::range() const {
+  Range r =
+      Range::Intersect(input_node(0)->GetStaticRange(), Range(0, INT32_MAX));
+  return r.is_empty() ? Range(0, INT32_MAX) : r;
+}
+
+Range BitcastInt32ToUint32::range() const {
+  Range r = input_node(0)->GetStaticRange();
+  return r.IsUint32() ? r : Range::Uint32();
+}
+
+Range BitcastUint32ToInt32::range() const {
+  Range r = input_node(0)->GetStaticRange();
+  return Range(0, INT32_MAX).contains(r) ? r : Range::Int32();
+}
+
 Range ValueNode::GetStaticRange() const {
-  if (is_conversion()) return input_node(0)->GetStaticRange();
   switch (opcode()) {
 #define CASE(Node)      \
   case Opcode::k##Node: \
@@ -882,27 +895,20 @@ Tribool ValueNode::IsHole(RootIndex hole_index) const {
     return Tribool::kMaybe;
   }
   if (Is<Identity>()) {
-    return UnwrapIdentities()->IsHole(hole_index);
+    return UnwrapAliases()->IsHole(hole_index);
   }
   if (const Phi* phi = TryCast<Phi>()) {
-    if (!phi->is_loop_phi() && !phi->is_exception_phi()) {
-      bool can_be_the_hole = false;
-      for (ConstInput input : phi->inputs()) {
-        if (input.node()->IsHole(hole_index) != Tribool::kFalse) {
-          can_be_the_hole = true;
-          break;
-        }
-      }
-      if (!can_be_the_hole) {
-        return Tribool::kFalse;
-      }
+    // Holes are tagged and have NodeType::kOtherHeapObject.
+    if (!phi->is_tagged() ||
+        !NodeTypeCanBe(phi->type(), NodeType::kOtherHeapObject)) {
+      return Tribool::kFalse;
     }
   }
   return Tribool::kMaybe;
 }
 
 bool ValueNode::IsAnyHoleConstant() const {
-  if (const RootConstant* root = UnwrapIdentities()->TryCast<RootConstant>()) {
+  if (const RootConstant* root = UnwrapAliases()->TryCast<RootConstant>()) {
     return root->IsAnyHole();
   }
   return false;
@@ -939,7 +945,7 @@ ValueRepresentation ToValueRepresentation(MachineType type) {
     case MachineRepresentation::kTagged:
     case MachineRepresentation::kTaggedSigned:
     case MachineRepresentation::kTaggedPointer:
-      return ValueRepresentation::kTagged;
+      return ValueRepresentation::kAnyTagged;
     case MachineRepresentation::kFloat64:
       return ValueRepresentation::kFloat64;
     case MachineRepresentation::kWord64:
@@ -951,7 +957,7 @@ ValueRepresentation ToValueRepresentation(MachineType type) {
 }
 
 void NodeBase::CheckInputIs(int i, ValueRepresentation expected) const {
-  const ValueNode* inp = input(i).node()->UnwrapIdentities();
+  const ValueNode* inp = input(i).node()->UnwrapAliases();
   DCHECK(!inp->Is<Identity>());
   ValueRepresentation got = inp->properties().value_representation();
   bool valid = ValueRepresentationIs(got, expected);
@@ -984,7 +990,7 @@ void NodeBase::CheckInputIs(int i, Opcode expected) const {
 
 void GeneratorStore::VerifyInputs() const {
   for (int i = 0; i < input_count(); i++) {
-    CheckInputIs(i, ValueRepresentation::kTagged);
+    CheckInputIs(i, ValueRepresentation::kAnyTagged);
   }
 }
 
@@ -997,7 +1003,9 @@ void Phi::VerifyInputs() const {
     }                                                \
     break;
 
-    CASE_REPR(Tagged)
+    CASE_REPR(AnyTagged)
+    CASE_REPR(TaggedSigned)
+    CASE_REPR(TaggedPointer)
     CASE_REPR(Int32)
     CASE_REPR(Uint32)
     CASE_REPR(Float64)
@@ -1023,7 +1031,7 @@ void CallBuiltin::VerifyInputs() const {
   int count = input_count();
   // Verify context.
   if (descriptor.HasContextParameter()) {
-    CheckInputIs(count - 1, ValueRepresentation::kTagged);
+    CheckInputIs(count - 1, ValueRepresentation::kAnyTagged);
     count--;
   }
 
@@ -1082,11 +1090,6 @@ void StoreTaggedFieldNoWriteBarrier::VerifyInputs() const {
   // here.
 }
 
-void InlinedAllocation::VerifyInputs() const {
-  Base::VerifyInputs();
-  CheckInputIs(0, Opcode::kAllocationBlock);
-}
-
 void CallKnownJSFunction::VerifyInputs() const {
   Base::VerifyInputs();
 #if V8_ENABLE_WEBASSEMBLY
@@ -1102,20 +1105,16 @@ void CallKnownJSFunction::VerifyInputs() const {
 
 void UnsafeFloat64ToHoleyFloat64::VerifyInputs() const {
   Base::VerifyInputs();
-  CHECK(!input_node(0)->UnwrapIdentities()->MayBeHoleOrUndefinedNan());
+  CHECK(!input_node(0)->UnwrapAliases()->MayBeHoleOrUndefinedNan());
 }
 
-void StoreFixedDoubleArrayElement::VerifyInputs() const {
+void UnsafeStoreHoleyFloat64::VerifyInputs() const {
   Base::VerifyInputs();
-  CHECK(!ValueInput().node()->UnwrapIdentities()->MayBeHoleOrUndefinedNan());
-}
-
-AllocationBlock* InlinedAllocation::allocation_block() {
-  return AllocationBlockInput().node()->Cast<AllocationBlock>();
-}
-
-const AllocationBlock* InlinedAllocation::allocation_block() const {
-  return AllocationBlockInput().node()->Cast<AllocationBlock>();
+  // This store does not convert hole NaNs to undefined NaNs, so only
+  // HoleyFloat64Constant may carry hole/undefined NaNs. A dynamic HoleyFloat64
+  // hole means `undefined`, which this raw store would turn into an array hole.
+  const ValueNode* value = ValueInput().node()->UnwrapAliases();
+  CHECK(value->Is<HoleyFloat64Constant>() || !value->MayBeHoleOrUndefinedNan());
 }
 
 StoreMap::StoreMap(uint64_t bitfield, compiler::MapRef map, Kind kind)
@@ -1126,12 +1125,21 @@ StoreMap::StoreMap(uint64_t bitfield, compiler::MapRef map, Kind kind)
 
 bool StoreMap::NoWriteBarrier() const {
   if (MapInReadOnlySpaceField::decode(bitfield())) return true;
-  return kind() == Kind::kInlinedAllocation &&
-         ValueInput()
-                 .node()
-                 ->Cast<InlinedAllocation>()
-                 ->allocation_block()
-                 ->allocation_type() == AllocationType::kYoung;
+  if (kind() != Kind::kInlinedAllocation) return false;
+  const ValueNode* object = ValueInput().node();
+  switch (object->opcode()) {
+    case Opcode::kAllocation:
+      return object->Cast<Allocation>()->allocation_type() ==
+             AllocationType::kYoung;
+    case Opcode::kFoldedAllocation:
+      return object->Cast<FoldedAllocation>()->allocation_type() ==
+             AllocationType::kYoung;
+    case Opcode::kSubAllocation:
+      return object->Cast<SubAllocation>()->allocation_type() ==
+             AllocationType::kYoung;
+    default:
+      UNREACHABLE();
+  }
 }
 
 // ---
@@ -1179,12 +1187,45 @@ DirectHandle<Object> HoleyFloat64Constant::DoReify(
   UNREACHABLE();
 }
 
+namespace {
+
+NodeType StaticTypeForConstant(compiler::JSHeapBroker* broker,
+                               compiler::HeapObjectRef ref) {
+  if (ref.HoleType() != compiler::HoleType::kNone) {
+    return NodeType::kOtherHeapObject;
+  }
+  NodeType type = StaticTypeForMap(ref.map(broker), broker);
+  DCHECK(!IsEmptyNodeType(type));
+  return type;
+}
+
+}  // namespace
+
+HeapConstant::HeapConstant(uint64_t bitfield, compiler::HeapObjectRef object,
+                           compiler::JSHeapBroker* broker)
+    : HeapConstant(bitfield, object, StaticTypeForConstant(broker, object)) {}
+
 DirectHandle<Object> HeapConstant::DoReify(LocalIsolate* isolate) const {
   return object_.object();
 }
 
 DirectHandle<Object> TrustedConstant::DoReify(LocalIsolate* isolate) const {
   return object_.object();
+}
+
+NodeType RootConstant::type(compiler::JSHeapBroker* broker) {
+  switch (index()) {
+    case RootIndex::kTrueValue:
+    case RootIndex::kFalseValue:
+      return NodeType::kBoolean;
+    case RootIndex::kUndefinedValue:
+      return NodeType::kUndefined;
+    case RootIndex::kNullValue:
+      return NodeType::kNull;
+    default:
+      compiler::HeapObjectRef ref = TryGetConstant(broker).value();
+      return StaticTypeForConstant(broker, ref);
+  }
 }
 
 Handle<Object> RootConstant::DoReify(LocalIsolate* isolate) const {
@@ -1198,7 +1239,13 @@ bool FromConstantToBool(MaglevAssembler* masm, ValueNode* node) {
   // actually want here, but it's all we have, and it happens to work because
   // really all we're using it for is ReadOnlyRoots. We should change ToBoolean
   // to be able to pass ReadOnlyRoots in directly.
-  return FromConstantToBool(masm->isolate()->AsLocalIsolate(), node);
+  std::optional<bool> result =
+      FromConstantToBool(masm->isolate()->AsLocalIsolate(), node);
+  if (!result.has_value()) {
+    __ Abort(AbortReason::kUnreachable);
+    return false;
+  }
+  return *result;
 }
 
 // ---
@@ -1339,6 +1386,7 @@ TURBOLEV_NON_VALUE_NODE_LIST(TURBOLEV_UNREACHABLE_NODE)
 
 TURBOLEV_UNREACHABLE_NODE(AssertRangeInt32)
 TURBOLEV_UNREACHABLE_NODE(AssertRangeFloat64)
+TURBOLEV_UNREACHABLE_NODE(Int32Modulus)
 
 #undef TURBOLEV_UNREACHABLE_NODE
 
@@ -1916,6 +1964,28 @@ void AssertInt32::GenerateCode(MaglevAssembler* masm,
                            ToCondition(condition_), reason_);
 }
 
+void AssertTaggedSigned::SetValueLocationConstraints() {
+  UseRegister(ValueInput());
+}
+void AssertTaggedSigned::GenerateCode(MaglevAssembler* masm,
+                                      const ProcessingState& state) {
+  Label ok;
+  __ JumpIfSmi(ToRegister(ValueInput()), &ok);
+  __ Abort(AbortReason::kOperandIsNotASmi);
+  __ bind(&ok);
+}
+
+void AssertTaggedPointer::SetValueLocationConstraints() {
+  UseRegister(ValueInput());
+}
+void AssertTaggedPointer::GenerateCode(MaglevAssembler* masm,
+                                       const ProcessingState& state) {
+  Label ok;
+  __ JumpIfNotSmi(ToRegister(ValueInput()), &ok);
+  __ Abort(AbortReason::kOperandIsASmi);
+  __ bind(&ok);
+}
+
 void CheckUint32IsSmi::SetValueLocationConstraints() {
   UseRegister(ValueInput());
 }
@@ -2014,11 +2084,35 @@ void UnsafeInt32ToUint32::GenerateCode(MaglevAssembler* masm,
                                        const ProcessingState& state) {
   Register value = ToRegister(ValueInput());
   DCHECK_EQ(value, ToRegister(result()));
+  if (v8_flags.debug_code) {
+    __ CompareInt32AndAssert(value, 0, kGreaterThanEqual,
+                             AbortReason::kUnexpectedNegativeValue);
+  }
   if constexpr (IsZeroExtendedRepresentation(ValueRepresentation::kUint32) !=
                 IsZeroExtendedRepresentation(ValueRepresentation::kInt32)) {
     // The int32 input and the uint32 result carry different extensions, so
     // explicitly re-establish the zero extension of the result.
     __ ZeroExtend32To64Bits(value, value);
+  }
+}
+
+void UnsafeUint32ToInt32::SetValueLocationConstraints() {
+  UseRegister(ValueInput());
+  DefineSameAsFirst(this);
+}
+void UnsafeUint32ToInt32::GenerateCode(MaglevAssembler* masm,
+                                       const ProcessingState& state) {
+  Register value = ToRegister(ValueInput());
+  DCHECK_EQ(value, ToRegister(result()));
+  if (v8_flags.debug_code) {
+    __ CompareInt32AndAssert(value, 0, kGreaterThanEqual,
+                             AbortReason::kUint32IsNotAInt32);
+  }
+  if constexpr (IsZeroExtendedRepresentation(ValueRepresentation::kUint32) !=
+                IsZeroExtendedRepresentation(ValueRepresentation::kInt32)) {
+    // The uint32 input and the int32 result carry different extensions, so
+    // explicitly re-establish the sign extension of the result.
+    __ SignExtend32To64Bits(value, value);
   }
 }
 
@@ -2650,20 +2744,16 @@ void CheckHomomorphicMap::GenerateCode(MaglevAssembler* masm,
   Register scratch = temps.Acquire();
   Register scratch2 = temps.Acquire();
 
-  Label done, done_map_load;
+  Label done;
+  // Smis can deopt directly: UpdateHomomorphicIC only caches own-field Smi
+  // handlers and never caches heap_number_map.
+  static_assert(HEAP_NUMBER_TYPE <= LAST_SPECIAL_RECEIVER_TYPE);
   if (check_type() == CheckType::kOmitHeapObjectCheck) {
     __ AssertNotSmi(object);
-    __ LoadMap(map, object);
   } else {
-    Label not_smi;
-    __ JumpIfNotSmi(object, &not_smi);
-    __ Move(map, masm->isolate()->factory()->heap_number_map());
-    __ Jump(&done_map_load);
-
-    __ bind(&not_smi);
-    __ LoadMap(map, object);
-    __ bind(&done_map_load);
+    __ EmitEagerDeoptIfSmi(this, object, DeoptimizeReason::kWrongMap);
   }
+  __ LoadMap(map, object);
 
   uint32_t length = homomorphic_array().length().value();
   // The length is always a power of 2.
@@ -3137,39 +3227,64 @@ void GetIterator::GenerateCode(MaglevAssembler* masm,
   masm->DefineExceptionHandlerAndLazyDeoptPoint(this);
 }
 
-void Int32Compare::SetValueLocationConstraints() {
-  UseRegister(LeftInput());
-  if (RightInput().node()->Is<Int32Constant>()) {
-    UseAny(RightInput());
+namespace {
+
+// The constraints of a compare that reads its inputs through the Input
+// overloads of MaglevAssembler::CompareInt32AndJumpIf and
+// CompareInt32AndBranch: a constant input is read as an immediate and needs
+// no register.
+void UseRegisterOrImmediate(Input left, Input right) {
+  if (MaglevAssembler::TryGetInt32Immediate(right)) {
+    UseRegister(left);
+    UseAny(right);
+  } else if (MaglevAssembler::TryGetInt32Immediate(left)) {
+    UseAny(left);
+    UseRegister(right);
   } else {
-    UseRegister(RightInput());
+    UseRegister(left);
+    UseRegister(right);
   }
-  DefineAsRegister(this);
 }
 
-void Int32Compare::GenerateCode(MaglevAssembler* masm,
-                                const ProcessingState& state) {
-  Register result = ToRegister(this->result());
+void GenerateWord32Compare(MaglevAssembler* masm, Input left, Input right,
+                           Condition condition, Register result) {
   Label is_true, end;
-  if (Int32Constant* constant = RightInput().node()->TryCast<Int32Constant>()) {
-    int32_t right_value = constant->value();
-    __ CompareInt32AndJumpIf(ToRegister(LeftInput()), right_value,
-                             ConditionFor(operation()), &is_true,
-                             Label::Distance::kNear);
-  } else {
-    __ CompareInt32AndJumpIf(ToRegister(LeftInput()), ToRegister(RightInput()),
-                             ConditionFor(operation()), &is_true,
-                             Label::Distance::kNear);
-  }
+  __ CompareInt32AndJumpIf(left, right, condition, &is_true,
+                           Label::Distance::kNear);
   // TODO(leszeks): Investigate loading existing materialisations of roots here,
   // if available.
   __ LoadRoot(result, RootIndex::kFalseValue);
-  __ jmp(&end);
+  __ Jump(&end);
   {
     __ bind(&is_true);
     __ LoadRoot(result, RootIndex::kTrueValue);
   }
   __ bind(&end);
+}
+
+}  // namespace
+
+void Int32Compare::SetValueLocationConstraints() {
+  UseRegisterOrImmediate(LeftInput(), RightInput());
+  DefineAsRegister(this);
+}
+
+void Int32Compare::GenerateCode(MaglevAssembler* masm,
+                                const ProcessingState& state) {
+  GenerateWord32Compare(masm, LeftInput(), RightInput(),
+                        ConditionFor(operation()), ToRegister(result()));
+}
+
+void Uint32Compare::SetValueLocationConstraints() {
+  UseRegisterOrImmediate(LeftInput(), RightInput());
+  DefineAsRegister(this);
+}
+
+void Uint32Compare::GenerateCode(MaglevAssembler* masm,
+                                 const ProcessingState& state) {
+  GenerateWord32Compare(masm, LeftInput(), RightInput(),
+                        UnsignedConditionFor(operation()),
+                        ToRegister(result()));
 }
 
 void Int32ToBoolean::SetValueLocationConstraints() {
@@ -3186,7 +3301,7 @@ void Int32ToBoolean::GenerateCode(MaglevAssembler* masm,
   // TODO(leszeks): Investigate loading existing materialisations of roots here,
   // if available.
   __ LoadRoot(result, flip() ? RootIndex::kTrueValue : RootIndex::kFalseValue);
-  __ jmp(&end);
+  __ Jump(&end);
   {
     __ bind(&is_true);
     __ LoadRoot(result,
@@ -3209,7 +3324,7 @@ void IntPtrToBoolean::GenerateCode(MaglevAssembler* masm,
   // TODO(leszeks): Investigate loading existing materialisations of roots here,
   // if available.
   __ LoadRoot(result, flip() ? RootIndex::kTrueValue : RootIndex::kFalseValue);
-  __ jmp(&end);
+  __ Jump(&end);
   {
     __ bind(&is_true);
     __ LoadRoot(result,
@@ -3284,6 +3399,25 @@ void Float64SameValue::GenerateCode(MaglevAssembler* masm,
   __ bind(&end);
 }
 
+void Float64IsNan::SetValueLocationConstraints() {
+  UseRegister(ValueInput());
+  DefineAsRegister(this);
+}
+void Float64IsNan::GenerateCode(MaglevAssembler* masm,
+                                const ProcessingState& state) {
+  Register result = ToRegister(this->result());
+  Label is_nan, end;
+  __ JumpIfNan(ToDoubleRegister(ValueInput()), &is_nan, Label::Distance::kNear);
+  __ LoadRoot(result, flip() ? RootIndex::kTrueValue : RootIndex::kFalseValue);
+  __ Jump(&end, Label::Distance::kNear);
+  {
+    __ bind(&is_nan);
+    __ LoadRoot(result,
+                flip() ? RootIndex::kFalseValue : RootIndex::kTrueValue);
+  }
+  __ bind(&end);
+}
+
 void Float64ToBoolean::SetValueLocationConstraints() {
   UseRegister(ValueInput());
   set_double_temporaries_needed(1);
@@ -3354,6 +3488,18 @@ void LoadInt32::GenerateCode(MaglevAssembler* masm,
   Register object = ToRegister(ValueInput());
   __ AssertNotSmi(object);
   __ LoadInt32(ToRegister(result()), FieldMemOperand(object, offset()));
+}
+
+void LoadUint32::SetValueLocationConstraints() {
+  UseRegister(ValueInput());
+  DefineAsRegister(this);
+}
+void LoadUint32::GenerateCode(MaglevAssembler* masm,
+                              const ProcessingState& state) {
+  Register object = ToRegister(ValueInput());
+  __ AssertNotSmi(object);
+  __ LoadUnsignedField(ToRegister(result()), FieldMemOperand(object, offset()),
+                       4);
 }
 
 void LoadTaggedField::SetValueLocationConstraints() {
@@ -3724,13 +3870,16 @@ void StoreFixedDoubleArrayElementT<
     Derived, value_input_rep>::SetValueLocationConstraints() {
   UseRegister(ElementsInput());
   UseRegister(IndexInput());
-#ifdef V8_ENABLE_UNDEFINED_DOUBLE
   if constexpr (value_input_rep == ValueRepresentation::kHoleyFloat64) {
+#ifdef V8_ENABLE_UNDEFINED_DOUBLE
     UseAndClobberRegister(ValueInput());
     this->set_temporaries_needed(1);
     return;
-  }
 #endif  // V8_ENABLE_UNDEFINED_DOUBLE
+  } else if (ValueInput().node()->UnwrapAliases()->MayBeHoleOrUndefinedNan()) {
+    UseAndClobberRegister(ValueInput());
+    return;
+  }
   UseRegister(ValueInput());
 }
 template <typename Derived, ValueRepresentation value_input_rep>
@@ -3745,16 +3894,18 @@ void StoreFixedDoubleArrayElementT<Derived, value_input_rep>::GenerateCode(
     __ CompareInt32AndAssert(index, 0, kUnsignedGreaterThanEqual,
                              AbortReason::kUnexpectedNegativeValue);
   }
-#ifdef V8_ENABLE_UNDEFINED_DOUBLE
   if constexpr (value_input_rep == ValueRepresentation::kHoleyFloat64) {
+#ifdef V8_ENABLE_UNDEFINED_DOUBLE
     MaglevAssembler::TemporaryRegisterScope temps(masm);
     Register scratch = temps.Acquire();
     Label done;
     __ JumpIfNotHoleNan(value, scratch, &done);
     __ Move(value, UndefinedNan());
     __ bind(&done);
-  }
 #endif  // V8_ENABLE_UNDEFINED_DOUBLE
+  } else if (ValueInput().node()->UnwrapAliases()->MayBeHoleOrUndefinedNan()) {
+    __ Float64SilenceNan(value);
+  }
   __ StoreFixedDoubleArrayElement(elements, index, value);
 }
 
@@ -4090,62 +4241,33 @@ void LoadDoubleDataViewElement::GenerateCode(MaglevAssembler* masm,
   Register index = ToRegister(IndexInput());
   DoubleRegister result_reg = ToDoubleRegister(result());
 
-  if (external_array_type() == ExternalArrayType::kExternalFloat64Array) {
-    if (IsIsLittleEndianInputConstant()) {
-      if (FromConstantToBool(masm, IsLittleEndianInput().node()) !=
-          V8_TARGET_BIG_ENDIAN_BOOL) {
-        __ LoadUnalignedFloat64(result_reg, data_pointer, index);
-      } else {
-        __ LoadUnalignedFloat64AndReverseByteOrder(result_reg, data_pointer,
-                                                   index);
-      }
-    } else {
-      Label done;
-      ZoneLabelRef keep_byte_order(masm), reverse_byte_order(masm);
-      // TODO(leszeks): We're likely to be calling this on an existing boolean
-      // -- maybe that's a case we should fast-path here and reuse that boolean
-      // value?
-      __ ToBoolean(
-          ToRegister(IsLittleEndianInput()), CheckType::kCheckHeapObject,
-          V8_TARGET_BIG_ENDIAN_BOOL ? reverse_byte_order : keep_byte_order,
-          V8_TARGET_BIG_ENDIAN_BOOL ? keep_byte_order : reverse_byte_order,
-          true);
-      __ bind(*keep_byte_order);
-      __ LoadUnalignedFloat64(result_reg, data_pointer, index);
-      __ Jump(&done);
-      // We should swap the bytes if big endian.
-      __ bind(*reverse_byte_order);
-      __ LoadUnalignedFloat64AndReverseByteOrder(result_reg, data_pointer,
-                                                 index);
-      __ bind(&done);
-    }
+  if (IsIsLittleEndianInputConstant()) {
+    bool reverse_byte_order =
+        FromConstantToBool(masm, IsLittleEndianInput().node()) ==
+        V8_TARGET_BIG_ENDIAN_BOOL;
+    __ LoadFloatDataViewElement(result_reg, data_pointer, index,
+                                external_array_type(), reverse_byte_order);
   } else {
-    DCHECK_EQ(external_array_type(), ExternalArrayType::kExternalFloat32Array);
-    if (IsIsLittleEndianInputConstant()) {
-      if (FromConstantToBool(masm, IsLittleEndianInput().node()) !=
-          V8_TARGET_BIG_ENDIAN_BOOL) {
-        __ LoadUnalignedFloat32(result_reg, data_pointer, index);
-      } else {
-        __ LoadUnalignedFloat32AndReverseByteOrder(result_reg, data_pointer,
-                                                   index);
-      }
-    } else {
-      Label done;
-      ZoneLabelRef keep_byte_order(masm), reverse_byte_order(masm);
-      __ ToBoolean(
-          ToRegister(IsLittleEndianInput()), CheckType::kCheckHeapObject,
-          V8_TARGET_BIG_ENDIAN_BOOL ? reverse_byte_order : keep_byte_order,
-          V8_TARGET_BIG_ENDIAN_BOOL ? keep_byte_order : reverse_byte_order,
-          true);
-      __ bind(*keep_byte_order);
-      __ LoadUnalignedFloat32(result_reg, data_pointer, index);
-      __ Jump(&done);
-      // We should swap the bytes if big endian.
-      __ bind(*reverse_byte_order);
-      __ LoadUnalignedFloat32AndReverseByteOrder(result_reg, data_pointer,
-                                                 index);
-      __ bind(&done);
-    }
+    Label done;
+    ZoneLabelRef keep_byte_order(masm), reverse_byte_order(masm);
+    // TODO(leszeks): We're likely to be calling this on an existing boolean
+    // -- maybe that's a case we should fast-path here and reuse that boolean
+    // value?
+    __ ToBoolean(
+        ToRegister(IsLittleEndianInput()), CheckType::kCheckHeapObject,
+        V8_TARGET_BIG_ENDIAN_BOOL ? reverse_byte_order : keep_byte_order,
+        V8_TARGET_BIG_ENDIAN_BOOL ? keep_byte_order : reverse_byte_order, true);
+    __ bind(*keep_byte_order);
+    __ LoadFloatDataViewElement(result_reg, data_pointer, index,
+                                external_array_type(),
+                                /*reverse_byte_order=*/false);
+    __ Jump(&done);
+    // We should swap the bytes if big endian.
+    __ bind(*reverse_byte_order);
+    __ LoadFloatDataViewElement(result_reg, data_pointer, index,
+                                external_array_type(),
+                                /*reverse_byte_order=*/true);
+    __ bind(&done);
   }
 }
 
@@ -4164,6 +4286,12 @@ void StoreDoubleDataViewElement::SetValueLocationConstraints() {
   } else {
     UseRegister(IsLittleEndianInput());
   }
+  if (external_array_type() == ExternalArrayType::kExternalFloat16Array) {
+    set_temporaries_needed(
+        MaglevAssembler::StoreFloat16GeneralTemporaryCount());
+    set_double_temporaries_needed(
+        MaglevAssembler::StoreFloat16DoubleTemporaryCount());
+  }
 }
 void StoreDoubleDataViewElement::GenerateCode(MaglevAssembler* masm,
                                               const ProcessingState& state) {
@@ -4171,58 +4299,33 @@ void StoreDoubleDataViewElement::GenerateCode(MaglevAssembler* masm,
   Register index = ToRegister(IndexInput());
   DoubleRegister value = ToDoubleRegister(ValueInput());
 
-  if (external_array_type() == ExternalArrayType::kExternalFloat64Array) {
-    if (IsIsLittleEndianInputConstant()) {
-      if (FromConstantToBool(masm, IsLittleEndianInput().node()) !=
-          V8_TARGET_BIG_ENDIAN_BOOL) {
-        __ StoreUnalignedFloat64(data_pointer, index, value);
-      } else {
-        __ ReverseByteOrderAndStoreUnalignedFloat64(data_pointer, index, value);
-      }
-    } else {
-      Label done;
-      ZoneLabelRef keep_byte_order(masm), reverse_byte_order(masm);
-      // TODO(leszeks): We're likely to be calling this on an existing boolean
-      // -- maybe that's a case we should fast-path here and reuse that boolean
-      // value?
-      __ ToBoolean(
-          ToRegister(IsLittleEndianInput()), CheckType::kCheckHeapObject,
-          V8_TARGET_BIG_ENDIAN_BOOL ? reverse_byte_order : keep_byte_order,
-          V8_TARGET_BIG_ENDIAN_BOOL ? keep_byte_order : reverse_byte_order,
-          true);
-      __ bind(*keep_byte_order);
-      __ StoreUnalignedFloat64(data_pointer, index, value);
-      __ Jump(&done);
-      // We should swap the bytes if big endian.
-      __ bind(*reverse_byte_order);
-      __ ReverseByteOrderAndStoreUnalignedFloat64(data_pointer, index, value);
-      __ bind(&done);
-    }
+  if (IsIsLittleEndianInputConstant()) {
+    bool reverse_byte_order =
+        FromConstantToBool(masm, IsLittleEndianInput().node()) ==
+        V8_TARGET_BIG_ENDIAN_BOOL;
+    __ StoreFloatDataViewElement(value, data_pointer, index,
+                                 external_array_type(), reverse_byte_order);
   } else {
-    DCHECK_EQ(external_array_type(), ExternalArrayType::kExternalFloat32Array);
-    if (IsIsLittleEndianInputConstant()) {
-      if (FromConstantToBool(masm, IsLittleEndianInput().node()) !=
-          V8_TARGET_BIG_ENDIAN_BOOL) {
-        __ StoreUnalignedFloat32(data_pointer, index, value);
-      } else {
-        __ ReverseByteOrderAndStoreUnalignedFloat32(data_pointer, index, value);
-      }
-    } else {
-      Label done;
-      ZoneLabelRef keep_byte_order(masm), reverse_byte_order(masm);
-      __ ToBoolean(
-          ToRegister(IsLittleEndianInput()), CheckType::kCheckHeapObject,
-          V8_TARGET_BIG_ENDIAN_BOOL ? reverse_byte_order : keep_byte_order,
-          V8_TARGET_BIG_ENDIAN_BOOL ? keep_byte_order : reverse_byte_order,
-          true);
-      __ bind(*keep_byte_order);
-      __ StoreUnalignedFloat32(data_pointer, index, value);
-      __ Jump(&done);
-      // We should swap the bytes if big endian.
-      __ bind(*reverse_byte_order);
-      __ ReverseByteOrderAndStoreUnalignedFloat32(data_pointer, index, value);
-      __ bind(&done);
-    }
+    Label done;
+    ZoneLabelRef keep_byte_order(masm), reverse_byte_order(masm);
+    // TODO(leszeks): We're likely to be calling this on an existing boolean
+    // -- maybe that's a case we should fast-path here and reuse that boolean
+    // value?
+    __ ToBoolean(
+        ToRegister(IsLittleEndianInput()), CheckType::kCheckHeapObject,
+        V8_TARGET_BIG_ENDIAN_BOOL ? reverse_byte_order : keep_byte_order,
+        V8_TARGET_BIG_ENDIAN_BOOL ? keep_byte_order : reverse_byte_order, true);
+    __ bind(*keep_byte_order);
+    __ StoreFloatDataViewElement(value, data_pointer, index,
+                                 external_array_type(),
+                                 /*reverse_byte_order=*/false);
+    __ Jump(&done);
+    // We should swap the bytes if big endian.
+    __ bind(*reverse_byte_order);
+    __ StoreFloatDataViewElement(value, data_pointer, index,
+                                 external_array_type(),
+                                 /*reverse_byte_order=*/true);
+    __ bind(&done);
   }
 }
 
@@ -4475,21 +4578,17 @@ void CheckTypedArrayBounds::GenerateCode(MaglevAssembler* masm,
   } else {
     length = ToRegister(LengthInput());
   }
-  // This also handles negative indices.
-  __ SignExtend32To64Bits(index, index);
-  __ CompareIntPtrAndJumpIf(
-      index, length, kUnsignedGreaterThanEqual,
-      __ GetDeoptLabel(this, DeoptimizeReason::kOutOfBounds));
+  __ JumpIfInt32IndexOutOfBounds(
+      index, length, __ GetDeoptLabel(this, DeoptimizeReason::kOutOfBounds));
 }
 
 void CheckInt32Condition::SetValueLocationConstraints() {
-  UseRegister(LeftInput());
-  UseRegister(RightInput());
+  UseRegisterOrImmediate(LeftInput(), RightInput());
 }
 void CheckInt32Condition::GenerateCode(MaglevAssembler* masm,
                                        const ProcessingState& state) {
   Label* fail = __ GetDeoptLabel(this, deoptimize_reason());
-  __ CompareInt32AndJumpIf(ToRegister(LeftInput()), ToRegister(RightInput()),
+  __ CompareInt32AndJumpIf(LeftInput(), RightInput(),
                            NegateCondition(ToCondition(condition())), fail);
 }
 
@@ -4984,12 +5083,19 @@ void CreateShallowObjectLiteral::GenerateCode(MaglevAssembler* masm,
   masm->DefineExceptionHandlerAndLazyDeoptPoint(this);
 }
 
-void AllocationBlock::SetValueLocationConstraints() { DefineAsRegister(this); }
+void Allocation::SetValueLocationConstraints() { DefineAsRegister(this); }
 
-void AllocationBlock::GenerateCode(MaglevAssembler* masm,
-                                   const ProcessingState& state) {
-  __ Allocate(register_snapshot(), ToRegister(result()), size(),
-              allocation_type());
+void Allocation::GenerateCode(MaglevAssembler* masm,
+                              const ProcessingState& state) {
+  __ Allocate(register_snapshot(), ToRegister(result()), bump_size(),
+              reservation_size(), allocation_type());
+}
+
+void FoldedAllocation::SetValueLocationConstraints() { DefineAsRegister(this); }
+
+void FoldedAllocation::GenerateCode(MaglevAssembler* masm,
+                                    const ProcessingState& state) {
+  __ AllocateFolded(ToRegister(result()), bump_size(), allocation_type());
 }
 
 int CreateClosure::MaxCallStackArgs() const {
@@ -5088,7 +5194,7 @@ void CreateRegExpLiteral::GenerateCode(MaglevAssembler* masm,
       pattern().object(),                           // pattern
       Smi::FromInt(flags())                         // flags
   );
-  masm->DefineLazyDeoptPoint(lazy_deopt_info());
+  masm->DefineExceptionHandlerAndLazyDeoptPoint(this);
 }
 
 int GetTemplateObject::MaxCallStackArgs() const {
@@ -5245,6 +5351,7 @@ int Abort::MaxCallStackArgs() const {
 void Abort::SetValueLocationConstraints() {}
 void Abort::GenerateCode(MaglevAssembler* masm, const ProcessingState& state) {
   __ Push(Smi::FromInt(static_cast<int>(reason())));
+  __ Move(kContextRegister, Context::kNoContext);
   __ CallRuntime(Runtime::kAbort, 1);
   __ Trap();
 }
@@ -5255,16 +5362,29 @@ void Trap::GenerateCode(MaglevAssembler* masm, const ProcessingState& state) {
 }
 
 void LogicalNot::SetValueLocationConstraints() {
-  // MaglevAssembler::IsRootConstant (used in GenerateCode below) does not
-  // support constant inputs (which UseAny allows). Constants should have been
-  // optimized already by MaglevGraphBuilder or MaglevGraphOptimizer.
-  DCHECK(!IsConstantNode(ValueInput().node()->opcode()));
-
   UseAny(ValueInput());
   DefineAsRegister(this);
 }
 void LogicalNot::GenerateCode(MaglevAssembler* masm,
                               const ProcessingState& state) {
+  if (std::optional<bool> is_true =
+          __ TryEvaluateIsRootConstant(ValueInput(), RootIndex::kTrueValue)) {
+    if (is_true.value()) {
+      __ LoadRoot(ToRegister(result()), RootIndex::kFalseValue);
+      return;
+    }
+    if (v8_flags.debug_code) {
+      std::optional<bool> is_false =
+          __ TryEvaluateIsRootConstant(ValueInput(), RootIndex::kFalseValue);
+      if (!is_false.value()) {
+        __ Abort(AbortReason::kUnexpectedValue);
+        return;
+      }
+    }
+    __ LoadRoot(ToRegister(result()), RootIndex::kTrueValue);
+    return;
+  }
+
   if (v8_flags.debug_code) {
     // LogicalNot expects either TrueValue or FalseValue.
     Label next;
@@ -5505,6 +5625,7 @@ void MaybeGrowFastElements::GenerateCode(MaglevAssembler* masm,
   Register index = ToRegister(IndexInput());
   Register elements_length = ToRegister(ElementsLengthInput());
   DCHECK_EQ(elements, ToRegister(result()));
+  DCHECK_NE(elements, object);
 
   ZoneLabelRef done(masm);
 
@@ -5751,9 +5872,10 @@ void GeneratorRestoreRegister::GenerateCode(MaglevAssembler* masm,
   Register stale = ToRegister(StaleInput());
   Register result_reg = ToRegister(result());
 
-  // The input and the output can alias, if that happens we use a temporary
+  // Either input and the output can alias; if that happens we use a temporary
   // register and a move at the end.
-  Register value = (array == result_reg ? temp : result_reg);
+  Register value =
+      (array == result_reg || stale == result_reg) ? temp : result_reg;
 
   // Loads the current value in the generator register file.
   __ LoadTaggedField(value, array, FixedArray::OffsetOfElementAt(index()));
@@ -5766,6 +5888,11 @@ void GeneratorRestoreRegister::GenerateCode(MaglevAssembler* masm,
   if (value != result_reg) {
     __ Move(result_reg, value);
   }
+}
+
+bool GeneratorStore::store_context() const {
+  const RootConstant* constant = ContextInput().node()->TryCast<RootConstant>();
+  return constant == nullptr || constant->index() != RootIndex::kOptimizedOut;
 }
 
 int GeneratorStore::MaxCallStackArgs() const {
@@ -5801,6 +5928,10 @@ void GeneratorStore::GenerateCode(MaglevAssembler* masm,
     // it's not in the register snapshot, but that's ok, and a clobberable value
     // register lets the write barrier emit slightly better code.
     Input ValueInput = parameters_and_registers(i);
+    if (RootConstant* constant = ValueInput.node()->TryCast<RootConstant>();
+        constant && constant->index() == RootIndex::kOptimizedOut) {
+      continue;
+    }
     Register value = __ FromAnyToRegister(
         ValueInput, WriteBarrierDescriptor::SlotAddressRegister());
     // Include the value register in the live set, in case it is used by future
@@ -5819,22 +5950,21 @@ void GeneratorStore::GenerateCode(MaglevAssembler* masm,
   __ StoreTaggedSignedField(generator,
                             offsetof(JSGeneratorObject, continuation_),
                             Smi::FromInt(suspend_id()));
-  __ StoreTaggedSignedField(generator,
-                            offsetof(JSGeneratorObject, input_or_debug_pos_),
-                            Smi::FromInt(bytecode_offset()));
 
-  // Use WriteBarrierDescriptor::SlotAddressRegister() as the scratch
-  // register, see comment above. At this point we no longer need to preserve
-  // the array or generator registers, so use the original register snapshot.
-  Register context = __ FromAnyToRegister(
-      ContextInput(), WriteBarrierDescriptor::SlotAddressRegister());
-  __ StoreTaggedFieldWithWriteBarrier(
-      generator, offsetof(JSGeneratorObject, context_), context,
-      register_snapshot(),
-      ContextInput().node()->decompresses_tagged_result()
-          ? MaglevAssembler::kValueIsDecompressed
-          : MaglevAssembler::kValueIsCompressed,
-      MaglevAssembler::kValueCannotBeSmi);
+  if (store_context()) {
+    // Use WriteBarrierDescriptor::SlotAddressRegister() as the scratch
+    // register, see comment above. At this point we no longer need to preserve
+    // the array or generator registers, so use the original register snapshot.
+    Register context = __ FromAnyToRegister(
+        ContextInput(), WriteBarrierDescriptor::SlotAddressRegister());
+    __ StoreTaggedFieldWithWriteBarrier(
+        generator, offsetof(JSGeneratorObject, context_), context,
+        register_snapshot(),
+        ContextInput().node()->decompresses_tagged_result()
+            ? MaglevAssembler::kValueIsDecompressed
+            : MaglevAssembler::kValueIsCompressed,
+        MaglevAssembler::kValueCannotBeSmi);
+  }
 }
 
 int GetKeyedGeneric::MaxCallStackArgs() const {
@@ -5895,16 +6025,26 @@ void Int32ToNumber::GenerateCode(MaglevAssembler* masm,
       },
       object, value, input_output_alias ? res : Register::no_reg(), done, this);
 
-  if (force_heap_number()) {
-    __ Jump(allocate_heap_number);
-  } else {
-    __ SmiTagInt32AndJumpIfFail(res, value, allocate_heap_number);
+  __ SmiTagInt32AndJumpIfFail(res, value, allocate_heap_number);
 
-    if (input_output_alias) {
-      __ Move(object, res);
-    }
+  if (input_output_alias) {
+    __ Move(object, res);
   }
   __ bind(*done);
+}
+
+void Int32ToHeapNumber::SetValueLocationConstraints() {
+  UseRegister(ValueInput());
+  DefineAsRegister(this);
+}
+void Int32ToHeapNumber::GenerateCode(MaglevAssembler* masm,
+                                     const ProcessingState& state) {
+  Register object = ToRegister(result());
+  Register value = ToRegister(ValueInput());
+  MaglevAssembler::TemporaryRegisterScope temps(masm);
+  DoubleRegister double_value = temps.AcquireScratchDouble();
+  __ Int32ToDouble(double_value, value);
+  __ AllocateHeapNumber(register_snapshot(), object, double_value);
 }
 
 void Uint32ToNumber::SetValueLocationConstraints() {
@@ -5974,6 +6114,64 @@ void IntPtrToNumber::GenerateCode(MaglevAssembler* masm,
   __ bind(*done);
 }
 
+namespace {
+
+void GenerateHoleyFloat64ToHeapNumberOrUndefined(
+    MaglevAssembler* masm, DoubleRegister value, Register result,
+    const RegisterSnapshot& snapshot) {
+  ZoneLabelRef done(masm);
+  // Using return as scratch register.
+  __ JumpIfHoleNan(
+      value, result,
+      __ MakeDeferredCode(
+          [](MaglevAssembler* masm, Register result, ZoneLabelRef done) {
+            // TODO(leszeks): Evaluate whether this is worth deferring.
+            __ LoadRoot(result, RootIndex::kUndefinedValue);
+            __ Jump(*done);
+          },
+          result, done));
+#ifdef V8_ENABLE_UNDEFINED_DOUBLE
+  Label not_undefined;
+  __ JumpIfNotUndefinedNan(value, result, &not_undefined);
+  __ LoadRoot(result, RootIndex::kUndefinedValue);
+  __ Jump(*done, Label::kNear);
+  __ bind(&not_undefined);
+#endif  // V8_ENABLE_UNDEFINED_DOUBLE
+  __ AllocateHeapNumber(snapshot, result, value);
+  __ bind(*done);
+}
+
+}  // namespace
+
+void HoleyFloat64ToTagged::SetValueLocationConstraints() {
+  UseRegister(ValueInput());
+  DefineAsRegister(this);
+}
+void HoleyFloat64ToTagged::GenerateCode(MaglevAssembler* masm,
+                                        const ProcessingState& state) {
+  DoubleRegister value = ToDoubleRegister(ValueInput());
+  Register result_reg = ToRegister(result());
+  Label box, done;
+  __ TryTruncateDoubleToInt32(result_reg, value, &box);
+  __ SmiTagInt32AndJumpIfFail(result_reg, &box);
+  __ Jump(&done, Label::kNear);
+  __ bind(&box);
+  GenerateHoleyFloat64ToHeapNumberOrUndefined(masm, value, result_reg,
+                                              register_snapshot());
+  __ bind(&done);
+}
+
+void HoleyFloat64ToHeapNumberOrUndefined::SetValueLocationConstraints() {
+  UseRegister(ValueInput());
+  DefineAsRegister(this);
+}
+void HoleyFloat64ToHeapNumberOrUndefined::GenerateCode(
+    MaglevAssembler* masm, const ProcessingState& state) {
+  GenerateHoleyFloat64ToHeapNumberOrUndefined(
+      masm, ToDoubleRegister(ValueInput()), ToRegister(result()),
+      register_snapshot());
+}
+
 void Float64ToTagged::SetValueLocationConstraints() {
   UseRegister(ValueInput());
   DefineAsRegister(this);
@@ -5983,53 +6181,23 @@ void Float64ToTagged::GenerateCode(MaglevAssembler* masm,
   DoubleRegister value = ToDoubleRegister(ValueInput());
   Register object = ToRegister(result());
   Label box, done;
-  if (canonicalize_smi()) {
-    __ TryTruncateDoubleToInt32(object, value, &box);
-    __ SmiTagInt32AndJumpIfFail(object, &box);
-    __ Jump(&done, Label::kNear);
-    __ bind(&box);
-  }
+  __ TryTruncateDoubleToInt32(object, value, &box);
+  __ SmiTagInt32AndJumpIfFail(object, &box);
+  __ Jump(&done, Label::kNear);
+  __ bind(&box);
   __ AllocateHeapNumber(register_snapshot(), object, value);
-  if (canonicalize_smi()) {
-    __ bind(&done);
-  }
+  __ bind(&done);
 }
 
-void HoleyFloat64ToTagged::SetValueLocationConstraints() {
+void Float64ToHeapNumber::SetValueLocationConstraints() {
   UseRegister(ValueInput());
   DefineAsRegister(this);
 }
-void HoleyFloat64ToTagged::GenerateCode(MaglevAssembler* masm,
-                                        const ProcessingState& state) {
-  ZoneLabelRef done(masm);
+void Float64ToHeapNumber::GenerateCode(MaglevAssembler* masm,
+                                       const ProcessingState& state) {
   DoubleRegister value = ToDoubleRegister(ValueInput());
   Register object = ToRegister(result());
-  Label box;
-  if (canonicalize_smi()) {
-    __ TryTruncateDoubleToInt32(object, value, &box);
-    __ SmiTagInt32AndJumpIfFail(object, &box);
-    __ Jump(*done, Label::kNear);
-    __ bind(&box);
-  }
-  // Using return as scratch register.
-  __ JumpIfHoleNan(
-      value, ToRegister(result()),
-      __ MakeDeferredCode(
-          [](MaglevAssembler* masm, Register object, ZoneLabelRef done) {
-            // TODO(leszeks): Evaluate whether this is worth deferring.
-            __ LoadRoot(object, RootIndex::kUndefinedValue);
-            __ Jump(*done);
-          },
-          object, done));
-#ifdef V8_ENABLE_UNDEFINED_DOUBLE
-  Label not_undefined;
-  __ JumpIfNotUndefinedNan(value, ToRegister(result()), &not_undefined);
-  __ LoadRoot(object, RootIndex::kUndefinedValue);
-  __ Jump(*done, Label::kNear);
-  __ bind(&not_undefined);
-#endif  // V8_ENABLE_UNDEFINED_DOUBLE
   __ AllocateHeapNumber(register_snapshot(), object, value);
-  __ bind(*done);
 }
 
 void Float64RoundToFloat32::SetValueLocationConstraints() {
@@ -6139,16 +6307,31 @@ void CheckedSmiTagHoleyFloat64::GenerateCode(MaglevAssembler* masm,
       object, __ GetDeoptLabel(this, DeoptimizeReason::kNotASmi));
 }
 
-void StoreFloat64::SetValueLocationConstraints() {
+template <typename Derived, ValueRepresentation value_input_rep>
+void StoreFloat64T<Derived, value_input_rep>::SetValueLocationConstraints() {
   UseRegister(ObjectInput());
+  if constexpr (value_input_rep == ValueRepresentation::kFloat64) {
+    if (static_cast<const Derived*>(this)->needs_nan_silencing()) {
+      UseAndClobberRegister(ValueInput());
+      return;
+    }
+  }
   UseRegister(ValueInput());
 }
-void StoreFloat64::GenerateCode(MaglevAssembler* masm,
-                                const ProcessingState& state) {
+template <typename Derived, ValueRepresentation value_input_rep>
+void StoreFloat64T<Derived, value_input_rep>::GenerateCode(
+    MaglevAssembler* masm, const ProcessingState& state) {
   Register object = ToRegister(ObjectInput());
   DoubleRegister value = ToDoubleRegister(ValueInput());
 
   __ AssertNotSmi(object);
+  if constexpr (value_input_rep == ValueRepresentation::kFloat64) {
+    if (static_cast<const Derived*>(this)->needs_nan_silencing()) {
+      __ Float64SilenceNan(value);
+    }
+  }
+  // For kHoleyFloat64 (UnsafeStoreHoleyFloat64), intentionally store raw bits
+  // without converting hole NaNs to undefined NaNs, so holes stay holes.
   __ StoreFloat64(FieldMemOperand(object, offset()), value);
 }
 
@@ -6174,7 +6357,8 @@ std::optional<int32_t> TryGetInt32ConstantForStoring(ValueNode* value) {
 
 }  // namespace
 
-void StoreInt32::SetValueLocationConstraints() {
+template <typename Derived, ValueRepresentation value_input_rep>
+void StoreInt32T<Derived, value_input_rep>::SetValueLocationConstraints() {
   UseRegister(ObjectInput());
   if (TryGetInt32ConstantForStoring(ValueInput().node())) {
     // Stored as an immediate, so no register is needed for the value.
@@ -6183,8 +6367,9 @@ void StoreInt32::SetValueLocationConstraints() {
     UseRegister(ValueInput());
   }
 }
-void StoreInt32::GenerateCode(MaglevAssembler* masm,
-                              const ProcessingState& state) {
+template <typename Derived, ValueRepresentation value_input_rep>
+void StoreInt32T<Derived, value_input_rep>::GenerateCode(
+    MaglevAssembler* masm, const ProcessingState& state) {
   Register object = ToRegister(ObjectInput());
 
   __ AssertNotSmi(object);
@@ -6440,6 +6625,31 @@ void StringLocaleCompareIntl::GenerateCode(MaglevAssembler* masm,
       LocaleCompareFnInput(), LeftInput(), RightInput(), LocalesInput());
   masm->DefineExceptionHandlerAndLazyDeoptPoint(this);
 }
+
+void StringToLowerCaseIntl::SetValueLocationConstraints() {
+  using D = CallInterfaceDescriptorFor<Builtin::kStringToLowerCaseIntl>::type;
+  UseFixed(StringInput(), D::GetRegisterParameter(D::kString));
+  DefineAsFixed(this, kReturnRegister0);
+}
+void StringToLowerCaseIntl::GenerateCode(MaglevAssembler* masm,
+                                         const ProcessingState& state) {
+  __ CallBuiltin<Builtin::kStringToLowerCaseIntl>(
+      masm->native_context().object(),  // context
+      StringInput());
+  masm->DefineExceptionHandlerAndLazyDeoptPoint(this);
+}
+
+void StringToUpperCaseIntl::SetValueLocationConstraints() {
+  UseAny(StringInput());
+  DefineAsFixed(this, kReturnRegister0);
+}
+void StringToUpperCaseIntl::GenerateCode(MaglevAssembler* masm,
+                                         const ProcessingState& state) {
+  __ Push(StringInput());
+  __ Move(kContextRegister, masm->native_context().object());
+  __ CallRuntime(Runtime::kStringToUpperCaseIntl, 1);
+  masm->DefineExceptionHandlerAndLazyDeoptPoint(this);
+}
 #endif  // V8_INTL_SUPPORT
 
 void StringSubstring::SetValueLocationConstraints() {
@@ -6530,15 +6740,18 @@ void ConsStringMap::GenerateCode(MaglevAssembler* masm,
   MaglevAssembler::TemporaryRegisterScope temps(masm);
   Register scratch = temps.AcquireScratch();
   static_assert(kTwoByteStringTag == 0);
+  constexpr int kInstanceTypeEncodingByteOffset =
+      offsetof(Map, instance_type_) + (V8_TARGET_BIG_ENDIAN_BOOL ? 1 : 0);
   if (left_contains_one_byte_res_map) {
-    __ LoadByte(scratch, FieldMemOperand(right, offsetof(Map, instance_type_)));
+    __ LoadByte(scratch,
+                FieldMemOperand(right, kInstanceTypeEncodingByteOffset));
     __ TestInt32AndJumpIfAllClear(scratch, kStringEncodingMask, &two_byte,
                                   Label::kNear);
   } else {
-    __ LoadByte(left, FieldMemOperand(left, offsetof(Map, instance_type_)));
+    __ LoadByte(left, FieldMemOperand(left, kInstanceTypeEncodingByteOffset));
     if (left != right) {
       __ LoadByte(scratch,
-                  FieldMemOperand(right, offsetof(Map, instance_type_)));
+                  FieldMemOperand(right, kInstanceTypeEncodingByteOffset));
       __ AndInt32(scratch, left);
       __ TestInt32AndJumpIfAllClear(scratch, kStringEncodingMask, &two_byte,
                                     Label::kNear);
@@ -6629,16 +6842,58 @@ void StringEqual::GenerateCode(MaglevAssembler* masm,
   __ bind(&done);
 }
 
+namespace {
+
+// A tagged equality compare with a Smi constant input reads it as an
+// immediate instead of materializing it in a register. Only equality: it
+// commutes, so the constant can be either input.
+void UseRegisterOrSmiImmediateForEquality(Input left, Input right) {
+  if (right.node()->Is<SmiConstant>()) {
+    UseRegister(left);
+    UseAny(right);
+  } else if (left.node()->Is<SmiConstant>()) {
+    UseAny(left);
+    UseRegister(right);
+  } else {
+    UseRegister(left);
+    UseRegister(right);
+  }
+}
+
+struct SmiImmediateCompare {
+  Register reg;
+  Tagged<Smi> value;
+};
+
+// The register operand and immediate of a tagged equality compare whose other
+// input is a Smi constant, or nullopt when neither input is one.
+std::optional<SmiImmediateCompare> TryGetSmiImmediateForEquality(Input left,
+                                                                 Input right) {
+  if (auto* constant = right.node()->TryCast<SmiConstant>()) {
+    return SmiImmediateCompare{ToRegister(left), constant->value()};
+  }
+  if (auto* constant = left.node()->TryCast<SmiConstant>()) {
+    return SmiImmediateCompare{ToRegister(right), constant->value()};
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
 void TaggedEqual::SetValueLocationConstraints() {
-  UseRegister(LeftInput());
-  UseRegister(RightInput());
+  UseRegisterOrSmiImmediateForEquality(LeftInput(), RightInput());
   DefineAsRegister(this);
 }
 void TaggedEqual::GenerateCode(MaglevAssembler* masm,
                                const ProcessingState& state) {
   Label done, if_equal;
-  __ CmpTagged(ToRegister(LeftInput()), ToRegister(RightInput()));
-  __ JumpIf(kEqual, &if_equal, Label::Distance::kNear);
+  if (auto imm = TryGetSmiImmediateForEquality(LeftInput(), RightInput())) {
+    __ CompareTaggedAndJumpIf(imm->reg, imm->value, kEqual, &if_equal,
+                              Label::Distance::kNear);
+  } else {
+    __ CmpTagged(ToRegister(LeftInput()), ToRegister(RightInput()));
+    __ JumpIf(kEqual, &if_equal, Label::Distance::kNear);
+  }
   __ LoadRoot(ToRegister(result()), RootIndex::kFalseValue);
   __ Jump(&done);
   __ bind(&if_equal);
@@ -6647,15 +6902,19 @@ void TaggedEqual::GenerateCode(MaglevAssembler* masm,
 }
 
 void TaggedNotEqual::SetValueLocationConstraints() {
-  UseRegister(LeftInput());
-  UseRegister(RightInput());
+  UseRegisterOrSmiImmediateForEquality(LeftInput(), RightInput());
   DefineAsRegister(this);
 }
 void TaggedNotEqual::GenerateCode(MaglevAssembler* masm,
                                   const ProcessingState& state) {
   Label done, if_equal;
-  __ CmpTagged(ToRegister(LeftInput()), ToRegister(RightInput()));
-  __ JumpIf(kEqual, &if_equal, Label::Distance::kNear);
+  if (auto imm = TryGetSmiImmediateForEquality(LeftInput(), RightInput())) {
+    __ CompareTaggedAndJumpIf(imm->reg, imm->value, kEqual, &if_equal,
+                              Label::Distance::kNear);
+  } else {
+    __ CmpTagged(ToRegister(LeftInput()), ToRegister(RightInput()));
+    __ JumpIf(kEqual, &if_equal, Label::Distance::kNear);
+  }
   __ LoadRoot(ToRegister(result()), RootIndex::kTrueValue);
   __ Jump(&done);
   __ bind(&if_equal);
@@ -6907,93 +7166,96 @@ void Float64ToString::GenerateCode(MaglevAssembler* masm,
   masm->DefineLazyDeoptPoint(this->lazy_deopt_info());
 }
 
+namespace {
+enum class TdzCheckMode { kThrowIfTdzHole, kThrowIfNotTdzHole };
+
+template <TdzCheckMode kMode, typename NodeT, typename Function>
+void EmitThrowForTdzHole(MaglevAssembler* masm, NodeT* node,
+                         Function&& emit_throw) {
+  constexpr bool kThrowIfTdzHole = kMode == TdzCheckMode::kThrowIfTdzHole;
+  if (std::optional<bool> is_tdz_hole = __ TryEvaluateIsRootConstant(
+          node->ValueInput(), RootIndex::kTdzHoleValue)) {
+#ifdef V8_ENABLE_TDZ_HOLE
+    if (v8_flags.debug_code) {
+      std::optional<bool> is_the_hole = __ TryEvaluateIsRootConstant(
+          node->ValueInput(), RootIndex::kTheHoleValue);
+      if (is_the_hole.value()) {
+        __ Abort(AbortReason::kUnexpectedValue);
+      }
+    }
+#endif
+    if (is_tdz_hole.value() == kThrowIfTdzHole) {
+      if (v8_flags.code_comments) __ RecordComment("-- Jump to deferred code");
+      __ Jump(__ MakeDeferredCode(std::forward<Function>(emit_throw), node));
+    } else {
+      new (node->exception_handler_info()) ExceptionHandlerInfo();
+      masm->DefineExceptionHandlerPoint(node);
+    }
+    return;
+  }
+#ifdef V8_ENABLE_TDZ_HOLE
+  if (v8_flags.debug_code) {
+    __ Assert(NegateCondition(__ IsRootConstant(node->ValueInput(),
+                                                RootIndex::kTheHoleValue)),
+              AbortReason::kUnexpectedValue);
+  }
+#endif
+  Condition cond =
+      __ IsRootConstant(node->ValueInput(), RootIndex::kTdzHoleValue);
+  if constexpr (!kThrowIfTdzHole) {
+    cond = NegateCondition(cond);
+  }
+  __ JumpToDeferredIf(cond, std::forward<Function>(emit_throw), node);
+}
+}  // namespace
+
 int ThrowReferenceErrorIfTdzHole::MaxCallStackArgs() const { return 1; }
 void ThrowReferenceErrorIfTdzHole::SetValueLocationConstraints() {
-  // MaglevAssembler::IsRootConstant (used in GenerateCode below) does not
-  // support constant inputs (which UseAny allows). Constants should have been
-  // optimized already by MaglevGraphBuilder or MaglevGraphOptimizer.
-  DCHECK(!IsConstantNode(ValueInput().node()->opcode()));
-
   UseAny(ValueInput());
 }
 void ThrowReferenceErrorIfTdzHole::GenerateCode(MaglevAssembler* masm,
                                                 const ProcessingState& state) {
-#ifdef V8_ENABLE_TDZ_HOLE
-  if (v8_flags.debug_code) {
-    __ Assert(NegateCondition(
-                  __ IsRootConstant(ValueInput(), RootIndex::kTheHoleValue)),
-              AbortReason::kUnexpectedValue);
-  }
-#endif
-  __ JumpToDeferredIf(
-      __ IsRootConstant(ValueInput(), RootIndex::kTdzHoleValue),
+  EmitThrowForTdzHole<TdzCheckMode::kThrowIfTdzHole>(
+      masm, this,
       [](MaglevAssembler* masm, ThrowReferenceErrorIfTdzHole* node) {
         __ Push(node->name().object());
         __ Move(kContextRegister, masm->native_context().object());
         __ CallRuntime(Runtime::kThrowAccessedUninitializedVariable, 1);
         masm->DefineExceptionHandlerAndLazyDeoptPoint(node);
         __ Abort(AbortReason::kUnexpectedReturnFromThrow);
-      },
-      this);
+      });
 }
 
 int ThrowSuperNotCalledIfTdzHole::MaxCallStackArgs() const { return 0; }
 void ThrowSuperNotCalledIfTdzHole::SetValueLocationConstraints() {
-  // MaglevAssembler::IsRootConstant (used in GenerateCode below) does not
-  // support constant inputs (which UseAny allows). Constants should have been
-  // optimized already by MaglevGraphBuilder or MaglevGraphOptimizer.
-  DCHECK(!IsConstantNode(ValueInput().node()->opcode()));
-
   UseAny(ValueInput());
 }
 void ThrowSuperNotCalledIfTdzHole::GenerateCode(MaglevAssembler* masm,
                                                 const ProcessingState& state) {
-#ifdef V8_ENABLE_TDZ_HOLE
-  if (v8_flags.debug_code) {
-    __ Assert(NegateCondition(
-                  __ IsRootConstant(ValueInput(), RootIndex::kTheHoleValue)),
-              AbortReason::kUnexpectedValue);
-  }
-#endif
-  __ JumpToDeferredIf(
-      __ IsRootConstant(ValueInput(), RootIndex::kTdzHoleValue),
+  EmitThrowForTdzHole<TdzCheckMode::kThrowIfTdzHole>(
+      masm, this,
       [](MaglevAssembler* masm, ThrowSuperNotCalledIfTdzHole* node) {
         __ Move(kContextRegister, masm->native_context().object());
         __ CallRuntime(Runtime::kThrowSuperNotCalled, 0);
         masm->DefineExceptionHandlerAndLazyDeoptPoint(node);
         __ Abort(AbortReason::kUnexpectedReturnFromThrow);
-      },
-      this);
+      });
 }
 
 int ThrowSuperAlreadyCalledIfNotTdzHole::MaxCallStackArgs() const { return 0; }
 void ThrowSuperAlreadyCalledIfNotTdzHole::SetValueLocationConstraints() {
-  // MaglevAssembler::IsRootConstant (used in GenerateCode below) does not
-  // support constant inputs (which UseAny allows). Constants should have been
-  // optimized already by MaglevGraphBuilder or MaglevGraphOptimizer.
-  DCHECK(!IsConstantNode(ValueInput().node()->opcode()));
-
   UseAny(ValueInput());
 }
 void ThrowSuperAlreadyCalledIfNotTdzHole::GenerateCode(
     MaglevAssembler* masm, const ProcessingState& state) {
-#ifdef V8_ENABLE_TDZ_HOLE
-  if (v8_flags.debug_code) {
-    __ Assert(NegateCondition(
-                  __ IsRootConstant(ValueInput(), RootIndex::kTheHoleValue)),
-              AbortReason::kUnexpectedValue);
-  }
-#endif
-  __ JumpToDeferredIf(
-      NegateCondition(
-          __ IsRootConstant(ValueInput(), RootIndex::kTdzHoleValue)),
+  EmitThrowForTdzHole<TdzCheckMode::kThrowIfNotTdzHole>(
+      masm, this,
       [](MaglevAssembler* masm, ThrowSuperAlreadyCalledIfNotTdzHole* node) {
         __ Move(kContextRegister, masm->native_context().object());
         __ CallRuntime(Runtime::kThrowSuperAlreadyCalledError, 0);
         masm->DefineExceptionHandlerAndLazyDeoptPoint(node);
         __ Abort(AbortReason::kUnexpectedReturnFromThrow);
-      },
-      this);
+      });
 }
 
 int ThrowIfNotCallable::MaxCallStackArgs() const { return 1; }
@@ -7047,12 +7309,12 @@ void ThrowIfNotSuperConstructor::GenerateCode(MaglevAssembler* masm,
           this));
 }
 
-void TruncateUint32ToInt32::SetValueLocationConstraints() {
+void BitcastUint32ToInt32::SetValueLocationConstraints() {
   UseRegister(ValueInput());
   DefineSameAsFirst(this);
 }
-void TruncateUint32ToInt32::GenerateCode(MaglevAssembler* masm,
-                                         const ProcessingState& state) {
+void BitcastUint32ToInt32::GenerateCode(MaglevAssembler* masm,
+                                        const ProcessingState& state) {
   Register value = ToRegister(ValueInput());
   DCHECK_EQ(value, ToRegister(result()));
   if constexpr (IsZeroExtendedRepresentation(ValueRepresentation::kUint32) !=
@@ -7060,6 +7322,22 @@ void TruncateUint32ToInt32::GenerateCode(MaglevAssembler* masm,
     // The uint32 input and the int32 result carry different extensions, so
     // explicitly re-establish the sign extension of the result.
     __ SignExtend32To64Bits(value, value);
+  }
+}
+
+void BitcastInt32ToUint32::SetValueLocationConstraints() {
+  UseRegister(ValueInput());
+  DefineSameAsFirst(this);
+}
+void BitcastInt32ToUint32::GenerateCode(MaglevAssembler* masm,
+                                        const ProcessingState& state) {
+  Register value = ToRegister(ValueInput());
+  DCHECK_EQ(value, ToRegister(result()));
+  if constexpr (IsZeroExtendedRepresentation(ValueRepresentation::kUint32) !=
+                IsZeroExtendedRepresentation(ValueRepresentation::kInt32)) {
+    // The int32 input and the uint32 result carry different extensions, so
+    // explicitly re-establish the zero extension of the result.
+    __ ZeroExtend32To64Bits(value, value);
   }
 }
 
@@ -7092,6 +7370,32 @@ void CheckedFloat64ToInt32::GenerateCode(MaglevAssembler* masm,
   __ TryTruncateDoubleToInt32(
       ToRegister(result()), ToDoubleRegister(ValueInput()),
       __ GetDeoptLabel(this, DeoptimizeReason::kNotInt32));
+}
+
+void CheckedFloat64ToIndex::SetValueLocationConstraints() {
+  UseRegister(ValueInput());
+  DefineAsRegister(this);
+}
+void CheckedFloat64ToIndex::GenerateCode(MaglevAssembler* masm,
+                                         const ProcessingState& state) {
+  Label done;
+  __ TryChangeFloat64ToIndex(
+      ToRegister(result()), ToDoubleRegister(ValueInput()), &done,
+      __ GetDeoptLabel(this, DeoptimizeReason::kNotInt32));
+  __ bind(&done);
+}
+
+void CheckedHoleyFloat64ToIndex::SetValueLocationConstraints() {
+  UseRegister(ValueInput());
+  DefineAsRegister(this);
+}
+void CheckedHoleyFloat64ToIndex::GenerateCode(MaglevAssembler* masm,
+                                              const ProcessingState& state) {
+  Label done;
+  __ TryChangeFloat64ToIndex(
+      ToRegister(result()), ToDoubleRegister(ValueInput()), &done,
+      __ GetDeoptLabel(this, DeoptimizeReason::kNotInt32));
+  __ bind(&done);
 }
 
 void CheckedFloat64ToUint32::SetValueLocationConstraints() {
@@ -7575,7 +7879,7 @@ void CallKnownJSFunction::GenerateCode(MaglevAssembler* masm,
   // helper methods below wants to use a temp and one of these is in the temp
   // list (in particular, this can happen on arm64 where cp is a temp register
   // by default).
-  temps.SetAvailable(MaglevAssembler::GetAllocatableRegisters() -
+  temps.SetAvailable(AllocatableRegisters<Register>::kRegisters -
                      RegList{kContextRegister, kJavaScriptCallCodeStartRegister,
                              kJavaScriptCallTargetRegister,
                              kJavaScriptCallNewTargetRegister,
@@ -7583,10 +7887,8 @@ void CallKnownJSFunction::GenerateCode(MaglevAssembler* masm,
   DCHECK_EQ(kContextRegister, ToRegister(ContextInput()));
   DCHECK_EQ(kJavaScriptCallTargetRegister, ToRegister(TargetInput()));
   __ Move(kJavaScriptCallArgCountRegister, actual_parameter_count);
-  if (shared_function_info().HasBuiltinId()) {
-    Builtin builtin = shared_function_info().builtin_id();
-
-    __ CallJSBuiltin(builtin, expected_parameter_count_);
+  if (builtin_id_ != Builtin::kNoBuiltinId) {
+    __ CallJSBuiltin(builtin_id_, expected_parameter_count_);
   } else {
     __ RecordJSDispatchHandle(dispatch_handle_, expected_parameter_count_);
     __ CallJSDispatchEntry(dispatch_handle_, expected_parameter_count_);
@@ -7624,7 +7926,7 @@ void CallKnownBuiltin::GenerateCode(MaglevAssembler* masm,
   } else {
     __ PushReverse(ReceiverInput(), args());
   }
-  temps.SetAvailable(MaglevAssembler::GetAllocatableRegisters() -
+  temps.SetAvailable(AllocatableRegisters<Register>::kRegisters -
                      RegList{kContextRegister, kJavaScriptCallCodeStartRegister,
                              kJavaScriptCallTargetRegister,
                              kJavaScriptCallNewTargetRegister,
@@ -7759,7 +8061,7 @@ void CallKnownApiFunction::GenerateCallApiCallbackOptimizedInline(
   Label done, call_api_callback_builtin_inline;
   __ Call(&call_api_callback_builtin_inline);
   masm->DefineExceptionHandlerAndLazyDeoptPoint(this);
-  __ jmp(&done);
+  __ Jump(&done);
 
   //
   // Generate a CallApiCallback builtin inline.
@@ -8164,9 +8466,9 @@ namespace {
 template <typename NodeT>
 void GenerateTransitionElementsKind(
     MaglevAssembler* masm, NodeT* node, Register object, Register map,
-    base::Vector<const compiler::MapRef> transition_sources,
+    Register scratch, base::Vector<const compiler::MapRef> transition_sources,
     const compiler::MapRef transition_target, ZoneLabelRef done,
-    std::optional<Register> result_opt) {
+    std::optional<Register> result_opt, bool decompress_result = false) {
   DCHECK(!compiler::AnyMapIsHeapNumber(transition_sources));
   DCHECK(!IsHeapNumberMap(*transition_target.object()));
 
@@ -8179,15 +8481,16 @@ void GenerateTransitionElementsKind(
     __ CompareTaggedAndJumpIf(
         map, transition_source.object(), kEqual,
         __ MakeDeferredCode(
-            [](MaglevAssembler* masm, Register object, Register map,
+            [](MaglevAssembler* masm, Register object, Register scratch,
                RegisterSnapshot register_snapshot,
                compiler::MapRef transition_target, bool is_simple,
-               ZoneLabelRef done, std::optional<Register> result_opt) {
+               ZoneLabelRef done, std::optional<Register> result_opt,
+               bool decompress_result) {
               if (is_simple) {
-                __ MoveTagged(map, transition_target.object());
+                __ MoveTagged(scratch, transition_target.object());
                 __ StoreTaggedFieldWithWriteBarrier(
-                    object, offsetof(HeapObject, map_), map, register_snapshot,
-                    MaglevAssembler::kValueIsCompressed,
+                    object, offsetof(HeapObject, map_), scratch,
+                    register_snapshot, MaglevAssembler::kValueIsCompressed,
                     MaglevAssembler::kValueCannotBeSmi);
               } else {
                 SaveRegisterStateForCall save_state(masm, register_snapshot);
@@ -8197,12 +8500,16 @@ void GenerateTransitionElementsKind(
                 save_state.DefineSafepoint();
               }
               if (result_opt) {
-                __ MoveTagged(*result_opt, transition_target.object());
+                if (decompress_result) {
+                  __ Move(*result_opt, transition_target.object());
+                } else {
+                  __ MoveTagged(*result_opt, transition_target.object());
+                }
               }
               __ Jump(*done);
             },
-            object, map, node->register_snapshot(), transition_target,
-            is_simple, done, result_opt));
+            object, scratch, node->register_snapshot(), transition_target,
+            is_simple, done, result_opt, decompress_result));
   }
 }
 
@@ -8216,6 +8523,7 @@ void TransitionElementsKind::SetValueLocationConstraints() {
   UseRegister(ObjectInput());
   UseRegister(MapInput());
   DefineAsRegister(this);
+  set_temporaries_needed(1);
 }
 
 void TransitionElementsKind::GenerateCode(MaglevAssembler* masm,
@@ -8223,13 +8531,15 @@ void TransitionElementsKind::GenerateCode(MaglevAssembler* masm,
   Register object = ToRegister(ObjectInput());
   Register map = ToRegister(MapInput());
   Register result_register = ToRegister(result());
+  MaglevAssembler::TemporaryRegisterScope temps(masm);
+  Register scratch = temps.Acquire();
 
   ZoneLabelRef done(masm);
 
   __ AssertNotSmi(object);
-  GenerateTransitionElementsKind(masm, this, object, map,
-                                 base::VectorOf(transition_sources_),
-                                 transition_target_, done, result_register);
+  GenerateTransitionElementsKind(
+      masm, this, object, map, scratch, base::VectorOf(transition_sources_),
+      transition_target_, done, result_register, decompresses_tagged_result());
   // No transition happened, return the original map.
   __ Move(result_register, map);
   __ Jump(*done);
@@ -8243,18 +8553,21 @@ int TransitionElementsKindOrCheckMap::MaxCallStackArgs() const {
 void TransitionElementsKindOrCheckMap::SetValueLocationConstraints() {
   UseRegister(ObjectInput());
   UseRegister(MapInput());
+  set_temporaries_needed(1);
 }
 
 void TransitionElementsKindOrCheckMap::GenerateCode(
     MaglevAssembler* masm, const ProcessingState& state) {
   Register object = ToRegister(ObjectInput());
   Register map = ToRegister(MapInput());
+  MaglevAssembler::TemporaryRegisterScope temps(masm);
+  Register scratch = temps.Acquire();
 
   ZoneLabelRef done(masm);
 
   __ CompareTaggedAndJumpIf(map, transition_target_.object(), kEqual, *done);
 
-  GenerateTransitionElementsKind(masm, this, object, map,
+  GenerateTransitionElementsKind(masm, this, object, map, scratch,
                                  base::VectorOf(transition_sources_),
                                  transition_target_, done, {});
   // If we didn't jump to 'done' yet, the transition failed.
@@ -8337,6 +8650,9 @@ void GenerateTypedArrayLoadFromDataPointer(MaglevAssembler* masm,
     DCHECK(IsFloatTypedArrayElementsKind(kind));
 #endif
     switch (kind) {
+      case FLOAT16_ELEMENTS:
+        __ LoadFloat16(result_reg, operand);
+        break;
       case FLOAT32_ELEMENTS:
         __ LoadFloat32(result_reg, operand);
         break;
@@ -8415,6 +8731,9 @@ void GenerateTypedArrayStoreToDataPointer(MaglevAssembler* masm,
     DCHECK(IsFloatTypedArrayElementsKind(kind));
 #endif
     switch (kind) {
+      case FLOAT16_ELEMENTS:
+        __ StoreFloat16(operand, value);
+        break;
       case FLOAT32_ELEMENTS:
         __ StoreFloat32(operand, value);
         break;
@@ -8517,7 +8836,14 @@ DEF_LOAD_CONSTANT_TYPED_ARRAY(LoadDoubleConstantTypedArrayElement,
     UseRegister(ObjectInput());                                          \
     UseRegister(IndexInput());                                           \
     UseRegister(ValueInput());                                           \
-    set_temporaries_needed(1);                                           \
+    set_temporaries_needed(                                              \
+        1 + (elements_kind_ == FLOAT16_ELEMENTS                          \
+                 ? MaglevAssembler::StoreFloat16GeneralTemporaryCount()  \
+                 : 0));                                                  \
+    set_double_temporaries_needed(                                       \
+        elements_kind_ == FLOAT16_ELEMENTS                               \
+            ? MaglevAssembler::StoreFloat16DoubleTemporaryCount()        \
+            : 0);                                                        \
   }                                                                      \
   void Name::GenerateCode(MaglevAssembler* masm,                         \
                           const ProcessingState& state) {                \
@@ -8533,18 +8859,25 @@ DEF_STORE_TYPED_ARRAY(StoreDoubleTypedArrayElement, DoubleRegister,
                       ToDoubleRegister)
 #undef DEF_STORE_TYPED_ARRAY
 
-#define DEF_STORE_CONSTANT_TYPED_ARRAY(Name, ValueReg, ToValueReg)     \
-  void Name::SetValueLocationConstraints() {                           \
-    UseRegister(IndexInput());                                         \
-    UseRegister(ValueInput());                                         \
-    set_temporaries_needed(1);                                         \
-  }                                                                    \
-  void Name::GenerateCode(MaglevAssembler* masm,                       \
-                          const ProcessingState& state) {              \
-    Register index = ToRegister(IndexInput());                         \
-    ValueReg value = ToValueReg(ValueInput());                         \
-    GenerateConstantTypedArrayStore(masm, typed_array(), index, value, \
-                                    elements_kind_);                   \
+#define DEF_STORE_CONSTANT_TYPED_ARRAY(Name, ValueReg, ToValueReg)      \
+  void Name::SetValueLocationConstraints() {                            \
+    UseRegister(IndexInput());                                          \
+    UseRegister(ValueInput());                                          \
+    set_temporaries_needed(                                             \
+        1 + (elements_kind_ == FLOAT16_ELEMENTS                         \
+                 ? MaglevAssembler::StoreFloat16GeneralTemporaryCount() \
+                 : 0));                                                 \
+    set_double_temporaries_needed(                                      \
+        elements_kind_ == FLOAT16_ELEMENTS                              \
+            ? MaglevAssembler::StoreFloat16DoubleTemporaryCount()       \
+            : 0);                                                       \
+  }                                                                     \
+  void Name::GenerateCode(MaglevAssembler* masm,                        \
+                          const ProcessingState& state) {               \
+    Register index = ToRegister(IndexInput());                          \
+    ValueReg value = ToValueReg(ValueInput());                          \
+    GenerateConstantTypedArrayStore(masm, typed_array(), index, value,  \
+                                    elements_kind_);                    \
   }
 
 DEF_STORE_CONSTANT_TYPED_ARRAY(StoreIntConstantTypedArrayElement, Register,
@@ -8608,13 +8941,10 @@ void Jump::GenerateCode(MaglevAssembler* masm, const ProcessingState& state) {
   }
 }
 
-void CheckpointedJump::SetValueLocationConstraints() {}
+void CheckpointedJump::SetValueLocationConstraints() { UNREACHABLE(); }
 void CheckpointedJump::GenerateCode(MaglevAssembler* masm,
                                     const ProcessingState& state) {
-  // Avoid emitting a jump to the next block.
-  if (target() != state.next_block()) {
-    __ Jump(target()->label());
-  }
+  UNREACHABLE();
 }
 
 void JumpLoop::SetValueLocationConstraints() {}
@@ -8860,6 +9190,30 @@ void HoleyFloat64IsHole::GenerateCode(MaglevAssembler* masm,
 
 #endif  // V8_ENABLE_UNDEFINED_DOUBLE
 
+void BranchIfFloat64IsNan::SetValueLocationConstraints() {
+  UseRegister(ConditionInput());
+}
+void BranchIfFloat64IsNan::GenerateCode(MaglevAssembler* masm,
+                                        const ProcessingState& state) {
+  DoubleRegister input = ToDoubleRegister(ConditionInput());
+  // See MaglevAssembler::Branch.
+  bool fallthrough_when_true = if_true() == state.next_block();
+  bool fallthrough_when_false = if_false() == state.next_block();
+  if (fallthrough_when_false) {
+    if (fallthrough_when_true) {
+      // If both paths are a fallthrough, do nothing.
+      DCHECK_EQ(if_true(), if_false());
+      return;
+    }
+    __ JumpIfNan(input, if_true()->label(), Label::kFar);
+  } else {
+    __ JumpIfNotNan(input, if_false()->label(), Label::kFar);
+    if (!fallthrough_when_true) {
+      __ Jump(if_true()->label(), Label::kFar);
+    }
+  }
+}
+
 void BranchIfFloat64Compare::SetValueLocationConstraints() {
   UseRegister(LeftInput());
   UseRegister(RightInput());
@@ -8874,11 +9228,15 @@ void BranchIfFloat64Compare::GenerateCode(MaglevAssembler* masm,
 }
 
 void BranchIfReferenceEqual::SetValueLocationConstraints() {
-  UseRegister(LeftInput());
-  UseRegister(RightInput());
+  UseRegisterOrSmiImmediateForEquality(LeftInput(), RightInput());
 }
 void BranchIfReferenceEqual::GenerateCode(MaglevAssembler* masm,
                                           const ProcessingState& state) {
+  if (auto imm = TryGetSmiImmediateForEquality(LeftInput(), RightInput())) {
+    __ CompareTaggedAndBranch(imm->reg, imm->value, kEqual, if_true(),
+                              if_false(), state.next_block());
+    return;
+  }
   Register left = ToRegister(LeftInput());
   Register right = ToRegister(RightInput());
   __ CmpTagged(left, right);
@@ -8916,27 +9274,22 @@ void BranchIfTypedArrayBounds::GenerateCode(MaglevAssembler* masm,
 }
 
 void BranchIfInt32Compare::SetValueLocationConstraints() {
-  UseRegister(LeftInput());
-  UseRegister(RightInput());
+  UseRegisterOrImmediate(LeftInput(), RightInput());
 }
 void BranchIfInt32Compare::GenerateCode(MaglevAssembler* masm,
                                         const ProcessingState& state) {
-  Register left = ToRegister(LeftInput());
-  Register right = ToRegister(RightInput());
-  __ CompareInt32AndBranch(left, right, ConditionFor(operation_), if_true(),
-                           if_false(), state.next_block());
+  __ CompareInt32AndBranch(LeftInput(), RightInput(), ConditionFor(operation_),
+                           if_true(), if_false(), state.next_block());
 }
 
 void BranchIfUint32Compare::SetValueLocationConstraints() {
-  UseRegister(LeftInput());
-  UseRegister(RightInput());
+  UseRegisterOrImmediate(LeftInput(), RightInput());
 }
 void BranchIfUint32Compare::GenerateCode(MaglevAssembler* masm,
                                          const ProcessingState& state) {
-  Register left = ToRegister(LeftInput());
-  Register right = ToRegister(RightInput());
-  __ CompareInt32AndBranch(left, right, UnsignedConditionFor(operation_),
-                           if_true(), if_false(), state.next_block());
+  __ CompareInt32AndBranch(LeftInput(), RightInput(),
+                           UnsignedConditionFor(operation_), if_true(),
+                           if_false(), state.next_block());
 }
 
 void BranchIfUndefinedOrNull::SetValueLocationConstraints() {
@@ -8999,6 +9352,27 @@ void TestUndetectable::GenerateCode(MaglevAssembler* masm,
   __ bind(&done);
 }
 
+void BranchIfTypeOf::SetValueLocationConstraints() {
+  UseRegister(ConditionInput());
+#ifdef V8_TARGET_ARCH_ARM
+  set_temporaries_needed(1);
+#endif
+}
+void BranchIfTypeOf::GenerateCode(MaglevAssembler* masm,
+                                  const ProcessingState& state) {
+#ifdef V8_TARGET_ARCH_ARM
+  // Arm32 needs one extra scratch register for TestTypeOf, so take a maglev
+  // temporary and allow it to be used as a macro assembler scratch register.
+  MaglevAssembler::TemporaryRegisterScope temps(masm);
+  temps.IncludeScratch(temps.Acquire());
+#endif
+  Register object = ToRegister(ConditionInput());
+  BasicBlock* next_block = state.next_block();
+  __ TestTypeOf(object, literal(), if_true()->label(), Label::kFar,
+                next_block == if_true(), if_false()->label(), Label::kFar,
+                next_block == if_false());
+}
+
 void BranchIfJSReceiver::SetValueLocationConstraints() {
   UseRegister(ConditionInput());
 }
@@ -9007,7 +9381,7 @@ void BranchIfJSReceiver::GenerateCode(MaglevAssembler* masm,
   Register value = ToRegister(ConditionInput());
   __ JumpIfSmi(value, if_false()->label());
   __ JumpIfJSAnyIsNotPrimitive(value, if_true()->label());
-  __ jmp(if_false()->label());
+  __ Jump(if_false()->label());
 }
 
 void Switch::SetValueLocationConstraints() {
@@ -9189,16 +9563,21 @@ void CreateClosure::PrintParams(std::ostream& os) const {
      << feedback_cell().object() << ")";
 }
 
-void AllocationBlock::PrintParams(std::ostream& os) const {
-  os << "(" << allocation_type() << ")";
-}
-
-void InlinedAllocation::PrintParams(std::ostream& os) const {
-  os << "(object";
+void Allocation::PrintParams(std::ostream& os) const {
+  os << "(" << allocation_type() << ", bump=" << bump_size()
+     << ", reserved=" << reservation_size();
   if (object()->has_static_map()) {
-    os << " " << *object()->map()->object();
+    os << ", " << *object()->map()->object();
   }
   os << ")";
+}
+
+void FoldedAllocation::PrintParams(std::ostream& os) const {
+  os << "(" << allocation_type() << ", bump=" << bump_size() << ")";
+}
+
+void SubAllocation::PrintParams(std::ostream& os) const {
+  os << "(" << allocation_type() << ", offset=" << offset() << ")";
 }
 
 void VirtualObject::PrintParams(std::ostream& os) const {
@@ -9401,6 +9780,14 @@ void LoadInt32::PrintParams(std::ostream& os) const {
   os << "(0x" << std::hex << offset() << std::dec << ")";
 }
 
+void LoadUint32::PrintParams(std::ostream& os) const {
+  os << "(0x" << std::hex << offset() << std::dec << ")";
+}
+
+void RegExpExecQuickCheckRejects::PrintParams(std::ostream& os) const {
+  os << (mode() == Mode::kExec ? "(exec)" : "(match)");
+}
+
 void LoadFixedArrayElement::PrintParams(std::ostream& os) const {
   // TODO(victorgomes): Print compression status only after the result is
   // allocated, since that's when we do decompression marking.
@@ -9412,13 +9799,37 @@ void LoadFixedArrayElement::PrintParams(std::ostream& os) const {
   os << ", " << load_type();
 }
 
-void StoreFloat64::PrintParams(std::ostream& os) const {
+template <typename Derived, ValueRepresentation value_input_rep>
+void StoreFloat64T<Derived, value_input_rep>::PrintParams(
+    std::ostream& os) const {
+  os << "(0x" << std::hex << offset() << std::dec;
+  if constexpr (value_input_rep == ValueRepresentation::kFloat64) {
+    switch (static_cast<const Derived*>(this)->mode()) {
+      case StoreFloat64Mode::kDefault:
+        break;
+      case StoreFloat64Mode::kInitializing:
+        os << ", initializing";
+        break;
+      case StoreFloat64Mode::kInitializingSilenced:
+        os << ", initializing silenced";
+        break;
+    }
+  }
+  os << ")";
+}
+
+template class StoreFloat64T<StoreFloat64, ValueRepresentation::kFloat64>;
+template class StoreFloat64T<UnsafeStoreHoleyFloat64,
+                             ValueRepresentation::kHoleyFloat64>;
+
+template <typename Derived, ValueRepresentation value_input_rep>
+void StoreInt32T<Derived, value_input_rep>::PrintParams(
+    std::ostream& os) const {
   os << "(0x" << std::hex << offset() << std::dec << ")";
 }
 
-void StoreInt32::PrintParams(std::ostream& os) const {
-  os << "(0x" << std::hex << offset() << std::dec << ")";
-}
+template class StoreInt32T<StoreInt32, ValueRepresentation::kInt32>;
+template class StoreInt32T<StoreUint32, ValueRepresentation::kUint32>;
 
 void StoreTaggedFieldNoWriteBarrier::PrintParams(std::ostream& os) const {
   os << "(0x" << std::hex << offset() << std::dec;
@@ -9492,6 +9903,12 @@ void ConstantGapMove::PrintParams(std::ostream& os) const {
   os << "(";
   GetCurrentGraphLabeller()->PrintNodeLabel(os, node_, false);
   os << " → " << target() << ")";
+}
+
+void Float64IsNan::PrintParams(std::ostream& os) const {
+  if (flip()) {
+    os << "(flipped)";
+  }
 }
 
 void Float64ToBoolean::PrintParams(std::ostream& os) const {
@@ -9610,7 +10027,7 @@ void ConstructForwardVarargs::PrintParams(std::ostream& os) const {
 }
 
 void CallRuntime::PrintParams(std::ostream& os) const {
-  os << "(" << Runtime::FunctionForId(function_id())->name << ")";
+  os << "(" << Runtime::FunctionForId(function_id())->name() << ")";
 }
 
 int ReduceInterruptBudgetForLoop::MaxCallStackArgs() const { return 3; }
@@ -9619,7 +10036,7 @@ void ReduceInterruptBudgetForLoop::PrintParams(std::ostream& os) const {
   os << "(" << amount() << ", " << osr_offset().ToInt() << ")";
 }
 
-void ReduceInterruptBudgetForReturn::PrintParams(std::ostream& os) const {
+void ReduceInterruptBudgetForEntry::PrintParams(std::ostream& os) const {
   os << "(" << amount() << ")";
 }
 
@@ -9628,12 +10045,16 @@ void Deopt::PrintParams(std::ostream& os) const {
 }
 
 void Throw::PrintParams(std::ostream& os) const {
-  os << "(" << Runtime::FunctionForId(runtime_function())->name << ", "
+  os << "(" << Runtime::FunctionForId(runtime_function())->name() << ", "
      << "has_input=" << has_input() << ")";
 }
 
 void BranchIfRootConstant::PrintParams(std::ostream& os) const {
-  os << "(" << RootsTable::name(root_index_) << ")";
+  os << "(" << RootsTable::name(root_index()) << ")";
+}
+
+void BranchIfTypeOf::PrintParams(std::ostream& os) const {
+  os << "(" << literal() << ")";
 }
 
 void BranchIfFloat64Compare::PrintParams(std::ostream& os) const {
@@ -9664,8 +10085,8 @@ void CreateFastArrayElements::PrintParams(std::ostream& os) const {
   os << "(" << allocation_type() << ")";
 }
 
-std::optional<int32_t> NodeBase::TryGetInt32ConstantInput(int index) {
-  Node* node = input(index).node();
+std::optional<int32_t> NodeBase::TryGetInt32ConstantInput(int index) const {
+  const ValueNode* node = input_node(index);
   if (auto smi = node->TryCast<SmiConstant>()) {
     return smi->value().value();
   }

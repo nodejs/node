@@ -200,13 +200,13 @@ void WritableRelocInfo::set_target_external_reference(
                                    &jit_allocation_, icache_flush_mode);
 }
 
-Address RelocInfo::wasm_code_pointer() const {
-  DCHECK(rmode_ == RelocInfo::WASM_CODE_POINTER);
+Address RelocInfo::wasm_effect_handler_slice() const {
+  DCHECK(rmode_ == RelocInfo::WASM_EFFECT_HANDLER_SLICE);
   return Assembler::target_address_at(pc_, constant_pool_);
 }
 
-void WritableRelocInfo::set_wasm_code_pointer(Address target) {
-  DCHECK(rmode_ == RelocInfo::WASM_CODE_POINTER);
+void WritableRelocInfo::set_wasm_effect_handler_slice(Address target) {
+  DCHECK(rmode_ == RelocInfo::WASM_EFFECT_HANDLER_SLICE);
   Assembler::set_target_address_at(pc_, constant_pool_, target,
                                    &jit_allocation_, SKIP_ICACHE_FLUSH);
 }
@@ -319,7 +319,7 @@ void Assembler::set_target_address_at(Address pc, Address constant_pool,
       // IIHF
       instr_1 >>= 32;  // Zero out the lower 32-bits
       instr_1 <<= 32;
-      instr_1 |= reinterpret_cast<uint64_t>(target) >> 32;
+      instr_1 |= static_cast<uint64_t>(target) >> 32;
 
       Instruction::SetInstructionBits<SixByteInstr>(
           reinterpret_cast<uint8_t*>(pc), instr_1, jit_allocation);
@@ -327,7 +327,7 @@ void Assembler::set_target_address_at(Address pc, Address constant_pool,
       // IILF
       instr_2 >>= 32;
       instr_2 <<= 32;
-      instr_2 |= reinterpret_cast<uint64_t>(target) & 0xFFFFFFFF;
+      instr_2 |= static_cast<uint64_t>(target) & 0xFFFFFFFF;
 
       Instruction::SetInstructionBits<SixByteInstr>(
           reinterpret_cast<uint8_t*>(pc + instr1_length), instr_2,

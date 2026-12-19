@@ -211,8 +211,8 @@ class TracedNodeBlock final {
   static TracedNodeBlock* Create(TracedHandles&);
   static void Delete(TracedNodeBlock*);
 
-  static TracedNodeBlock& From(TracedNode& node);
-  static const TracedNodeBlock& From(const TracedNode& node);
+  V8_EXPORT_PRIVATE static TracedNodeBlock& From(TracedNode& node);
+  V8_EXPORT_PRIVATE static const TracedNodeBlock& From(const TracedNode& node);
 
   V8_INLINE TracedNode* AllocateNode();
   void FreeNode(TracedNode* node, Address zap_value);
@@ -305,6 +305,9 @@ class V8_EXPORT_PRIVATE TracedHandles final {
 
   // Updates the list of young nodes that is maintained separately.
   void UpdateListOfYoungNodes();
+  // Clears the list of young nodes after a major GC where all surviving young
+  // objects were promoted.
+  void ClearListOfYoungNodes();
 
   // Deletes empty blocks. Sweeping must not be running.
   void DeleteEmptyBlocks();

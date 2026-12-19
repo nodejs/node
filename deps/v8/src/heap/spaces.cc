@@ -36,9 +36,8 @@
 namespace v8 {
 namespace internal {
 
-SpaceWithLinearArea::SpaceWithLinearArea(Heap* heap, AllocationSpace id,
-                                         std::unique_ptr<FreeList> free_list)
-    : Space(heap, id, std::move(free_list)) {}
+SpaceWithLinearArea::SpaceWithLinearArea(Heap* heap, AllocationSpace id)
+    : Space(heap, id) {}
 
 SpaceIterator::SpaceIterator(Heap* heap)
     : heap_(heap), current_space_(FIRST_MUTABLE_SPACE) {}

@@ -49,7 +49,7 @@ bool OperatorProperties::NeedsExactContext(const Operator* op) {
     case IrOpcode::kJSForOfNext:
     case IrOpcode::kJSGeneratorRestoreContextNoCell:
     case IrOpcode::kJSGeneratorRestoreContinuation:
-    case IrOpcode::kJSGeneratorRestoreInputOrDebugPos:
+    case IrOpcode::kJSGeneratorRestoreInput:
     case IrOpcode::kJSGeneratorRestoreRegister:
     case IrOpcode::kJSGetSuperConstructor:
     case IrOpcode::kJSLoadGlobal:

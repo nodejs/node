@@ -688,6 +688,11 @@ class WasmRevecAnalyzer {
     return use_map_->uses(node);
   }
 
+  // Returns true if {use} requires a Simd128 input extracted from a packed
+  // Simd256 operand (because {use} is not packed, is force-packed, is a packed
+  // extension op, or is the first store of an ascending packed store).
+  bool UseNeedsExtract(OpIndex use);
+
   bool HasReorderInput(OpIndex node) { return reorder_inputs_.contains(node); }
 
   ZoneUnorderedSet<OpIndex>& GetSharedOpIndexSet() { return shared_set_; }
@@ -745,25 +750,9 @@ class WasmRevecReducer : public UniformReducerAdapter<WasmRevecReducer, Next> {
     DCHECK(!pnode->is_force_packing());
 
     for (OpIndex use : analyzer_.uses(ig_index)) {
-      PackNode* use_pnode = analyzer_.GetPackNode(use);
-      if (use_pnode != nullptr && !use_pnode->is_force_packing()) {
-        DCHECK_GE(use_pnode->nodes().size(), 2);
-        const Operation& use_op = __ input_graph().Get(use);
-
-        // Extract128 is needed for the additional Simd128 store before
-        // Simd256 store in case of OOB trap at the higher 128-bit address.
-        bool is_first_store = use_op.opcode == Opcode::kStore &&
-                              use_pnode->nodes()[0] == use &&
-                              use_pnode->nodes()[0] < use_pnode->nodes()[1];
-
-        // Packed extension unary/binary ops still use SIMD128 inputs
-        // and need an Extract128 node.
-        if (!IsExtensionOp(use_op) && !is_first_store) {
-          continue;
-        }
+      if (analyzer_.UseNeedsExtract(use)) {
+        return __ Simd256Extract128Lane(og_index, lane);
       }
-
-      return __ Simd256Extract128Lane(og_index, lane);
     }
 
     // We return Invalid() to indicate that this node can be dropped, because
@@ -840,7 +829,7 @@ class WasmRevecReducer : public UniformReducerAdapter<WasmRevecReducer, Next> {
         // Needs to update offset and base to align with node0.
         const Simd128LoadTransformOp& op0 =
             __ input_graph()
-                .Get(pnode -> nodes()[0])
+                .Get(pnode->nodes()[0])
                 .template Cast<Simd128LoadTransformOp>();
         const WordBinopOp& add_op0 =
             __ input_graph().Get(op0.base()).template Cast<WordBinopOp>();
@@ -856,10 +845,8 @@ class WasmRevecReducer : public UniformReducerAdapter<WasmRevecReducer, Next> {
             __ output_graph().Get(add_op.right()).template Cast<ConstantOp>();
 
         if (offset0 != offset1) {
-          V<WordPtr> og_offset0 = __ WordPtrConstant(offset0.word64());
-          base = V<WordPtr>::Cast(__ WordBinop(add_op.left(), og_offset0,
-                                               WordBinopOp::Kind::kAdd,
-                                               WordRepresentation::Word64()));
+          static_assert(Is64());
+          base = __ Word64Add(add_op.left<Word64>(), offset0.word64());
         }
       }
 
@@ -882,6 +869,7 @@ class WasmRevecReducer : public UniformReducerAdapter<WasmRevecReducer, Next> {
     // emitted normally afterward, since it may have other, non-packed uses.
     if (ZoneVector<ShufflePackNode*>* shuffle_pnodes =
             analyzer_.GetLoadShufflePackNodes(ig_index)) {
+      DCHECK_EQ(load.gc_reordering, GCReordering::kAllowed);
       for (ShufflePackNode* shuffle_pnode : *shuffle_pnodes) {
         if (shuffle_pnode->RevectorizedNode().valid()) continue;
         const bool is_32 =
@@ -900,8 +888,7 @@ class WasmRevecReducer : public UniformReducerAdapter<WasmRevecReducer, Next> {
             (shuffle_pnode->info().splat_index() & lane_mask) * bytes_per_lane;
         const int64_t offset = splat_offset + load.offset;
 
-        V<WordPtr> base = __ WordPtrAdd(__ MapToNewGraph(load.base()),
-                                        __ IntPtrConstant(offset));
+        V<WordPtr> base = __ WordPtrAdd(__ MapToNewGraph(load.base()), offset);
         V<WordPtr> index = load.index().has_value()
                                ? __ MapToNewGraph(load.index().value())
                                : __ IntPtrConstant(0);
@@ -931,8 +918,10 @@ class WasmRevecReducer : public UniformReducerAdapter<WasmRevecReducer, Next> {
       // ChangeOps from the same index. If {start} != {load}, it's possible
       // that the ChangeOp of {start} has not been visited yet.
       OptionalOpIndex index = __ MapToNewGraph(load.index());
-      og_index = __ Load(base, index, load.kind,
-                         MemoryRepresentation::Simd256(), start.offset);
+      DCHECK_EQ(start.gc_reordering, load.gc_reordering);
+      og_index =
+          __ Load(base, index, load.kind, MemoryRepresentation::Simd256(),
+                  start.offset, 0, load.gc_reordering);
       pnode->SetRevectorizedNode(og_index);
     }
 
@@ -969,8 +958,11 @@ class WasmRevecReducer : public UniformReducerAdapter<WasmRevecReducer, Next> {
       OptionalOpIndex index = __ MapToNewGraph(store.index());
       V<Simd256> value = analyzer_.GetReducedInput(pnode);
       DCHECK(value.valid());
+      DCHECK_EQ(start.maybe_initializing_or_transitioning,
+                store.maybe_initializing_or_transitioning);
       __ Store(base, index, value, store.kind, MemoryRepresentation::Simd256(),
-               store.write_barrier, store.memory_order(), start.offset);
+               store.write_barrier, start.offset, 0,
+               store.maybe_initializing_or_transitioning);
 
       // Set an arbitrary valid OpIndex here to skip reduce later.
       pnode->SetRevectorizedNode(ig_index);
@@ -1028,7 +1020,7 @@ class WasmRevecReducer : public UniformReducerAdapter<WasmRevecReducer, Next> {
                       .template TryCast<PendingLoopPhiOp>()) {
             __ output_graph().template Replace<PhiOp>(
                 pending_index,
-                base::VectorOf({pending_phi -> first(),
+                base::VectorOf({pending_phi->first(),
                                 analyzer_.GetReducedInput(pnode, 1)}),
                 RegisterRepresentation::Simd256());
             return;
@@ -1293,7 +1285,7 @@ class WasmRevecReducer : public UniformReducerAdapter<WasmRevecReducer, Next> {
          idx = __ input_graph().NextIndex(idx)) {
       if (visited.contains(idx)) {
         DCHECK(!__ input_graph().Get(idx).template Is<PhiOp>());
-        __ template VisitOpAndUpdateMapping<false>(idx, current_input_block);
+        __ InlineOp(idx, current_input_block);
       }
     }
 

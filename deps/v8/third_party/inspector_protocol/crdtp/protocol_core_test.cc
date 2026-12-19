@@ -5,8 +5,10 @@
 #include "protocol_core.h"
 
 #include <memory>
+#include <string_view>
 
 #include "cbor.h"
+#include "dispatch.h"
 #include "status_test_support.h"
 #include "test_platform.h"
 #include "test_string_traits.h"
@@ -416,6 +418,451 @@ TEST(ProtocolCoreTest, OptionalPresent) {
   EXPECT_THAT(obj2->GetStrField(), Eq("foo"));
   EXPECT_THAT(obj2->HasTestTypeBasicField(), Eq(true));
   EXPECT_THAT(obj2->GetTestTypeBasicField()->GetValue(), Eq("bar"));
+}
+
+TEST(ProtocolCoreTest, EmptyInputForAllOptionalType) {
+  // A command without a "params" property gives empty input to the
+  // deserializer. This is OK if the type has no mandatory fields.
+  auto result = TestTypeOptional::ReadFrom(std::vector<uint8_t>());
+  ASSERT_THAT(result.status(), StatusIsOk());
+  ASSERT_THAT((*result), Not(testing::IsNull()));
+  EXPECT_THAT((*result)->HasIntField(), Eq(false));
+  EXPECT_THAT((*result)->HasStrField(), Eq(false));
+  EXPECT_THAT((*result)->HasTestTypeBasicField(), Eq(false));
+}
+
+// All fields of this type are optional, and so are all fields of the
+// nested TestTypeOptional.
+class TestTypeOptionalNested : public ProtocolObject<TestTypeOptionalNested> {
+ public:
+  TestTypeOptionalNested() = default;
+
+  const std::vector<std::unique_ptr<TestTypeOptional>>& GetArray() const {
+    return array_;
+  }
+
+ private:
+  DECLARE_SERIALIZATION_SUPPORT();
+
+  std::vector<std::unique_ptr<TestTypeOptional>> array_;
+  std::unique_ptr<TestTypeOptional> object_;
+};
+
+// clang-format off
+V8_CRDTP_BEGIN_DESERIALIZER(TestTypeOptionalNested)
+  V8_CRDTP_DESERIALIZE_FIELD_OPT("array", array_),
+  V8_CRDTP_DESERIALIZE_FIELD_OPT("object", object_),
+V8_CRDTP_END_DESERIALIZER()
+
+V8_CRDTP_BEGIN_SERIALIZER(TestTypeOptionalNested)
+  V8_CRDTP_SERIALIZE_FIELD("array", array_),
+  V8_CRDTP_SERIALIZE_FIELD("object", object_),
+V8_CRDTP_END_SERIALIZER();
+// clang-format on
+
+TEST(ProtocolCoreTest, UnterminatedArrayOfAllOptionalObjects) {
+  // { "array": [ <EOF>
+  std::vector<uint8_t> bytes;
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  cbor::EncodeString8(SpanFrom("array"), &bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_UNEXPECTED_EOF_IN_ARRAY, size));
+}
+
+TEST(ProtocolCoreTest, UnterminatedArrayOfAllOptionalObjectsAfterElement) {
+  // { "array": [ {} <EOF>
+  std::vector<uint8_t> bytes;
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  cbor::EncodeString8(SpanFrom("array"), &bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  bytes.push_back(cbor::EncodeStop());
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_UNEXPECTED_EOF_IN_ARRAY, size));
+}
+
+TEST(ProtocolCoreTest, UnterminatedArrayOfInts) {
+  // { "int_array": [ 1 <EOF>
+  std::vector<uint8_t> bytes;
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  cbor::EncodeString8(SpanFrom("int_array"), &bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  cbor::EncodeInt32(1, &bytes);
+  const size_t size = bytes.size();
+  auto result = TestTypeArrays::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_UNEXPECTED_EOF_IN_ARRAY, size));
+}
+
+TEST(ProtocolCoreTest, InvalidTokenInArrayOfAllOptionalObjects) {
+  // { "array": [ <byte that the tokenizer rejects>
+  std::vector<uint8_t> bytes;
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  cbor::EncodeString8(SpanFrom("array"), &bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  const size_t error_pos = bytes.size();
+  // Major type 7 (simple value), additional info 23 ("undefined").
+  bytes.push_back(0xf7);
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_UNSUPPORTED_VALUE, error_pos));
+}
+
+TEST(ProtocolCoreTest, UnterminatedArrayOfAllOptionalObjectsInEnvelopes) {
+  // envelope({ "array": envelope([ <EOF>
+  // The size of each envelope is correct for the truncated contents. The
+  // params of a command have this shape when a client sends such a message.
+  std::vector<uint8_t> bytes;
+  cbor::EnvelopeEncoder map_envelope;
+  map_envelope.EncodeStart(&bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  cbor::EncodeString8(SpanFrom("array"), &bytes);
+  cbor::EnvelopeEncoder array_envelope;
+  array_envelope.EncodeStart(&bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  ASSERT_TRUE(array_envelope.EncodeStop(&bytes));
+  ASSERT_TRUE(map_envelope.EncodeStop(&bytes));
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_UNEXPECTED_EOF_IN_ARRAY, size));
+}
+
+TEST(ProtocolCoreTest, MissingValueForAllOptionalObject) {
+  // { "object": <EOF>
+  // Empty input is OK only for the top-level object, not for a nested one.
+  std::vector<uint8_t> bytes;
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  cbor::EncodeString8(SpanFrom("object"), &bytes);
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(), StatusIs(Error::CBOR_MAP_START_EXPECTED, size));
+}
+
+TEST(ProtocolCoreTest, EmptyInputForTypeWithMandatoryField) {
+  auto result = TestTypeBasic::ReadFrom(std::vector<uint8_t>());
+  EXPECT_THAT(result.status(), StatusIs(Error::CBOR_MAP_START_EXPECTED, 0));
+}
+
+TEST(ProtocolCoreTest, EmptyDeferredMessageForAllOptionalType) {
+  // The generated dispatcher makes a DeferredMessage from the params span.
+  // This span is empty for a command without a "params" property.
+  auto message = DeferredMessage::FromSpan(span<uint8_t>());
+  auto result = TestTypeOptional::ReadFrom(*message);
+  ASSERT_THAT(result.status(), StatusIsOk());
+  ASSERT_THAT((*result), Not(testing::IsNull()));
+  EXPECT_THAT((*result)->HasIntField(), Eq(false));
+}
+
+// Appends the start of a map and the key "array" to |out|. The value of
+// the "array" field of TestTypeOptionalNested comes next.
+void AppendMapStartAndArrayKey(std::vector<uint8_t>* out) {
+  out->push_back(cbor::EncodeIndefiniteLengthMapStart());
+  cbor::EncodeString8(SpanFrom("array"), out);
+}
+
+// Appends an envelope with |contents| to |out|. The envelope header has
+// |declared_size|, which can be different from the size of |contents|.
+void AppendEnvelopeWithSize(uint32_t declared_size,
+                            const std::vector<uint8_t>& contents,
+                            std::vector<uint8_t>* out) {
+  cbor::EnvelopeEncoder encoder;
+  encoder.EncodeStart(out);
+  // The header ends with the size: 4 bytes, most significant byte first.
+  for (size_t i = 0; i < sizeof(uint32_t); ++i) {
+    (*out)[out->size() - 1 - i] =
+        static_cast<uint8_t>((declared_size >> (8 * i)) & 0xff);
+  }
+  out->insert(out->end(), contents.begin(), contents.end());
+}
+
+TEST(ProtocolCoreTest, ArrayOfAllOptionalObjects) {
+  // { "array": [ {}, envelope({}) ] }
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  bytes.push_back(cbor::EncodeStop());
+  AppendEnvelopeWithSize(
+      2, {cbor::EncodeIndefiniteLengthMapStart(), cbor::EncodeStop()}, &bytes);
+  bytes.push_back(cbor::EncodeStop());
+  bytes.push_back(cbor::EncodeStop());
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  ASSERT_THAT(result.status(), StatusIsOk());
+  EXPECT_THAT((*result)->GetArray().size(), Eq(2ul));
+}
+
+TEST(ProtocolCoreTest, EmptyArrayOfAllOptionalObjects) {
+  // { "array": [ ] }
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  bytes.push_back(cbor::EncodeStop());
+  bytes.push_back(cbor::EncodeStop());
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  ASSERT_THAT(result.status(), StatusIsOk());
+  EXPECT_THAT((*result)->GetArray().size(), Eq(0ul));
+}
+
+TEST(ProtocolCoreTest, MissingValueForArray) {
+  // { "array": <EOF>
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_ARRAY_START_EXPECTED, size));
+}
+
+TEST(ProtocolCoreTest, MapInsteadOfArray) {
+  // { "array": {} }
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  const size_t error_pos = bytes.size();
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  bytes.push_back(cbor::EncodeStop());
+  bytes.push_back(cbor::EncodeStop());
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_ARRAY_START_EXPECTED, error_pos));
+}
+
+TEST(ProtocolCoreTest, UnterminatedElementInArrayOfAllOptionalObjects) {
+  // { "array": [ { <EOF>
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(), StatusIs(Error::CBOR_INVALID_MAP_KEY, size));
+}
+
+TEST(ProtocolCoreTest, InvalidTokenAfterElementInArrayOfAllOptionalObjects) {
+  // { "array": [ {} <byte that the tokenizer rejects>
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  bytes.push_back(cbor::EncodeStop());
+  const size_t error_pos = bytes.size();
+  // Major type 7 (simple value), additional info 23 ("undefined").
+  bytes.push_back(0xf7);
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_UNSUPPORTED_VALUE, error_pos));
+}
+
+TEST(ProtocolCoreTest, UnterminatedMapAfterArray) {
+  // { "array": [ ] <EOF>
+  // The one STOP ends the array. The STOP for the map is missing.
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  bytes.push_back(cbor::EncodeStop());
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(), StatusIs(Error::CBOR_INVALID_MAP_KEY, size));
+}
+
+TEST(ProtocolCoreTest, UnterminatedArrayInMapEnvelope) {
+  // envelope({ "array": [ <EOF>
+  // The size of the envelope is correct for the truncated contents, and
+  // the array has no envelope.
+  std::vector<uint8_t> contents;
+  AppendMapStartAndArrayKey(&contents);
+  contents.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  std::vector<uint8_t> bytes;
+  AppendEnvelopeWithSize(static_cast<uint32_t>(contents.size()), contents,
+                         &bytes);
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_UNEXPECTED_EOF_IN_ARRAY, size));
+}
+
+TEST(ProtocolCoreTest, UnterminatedArrayInParamsOfDispatchable) {
+  // envelope({ "id": 1, "method": "Foo.bar",
+  //            "params": envelope({ "array": [ ) })
+  // Dispatchable accepts this message, because it does not parse the
+  // contents of "params".
+  std::vector<uint8_t> params;
+  AppendMapStartAndArrayKey(&params);
+  params.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+
+  std::vector<uint8_t> bytes;
+  cbor::EnvelopeEncoder envelope;
+  envelope.EncodeStart(&bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthMapStart());
+  cbor::EncodeString8(SpanFrom("id"), &bytes);
+  cbor::EncodeInt32(1, &bytes);
+  cbor::EncodeString8(SpanFrom("method"), &bytes);
+  cbor::EncodeString8(SpanFrom("Foo.bar"), &bytes);
+  cbor::EncodeString8(SpanFrom("params"), &bytes);
+  AppendEnvelopeWithSize(static_cast<uint32_t>(params.size()), params, &bytes);
+  bytes.push_back(cbor::EncodeStop());
+  ASSERT_TRUE(envelope.EncodeStop(&bytes));
+
+  Dispatchable dispatchable(SpanFrom(bytes), std::string_view(), nullptr);
+  ASSERT_TRUE(dispatchable.ok());
+  auto message = DeferredMessage::FromSpan(dispatchable.Params());
+  auto result = TestTypeOptionalNested::ReadFrom(*message);
+  EXPECT_THAT(result.status(), StatusIs(Error::CBOR_UNEXPECTED_EOF_IN_ARRAY,
+                                        dispatchable.Params().size()));
+}
+
+TEST(ProtocolCoreTest, MapEnvelopeSizeLargerThanInput) {
+  // envelope({ "array": [ <EOF>, and the envelope size is 1 byte too large.
+  std::vector<uint8_t> contents;
+  AppendMapStartAndArrayKey(&contents);
+  contents.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  std::vector<uint8_t> bytes;
+  AppendEnvelopeWithSize(static_cast<uint32_t>(contents.size() + 1), contents,
+                         &bytes);
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_ENVELOPE_CONTENTS_LENGTH_MISMATCH, size));
+}
+
+TEST(ProtocolCoreTest, ArrayEnvelopeSizeLargerThanInput) {
+  // { "array": envelope([ <EOF>, and the envelope size is 1 byte too large.
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  AppendEnvelopeWithSize(2, {cbor::EncodeIndefiniteLengthArrayStart()}, &bytes);
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_ENVELOPE_CONTENTS_LENGTH_MISMATCH, size));
+}
+
+TEST(ProtocolCoreTest, UnterminatedArrayWithEnvelopeSizeSmallerThanContents) {
+  // { "array": envelope([ {} <EOF>, and the envelope size is 1.
+  // The envelope size does not end the array.
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  AppendEnvelopeWithSize(
+      1,
+      {cbor::EncodeIndefiniteLengthArrayStart(),
+       cbor::EncodeIndefiniteLengthMapStart(), cbor::EncodeStop()},
+      &bytes);
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_UNEXPECTED_EOF_IN_ARRAY, size));
+}
+
+TEST(ProtocolCoreTest, ArrayEnvelopeSizeSmallerThanContents) {
+  // { "array": envelope([ {} ]) }, and the envelope size is 1 instead of 4.
+  // The message is complete, but the array does not end where its envelope
+  // ends.
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  AppendEnvelopeWithSize(1,
+                         {cbor::EncodeIndefiniteLengthArrayStart(),
+                          cbor::EncodeIndefiniteLengthMapStart(),
+                          cbor::EncodeStop(), cbor::EncodeStop()},
+                         &bytes);
+  // The error position is the STOP token of the array.
+  const size_t error_pos = bytes.size() - 1;
+  bytes.push_back(cbor::EncodeStop());
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(
+      result.status(),
+      StatusIs(Error::CBOR_ENVELOPE_CONTENTS_LENGTH_MISMATCH, error_pos));
+}
+
+TEST(ProtocolCoreTest, ArrayEnvelopeSizeLargerThanContents) {
+  // { "array": envelope([ ]) }, and the envelope size is 3 instead of 2.
+  // The envelope then also contains the STOP token of the map, so its size
+  // is not larger than the input.
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  AppendEnvelopeWithSize(
+      3, {cbor::EncodeIndefiniteLengthArrayStart(), cbor::EncodeStop()},
+      &bytes);
+  // The error position is the STOP token of the array.
+  const size_t error_pos = bytes.size() - 1;
+  bytes.push_back(cbor::EncodeStop());
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(
+      result.status(),
+      StatusIs(Error::CBOR_ENVELOPE_CONTENTS_LENGTH_MISMATCH, error_pos));
+}
+
+TEST(ProtocolCoreTest, ElementEnvelopeSizeSmallerThanContents) {
+  // { "array": [ envelope({}) ] }, and the envelope size is 1 instead of 2.
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  bytes.push_back(cbor::EncodeIndefiniteLengthArrayStart());
+  AppendEnvelopeWithSize(
+      1, {cbor::EncodeIndefiniteLengthMapStart(), cbor::EncodeStop()}, &bytes);
+  // The error position is the STOP token of the element.
+  const size_t error_pos = bytes.size() - 1;
+  bytes.push_back(cbor::EncodeStop());
+  bytes.push_back(cbor::EncodeStop());
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(
+      result.status(),
+      StatusIs(Error::CBOR_ENVELOPE_CONTENTS_LENGTH_MISMATCH, error_pos));
+}
+
+TEST(ProtocolCoreTest, MapEnvelopeSizeSmallerThanContents) {
+  // envelope({}), and the envelope size is 1 instead of 2.
+  std::vector<uint8_t> bytes;
+  AppendEnvelopeWithSize(
+      1, {cbor::EncodeIndefiniteLengthMapStart(), cbor::EncodeStop()}, &bytes);
+  // The error position is the STOP token of the map.
+  const size_t error_pos = bytes.size() - 1;
+  auto result = TestTypeOptional::ReadFrom(std::move(bytes));
+  EXPECT_THAT(
+      result.status(),
+      StatusIs(Error::CBOR_ENVELOPE_CONTENTS_LENGTH_MISMATCH, error_pos));
+}
+
+TEST(ProtocolCoreTest, MapEnvelopeSizeLargerThanContents) {
+  // envelope({} <1 more byte>), and the envelope size is 3. The map has a
+  // size of 2 bytes.
+  std::vector<uint8_t> bytes;
+  AppendEnvelopeWithSize(3,
+                         {cbor::EncodeIndefiniteLengthMapStart(),
+                          cbor::EncodeStop(), cbor::EncodeStop()},
+                         &bytes);
+  // The error position is the STOP token of the map.
+  const size_t error_pos = bytes.size() - 2;
+  auto result = TestTypeOptional::ReadFrom(std::move(bytes));
+  EXPECT_THAT(
+      result.status(),
+      StatusIs(Error::CBOR_ENVELOPE_CONTENTS_LENGTH_MISMATCH, error_pos));
+}
+
+TEST(ProtocolCoreTest, EmptyArrayEnvelope) {
+  // { "array": envelope(), and the envelope size is 0.
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  AppendEnvelopeWithSize(0, {}, &bytes);
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_MAP_OR_ARRAY_EXPECTED_IN_ENVELOPE, size));
+}
+
+TEST(ProtocolCoreTest, TruncatedArrayEnvelopeHeader) {
+  // { "array": <first byte of an envelope header> <EOF>
+  std::vector<uint8_t> bytes;
+  AppendMapStartAndArrayKey(&bytes);
+  const size_t envelope_pos = bytes.size();
+  AppendEnvelopeWithSize(0, {}, &bytes);
+  bytes.resize(envelope_pos + 1);
+  const size_t size = bytes.size();
+  auto result = TestTypeOptionalNested::ReadFrom(std::move(bytes));
+  EXPECT_THAT(result.status(),
+              StatusIs(Error::CBOR_UNEXPECTED_EOF_IN_ENVELOPE, size));
 }
 
 class TestTypeLazy : public ProtocolObject<TestTypeLazy> {

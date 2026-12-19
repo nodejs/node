@@ -13,8 +13,13 @@ set(ABSL_INTERNAL_DLL_FILES
   "base/dynamic_annotations.h"
   "base/fast_type_id.h"
   "base/internal/atomic_hook.h"
-  "base/internal/cpu_detect.cc"
   "base/internal/cpu_detect.h"
+  "base/internal/cpu_detect_arm.cc"
+  "base/internal/cpu_detect_internal.cc"
+  "base/internal/cpu_detect_internal.h"
+  "base/internal/cpu_detect_other.cc"
+  "base/internal/cpu_detect_ppc.cc"
+  "base/internal/cpu_detect_x86.cc"
   "base/internal/cycleclock.cc"
   "base/internal/cycleclock.h"
   "base/internal/cycleclock_config.h"
@@ -31,6 +36,7 @@ set(ABSL_INTERNAL_DLL_FILES
   "base/internal/per_thread_tls.h"
   "base/internal/poison.cc"
   "base/internal/poison.h"
+  "base/internal/preprocessor.h"
   "base/internal/pretty_function.h"
   "base/internal/raw_logging.cc"
   "base/internal/raw_logging.h"
@@ -77,6 +83,7 @@ set(ABSL_INTERNAL_DLL_FILES
   "container/flat_hash_set.h"
   "container/hash_container_defaults.h"
   "container/inlined_vector.h"
+  "container/internal/btree.cc"
   "container/internal/btree.h"
   "container/internal/btree_container.h"
   "container/internal/chunked_queue.h"
@@ -99,6 +106,7 @@ set(ABSL_INTERNAL_DLL_FILES
   "container/internal/raw_hash_set.cc"
   "container/internal/raw_hash_set.h"
   "container/internal/raw_hash_set_resize_impl.h"
+  "container/internal/raw_linked_hash_set.h"
   "container/linked_hash_map.h"
   "container/linked_hash_set.h"
   "container/node_hash_map.h"
@@ -157,6 +165,7 @@ set(ABSL_INTERNAL_DLL_FILES
   "functional/internal/function_ref.h"
   "functional/overload.h"
   "hash/hash.h"
+  "hash/internal/canonical_hash.h"
   "hash/internal/city.cc"
   "hash/internal/city.h"
   "hash/internal/hash.cc"
@@ -238,6 +247,8 @@ set(ABSL_INTERNAL_DLL_FILES
   "random/exponential_distribution.h"
   "random/gaussian_distribution.cc"
   "random/gaussian_distribution.h"
+  "random/internal/chacha_impl.cc"
+  "random/internal/chacha_impl.h"
   "random/internal/distribution_caller.h"
   "random/internal/entropy_pool.cc"
   "random/internal/entropy_pool.h"
@@ -250,8 +261,6 @@ set(ABSL_INTERNAL_DLL_FILES
   "random/internal/platform.h"
   "random/internal/randen.cc"
   "random/internal/randen.h"
-  "random/internal/randen_detect.cc"
-  "random/internal/randen_detect.h"
   "random/internal/randen_engine.h"
   "random/internal/randen_hwaes.cc"
   "random/internal/randen_hwaes.h"
@@ -266,6 +275,7 @@ set(ABSL_INTERNAL_DLL_FILES
   "random/internal/uniform_helper.h"
   "random/internal/wide_multiply.h"
   "random/log_uniform_int_distribution.h"
+  "random/poisson_distribution.cc"
   "random/poisson_distribution.h"
   "random/random.h"
   "random/seed_gen_exception.cc"
@@ -360,6 +370,7 @@ set(ABSL_INTERNAL_DLL_FILES
   "strings/internal/str_join_internal.h"
   "strings/internal/str_split_internal.h"
   "strings/internal/string_constant.h"
+  "strings/internal/string_search.h"
   "strings/internal/stringify_sink.cc"
   "strings/internal/stringify_sink.h"
   "strings/internal/stringify_stream.h"
@@ -512,6 +523,7 @@ set(ABSL_INTERNAL_TEST_DLL_FILES
   "random/internal/distribution_test_util.h"
   "random/internal/mock_helpers.h"
   "random/internal/mock_overload_set.h"
+  "random/internal/mock_validators.h"
   "random/mocking_bit_gen.h"
   "random/mock_distributions.h"
   "status/status_matchers.h"
@@ -629,6 +641,21 @@ function(absl_make_dll)
     SHARED
       ${_dll_files}
   )
+  if (NOT ABSL_INTERNAL_MAKE_DLL_TEST AND ABSL_RANDOM_RANDEN_COPTS)
+    # Source-level COMPILE_OPTIONS does not expand the "SHELL:" prefix used for
+    # Apple universal "-Xarch_<arch> <flag>" pairs, so strip "SHELL:" and append
+    # to COMPILE_FLAGS to preserve flag pairing without deduplication.
+    set(_randen_hwaes_copts "")
+    foreach(_flag IN LISTS ABSL_RANDOM_RANDEN_COPTS)
+      string(REGEX REPLACE "^SHELL:" "" _flag "${_flag}")
+      string(APPEND _randen_hwaes_copts " ${_flag}")
+    endforeach()
+    set_property(
+      SOURCE "random/internal/randen_hwaes.cc"
+      APPEND_STRING PROPERTY COMPILE_FLAGS "${_randen_hwaes_copts}"
+    )
+    unset(_randen_hwaes_copts)
+  endif()
   target_link_libraries(
     ${_dll}
     PRIVATE

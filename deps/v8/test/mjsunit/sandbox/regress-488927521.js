@@ -5,8 +5,8 @@
 // Flags: --sandbox-testing
 
 const kTypedArrayType = Sandbox.getInstanceTypeIdFor('JS_TYPED_ARRAY_TYPE');
-const kByteOffsetOff = Sandbox.getFieldOffset(kTypedArrayType, 'byte_offset');
-const kByteLengthOff = Sandbox.getFieldOffset(kTypedArrayType, 'byte_length');
+const kByteOffsetOff = Sandbox.getFieldOffset(kTypedArrayType, 'raw_byte_offset');
+const kByteLengthOff = Sandbox.getFieldOffset(kTypedArrayType, 'raw_byte_length');
 function toBigInt() {
 }
 function makeSandboxMemRW() {

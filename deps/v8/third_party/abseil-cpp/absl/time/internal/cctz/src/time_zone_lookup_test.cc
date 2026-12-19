@@ -38,7 +38,7 @@
 #include "absl/time/internal/cctz/src/test_time_zone_names.h"
 #include "absl/time/internal/cctz/src/tzfile.h"
 
-#if __cplusplus < 201402L && !(defined(_MSVC_LANG) && _MSVC_LANG >= 201402L)
+#if !defined(__cpp_lib_make_unique) || __cpp_lib_make_unique < 201304L
 namespace {
 template <typename T, typename... Args>
 typename std::enable_if<!std::is_array<T>::value, std::unique_ptr<T>>::type
@@ -80,7 +80,7 @@ time_zone LoadZone(const std::string& name) {
     EXPECT_EQ(ss, al.cs.second());                                \
     EXPECT_EQ(off, al.offset);                                    \
     EXPECT_TRUE(isdst == al.is_dst);                              \
-    /* EXPECT_STREQ(zone, al.abbr); */                            \
+    EXPECT_STREQ(zone, al.abbr);                                  \
   } while (0)
 
 // These tests sometimes run on platforms that have zoneinfo data so old
@@ -230,6 +230,62 @@ TEST(TimeZone, Failures) {
   EXPECT_FALSE(load_time_zone("file:/dev/stdin", &tz));
   EXPECT_FALSE(load_time_zone("file:/tmp", &tz));
 #endif
+
+  // Reject "." components (non-canonical paths that would pollute the cache).
+  EXPECT_FALSE(load_time_zone(".", &tz));
+  EXPECT_FALSE(load_time_zone("./UTC", &tz));
+  EXPECT_FALSE(load_time_zone("././UTC", &tz));
+  EXPECT_FALSE(load_time_zone("./America/Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("America/./Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("America/Los_Angeles/.", &tz));
+  EXPECT_FALSE(load_time_zone("file:./UTC", &tz));
+  EXPECT_FALSE(load_time_zone("file:America/./Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("/etc/./localtime", &tz));
+
+  // Reject redundant, lone, and trailing separators, and empty "file:" paths.
+  EXPECT_FALSE(load_time_zone("/", &tz));
+  EXPECT_FALSE(load_time_zone("//UTC", &tz));
+  EXPECT_FALSE(load_time_zone("///UTC", &tz));
+  EXPECT_FALSE(load_time_zone("America//Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("America///Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("America/Los_Angeles/", &tz));
+  EXPECT_FALSE(load_time_zone("file:", &tz));
+  EXPECT_FALSE(load_time_zone("file:/", &tz));
+  EXPECT_FALSE(load_time_zone("file://UTC", &tz));
+  EXPECT_FALSE(load_time_zone("file:America//Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("/etc//localtime", &tz));
+
+#if defined(_WIN32)
+  EXPECT_FALSE(load_time_zone("file:.\\UTC", &tz));
+  EXPECT_FALSE(load_time_zone("file:America\\.\\Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("file:America\\\\Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("file:America/\\Los_Angeles", &tz));
+  EXPECT_FALSE(load_time_zone("file:\\UTC", &tz));
+  EXPECT_FALSE(load_time_zone("file:America\\Los_Angeles\\", &tz));
+#endif
+
+  // Reject embedded NUL bytes in zone names.
+  EXPECT_FALSE(load_time_zone(std::string("UTC\0", 4), &tz));
+  EXPECT_FALSE(load_time_zone(std::string("UTC\0extra", 9), &tz));
+  EXPECT_FALSE(
+      load_time_zone(std::string("America/Los_Angeles\0extra", 25), &tz));
+  EXPECT_FALSE(
+      load_time_zone(std::string("file:America/Los_Angeles\0extra", 30), &tz));
+
+  // Reject unsupported "libc:" zone names, while allowing "UTC" and
+  // "localtime".
+  EXPECT_FALSE(load_time_zone("libc:", &tz));
+  EXPECT_FALSE(load_time_zone("libc:invalid", &tz));
+  EXPECT_FALSE(load_time_zone("libc:GMT", &tz));
+  EXPECT_FALSE(load_time_zone("libc:UTC0", &tz));
+  EXPECT_FALSE(load_time_zone("libc:localtime2", &tz));
+  EXPECT_FALSE(load_time_zone(std::string("libc:UTC\0extra", 14), &tz));
+  EXPECT_FALSE(load_time_zone(std::string("libc:localtime\0extra", 20), &tz));
+  EXPECT_TRUE(load_time_zone("libc:UTC", &tz));
+  EXPECT_TRUE(load_time_zone("libc:localtime", &tz));
+
+  // Valid canonical "file:" zone still loads.
+  EXPECT_TRUE(load_time_zone("file:America/Los_Angeles", &tz));
 }
 
 TEST(TimeZone, Equality) {
@@ -361,6 +417,30 @@ TEST(BreakTime, LocalTimeInSydney) {
   const auto tp = chrono::system_clock::from_time_t(90);
   ExpectTime(tp, tz, 1970, 1, 1, 10, 1, 30, 10 * 60 * 60, false, "AEST");
   EXPECT_EQ(weekday::thursday, get_weekday(convert(tp, tz)));
+}
+
+TEST(BreakTime, LeapAndContemporaryBoundaries) {
+  const time_zone utc = utc_time_zone();
+  const time_zone east = fixed_time_zone(chrono::hours(24));
+  const time_zone west = fixed_time_zone(-chrono::hours(24));
+  for (const civil_second& cs : {
+           civil_second(1900, 2, 28, 23, 59, 59),
+           civil_second(1900, 3, 1, 0, 0, 0),
+           civil_second(2000, 2, 29, 23, 59, 59),
+           civil_second(2000, 3, 1, 0, 0, 0),
+           civil_second(2024, 2, 29, 12, 34, 56),
+           civil_second(2024, 12, 31, 23, 59, 59),
+           civil_second(2026, 1, 1, 0, 0, 0),
+           civil_second(2026, 1, 31, 23, 59, 59),
+           civil_second(2026, 2, 28, 23, 59, 59),
+           civil_second(2026, 3, 1, 0, 0, 0),
+           civil_second(2026, 12, 31, 23, 59, 59),
+       }) {
+    for (const time_zone& tz : {utc, east, west}) {
+      const auto tp = convert(cs, tz);
+      EXPECT_EQ(cs, convert(tp, tz));
+    }
+  }
 }
 
 TEST(MakeTime, TimePointResolution) {
@@ -1121,6 +1201,14 @@ std::unique_ptr<ZoneInfoSource> TestZoneInfoSourceFactory(
     return make_unique<StringZoneInfoSource>(MakeTZif(
         0, 25 * 3600, std::string{"EST", 4}, "EST5EDT,M3.2.0,M11.1.0"));
   }
+  if (name == "test:LargePosOffsetNoFuture") {
+    return make_unique<StringZoneInfoSource>(
+        MakeTZif(0, 26 * 3600 - 1, std::string{"LPO", 4}, ""));
+  }
+  if (name == "test:LargeNegOffsetNoFuture") {
+    return make_unique<StringZoneInfoSource>(
+        MakeTZif(0, -25 * 3600 + 1, std::string{"LNO", 4}, ""));
+  }
   if (name == "test:MinUtcOffset") {
     // The minimum 32-bit UTC offset is far outside the (-25h < utoff < 26h)
     // range RFC 9636 allows, and is the one offset whose negation overflows
@@ -1186,7 +1274,26 @@ TEST_F(TZifTest, ExtendedCrossingChanges) {
 // RFC 9636 (which allows -25h < utoff < 26h), so loading must succeed.
 TEST_F(TZifTest, ExtendedLargeOffset) {
   time_zone tz;
-  EXPECT_TRUE(load_time_zone("test:ExtendedLargeOffset", &tz));
+  ASSERT_TRUE(load_time_zone("test:ExtendedLargeOffset", &tz));
+  // 1970-01-01T23:30:00Z + 25:00 crosses two midnight boundaries into Jan 3.
+  ExpectTime(chrono::system_clock::from_time_t(84600), tz, 1970, 1, 3, 0, 30, 0,
+             25 * 3600, false, "EST");
+
+  time_zone pos_tz, neg_tz;
+  ASSERT_TRUE(load_time_zone("test:LargePosOffsetNoFuture", &pos_tz));
+  ASSERT_TRUE(load_time_zone("test:LargeNegOffsetNoFuture", &neg_tz));
+  // 1970-01-01T23:59:59Z + 25:59:59 -> 1970-01-03T01:59:58 (2 forward steps).
+  ExpectTime(chrono::system_clock::from_time_t(86399), pos_tz, 1970, 1, 3, 1,
+             59, 58, 26 * 3600 - 1, false, "LPO");
+  // 1969-12-31T00:00:01Z - 24:59:59 -> 1969-12-29T23:00:02 (3 backward steps).
+  ExpectTime(chrono::system_clock::from_time_t(-86399), neg_tz, 1969, 12, 29,
+             23, 0, 2, -25 * 3600 + 1, false, "LNO");
+  const auto tp_max = time_point<absl::time_internal::cctz::seconds>::max();
+  const auto tp_min = time_point<absl::time_internal::cctz::seconds>::min();
+  EXPECT_EQ(tp_max, convert(pos_tz.lookup(tp_max).cs, pos_tz));
+  EXPECT_EQ(tp_min, convert(pos_tz.lookup(tp_min).cs, pos_tz));
+  EXPECT_EQ(tp_max, convert(neg_tz.lookup(tp_max).cs, neg_tz));
+  EXPECT_EQ(tp_min, convert(neg_tz.lookup(tp_min).cs, neg_tz));
 }
 
 // A file-supplied UTC offset outside the range RFC 9636 allows (which is
@@ -1205,7 +1312,6 @@ TEST_F(TZifTest, ExtendedFarFuture) {
   auto tp_max = time_point<absl::time_internal::cctz::seconds>::max();
   ExpectTime(tp_max, tz, 292277026596, 12, 4, 10, 30, 7, -5 * 3600, false,
              "EST");
-  EXPECT_STREQ("EST", tz.lookup(tp_max).abbr);
 }
 
 }  // namespace cctz

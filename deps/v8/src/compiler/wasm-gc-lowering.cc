@@ -14,7 +14,6 @@
 #include "src/compiler/operator.h"
 #include "src/compiler/wasm-graph-assembler.h"
 #include "src/objects/heap-number.h"
-#include "src/objects/string.h"
 #include "src/wasm/wasm-linkage.h"
 #include "src/wasm/wasm-objects.h"
 #include "src/wasm/wasm-subtyping.h"
@@ -22,13 +21,6 @@
 namespace v8 {
 namespace internal {
 namespace compiler {
-
-namespace {
-int TaggedOffset(FieldAccess access) {
-  DCHECK(access.base_is_tagged);
-  return access.offset - kHeapObjectTag;
-}
-}  // namespace
 
 WasmGCLowering::WasmGCLowering(Editor* editor, MachineGraph* mcgraph,
                                const wasm::WasmModule* module,
@@ -47,10 +39,6 @@ WasmGCLowering::WasmGCLowering(Editor* editor, MachineGraph* mcgraph,
 
 Reduction WasmGCLowering::Reduce(Node* node) {
   switch (node->opcode()) {
-    case IrOpcode::kWasmTypeCheck:
-      return ReduceWasmTypeCheck(node);
-    case IrOpcode::kWasmTypeCheckAbstract:
-      return ReduceWasmTypeCheckAbstract(node);
     case IrOpcode::kWasmTypeCast:
       return ReduceWasmTypeCast(node);
     case IrOpcode::kWasmTypeCastAbstract:
@@ -61,8 +49,6 @@ Reduction WasmGCLowering::Reduce(Node* node) {
       return ReduceNull(node);
     case IrOpcode::kIsNull:
       return ReduceIsNull(node);
-    case IrOpcode::kIsNotNull:
-      return ReduceIsNotNull(node);
     case IrOpcode::kRttCanon:
       return ReduceRttCanon(node);
     case IrOpcode::kWasmAnyConvertExtern:
@@ -79,12 +65,6 @@ Reduction WasmGCLowering::Reduce(Node* node) {
       return ReduceWasmArraySet(node);
     case IrOpcode::kWasmArrayLength:
       return ReduceWasmArrayLength(node);
-    case IrOpcode::kWasmArrayInitializeLength:
-      return ReduceWasmArrayInitializeLength(node);
-    case IrOpcode::kStringAsWtf16:
-      return ReduceStringAsWtf16(node);
-    case IrOpcode::kStringPrepareForGetCodeunit:
-      return ReduceStringPrepareForGetCodeunit(node);
     default:
       return NoChange();
   }
@@ -106,182 +86,6 @@ Node* WasmGCLowering::IsNull(Node* object, wasm::ValueType type) {
   Node* null_value = Null(type);
 #endif
   return gasm_.TaggedEqual(object, null_value);
-}
-
-// TODO(manoskouk): Use the Callbacks infrastructure from wasm-compiler.h to
-// unify all check/cast implementations.
-// TODO(manoskouk): Find a way to optimize branches on typechecks.
-Reduction WasmGCLowering::ReduceWasmTypeCheck(Node* node) {
-  DCHECK_EQ(node->opcode(), IrOpcode::kWasmTypeCheck);
-
-  Node* object = node->InputAt(0);
-  Node* rtt = node->InputAt(1);
-  Node* effect_input = NodeProperties::GetEffectInput(node);
-  Node* control_input = NodeProperties::GetControlInput(node);
-  auto config = OpParameter<WasmTypeCheckConfig>(node->op());
-  int rtt_depth = wasm::GetSubtypingDepth(module_, config.to.ref_index());
-  bool object_can_be_i31 = config.from.can_be_i31();
-
-  gasm_.InitializeEffectControl(effect_input, control_input);
-
-  auto end_label = gasm_.MakeLabel(MachineRepresentation::kWord32);
-  bool is_cast_from_any = config.from.is_reference_to(wasm::GenericKind::kAny);
-
-  if (config.from.is_nullable()) {
-    const int kResult = config.to.is_nullable() ? 1 : 0;
-    gasm_.GotoIf(IsNull(object, wasm::kWasmAnyRef), &end_label,
-                 BranchHint::kFalse, gasm_.Int32Constant(kResult));
-  }
-
-  if (object_can_be_i31) {
-    gasm_.GotoIf(gasm_.IsSmi(object), &end_label, gasm_.Int32Constant(0));
-  }
-
-  Node* map = gasm_.LoadMap(object);
-
-  DCHECK_IMPLIES(module_->type(config.to.ref_index()).is_final,
-                 config.exactness != kMayBeSubtype);
-
-  if (config.exactness == kExactMatchOnly) {
-    gasm_.Goto(&end_label, gasm_.TaggedEqual(map, rtt));
-  } else if (config.exactness == kExactMatchLastSupertype) {
-    DCHECK_EQ(config.to.ref_type_kind(), wasm::RefTypeKind::kStruct);
-    DCHECK(module_->type(config.to.ref_index()).has_descriptor());
-    // Check if map instance type identifies a wasm object.
-    if (is_cast_from_any) {
-      Node* is_wasm_obj = gasm_.IsDataRefMap(map);
-      gasm_.GotoIfNot(is_wasm_obj, &end_label, BranchHint::kTrue,
-                      gasm_.Int32Constant(0));
-    }
-    Node* maybe_match = gasm_.LoadImmutableFromObject(
-        MachineType::TaggedPointer(), map,
-        offsetof(Map, dependent_code_) - kHeapObjectTag);
-    gasm_.Goto(&end_label, gasm_.TaggedEqual(maybe_match, rtt));
-  } else {
-    DCHECK_EQ(config.exactness, kMayBeSubtype);
-    // First, check if types happen to be equal. This has been shown to give
-    // large speedups.
-    gasm_.GotoIf(gasm_.TaggedEqual(map, rtt), &end_label, BranchHint::kTrue,
-                 gasm_.Int32Constant(1));
-
-    // Check if map instance type identifies a wasm object.
-    if (is_cast_from_any) {
-      Node* is_wasm_obj = gasm_.IsDataRefMap(map);
-      gasm_.GotoIfNot(is_wasm_obj, &end_label, BranchHint::kTrue,
-                      gasm_.Int32Constant(0));
-    }
-
-    Node* type_info = gasm_.LoadWasmTypeInfo(map);
-    DCHECK_GE(rtt_depth, 0);
-    // If the depth of the rtt is known to be less that the minimum supertype
-    // array length, we can access the supertype without bounds-checking the
-    // supertype array.
-    if (static_cast<uint32_t>(rtt_depth) >= wasm::kMinimumSupertypeArraySize) {
-      Node* supertypes_length =
-          gasm_.BuildChangeSmiToIntPtr(gasm_.LoadImmutableFromObject(
-              MachineType::TaggedSigned(), type_info,
-              offsetof(WasmTypeInfo, supertypes_length_) - kHeapObjectTag));
-      gasm_.GotoIfNot(gasm_.UintLessThan(gasm_.IntPtrConstant(rtt_depth),
-                                         supertypes_length),
-                      &end_label, BranchHint::kTrue, gasm_.Int32Constant(0));
-    }
-
-    Node* maybe_match = gasm_.LoadImmutableFromObject(
-        MachineType::TaggedPointer(), type_info,
-        (WasmTypeInfo::kSupertypesOffset + kTaggedSize * rtt_depth) -
-            kHeapObjectTag);
-
-    gasm_.Goto(&end_label, gasm_.TaggedEqual(maybe_match, rtt));
-  }
-
-  gasm_.Bind(&end_label);
-
-  ReplaceWithValue(node, end_label.PhiAt(0), gasm_.effect(), gasm_.control());
-  node->Kill();
-  return Replace(end_label.PhiAt(0));  // Meaningless argument.
-}
-
-Reduction WasmGCLowering::ReduceWasmTypeCheckAbstract(Node* node) {
-  DCHECK_EQ(node->opcode(), IrOpcode::kWasmTypeCheckAbstract);
-
-  Node* object = node->InputAt(0);
-  Node* effect_input = NodeProperties::GetEffectInput(node);
-  Node* control_input = NodeProperties::GetControlInput(node);
-  WasmTypeCheckConfig config = OpParameter<WasmTypeCheckConfig>(node->op());
-  const bool object_can_be_i31 =
-      config.from.can_be_i31() ||
-      config.from.is_reference_to(wasm::GenericKind::kExtern);
-
-  gasm_.InitializeEffectControl(effect_input, control_input);
-
-  Node* result = nullptr;
-  auto end_label = gasm_.MakeLabel(MachineRepresentation::kWord32);
-
-  DCHECK(config.to.is_abstract_ref());
-  wasm::GenericKind to_kind = config.to.generic_kind();
-  do {
-    // The none-types only perform a null check. They need no control flow.
-    if (wasm::IsNullKind(to_kind)) {
-      result = IsNull(object, config.from);
-      break;
-    }
-    // Null checks performed by any other type check need control flow. We can
-    // skip the null check if success is determined by a Smi check.
-    if (config.from.is_nullable() && config.to != wasm::kWasmRefI31) {
-      const int kResult = config.to.is_nullable() ? 1 : 0;
-      gasm_.GotoIf(IsNull(object, wasm::kWasmAnyRef), &end_label,
-                   BranchHint::kFalse, gasm_.Int32Constant(kResult));
-    }
-    // i31 is special in that the Smi check is the last thing to do.
-    if (to_kind == wasm::GenericKind::kI31) {
-      // If earlier optimization passes reached the limit of possible graph
-      // transformations, we could DCHECK(object_can_be_i31) here.
-      result = object_can_be_i31 ? gasm_.IsSmi(object) : gasm_.Int32Constant(0);
-      break;
-    }
-    if (to_kind == wasm::GenericKind::kEq) {
-      if (object_can_be_i31) {
-        gasm_.GotoIf(gasm_.IsSmi(object), &end_label, BranchHint::kFalse,
-                     gasm_.Int32Constant(1));
-      }
-      result = gasm_.IsDataRefMap(gasm_.LoadMap(object));
-      break;
-    }
-    // array, struct, string: i31 fails.
-    if (object_can_be_i31) {
-      gasm_.GotoIf(gasm_.IsSmi(object), &end_label, BranchHint::kFalse,
-                   gasm_.Int32Constant(0));
-    }
-    if (to_kind == wasm::GenericKind::kArray) {
-      result = gasm_.HasInstanceType(object, WASM_ARRAY_TYPE);
-      break;
-    }
-    if (to_kind == wasm::GenericKind::kStruct) {
-      result =
-          gasm_.Word32Or(gasm_.HasInstanceType(object, WASM_STRUCT_TYPE),
-                         gasm_.HasInstanceType(object, WASM_CUSTOM_MAP_TYPE));
-      break;
-    }
-    if (to_kind == wasm::GenericKind::kString ||
-        to_kind == wasm::GenericKind::kExternString) {
-      Node* instance_type = gasm_.LoadInstanceType(gasm_.LoadMap(object));
-      result = gasm_.Uint32LessThan(instance_type,
-                                    gasm_.Uint32Constant(FIRST_NONSTRING_TYPE));
-      break;
-    }
-    UNREACHABLE();
-  } while (false);
-
-  DCHECK_NOT_NULL(result);
-  if (end_label.IsUsed()) {
-    gasm_.Goto(&end_label, result);
-    gasm_.Bind(&end_label);
-    result = end_label.PhiAt(0);
-  }
-
-  ReplaceWithValue(node, result, gasm_.effect(), gasm_.control());
-  node->Kill();
-  return Replace(result);  // Meaningless argument.
 }
 
 Reduction WasmGCLowering::ReduceWasmTypeCast(Node* node) {
@@ -540,14 +344,6 @@ Reduction WasmGCLowering::ReduceIsNull(Node* node) {
   return Replace(IsNull(object, type));
 }
 
-Reduction WasmGCLowering::ReduceIsNotNull(Node* node) {
-  DCHECK_EQ(node->opcode(), IrOpcode::kIsNotNull);
-  Node* object = NodeProperties::GetValueInput(node, 0);
-  auto type = OpParameter<wasm::ValueType>(node->op());
-  return Replace(
-      gasm_.Word32Equal(IsNull(object, type), gasm_.Int32Constant(0)));
-}
-
 Reduction WasmGCLowering::ReduceRttCanon(Node* node) {
   DCHECK_EQ(node->opcode(), IrOpcode::kRttCanon);
   int type_index = OpParameter<int>(node->op());
@@ -644,7 +440,7 @@ Reduction WasmGCLowering::ReduceWasmAnyConvertExtern(Node* node) {
   }
   gasm_.GotoIf(is_minus_zero, &end_label, input);
   // Check if value is integral.
-  Node* int_value = gasm_.ChangeFloat64ToInt32(float_value);
+  Node* int_value = gasm_.RoundFloat64ToInt32(float_value);
   gasm_.GotoIf(
       gasm_.Float64Equal(float_value, gasm_.ChangeInt32ToFloat64(int_value)),
       &int_to_smi_label);
@@ -858,219 +654,6 @@ Reduction WasmGCLowering::ReduceWasmArrayLength(Node* node) {
   ReplaceWithValue(node, length, gasm_.effect(), gasm_.control());
   node->Kill();
   return Replace(length);
-}
-
-Reduction WasmGCLowering::ReduceWasmArrayInitializeLength(Node* node) {
-  DCHECK_EQ(node->opcode(), IrOpcode::kWasmArrayInitializeLength);
-  Node* object = NodeProperties::GetValueInput(node, 0);
-  Node* length = NodeProperties::GetValueInput(node, 1);
-
-  gasm_.InitializeEffectControl(NodeProperties::GetEffectInput(node),
-                                NodeProperties::GetControlInput(node));
-
-  Node* set_length = gasm_.InitializeImmutableInObject(
-      ObjectAccess{MachineType::Uint32(), kNoWriteBarrier}, object,
-      offsetof(WasmArray, length_) - kHeapObjectTag, length);
-
-  return Replace(set_length);
-}
-
-Reduction WasmGCLowering::ReduceStringAsWtf16(Node* node) {
-  DCHECK_EQ(node->opcode(), IrOpcode::kStringAsWtf16);
-  Node* effect = NodeProperties::GetEffectInput(node);
-  Node* control = NodeProperties::GetControlInput(node);
-  Node* str = NodeProperties::GetValueInput(node, 0);
-
-  gasm_.InitializeEffectControl(effect, control);
-
-  auto done = gasm_.MakeLabel(MachineRepresentation::kTaggedPointer);
-  Node* instance_type = gasm_.LoadInstanceType(gasm_.LoadMap(str));
-  Node* string_representation = gasm_.Word32And(
-      instance_type, gasm_.Int32Constant(kStringRepresentationMask));
-  gasm_.GotoIf(gasm_.Word32Equal(string_representation,
-                                 gasm_.Int32Constant(kSeqStringTag)),
-               &done, str);
-  gasm_.Goto(&done, gasm_.CallBuiltin(Builtin::kWasmStringAsWtf16,
-                                      Operator::kEliminatable, str));
-  gasm_.Bind(&done);
-  ReplaceWithValue(node, done.PhiAt(0), gasm_.effect(), gasm_.control());
-  node->Kill();
-  return Replace(done.PhiAt(0));
-}
-
-Reduction WasmGCLowering::ReduceStringPrepareForGetCodeunit(Node* node) {
-  DCHECK_EQ(node->opcode(), IrOpcode::kStringPrepareForGetCodeunit);
-  Node* effect = NodeProperties::GetEffectInput(node);
-  Node* control = NodeProperties::GetControlInput(node);
-  Node* original_string = NodeProperties::GetValueInput(node, 0);
-
-  gasm_.InitializeEffectControl(effect, control);
-
-  auto dispatch =
-      gasm_.MakeLoopLabel(MachineRepresentation::kTaggedPointer,  // String.
-                          MachineRepresentation::kWord32,   // Instance type.
-                          MachineRepresentation::kWord32);  // Offset.
-  auto next = gasm_.MakeLabel(MachineRepresentation::kTaggedPointer,  // String.
-                              MachineRepresentation::kWord32,  // Instance type.
-                              MachineRepresentation::kWord32);  // Offset.
-  auto direct_string =
-      gasm_.MakeLabel(MachineRepresentation::kTaggedPointer,  // String.
-                      MachineRepresentation::kWord32,         // Instance type.
-                      MachineRepresentation::kWord32);        // Offset.
-
-  // These values will be used to replace the original node's projections.
-  // The first, "string", is either a SeqString or Tagged<Smi>(0) (in case of
-  // external string). Notably this makes it GC-safe: if that string moves, this
-  // pointer will be updated accordingly. The second, "offset", has full
-  // register width so that it can be used to store external pointers: for
-  // external strings, we add up the character backing store's base address and
-  // any slice offset. The third, "character width", is a shift width, i.e. it
-  // is 0 for one-byte strings, 1 for two-byte strings,
-  // kCharWidthBailoutSentinel for uncached external strings (for which
-  // "string"/"offset" are invalid and unusable).
-  auto done =
-      gasm_.MakeLabel(MachineRepresentation::kTagged,        // String.
-                      MachineType::PointerRepresentation(),  // Offset.
-                      MachineRepresentation::kWord32);       // Character width.
-
-  Node* original_type = gasm_.LoadInstanceType(gasm_.LoadMap(original_string));
-  gasm_.Goto(&dispatch, original_string, original_type, gasm_.Int32Constant(0));
-
-  gasm_.Bind(&dispatch);
-  {
-    auto thin_string = gasm_.MakeLabel();
-    auto cons_string = gasm_.MakeLabel();
-
-    Node* string = dispatch.PhiAt(0);
-    Node* instance_type = dispatch.PhiAt(1);
-    Node* offset = dispatch.PhiAt(2);
-    static_assert(kIsIndirectStringTag == 1);
-    static constexpr int kIsDirectStringTag = 0;
-    gasm_.GotoIf(gasm_.Word32Equal(
-                     gasm_.Word32And(instance_type, gasm_.Int32Constant(
-                                                        kIsIndirectStringMask)),
-                     gasm_.Int32Constant(kIsDirectStringTag)),
-                 &direct_string, string, instance_type, offset);
-
-    // Handle indirect strings.
-    Node* string_representation = gasm_.Word32And(
-        instance_type, gasm_.Int32Constant(kStringRepresentationMask));
-    gasm_.GotoIf(gasm_.Word32Equal(string_representation,
-                                   gasm_.Int32Constant(kThinStringTag)),
-                 &thin_string);
-    gasm_.GotoIf(gasm_.Word32Equal(string_representation,
-                                   gasm_.Int32Constant(kConsStringTag)),
-                 &cons_string);
-
-    // Sliced string.
-    Node* new_offset = gasm_.Int32Add(
-        offset, gasm_.BuildChangeSmiToInt32(gasm_.LoadImmutableFromObject(
-                    MachineType::TaggedSigned(), string,
-                    TaggedOffset(AccessBuilder::ForSlicedStringOffset()))));
-    Node* parent = gasm_.LoadImmutableFromObject(
-        MachineType::TaggedPointer(), string,
-        TaggedOffset(AccessBuilder::ForSlicedStringParent()));
-    Node* parent_type = gasm_.LoadInstanceType(gasm_.LoadMap(parent));
-    gasm_.Goto(&next, parent, parent_type, new_offset);
-
-    // Thin string.
-    gasm_.Bind(&thin_string);
-    Node* actual = gasm_.LoadImmutableFromObject(
-        MachineType::TaggedPointer(), string,
-        TaggedOffset(AccessBuilder::ForThinStringActual()));
-    Node* actual_type = gasm_.LoadInstanceType(gasm_.LoadMap(actual));
-    // ThinStrings always reference (internalized) direct strings.
-    gasm_.Goto(&direct_string, actual, actual_type, offset);
-
-    // Flat cons string. (Non-flat cons strings are ruled out by
-    // string.as_wtf16.)
-    gasm_.Bind(&cons_string);
-    Node* first = gasm_.LoadImmutableFromObject(
-        MachineType::TaggedPointer(), string,
-        TaggedOffset(AccessBuilder::ForConsStringFirst()));
-    Node* first_type = gasm_.LoadInstanceType(gasm_.LoadMap(first));
-    gasm_.Goto(&next, first, first_type, offset);
-
-    gasm_.Bind(&next);
-    gasm_.Goto(&dispatch, next.PhiAt(0), next.PhiAt(1), next.PhiAt(2));
-  }
-
-  gasm_.Bind(&direct_string);
-  {
-    Node* string = direct_string.PhiAt(0);
-    Node* instance_type = direct_string.PhiAt(1);
-    Node* offset = direct_string.PhiAt(2);
-
-    Node* is_onebyte = gasm_.Word32And(
-        instance_type, gasm_.Int32Constant(kStringEncodingMask));
-    // Char width shift is 1 - (is_onebyte).
-    static_assert(kStringEncodingMask == 1 << 3);
-    Node* charwidth_shift =
-        gasm_.Int32Sub(gasm_.Int32Constant(1),
-                       gasm_.Word32Shr(is_onebyte, gasm_.Int32Constant(3)));
-
-    auto external = gasm_.MakeLabel();
-    Node* string_representation = gasm_.Word32And(
-        instance_type, gasm_.Int32Constant(kStringRepresentationMask));
-    gasm_.GotoIf(gasm_.Word32Equal(string_representation,
-                                   gasm_.Int32Constant(kExternalStringTag)),
-                 &external);
-
-    // Sequential string.
-    DCHECK_EQ(AccessBuilder::ForSeqOneByteStringCharacter().header_size,
-              AccessBuilder::ForSeqTwoByteStringCharacter().header_size);
-    const int chars_start_offset =
-        AccessBuilder::ForSeqOneByteStringCharacter().header_size;
-    Node* final_offset =
-        gasm_.Int32Add(gasm_.Int32Constant(chars_start_offset - kHeapObjectTag),
-                       gasm_.Word32Shl(offset, charwidth_shift));
-    gasm_.Goto(&done, string, gasm_.BuildChangeInt32ToIntPtr(final_offset),
-               charwidth_shift);
-
-    // External string.
-    gasm_.Bind(&external);
-    gasm_.GotoIf(
-        gasm_.Word32And(instance_type,
-                        gasm_.Int32Constant(kUncachedExternalStringMask)),
-        &done, string, gasm_.IntPtrConstant(0),
-        gasm_.Int32Constant(kCharWidthBailoutSentinel));
-    Node* resource = gasm_.BuildLoadExternalPointerFromObject(
-        string, AccessBuilder::ForExternalStringResourceData().offset,
-        kExternalStringResourceDataTag, gasm_.LoadRootRegister());
-    Node* shifted_offset = gasm_.Word32Shl(offset, charwidth_shift);
-    final_offset = gasm_.IntPtrAdd(
-        resource, gasm_.BuildChangeInt32ToIntPtr(shifted_offset));
-    gasm_.Goto(&done, gasm_.SmiConstant(0), final_offset, charwidth_shift);
-  }
-
-  gasm_.Bind(&done);
-  Node* base = done.PhiAt(0);
-  Node* final_offset = done.PhiAt(1);
-  Node* charwidth_shift = done.PhiAt(2);
-
-  Node* base_proj = NodeProperties::FindProjection(node, 0);
-  Node* offset_proj = NodeProperties::FindProjection(node, 1);
-  Node* charwidth_proj = NodeProperties::FindProjection(node, 2);
-  if (base_proj) {
-    ReplaceWithValue(base_proj, base, gasm_.effect(), gasm_.control());
-    base_proj->Kill();
-  }
-  if (offset_proj) {
-    ReplaceWithValue(offset_proj, final_offset, gasm_.effect(),
-                     gasm_.control());
-    offset_proj->Kill();
-  }
-  if (charwidth_proj) {
-    ReplaceWithValue(charwidth_proj, charwidth_shift, gasm_.effect(),
-                     gasm_.control());
-    charwidth_proj->Kill();
-  }
-
-  // Wire up the dangling end of the new effect chain.
-  ReplaceWithValue(node, node, gasm_.effect(), gasm_.control());
-
-  node->Kill();
-  return Replace(base);
 }
 
 void WasmGCLowering::UpdateSourcePosition(Node* new_node, Node* old_node) {

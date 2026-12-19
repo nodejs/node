@@ -625,6 +625,89 @@ TEST_F(JsonParserTest, InvalidTokenError) {
   EXPECT_EQ("", log_.str());
 }
 
+TEST_F(JsonParserTest, ValidConstTokens) {
+  std::string json = "[true, false, null]";
+  ParseJSON(SpanFrom(json), &log_);
+  EXPECT_THAT(log_.status(), StatusIsOk());
+  EXPECT_EQ(
+      "array begin\n"
+      "bool: 1\n"
+      "bool: 0\n"
+      "null\n"
+      "array end\n",
+      log_.str());
+
+  Log log16;
+  std::vector<uint16_t> json16(json.begin(), json.end());
+  ParseJSON(SpanFrom(json16), &log16);
+  EXPECT_THAT(log16.status(), StatusIsOk());
+  EXPECT_EQ(
+      "array begin\n"
+      "bool: 1\n"
+      "bool: 0\n"
+      "null\n"
+      "array end\n",
+      log16.str());
+}
+
+TEST_F(JsonParserTest, InvalidConstTokenError) {
+  const std::vector<std::string> inputs = {
+      "truX",
+      "falsX",
+      "nulX",
+      std::string("tru\0", 4),
+      std::string("fals\0", 5),
+      std::string("nul\0", 4),
+      "t",
+      "tru",
+      "f",
+      "fals",
+      "n",
+      "nul",
+      "tXue",
+      "faXse",
+      "nXll",
+  };
+  for (const std::string& json : inputs) {
+    SCOPED_TRACE(json);
+    Log log;
+    ParseJSON(SpanFrom(json), &log);
+    EXPECT_THAT(log.status(), StatusIs(Error::JSON_PARSER_INVALID_TOKEN, 0u));
+    EXPECT_EQ("", log.str());
+
+    Log log16;
+    std::vector<uint16_t> json16(json.begin(), json.end());
+    ParseJSON(SpanFrom(json16), &log16);
+    EXPECT_THAT(log16.status(), StatusIs(Error::JSON_PARSER_INVALID_TOKEN, 0u));
+    EXPECT_EQ("", log16.str());
+  }
+
+  // Verify 16-bit comparison does not truncate the upper byte (0x0165 vs 'e').
+  Log log16_non_ascii;
+  std::vector<uint16_t> non_ascii = {'t', 'r', 'u', 0x0165};
+  ParseJSON(SpanFrom(non_ascii), &log16_non_ascii);
+  EXPECT_THAT(log16_non_ascii.status(),
+              StatusIs(Error::JSON_PARSER_INVALID_TOKEN, 0u));
+  EXPECT_EQ("", log16_non_ascii.str());
+}
+
+TEST_F(JsonParserTest, InvalidConstTokenInContainerError) {
+  {
+    Log log;
+    std::string json = "[truX, false]";
+    ParseJSON(SpanFrom(json), &log);
+    EXPECT_THAT(log.status(), StatusIs(Error::JSON_PARSER_INVALID_TOKEN, 1u));
+    EXPECT_EQ("", log.str());
+  }
+  {
+    Log log;
+    std::string json = "{\"a\": nulX}";
+    ParseJSON(SpanFrom(json), &log);
+    EXPECT_THAT(log.status(), StatusIs(Error::JSON_PARSER_INVALID_TOKEN, 6u));
+    EXPECT_EQ("", log.str());
+  }
+}
+
 TEST_F(JsonParserTest, InvalidNumberError) {
   // Mantissa exceeds max (the constant used here is int64_t max).
   std::string json = "1E9223372036854775807";

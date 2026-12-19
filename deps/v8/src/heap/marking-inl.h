@@ -8,149 +8,36 @@
 #include "src/heap/marking.h"
 // Include the non-inl header before the rest of the headers.
 
+#include "src/base/hashing.h"
 #include "src/heap/heap-layout-inl.h"
+#include "src/heap/memory-chunk.h"
 #include "src/heap/mutable-page-inl.h"
 #include "src/heap/spaces.h"
 
 namespace v8::internal {
 
-template <>
-inline void MarkingBitmap::SetBitsInCell<AccessMode::NON_ATOMIC>(
-    uint32_t cell_index, MarkBit::CellType mask) {
-  cells()[cell_index] |= mask;
-}
-
-template <>
-inline void MarkingBitmap::SetBitsInCell<AccessMode::ATOMIC>(
-    uint32_t cell_index, MarkBit::CellType mask) {
-  base::AsAtomicWord::Relaxed_SetBits(cells() + cell_index, mask);
-}
-
-template <>
-inline void MarkingBitmap::ClearBitsInCell<AccessMode::NON_ATOMIC>(
-    uint32_t cell_index, MarkBit::CellType mask) {
-  cells()[cell_index] &= ~mask;
-}
-
-template <>
-inline void MarkingBitmap::ClearBitsInCell<AccessMode::ATOMIC>(
-    uint32_t cell_index, MarkBit::CellType mask) {
-  base::AsAtomicWord::Relaxed_SetBits(cells() + cell_index,
-                                      static_cast<MarkBit::CellType>(0u), mask);
-}
-
-template <>
-inline void MarkingBitmap::ClearCellRangeRelaxed<AccessMode::ATOMIC>(
-    uint32_t start_cell_index, uint32_t end_cell_index) {
-  base::AtomicWord* cell_base = reinterpret_cast<base::AtomicWord*>(cells());
-  for (uint32_t i = start_cell_index; i < end_cell_index; i++) {
-    base::Relaxed_Store(cell_base + i, 0);
-  }
-}
-
-template <>
-inline void MarkingBitmap::ClearCellRangeRelaxed<AccessMode::NON_ATOMIC>(
-    uint32_t start_cell_index, uint32_t end_cell_index) {
+inline void MarkingBitmap::ClearCellRange(uint32_t start_cell_index,
+                                          uint32_t end_cell_index) {
   for (uint32_t i = start_cell_index; i < end_cell_index; i++) {
     cells()[i] = 0;
   }
 }
 
-template <>
-inline void MarkingBitmap::SetCellRangeRelaxed<AccessMode::ATOMIC>(
-    uint32_t start_cell_index, uint32_t end_cell_index) {
-  base::AtomicWord* cell_base = reinterpret_cast<base::AtomicWord*>(cells());
-  for (uint32_t i = start_cell_index; i < end_cell_index; i++) {
-    base::Relaxed_Store(cell_base + i,
-                        std::numeric_limits<MarkBit::CellType>::max());
-  }
-}
+void MarkingBitmap::Clear() { ClearCellRange(0, kCellsCount); }
 
-template <>
-inline void MarkingBitmap::SetCellRangeRelaxed<AccessMode::NON_ATOMIC>(
-    uint32_t start_cell_index, uint32_t end_cell_index) {
-  for (uint32_t i = start_cell_index; i < end_cell_index; i++) {
-    cells()[i] = std::numeric_limits<MarkBit::CellType>::max();
-  }
-}
-
-template <AccessMode mode>
-void MarkingBitmap::Clear() {
-  ClearCellRangeRelaxed<mode>(0, kCellsCount);
-  if constexpr (mode == AccessMode::ATOMIC) {
-    // This fence prevents re-ordering of publishing stores with the mark-bit
-    // setting stores.
-    base::SeqCst_MemoryFence();
-  }
-}
-
-template <AccessMode mode>
-inline void MarkingBitmap::SetRange(MarkBitIndex start_index,
-                                    MarkBitIndex end_index) {
-  if (start_index >= end_index) return;
-  end_index--;
-
-  const CellIndex start_cell_index = IndexToCell(start_index);
-  const MarkBit::CellType start_index_mask = IndexInCellMask(start_index);
+inline void MarkingBitmap::ClearUntil(MarkBitIndex end_index) {
+  DCHECK_LE(end_index, kLength);
   const CellIndex end_cell_index = IndexToCell(end_index);
-  const MarkBit::CellType end_index_mask = IndexInCellMask(end_index);
-
-  if (start_cell_index != end_cell_index) {
-    // Firstly, fill all bits from the start address to the end of the first
-    // cell with 1s.
-    SetBitsInCell<mode>(start_cell_index, ~(start_index_mask - 1));
-    // Then fill all in between cells with 1s.
-    SetCellRangeRelaxed<mode>(start_cell_index + 1, end_cell_index);
-    // Finally, fill all bits until the end address in the last cell with 1s.
-    SetBitsInCell<mode>(end_cell_index, end_index_mask | (end_index_mask - 1));
-  } else {
-    SetBitsInCell<mode>(start_cell_index,
-                        end_index_mask | (end_index_mask - start_index_mask));
-  }
-  if (mode == AccessMode::ATOMIC) {
-    // This fence prevents re-ordering of publishing stores with the mark-bit
-    // setting stores.
-    base::SeqCst_MemoryFence();
-  }
-}
-
-template <AccessMode mode>
-inline void MarkingBitmap::ClearRange(MarkBitIndex start_index,
-                                      MarkBitIndex end_index) {
-  if (start_index >= end_index) return;
-  end_index--;
-
-  const CellIndex start_cell_index = IndexToCell(start_index);
-  const MarkBit::CellType start_index_mask = IndexInCellMask(start_index);
-  const CellIndex end_cell_index = IndexToCell(end_index);
-  const MarkBit::CellType end_index_mask = IndexInCellMask(end_index);
-
-  if (start_cell_index != end_cell_index) {
-    // Firstly, fill all bits from the start address to the end of the first
-    // cell with 0s.
-    ClearBitsInCell<mode>(start_cell_index, ~(start_index_mask - 1));
-    // Then fill all in between cells with 0s.
-    ClearCellRangeRelaxed<mode>(start_cell_index + 1, end_cell_index);
-    // Finally, set all bits until the end address in the last cell with 0s.
-    ClearBitsInCell<mode>(end_cell_index,
-                          end_index_mask | (end_index_mask - 1));
-  } else {
-    ClearBitsInCell<mode>(start_cell_index,
-                          end_index_mask | (end_index_mask - start_index_mask));
-  }
-  if (mode == AccessMode::ATOMIC) {
-    // This fence prevents re-ordering of publishing stores with the mark-bit
-    // clearing stores.
-    base::SeqCst_MemoryFence();
+  ClearCellRange(0, end_cell_index);
+  if (const uint32_t bit = IndexInCell(end_index)) {
+    cells()[end_cell_index] &= ~((static_cast<CellType>(1u) << bit) - 1);
   }
 }
 
 // static
 MarkingBitmap* MarkingBitmap::FromAddress(const Isolate* isolate,
                                           Address address) {
-  Address metadata_address =
-      MutablePage::FromAddress(isolate, address)->MetadataAddress();
-  return Cast(metadata_address + MutablePage::MarkingBitmapOffset());
+  return MutablePage::FromAddress(isolate, address)->marking_bitmap();
 }
 
 // static
@@ -220,9 +107,7 @@ inline Address MarkingBitmap::FindPreviousValidObject(const NormalPage* page,
   cell &= ((~static_cast<MarkBit::CellType>(0)) >>
            (MarkingBitmap::kBitsPerCell - index_in_cell - 1));
 
-  // Traverse the bitmap backwards, until we find a markbit that is set and
-  // whose previous markbit (if it exists) is unset.
-  // First, iterate backwards to find a cell with any set markbit.
+  // Iterate backwards to find a cell with any set markbit.
   while (cell == 0 && cell_index > start_cell_index) cell = cells[--cell_index];
   if (cell == 0) {
     DCHECK_EQ(start_cell_index, cell_index);
@@ -230,48 +115,16 @@ inline Address MarkingBitmap::FindPreviousValidObject(const NormalPage* page,
     return page->area_start();
   }
 
-  // We have found such a cell.
+  // Interior markbits are never set, so the highest set bit in this cell marks
+  // an object start.
   const auto leading_zeros = base::bits::CountLeadingZeros(cell);
-  const auto leftmost_ones =
-      base::bits::CountLeadingZeros(~(cell << leading_zeros));
-  const auto index_of_last_leftmost_one =
-      MarkingBitmap::kBitsPerCell - leading_zeros - leftmost_ones;
-
-  const MemoryChunk* chunk = page->Chunk();
-
-  // If the leftmost sequence of set bits does not reach the start of the cell,
-  // we found it.
-  if (index_of_last_leftmost_one > 0) {
-    return chunk->address() + MarkingBitmap::IndexToAddressOffset(
-                                  cell_index * MarkingBitmap::kBitsPerCell +
-                                  index_of_last_leftmost_one);
-  }
-
-  // The leftmost sequence of set bits reaches the start of the cell. We must
-  // keep traversing backwards until we find the first unset markbit.
-  if (cell_index == start_cell_index) {
-    // We have reached the start of the page.
-    return page->area_start();
-  }
-
-  // Iterate backwards to find a cell with any unset markbit.
-  do {
-    cell = cells[--cell_index];
-  } while (~cell == 0 && cell_index > start_cell_index);
-  if (~cell == 0) {
-    DCHECK_EQ(start_cell_index, cell_index);
-    // We have reached the start of the page.
-    return page->area_start();
-  }
-
-  // We have found such a cell.
-  const auto leading_ones = base::bits::CountLeadingZeros(~cell);
-  const auto index_of_last_leading_one =
-      MarkingBitmap::kBitsPerCell - leading_ones;
-  DCHECK_LT(0, index_of_last_leading_one);
-  return chunk->address() + MarkingBitmap::IndexToAddressOffset(
-                                cell_index * MarkingBitmap::kBitsPerCell +
-                                index_of_last_leading_one);
+  const auto bit_index = MarkingBitmap::kBitsPerCell - 1 - leading_zeros;
+  const Address result = page->ChunkAddress() +
+                         MarkingBitmap::CellToBase(cell_index) +
+                         MarkingBitmap::IndexToAddressOffset(bit_index);
+  DCHECK_GE(result, page->area_start());
+  DCHECK_LE(result, maybe_inner_ptr);
+  return result;
 }
 
 // static
@@ -293,10 +146,7 @@ std::optional<MarkingHelper::WorklistTarget> MarkingHelper::ShouldMarkObject(
     case LivenessMode::kMarkbit:
       return {MarkingHelper::WorklistTarget::kRegular};
   }
-
-  if (HeapLayout::InReadOnlySpace(object)) {
-    return {};
-  }
+  UNREACHABLE();
 }
 
 // static
@@ -309,7 +159,6 @@ MarkingHelper::LivenessMode MarkingHelper::GetLivenessMode(
   if (chunk->IsBlackAllocatedOrWritableShared()) [[unlikely]] {
     if (chunk->IsBlackAllocated()) {
       DCHECK(!chunk->InYoungGeneration());
-      DCHECK(v8_flags.black_allocated_pages);
       return MarkingHelper::LivenessMode::kAlwaysLive;
     }
     DCHECK(chunk->InWritableSharedSpace());
@@ -357,6 +206,26 @@ bool MarkingHelper::TryMarkAndPush(Heap* heap,
     return true;
   }
   return false;
+}
+
+V8_INLINE MemoryChunkLiveBytesMap::Entry& MemoryChunkLiveBytesMap::lookup_entry(
+    MemoryChunk* chunk) {
+  size_t hash = base::hash<MemoryChunk*>()(chunk);
+  static_assert(base::bits::IsPowerOfTwo(kTableSize));
+  return map_[hash % kTableSize];
+}
+
+V8_INLINE void MemoryChunkLiveBytesMap::Increment(const Isolate* isolate,
+                                                  MemoryChunk* chunk,
+                                                  intptr_t bytes) {
+  DCHECK_IMPLIES(V8_COMPRESS_POINTERS_8GB_BOOL,
+                 ::IsAligned(bytes, kObjectAlignment8GbHeap));
+  Entry& entry = lookup_entry(chunk);
+  if (entry.chunk == chunk) [[likely]] {
+    entry.live_bytes += bytes;
+  } else {
+    IncrementSlow(isolate, entry, chunk, bytes);
+  }
 }
 
 }  // namespace v8::internal

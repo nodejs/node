@@ -68,11 +68,7 @@ struct RawUsage<Mode::kTotalMorePrecise> {
   // TODO(b/289250880): Replace this with a flat_hash_set.
   std::unordered_set<const CordRep* absl_nonnull> counted;
 
-  void Add(size_t size, CordRepRef<Mode::kTotalMorePrecise> repref) {
-    if (counted.insert(repref.rep).second) {
-      total += size;
-    }
-  }
+  void Add(size_t size, CordRepRef<Mode::kTotalMorePrecise>) { total += size; }
 };
 
 // Returns n / refcount avoiding a div for the common refcount == 1.
@@ -121,11 +117,19 @@ void AnalyzeDataEdge(CordRepRef<mode> rep, RawUsage<mode>& raw_usage) {
 
   // Consume all substrings
   if (rep.rep->tag == SUBSTRING) {
+    if constexpr (mode == Mode::kTotalMorePrecise) {
+      // Skip if this substring (and therefore its child) was already counted.
+      if (!raw_usage.counted.insert(rep.rep).second) return;
+    }
     raw_usage.Add(sizeof(CordRepSubstring), rep);
     rep = rep.Child(rep.rep->substring()->child);
   }
 
   // Consume FLAT / EXTERNAL
+  if constexpr (mode == Mode::kTotalMorePrecise) {
+    // Skip if this FLAT/EXTERNAL node was already counted via another path.
+    if (!raw_usage.counted.insert(rep.rep).second) return;
+  }
   const size_t size =
       rep.rep->tag >= FLAT
           ? rep.rep->flat()->AllocatedSize()
@@ -136,6 +140,11 @@ void AnalyzeDataEdge(CordRepRef<mode> rep, RawUsage<mode>& raw_usage) {
 // Computes the memory size of the provided Btree tree.
 template <Mode mode>
 void AnalyzeBtree(CordRepRef<mode> rep, RawUsage<mode>& raw_usage) {
+  if constexpr (mode == Mode::kTotalMorePrecise) {
+    // Skip if this B-tree node (and all of its descendants) was already
+    // counted.
+    if (!raw_usage.counted.insert(rep.rep).second) return;
+  }
   raw_usage.Add(sizeof(CordRepBtree), rep);
   const CordRepBtree* tree = rep.rep->btree();
   if (tree->height() > 0) {

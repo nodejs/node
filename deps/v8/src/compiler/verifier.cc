@@ -946,7 +946,7 @@ void Verifier::Visitor::Check(Node* node, const AllNodes& all) {
       CheckTypeIs(node, Type::Any());
       break;
 
-    case IrOpcode::kJSGeneratorRestoreInputOrDebugPos:
+    case IrOpcode::kJSGeneratorRestoreInput:
       CheckTypeIs(node, Type::Any());
       break;
 
@@ -1892,14 +1892,11 @@ void Verifier::Visitor::Check(Node* node, const AllNodes& all) {
       CheckTypeIs(node, Type::Any());
       CheckValueInputIs(node, 0, Type::Any());  // callee
       break;
-    case IrOpcode::kWasmTypeCheck:
-    case IrOpcode::kWasmTypeCheckAbstract:
     case IrOpcode::kWasmTypeCast:
     case IrOpcode::kWasmTypeCastAbstract:
     case IrOpcode::kRttCanon:
     case IrOpcode::kNull:
     case IrOpcode::kIsNull:
-    case IrOpcode::kIsNotNull:
     case IrOpcode::kAssertNotNull:
     case IrOpcode::kWasmAnyConvertExtern:
     case IrOpcode::kWasmExternConvertAny:
@@ -1908,9 +1905,6 @@ void Verifier::Visitor::Check(Node* node, const AllNodes& all) {
     case IrOpcode::kWasmArrayGet:
     case IrOpcode::kWasmArraySet:
     case IrOpcode::kWasmArrayLength:
-    case IrOpcode::kWasmArrayInitializeLength:
-    case IrOpcode::kStringAsWtf16:
-    case IrOpcode::kStringPrepareForGetCodeunit:
     case IrOpcode::kLoadStackPointer:
     case IrOpcode::kSetStackPointer:
       // TODO(7748): What are the constraints here?
@@ -2148,7 +2142,6 @@ void Verifier::Visitor::Check(Node* node, const AllNodes& all) {
     case IrOpcode::kMajorGCForCompilerTesting:
     case IrOpcode::kStaticAssert:
     case IrOpcode::kStackPointerGreaterThan:
-    case IrOpcode::kTraceInstruction:
 
 #define SIMD_MACHINE_OP_CASE(Name) case IrOpcode::k##Name:
       MACHINE_SIMD128_OP_LIST(SIMD_MACHINE_OP_CASE)

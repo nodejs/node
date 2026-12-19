@@ -12,8 +12,10 @@
 #include "src/heap/incremental-marking.h"
 #include "src/heap/marking-worklist.h"
 #include "src/logging/counters.h"
+#include "src/objects/instance-type-inl.h"
 #include "src/objects/js-array-buffer-inl.h"
 #include "src/objects/js-promise-inl.h"
+#include "src/objects/string-inl.h"
 #include "src/tasks/task-utils.h"
 
 #if V8_ENABLE_WEBASSEMBLY
@@ -222,7 +224,7 @@ std::vector<Address> MemoryMeasurement::StartProcessing() {
   processing_ = std::move(received_);
   for (const auto& request : processing_) {
     DirectHandle<WeakFixedArray> contexts = request.contexts;
-    const uint32_t contexts_len = contexts->ulength().value();
+    const uint32_t contexts_len = contexts->length().value();
     for (uint32_t i = 0; i < contexts_len; i++) {
       Tagged<HeapObject> context;
       if (contexts->get(i).GetHeapObject(&context)) {
@@ -307,29 +309,46 @@ void MemoryMeasurement::ScheduleGCTask(v8::MeasureMemoryExecution execution) {
   if (execution == v8::MeasureMemoryExecution::kLazy) return;
   if (IsGCTaskPending(execution)) return;
   SetGCTaskPending(execution);
-  auto task = MakeCancelableTask(isolate_, [this, execution] {
+  const bool is_eager = execution == v8::MeasureMemoryExecution::kEager;
+  const bool non_nestable =
+      is_eager ? task_runner_->NonNestableTasksEnabled()
+               : task_runner_->NonNestableDelayedTasksEnabled();
+  const StackState stack_state = non_nestable
+                                     ? StackState::kNoHeapPointers
+                                     : StackState::kMayContainHeapPointers;
+  auto task = MakeCancelableTask(isolate_, [this, execution, stack_state] {
     SetGCTaskDone(execution);
     if (received_.empty()) return;
     Heap* heap = isolate_->heap();
-    if (v8_flags.incremental_marking) {
-      if (heap->incremental_marking()->IsStopped()) {
-        heap->StartIncrementalMarking(GCFlag::kNoFlags,
-                                      GarbageCollectionReason::kMeasureMemory);
-      } else {
-        if (execution == v8::MeasureMemoryExecution::kEager) {
-          heap->FinalizeIncrementalMarkingAtomically(
-              GarbageCollectionReason::kMeasureMemory);
-        }
-        ScheduleGCTask(execution);
+    EmbedderStackStateScope scope(
+        heap, EmbedderStackStateOrigin::kImplicitThroughTask, stack_state);
+    if (heap->incremental_marking()->IsMarking()) {
+      if (execution == v8::MeasureMemoryExecution::kEager) {
+        heap->FinalizeIncrementalMarkingAtomically(
+            GarbageCollectionReason::kMeasureMemory);
       }
+      ScheduleGCTask(execution);
+    } else if (heap->incremental_marking()->CanAndShouldBeStarted()) {
+      heap->StartIncrementalMarking(GCFlag::kNoFlags,
+                                    GarbageCollectionReason::kMeasureMemory);
     } else {
       heap->CollectGarbage(OLD_SPACE, GarbageCollectionReason::kMeasureMemory);
     }
   });
-  if (execution == v8::MeasureMemoryExecution::kEager) {
-    task_runner_->PostTask(std::move(task));
+  if (is_eager) {
+    if (non_nestable) {
+      task_runner_->PostNonNestableTask(std::move(task));
+    } else {
+      task_runner_->PostTask(std::move(task));
+    }
   } else {
-    task_runner_->PostDelayedTask(std::move(task), NextGCTaskDelayInSeconds());
+    if (non_nestable) {
+      task_runner_->PostNonNestableDelayedTask(std::move(task),
+                                               NextGCTaskDelayInSeconds());
+    } else {
+      task_runner_->PostDelayedTask(std::move(task),
+                                    NextGCTaskDelayInSeconds());
+    }
   }
 }
 
@@ -346,7 +365,7 @@ void MemoryMeasurement::ReportResults() {
     v8::LocalVector<v8::Context> contexts(
         reinterpret_cast<v8::Isolate*>(isolate_));
     std::vector<size_t> size_in_bytes;
-    const uint32_t contexts_len = request.contexts->ulength().value();
+    const uint32_t contexts_len = request.contexts->length().value();
     DCHECK_EQ(request.sizes.size(), contexts_len);
     for (uint32_t i = 0; i < contexts_len; i++) {
       Tagged<HeapObject> raw_context;
@@ -403,7 +422,13 @@ void NativeContextStats::IncrementExternalSize(Address context, Tagged<Map> map,
     }
   } else {
     DCHECK(InstanceTypeChecker::IsExternalString(instance_type));
-    external_size = Cast<ExternalString>(object)->ExternalPayloadSize();
+    // The ExternalString may have concurrently transitioned to a ThinString on
+    // the main thread since `map` was loaded, so only cast to `String` and read
+    // the encoding from `instance_type`.
+    size_t length_multiplier =
+        InstanceTypeChecker::IsTwoByteString(instance_type) ? i::kShortSize
+                                                            : kCharSize;
+    external_size = Cast<String>(object)->length() * length_multiplier;
   }
   size_by_context_[context] += external_size;
 }

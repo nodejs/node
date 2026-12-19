@@ -175,12 +175,14 @@ transitioning javascript builtin RegExpStringIteratorPrototypeNext(
             FastFlagGetter(regexp, Flag::kUnicodeSets);
         if ((isGlobal == flags.global) & (isUnicode == flags.unicode)) {
           const lastIndex = LoadLastIndexAsLength(regexp, true);
+          const data =
+              LoadRegExpDataFromObject(regexp, kJSRegExpRegExpDataOffset);
           const matchIndices: RegExpMatchInfo =
-              RegExpPrototypeExecBodyWithoutResultFast(
-                  regexp, iteratingString, lastIndex)
+              RegExpPrototypeExecBodyWithoutResult(
+                  regexp, data, iteratingString, lastIndex, true)
               otherwise IfNoMatch;
           match = ConstructNewResultFromMatchInfo(
-              regexp, matchIndices, iteratingString, lastIndex);
+              data, matchIndices, iteratingString, lastIndex);
           isFastRegExp = true;
         } else {
           match = RegExpExec(iteratingRegExp, iteratingString);

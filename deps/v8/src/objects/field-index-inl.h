@@ -97,16 +97,20 @@ FieldIndex FieldIndex::ForDescriptor(Tagged<Map> map,
 }
 
 FieldIndex FieldIndex::ForDetails(Tagged<Map> map, PropertyDetails details) {
+  int inobject_property_count = map->GetInObjectProperties();
+  int first_inobject_offset =
+      details.is_in_object() ? map->GetInObjectPropertyOffset(0) : 0;
+  return ForDetails(details, inobject_property_count, first_inobject_offset);
+}
+
+FieldIndex FieldIndex::ForDetails(PropertyDetails details,
+                                  int inobject_property_count,
+                                  int first_inobject_offset) {
   bool is_inobject = details.is_in_object();
   int offset = details.field_offset() * kTaggedSize;
   Encoding encoding = FieldEncoding(details.representation());
-  int inobject_property_count = map->GetInObjectProperties();
-  int first_field_offset_in_storage;
-  if (is_inobject) {
-    first_field_offset_in_storage = map->GetInObjectPropertyOffset(0);
-  } else {
-    first_field_offset_in_storage = OFFSET_OF_DATA_START(PropertyArray);
-  }
+  int first_field_offset_in_storage =
+      is_inobject ? first_inobject_offset : OFFSET_OF_DATA_START(PropertyArray);
   return FieldIndex(is_inobject, offset, encoding, inobject_property_count,
                     first_field_offset_in_storage);
 }

@@ -35,11 +35,10 @@ void PersistentRegionBase::ClearAllUsedNodes() {
       // creation calls.
       node.InitializeAsFreeNode(free_list_head_);
       free_list_head_ = &node;
-      CPPGC_DCHECK(nodes_in_use_ > 0);
-      nodes_in_use_--;
+      DecrementNodesInUse();
     }
   }
-  CPPGC_DCHECK(0u == nodes_in_use_);
+  CPPGC_DCHECK(0u == NodesInUse());
 }
 
 template void
@@ -51,17 +50,19 @@ void PersistentRegionBase::ClearAllUsedNodes() {
 }
 
 size_t PersistentRegionBase::NodesInUse() const {
+  const size_t nodes_in_use = nodes_in_use_.load(std::memory_order_relaxed);
 #ifdef DEBUG
-  const size_t accumulated_nodes_in_use_ = std::accumulate(
-      nodes_.cbegin(), nodes_.cend(), 0u, [](size_t acc, const auto& slots) {
+  const size_t accumulated_nodes_in_use = std::accumulate(
+      nodes_.cbegin(), nodes_.cend(), size_t{0},
+      [](size_t acc, const auto& slots) {
         return acc + std::count_if(slots->cbegin(), slots->cend(),
                                    [](const PersistentNode& node) {
                                      return node.IsUsed();
                                    });
       });
-  DCHECK_EQ(accumulated_nodes_in_use_, nodes_in_use_);
+  DCHECK_EQ(accumulated_nodes_in_use, nodes_in_use);
 #endif  // DEBUG
-  return nodes_in_use_;
+  return nodes_in_use;
 }
 
 void PersistentRegionBase::RefillFreeList() {
@@ -86,12 +87,21 @@ PersistentNode* PersistentRegionBase::RefillFreeListAndAllocateNode(
 
 void PersistentRegionBase::Iterate(RootVisitor& root_visitor) {
   free_list_head_ = nullptr;
+#ifdef DEBUG
+  size_t accumulated_nodes_in_use = 0;
+#endif  // DEBUG
   for (auto& slots : nodes_) {
     bool is_empty = true;
     for (auto& node : *slots) {
       if (node.IsUsed()) {
         node.Trace(root_visitor);
         is_empty = false;
+#ifdef DEBUG
+        // Weak root tracing may clear the node synchronously via FreeNode().
+        if (node.IsUsed()) {
+          ++accumulated_nodes_in_use;
+        }
+#endif  // DEBUG
       } else {
         node.InitializeAsFreeNode(free_list_head_);
         free_list_head_ = &node;
@@ -110,6 +120,10 @@ void PersistentRegionBase::Iterate(RootVisitor& root_visitor) {
   nodes_.erase(std::remove_if(nodes_.begin(), nodes_.end(),
                               [](const auto& ptr) { return !ptr; }),
                nodes_.end());
+#ifdef DEBUG
+  DCHECK_EQ(accumulated_nodes_in_use,
+            nodes_in_use_.load(std::memory_order_relaxed));
+#endif  // DEBUG
 }
 
 bool PersistentRegion::IsCreationThread() {
@@ -147,7 +161,7 @@ void CrossThreadPersistentRegion::Iterate(RootVisitor& root_visitor) {
 
 size_t CrossThreadPersistentRegion::NodesInUse() const {
   // This method does not require a lock.
-  return PersistentRegionBase::NodesInUse();
+  return nodes_in_use_.load(std::memory_order_relaxed);
 }
 
 void CrossThreadPersistentRegion::ClearAllUsedNodes() {

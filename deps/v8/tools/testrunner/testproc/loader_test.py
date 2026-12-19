@@ -43,6 +43,36 @@ class LoadProcTest(unittest.TestCase):
       self.loader.result_for(None, None)
       self.assertEqual("empty", next(self.loader.tests, "empty"))
 
+  def test_react_to_result_after_stop(self):
+    self.loader.stop()
+    with self.send_test_return_values([]):  # _send_test never gets called
+      self.loader.result_for(None, None)
+      self.assertEqual(0, next(self.loader.tests))
+
+  @contextmanager
+  def stop_on_first_send(self):
+    """Simulates the pipeline stopping while the first test is sent."""
+
+    def stop_and_refuse(*args):
+      self.loader.stop()
+      return False
+
+    with patch(
+        'testrunner.testproc.loader.LoadProc._send_test',
+        side_effect=stop_and_refuse) as send_test:
+      yield
+    self.assertEqual(1, send_test.call_count)
+
+  def test_react_to_result_with_stop_while_sending(self):
+    with self.stop_on_first_send():
+      self.loader.result_for(None, None)
+      self.assertEqual(1, next(self.loader.tests))
+
+  def test_init_with_stop_while_sending(self):
+    with self.stop_on_first_send():
+      self.loader.load_initial_tests()
+      self.assertEqual(1, next(self.loader.tests))
+
   def test_init(self):
     with self.send_test_return_values([True] * 4):
       self.loader.load_initial_tests()

@@ -42,7 +42,8 @@ constexpr size_t SIG_ARRAY_SIZE = max_key_val(PLATFORM_SIGNALS) + 1;
 constexpr MessageMapper<SIG_ARRAY_SIZE, TOTAL_STR_LEN>
     signal_mapper(PLATFORM_SIGNALS);
 
-cpp::string_view build_signal_string(int sig_num, cpp::span<char> buffer) {
+cpp::string_view
+build_signal_string(int sig_num, cpp::span<char> buffer LIBC_LIFETIMEBOUND) {
   cpp::string_view base_str;
   if (sig_num >= SIGRTMIN && sig_num <= SIGRTMAX) {
     base_str = cpp::string_view("Real-time signal");
@@ -69,7 +70,8 @@ cpp::string_view get_signal_string(int sig_num) {
   return get_signal_string(sig_num, {signal_buffer, SIG_BUFFER_SIZE});
 }
 
-cpp::string_view get_signal_string(int sig_num, cpp::span<char> buffer) {
+cpp::string_view get_signal_string(int sig_num,
+                                   cpp::span<char> buffer LIBC_LIFETIMEBOUND) {
   auto opt_str = signal_mapper.get_str(sig_num);
   if (opt_str)
     return *opt_str;

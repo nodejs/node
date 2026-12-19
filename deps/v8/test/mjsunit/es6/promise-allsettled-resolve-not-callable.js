@@ -18,9 +18,7 @@ let iter = {
 Promise.resolve = "certainly not callable";
 
 testAsync(assert => {
-  assert.plan(2);
-  Promise.allSettled(iter).then(assert.unreachable, reason => {
-    assert.equals(true, reason instanceof TypeError);
-    assert.equals(0, getIteratorCount);
-  });
+  assert.plan(1);
+  assert.throwsAsync(Promise.allSettled(iter), TypeError);
 });
+assertEquals(0, getIteratorCount);

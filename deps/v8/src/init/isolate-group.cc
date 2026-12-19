@@ -72,16 +72,28 @@ class IsolateGroupAccessScope final {
 #ifdef V8_ENABLE_SANDBOX
 void IsolateGroup::BasePageTableEntry::SetMetadata(BasePage* metadata,
                                                    Isolate* isolate) {
-  metadata_ = metadata;
-  // Read-only and shared pages can be accessed from any isolate, mark the entry
-  // with the sentinel.
-  if (metadata &&
-      (metadata->IsReadOnlyPage() || metadata->is_writable_shared())) {
-    isolate_ =
-        reinterpret_cast<Isolate*>(kReadOnlyOrSharedEntryIsolateSentinel);
+  if (metadata == nullptr) {
+    // Clear `isolate_` before `metadata_`. Release on `metadata_` keeps the
+    // clear ordered after `isolate_` and pairs with `LoadAcquire()` in
+    // TSan `MemoryChunk::SynchronizedLoad()`. Clearing has no grace period for
+    // concurrent same-isolate teardown; it prevents cross-isolate reads and
+    // null-isolate matches.
+    isolate_.store(nullptr, std::memory_order_relaxed);
+    metadata_.store(nullptr, std::memory_order_release);
     return;
   }
-  isolate_ = isolate;
+  // Read-only and shared pages can be accessed from any isolate, mark the entry
+  // with the sentinel.
+  Isolate* entry_isolate = isolate;
+  if (metadata->IsReadOnlyPage() || metadata->is_writable_shared()) {
+    entry_isolate =
+        reinterpret_cast<Isolate*>(kReadOnlyOrSharedEntryIsolateSentinel);
+  }
+  // Store `metadata_` before release-storing `isolate_` so concurrent readers
+  // that acquire-load a matching `isolate_` are guaranteed to observe the new
+  // `metadata_` and its initialized fields.
+  metadata_.store(metadata, std::memory_order_relaxed);
+  isolate_.store(entry_isolate, std::memory_order_release);
 }
 #endif  // V8_ENABLE_SANDBOX
 
@@ -250,14 +262,16 @@ void IsolateGroup::Initialize(bool process_wide) {
   trusted_pointer_compression_cage_ = &reservation_;
   optimizing_compile_task_executor_ =
       std::make_unique<OptimizingCompileTaskExecutor>();
-  memory_pool_ = std::make_unique<MemoryPool>(
-      this, MemoryPool::Config{
-                .single_threaded = v8_flags.single_threaded,
-                .share_memory_on_teardown =
-                    v8_flags.memory_pool_share_memory_on_teardown,
-                .trace_gc_nvp = v8_flags.trace_gc_nvp,
-                .max_large_page_pool_size = v8_flags.max_large_page_pool_size,
-                .timeout_in_sec = v8_flags.memory_pool_timeout});
+  if (v8_flags.memory_pool) {
+    memory_pool_ = std::make_unique<MemoryPool>(
+        this, MemoryPool::Config{
+                  .single_threaded = v8_flags.single_threaded,
+                  .share_memory_on_teardown =
+                      v8_flags.memory_pool_share_memory_on_teardown,
+                  .trace_gc_nvp = v8_flags.trace_gc_nvp,
+                  .max_large_page_pool_size = v8_flags.max_large_page_pool_size,
+                  .timeout_in_sec = v8_flags.memory_pool_timeout});
+  }
 }
 #else   // !V8_COMPRESS_POINTERS
 void IsolateGroup::Initialize(bool process_wide) {
@@ -265,14 +279,16 @@ void IsolateGroup::Initialize(bool process_wide) {
   page_allocator_ = GetPlatformPageAllocator();
   optimizing_compile_task_executor_ =
       std::make_unique<OptimizingCompileTaskExecutor>();
-  memory_pool_ = std::make_unique<MemoryPool>(
-      this, MemoryPool::Config{
-                .single_threaded = v8_flags.single_threaded,
-                .share_memory_on_teardown =
-                    v8_flags.memory_pool_share_memory_on_teardown,
-                .trace_gc_nvp = v8_flags.trace_gc_nvp,
-                .max_large_page_pool_size = v8_flags.max_large_page_pool_size,
-                .timeout_in_sec = v8_flags.memory_pool_timeout});
+  if (v8_flags.memory_pool) {
+    memory_pool_ = std::make_unique<MemoryPool>(
+        this, MemoryPool::Config{
+                  .single_threaded = v8_flags.single_threaded,
+                  .share_memory_on_teardown =
+                      v8_flags.memory_pool_share_memory_on_teardown,
+                  .trace_gc_nvp = v8_flags.trace_gc_nvp,
+                  .max_large_page_pool_size = v8_flags.max_large_page_pool_size,
+                  .timeout_in_sec = v8_flags.memory_pool_timeout});
+  }
 }
 #endif  // V8_ENABLE_SANDBOX
 
@@ -460,8 +476,13 @@ void IsolateGroup::ReleaseDefault() {
   IsolateGroup* group = GetDefault();
   CHECK_EQ(group->reference_count_.load(), 1);
   CHECK(!group->has_shared_space_isolate());
-  group->Release();
   default_isolate_group_ = nullptr;
+#ifdef V8_COMPRESS_POINTERS_IN_MULTIPLE_CAGES
+  if (IsolateGroup::current() == group) {
+    IsolateGroup::set_current(nullptr);
+  }
+#endif
+  group->Release();
 }
 
 #ifdef V8_ENABLE_SANDBOX

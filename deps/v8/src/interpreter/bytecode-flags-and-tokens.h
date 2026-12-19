@@ -100,13 +100,17 @@ class ResolveEvalFlags {
  public:
   using LanguageModeBit = base::BitField<LanguageMode, 0, 1>;
   using PrivateNameLookupSkipsOuterClassBit = LanguageModeBit::Next<bool, 1>;
+  using SourceIsArgsArrayBit =
+      PrivateNameLookupSkipsOuterClassBit::Next<bool, 1>;
   static_assert(LanguageModeSize <= LanguageModeBit::kNumValues);
 
   static int Encode(LanguageMode language_mode,
-                    bool private_name_lookup_skips_outer_class) {
+                    bool private_name_lookup_skips_outer_class,
+                    bool source_is_args_array) {
     return LanguageModeBit::encode(language_mode) |
            PrivateNameLookupSkipsOuterClassBit::encode(
-               private_name_lookup_skips_outer_class);
+               private_name_lookup_skips_outer_class) |
+           SourceIsArgsArrayBit::encode(source_is_args_array);
   }
 
  private:

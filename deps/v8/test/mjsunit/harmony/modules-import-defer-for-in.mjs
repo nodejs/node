@@ -17,4 +17,3 @@ for (let prop in ns) {
 
 assertArrayEquals(['defer-1'], globalThis.eval_list);
 assertArrayEquals(['foo'], propList);
-

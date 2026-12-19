@@ -42,8 +42,10 @@
 #include "src/execution/vm-state-inl.h"
 #include "src/init/v8.h"
 #include "src/logging/log-file.h"
+#include "src/objects/cpp-heap-object-wrapper-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/profiler/cpu-profiler.h"
+#include "src/sandbox/cppheap-pointer-tag.h"
 #include "src/utils/ostreams.h"
 #include "src/utils/version.h"
 #include "test/unittests/test-utils.h"
@@ -292,7 +294,7 @@ class TestCodeEventHandler : public v8::CodeEventHandler {
 }  // namespace
 
 // Test for issue http://crbug.com/23768 in Chromium.
-// Heap can contain scripts with already disposed external sources.
+// Heap can contain scripts with a missing external string resource.
 // We need to verify that LogCompiledFunctions doesn't crash on them.
 namespace {
 
@@ -318,9 +320,9 @@ TEST_F(TestWithIsolate, Issue23768) {
   v8::Local<v8::Context> env = v8::Context::New(isolate());
   env->Enter();
 
-  SimpleExternalString source_ext_str("(function ext() {})();");
   v8::Local<v8::String> source =
-      v8::String::NewExternalTwoByte(isolate(), &source_ext_str)
+      v8::String::NewExternalTwoByte(
+          isolate(), new SimpleExternalString("(function ext() {})();"))
           .ToLocalChecked();
   // Script needs to have a name in order to trigger InitLineEnds execution.
   v8::Local<v8::String> origin =
@@ -331,9 +333,11 @@ TEST_F(TestWithIsolate, Issue23768) {
   i::DirectHandle<i::ExternalTwoByteString> i_source(
       i::Cast<i::ExternalTwoByteString>(*v8::Utils::OpenDirectHandle(*source)),
       i_isolate());
-  // This situation can happen if source was an external string disposed
-  // by its owner.
-  i_source->ReleaseResourceForTesting(i_isolate());
+  // Simulate a missing external string resource (possible via sandbox
+  // corruption of the wrapper handle).
+  i::CppHeapObjectWrapper(*i_source).SetCppHeapWrappable(
+      i_isolate(), nullptr, i::kExternalStringResourceTag);
+  CHECK_NULL(i_source->resource());
 
   // Must not crash.
   i_isolate()->v8_file_logger()->LogCompiledFunctions();

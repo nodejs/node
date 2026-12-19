@@ -67,7 +67,9 @@ RegisterAllocatorVerifier::RegisterAllocatorVerifier(
       assessments_(zone),
       outstanding_assessments_(zone),
       spill_slot_delta_(frame->GetTotalFrameSlotCount() -
-                        frame->GetSpillSlotCount()) {
+                        frame->GetSpillSlotCount()),
+      pending_worklist_(zone),
+      pending_seen_epoch_(sequence->InstructionBlockCount(), 0, zone) {
   constraints_.reserve(sequence->instructions().size());
   // TODO(dcarney): model unique constraints.
   // Construct OperandConstraints for all InstructionOperands, eliminating
@@ -360,13 +362,13 @@ void BlockAssessments::DropRegisters() {
   }
 }
 
-void BlockAssessments::CheckReferenceMap(const ReferenceMap* reference_map) {
+void BlockAssessments::CheckTaggedSlots(const GrowableBitVector* tagged_slots) {
   // First mark all existing reference stack spill slots as stale.
   for (auto pair : map()) {
     InstructionOperand op = pair.first;
     if (op.IsStackSlot()) {
       const LocationOperand* loc_op = LocationOperand::cast(&op);
-      // Only mark arguments that are spill slots as stale, the reference map
+      // Only mark arguments that are spill slots as stale; `tagged_slots`
       // doesn't track arguments or fixed stack slots, which are implicitly
       // tracked by the GC.
       if (CanBeTaggedOrCompressedPointer(loc_op->representation()) &&
@@ -376,14 +378,16 @@ void BlockAssessments::CheckReferenceMap(const ReferenceMap* reference_map) {
     }
   }
 
-  // Now remove any stack spill slots in the reference map from the list of
+  if (tagged_slots == nullptr) return;
+
+  // Now remove any stack spill slots recorded on the call from the list of
   // stale slots.
-  for (auto ref_map_operand : reference_map->reference_operands()) {
-    if (ref_map_operand.IsStackSlot()) {
-      auto pair = map().find(ref_map_operand);
-      CHECK(pair != map().end());
-      stale_ref_stack_slots().erase(pair->first);
-    }
+  for (int slot : *tagged_slots) {
+    AllocatedOperand op(LocationOperand::STACK_SLOT,
+                        MachineRepresentation::kTagged, slot);
+    auto pair = map().find(op);
+    CHECK(pair != map().end());
+    stale_ref_stack_slots().erase(pair->first);
   }
 }
 
@@ -485,19 +489,18 @@ void RegisterAllocatorVerifier::ValidatePendingAssessment(
   // When validating a pending assessment, it is possible some of the
   // assessments for the original operand (the one where the assessment was
   // created for first) are also pending. To avoid recursion, we use a work
-  // list. To deal with cycles, we keep a set of seen nodes.
-  Zone local_zone(zone()->allocator(), ZONE_NAME);
-  ZoneQueue<std::pair<const PendingAssessment*, int>> worklist(&local_zone);
-  ZoneSet<RpoNumber> seen(&local_zone);
-  worklist.push(std::make_pair(assessment, virtual_register));
-  seen.insert(block_id);
+  // list. To deal with cycles, we mark seen blocks in pending_seen_epoch_.
+  pending_worklist_.clear();
+  ++pending_current_epoch_;
+  DCHECK_NE(pending_current_epoch_, 0);
+  pending_worklist_.push_back({assessment, virtual_register});
+  pending_seen_epoch_[block_id.ToSize()] = pending_current_epoch_;
 
-  while (!worklist.empty()) {
-    auto work = worklist.front();
-    const PendingAssessment* current_assessment = work.first;
-    int current_virtual_register = work.second;
+  for (size_t head = 0; head < pending_worklist_.size(); ++head) {
+    // Copy by value, as push_back below may reallocate pending_worklist_.
+    auto [current_assessment, current_virtual_register] =
+        pending_worklist_[head];
     InstructionOperand current_operand = current_assessment->operand();
-    worklist.pop();
 
     const InstructionBlock* origin = current_assessment->origin();
     CHECK(origin->PredecessorCount() > 1 || !origin->phis().empty());
@@ -547,9 +550,9 @@ void RegisterAllocatorVerifier::ValidatePendingAssessment(
           // This happens if we have a diamond feeding into another one, and
           // the inner one never being used - other than for carrying the value.
           const PendingAssessment* next = PendingAssessment::cast(contribution);
-          auto [it, inserted] = seen.insert(pred);
-          if (inserted) {
-            worklist.push({next, expected});
+          if (pending_seen_epoch_[pred.ToSize()] != pending_current_epoch_) {
+            pending_seen_epoch_[pred.ToSize()] = pending_current_epoch_;
+            pending_worklist_.push_back({next, expected});
           }
           // Note that we do not want to finalize pending assessments at the
           // beginning of a block - which is the information we'd have
@@ -624,9 +627,7 @@ void RegisterAllocatorVerifier::VerifyGapMoves() {
       }
       if (instr->IsCall()) {
         block_assessments->DropRegisters();
-      }
-      if (instr->HasReferenceMap()) {
-        block_assessments->CheckReferenceMap(instr->reference_map());
+        block_assessments->CheckTaggedSlots(instr->tagged_slots());
       }
       for (size_t i = 0; i < instr->OutputCount(); ++i, ++count) {
         int virtual_register = op_constraints[count].virtual_register_;

@@ -188,6 +188,16 @@ void PageBackend::FreeNormalPageMemory(Address writeable_base) {
   page_pool_.Add(pmr);
 }
 
+void PageBackend::ReleaseNormalPageMemory(Address writeable_base) {
+  v8::base::MutexGuard guard(&mutex_);
+  PageMemoryRegion* pmr = page_memory_region_tree_.Lookup(writeable_base);
+  DCHECK_NOT_NULL(pmr);
+  page_memory_region_tree_.Remove(pmr);
+  auto size = normal_page_memory_regions_.erase(pmr);
+  USE(size);
+  DCHECK_EQ(1u, size);
+}
+
 Address PageBackend::TryAllocateLargePageMemory(size_t size) {
   v8::base::MutexGuard guard(&mutex_);
   auto pmr = CreateLargePageMemoryRegion(large_page_allocator_, size);

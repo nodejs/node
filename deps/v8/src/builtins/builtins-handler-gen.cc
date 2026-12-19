@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <iterator>
+
 #include "src/builtins/builtins-utils-gen.h"
 #include "src/builtins/builtins.h"
 #include "src/codegen/code-stub-assembler-inl.h"
@@ -114,14 +116,14 @@ void HandlerBuiltinsAssembler::DispatchForElementsKindTransition(
       ELEMENTS_KIND_TRANSITIONS(ELEMENTS_KINDS_CASE)
 #undef ELEMENTS_KINDS_CASE
   };
-  static_assert(arraysize(combined_elements_kinds) ==
-                arraysize(elements_kind_labels));
+  static_assert(std::size(combined_elements_kinds) ==
+                std::size(elements_kind_labels));
 
   TNode<Int32T> combined_elements_kind =
       Word32Or(Word32Shl(from_kind, Int32Constant(kBitsPerByte)), to_kind);
 
   Switch(combined_elements_kind, &if_unknown_type, combined_elements_kinds,
-         elements_kind_labels, arraysize(combined_elements_kinds));
+         elements_kind_labels, std::size(combined_elements_kinds));
 
 #define ELEMENTS_KINDS_CASE(FROM, TO) \
   BIND(&if_##FROM##_##TO);            \
@@ -253,12 +255,12 @@ void HandlerBuiltinsAssembler::DispatchByElementsKind(
       ELEMENTS_KINDS(ELEMENTS_KINDS_CASE)
 #undef ELEMENTS_KINDS_CASE
   };
-  static_assert(arraysize(elements_kinds) == arraysize(elements_kind_labels));
+  static_assert(std::size(elements_kinds) == std::size(elements_kind_labels));
 
   // TODO(mythria): Do not emit cases for typed elements kind when
   // handle_typed_elements is false to decrease the size of the jump table.
   Switch(elements_kind, &if_unknown_type, elements_kinds, elements_kind_labels,
-         arraysize(elements_kinds));
+         std::size(elements_kinds));
 
 #define ELEMENTS_KINDS_CASE(KIND)                            \
   BIND(&if_##KIND);                                          \
@@ -351,6 +353,11 @@ TF_BUILTIN(StoreFastElementIC_NoTransitionIgnoreTypedArrayOOB,
 
 TF_BUILTIN(StoreFastElementIC_NoTransitionHandleCOW, HandlerBuiltinsAssembler) {
   Generate_StoreFastElementIC(KeyedAccessStoreMode::kHandleCOW);
+}
+
+TF_BUILTIN(LoadIC_FunctionName, CodeStubAssembler) {
+  auto receiver = Parameter<JSFunction>(Descriptor::kReceiver);
+  Return(LoadJSFunctionName(receiver));
 }
 
 TF_BUILTIN(LoadIC_FunctionPrototype, CodeStubAssembler) {

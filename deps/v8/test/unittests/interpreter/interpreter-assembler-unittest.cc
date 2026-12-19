@@ -458,14 +458,11 @@ TARGET_TEST_F(InterpreterAssemblerTest, CallRuntime) {
         Matcher<c::Node*> function_table = c::IsExternalConstant(
             ExternalReference::runtime_function_table_address_for_unittests(
                 isolate()));
-        Matcher<c::Node*> function =
-            c::IsIntPtrAdd(function_table,
-                           c::IsChangeUint32ToWord(c::IsInt32Mul(
-                               Eq(function_id),
-                               c::IsInt32Constant(sizeof(Runtime::Function)))));
+        Matcher<c::Node*> function_offset =
+            c::IsWordShl(c::IsChangeUint32ToWord(Eq(function_id)),
+                         c::IsIntPtrConstant(kSystemPointerSizeLog2));
         Matcher<c::Node*> function_entry =
-            m.IsLoad(MachineType::Pointer(), function,
-                     c::IsIntPtrConstant(offsetof(Runtime::Function, entry)));
+            m.IsLoad(MachineType::Pointer(), function_table, function_offset);
 
         c::Node* call_runtime =
             m.CallRuntimeN(function_id, context, registers, result_size);

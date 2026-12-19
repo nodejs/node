@@ -31,7 +31,6 @@
 #include "src/wasm/effect-handler.h"
 
 #if V8_ENABLE_WEBASSEMBLY
-#include "src/wasm/leb-helper.h"
 #include "src/wasm/wasm-deopt-data.h"
 #endif
 
@@ -53,6 +52,23 @@ class CodeGenerator::JumpTable final : public ZoneObject {
   JumpTable* const next_;
   base::Vector<Label*> const targets_;
 };
+
+namespace {
+
+SafepointTableBuilder::LazyDeoptSupport GetLazyDeoptSupport(
+    InstructionSequence* instructions) {
+  for (int i = 0, count = instructions->GetDeoptimizationEntryCount();
+       i < count; ++i) {
+    DeoptimizeKind kind = instructions->GetDeoptimizationEntry(i).kind();
+    if (kind == DeoptimizeKind::kLazy ||
+        kind == DeoptimizeKind::kLazyAfterFastCall) {
+      return SafepointTableBuilder::LazyDeoptSupport::kYes;
+    }
+  }
+  return SafepointTableBuilder::LazyDeoptSupport::kNo;
+}
+
+}  // namespace
 
 CodeGenerator::CodeGenerator(Zone* codegen_zone, Frame* frame, Linkage* linkage,
                              InstructionSequence* instructions,
@@ -79,7 +95,7 @@ CodeGenerator::CodeGenerator(Zone* codegen_zone, Frame* frame, Linkage* linkage,
       masm_(isolate, codegen_zone, options, CodeObjectRequired{false},
             std::unique_ptr<AssemblerBuffer>{}),
       resolver_(this),
-      safepoints_(codegen_zone),
+      safepoints_(codegen_zone, GetLazyDeoptSupport(instructions)),
       handlers_(codegen_zone),
       deoptimization_exits_(codegen_zone),
       protected_deoptimization_literals_(codegen_zone),
@@ -367,6 +383,8 @@ void CodeGenerator::AssembleCode() {
   if (ools_) {
     masm()->RecordComment("-- Out of line code --");
     for (OutOfLineCode* ool = ools_; ool; ool = ool->next()) {
+      unwinding_info_writer_.RestoreState(masm()->pc_offset(),
+                                          ool->unwinding_state());
       masm()->bind(ool->entry());
       ool->Generate();
       if (ool->exit()->is_bound()) masm()->jmp(ool->exit());
@@ -417,6 +435,8 @@ void CodeGenerator::AssembleCode() {
     for (DeoptimizationExit* exit : deoptimization_exits_) {
       if (exit->emitted()) continue;
       exit->set_deoptimization_id(next_deoptimization_id_++);
+      unwinding_info_writer_.RestoreState(masm()->pc_offset(),
+                                          exit->unwinding_state());
       result_ = AssembleDeoptimizerCall(exit);
       if (result_ != kSuccess) return;
 
@@ -613,29 +633,26 @@ bool CodeGenerator::IsNextInAssemblyOrder(RpoNumber block) const {
       .IsNext(instructions()->InstructionBlockAt(block)->ao_number());
 }
 
-void CodeGenerator::RecordSafepoint(ReferenceMap* references, int pc_offset) {
+void CodeGenerator::RecordSafepoint(const Instruction* instr, int pc_offset) {
+  DCHECK(instr->IsCall());
+  const GrowableBitVector* tagged_slots = instr->tagged_slots();
+  if (frame()->tagged_slots().IsEmpty() && tagged_slots == nullptr) {
+    safepoints()->DefineEmptySafepoint(masm(), pc_offset);
+    return;
+  }
+
   auto safepoint = safepoints()->DefineSafepoint(masm(), pc_offset);
-
+  // Both calls union into `safepoint` (whole-frame StackSlots + call spills).
   safepoint.DefineTaggedStackSlots(frame()->tagged_slots());
-
-  int frame_header_offset = frame()->GetFixedSlotCount();
-  for (const InstructionOperand& operand : references->reference_operands()) {
-    if (operand.IsStackSlot()) {
-      int index = LocationOperand::cast(operand).index();
-      DCHECK_LE(0, index);
-      // We might index values in the fixed part of the frame (i.e. the
-      // closure pointer or the context pointer); these are not spill slots
-      // and therefore don't work with the SafepointTable currently, but
-      // we also don't need to worry about them, since the GC has special
-      // knowledge about those fields anyway.
-      if (index < frame_header_offset) continue;
-      safepoint.DefineTaggedStackSlot(index);
-    }
+  if (tagged_slots != nullptr) {
+    // `PopulateReferenceMaps` already skips fixed and incoming-argument slots.
+    DCHECK_GE(*tagged_slots->begin(), frame()->GetFixedSlotCount());
+    safepoint.DefineTaggedStackSlots(*tagged_slots);
   }
 }
 
 void CodeGenerator::RecordSafepointWithoutTaggedSlots() {
-  safepoints()->DefineSafepoint(masm());
+  safepoints()->DefineEmptySafepoint(masm());
 }
 
 bool CodeGenerator::IsMaterializableFromRoot(Handle<HeapObject> object,
@@ -689,6 +706,7 @@ void CodeGenerator::GetPushCompatibleMoves(Instruction* instr,
     ParallelMove* parallel_move = instr->GetParallelMove(inner_pos);
     if (parallel_move != nullptr) {
       for (auto move : *parallel_move) {
+        if (move->IsRedundantForCodegen()) continue;
         InstructionOperand source = move->source();
         InstructionOperand destination = move->destination();
         // If there are any moves from slots that will be overridden by pushes,
@@ -810,6 +828,65 @@ RpoNumber CodeGenerator::ComputeBranchInfo(BranchInfo* branch,
   branch->hinted = static_cast<bool>(BranchHintField::decode(instr->opcode()));
   branch->fallthru = IsNextInAssemblyOrder(false_rpo);
   return RpoNumber::Invalid();
+}
+
+namespace {
+
+// Returns the number of inputs of a compare {instr} that are operands of the
+// compare itself rather than of its flags continuation.
+size_t CompareOperandCount(Instruction* instr) {
+  switch (instr->flags_mode()) {
+    case kFlags_branch:
+      return instr->InputCount() - kBranchEndOffsetOfTrueBlock;
+    case kFlags_deoptimize:
+      return DeoptFrameStateOffsetField::decode(instr->opcode());
+    case kFlags_select:
+      // The inputs end with the two values to select from.
+      return instr->InputCount() - 2;
+    case kFlags_trap:
+      // The inputs end with the trap id.
+      return instr->InputCount() - 1;
+    default:
+      return 0;
+  }
+}
+
+}  // namespace
+
+bool CodeGenerator::FlagsAlreadySet(Instruction* instr) {
+  // A branch leaves the flags alone, so a compare that starts a block whose
+  // only predecessor ends with the same compare would recompute the flags it
+  // already has. This requires that nothing, such as a gap move that reloads
+  // an operand, has been emitted in the block yet.
+  const InstructionBlock* block =
+      instructions()->InstructionBlockAt(current_block_);
+  size_t count = CompareOperandCount(instr);
+  if (count == 0 || block->PredecessorCount() != 1 ||
+      GetLabel(current_block_)->pos() != masm()->pc_offset()) {
+    return false;
+  }
+  DCHECK_EQ(instr->OutputCount(), instr->flags_mode() == kFlags_select ? 1 : 0);
+  const InstructionBlock* pred =
+      instructions()->InstructionBlockAt(block->predecessors()[0]);
+  Instruction* prev =
+      instructions()->InstructionAt(pred->last_instruction_index());
+  if (prev->arch_opcode() != instr->arch_opcode() ||
+      prev->addressing_mode() != instr->addressing_mode() ||
+      prev->flags_mode() != kFlags_branch ||
+      CompareOperandCount(prev) != count) {
+    return false;
+  }
+  for (size_t k = 0; k < count; ++k) {
+    InstructionOperand* a = prev->InputAt(k);
+    InstructionOperand* b = instr->InputAt(k);
+    if (a->EqualsCanonicalized(*b)) continue;
+    if (!a->IsImmediate() || !b->IsImmediate() ||
+        instructions()->GetImmediate(ImmediateOperand::cast(a)) !=
+            instructions()->GetImmediate(ImmediateOperand::cast(b))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 CodeGenerator::CodeGenResult CodeGenerator::AssembleInstruction(
@@ -1105,11 +1182,11 @@ Handle<DeoptimizationData> CodeGenerator::GenerateDeoptimizationData(
 
   if (info->is_osr()) {
     DCHECK_LE(0, osr_pc_offset_);
-    data->SetOsrBytecodeOffset(Smi::FromInt(info_->osr_offset().ToInt()));
+    DCHECK(info->has_bytecode_array());
+    data->SetOsrBytecodeArray(*info->bytecode_array());
     data->SetOsrPcOffset(Smi::FromInt(osr_pc_offset_));
   } else {
-    BytecodeOffset osr_offset = BytecodeOffset::None();
-    data->SetOsrBytecodeOffset(Smi::FromInt(osr_offset.ToInt()));
+    data->SetOsrBytecodeArray(Smi::zero());
     data->SetOsrPcOffset(Smi::FromInt(-1));
   }
 
@@ -1186,30 +1263,28 @@ base::UniqueArray<uint8_t> CodeGenerator::GenerateWasmDeoptimizationData() {
   return result;
 }
 
-base::UniqueArray<uint8_t> CodeGenerator::GenerateWasmEffectHandlers() {
-  size_t size = 0;
+base::UniqueArray<wasm::EffectHandlerEntry>
+CodeGenerator::GenerateWasmEffectHandlers() {
+  if (effect_handlers_.empty()) return {};
+  // Preserve source order within each call site (first matching tag wins).
+  base::UniqueArray<wasm::EffectHandlerEntry> entries =
+      base::UniqueArray<wasm::EffectHandlerEntry>::NewForOverwrite(
+          effect_handlers_.size());
   for (size_t i = 0; i < effect_handlers_.size(); ++i) {
-    size += wasm::LEBHelper::sizeof_u32v(effect_handlers_[i].pc_offset);
-    size += wasm::LEBHelper::sizeof_u32v(
-        effect_handlers_[i].tag_and_kind.raw_value());
-    if (!effect_handlers_[i].tag_and_kind.is_switch()) {
-      size += wasm::LEBHelper::sizeof_u32v(effect_handlers_[i].handler->pos());
-      size += wasm::LEBHelper::sizeof_u32v(effect_handlers_[i].sig.index);
+    const EffectHandlerInfo& info = effect_handlers_[i];
+    // Verify every slot reserved by InstructionSelector was populated.
+    CHECK_GE(info.pc_offset, 0);
+    int32_t handler_delta = 0;
+    if (!info.tag_and_kind.is_switch()) {
+      DCHECK(info.handler->is_bound());
+      DCHECK_GE(info.handler->pos(), 0);
+      int64_t delta = static_cast<int64_t>(info.handler->pos()) -
+                      static_cast<int64_t>(info.pc_offset);
+      handler_delta = base::checked_cast<int32_t>(delta);
     }
+    entries[i] = {info.tag_and_kind, handler_delta, info.cont_sig};
   }
-  auto bytes = base::UniqueArray<uint8_t>::New(size);
-  uint8_t* ptr = bytes.data();
-  for (size_t i = 0; i < effect_handlers_.size(); ++i) {
-    wasm::LEBHelper::write_u32v(&ptr, effect_handlers_[i].pc_offset);
-    wasm::LEBHelper::write_u32v(&ptr,
-                                effect_handlers_[i].tag_and_kind.raw_value());
-    if (!effect_handlers_[i].tag_and_kind.is_switch()) {
-      wasm::LEBHelper::write_u32v(&ptr, effect_handlers_[i].handler->pos());
-      wasm::LEBHelper::write_u32v(&ptr, effect_handlers_[i].sig.index);
-    }
-  }
-  DCHECK_EQ(ptr, bytes.end());
-  return bytes;
+  return entries;
 }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
@@ -1227,32 +1302,50 @@ void CodeGenerator::AssemblePlaceHolderForLazyDeopt(Instruction* instr) {
 void CodeGenerator::RecordCallPosition(Instruction* instr) {
   const bool needs_frame_state =
       instr->HasCallDescriptorFlag(CallDescriptor::kNeedsFrameState);
-  RecordSafepoint(instr->reference_map());
+  RecordSafepoint(instr);
 
   InstructionOperandConverter i(this, instr);
   int index = static_cast<int>(instr->InputCount()) - 1;
 #if V8_ENABLE_WEBASSEMBLY
   if (instr->HasCallDescriptorFlag(CallDescriptor::kHasEffectHandler)) {
+    uint32_t entry_index =
+        static_cast<uint32_t>(i.ToConstant(instr->InputAt(index--)).ToInt32());
     int num_handlers = i.ToConstant(instr->InputAt(index)).ToInt32();
+    // A zero-entry slice would silently point at the next site's entries.
+    CHECK_GT(num_handlers, 0);
+    size_t slice_end = size_t{entry_index} + num_handlers;
+    if (slice_end > effect_handlers_.size()) {
+      effect_handlers_.resize(slice_end);
+    }
+    // {handler_delta} is computed relative to pc_offset_for_safepoint(), which
+    // matches the call's return address on every architecture (including
+    // x64/ia32's push+jmp for BypassesReturnAddressPrediction builtins and the
+    // recorded safepoint PC on PPC/RISC-V/MIPS64/LoongArch).
+    int call_return_pc_offset = masm()->pc_offset_for_safepoint();
     // Start from the first handler, order matters.
-    for (int handler_idx = index - 3 * num_handlers; handler_idx < index;
-         handler_idx += 3) {
+    constexpr int kInputsPerHandler = 3;
+    size_t out_idx = entry_index;
+    for (int handler_idx = index - kInputsPerHandler * num_handlers;
+         handler_idx < index; handler_idx += kInputsPerHandler, ++out_idx) {
+      CHECK_EQ(effect_handlers_[out_idx].pc_offset, -1);
       wasm::EffectHandlerTagIndex tag_index = wasm::EffectHandlerTagIndex(
           i.ToConstant(instr->InputAt(handler_idx + 2)).ToInt32());
-
+      if (handler_idx + kInputsPerHandler >= index) {
+        tag_index.set_is_last(true);
+      }
+      Label* handler_label = nullptr;
+      wasm::CanonicalTypeIndex cont_sig = wasm::CanonicalTypeIndex::Invalid();
       if (!tag_index.is_switch()) {
-        wasm::CanonicalTypeIndex sig{static_cast<uint32_t>(
+        cont_sig = wasm::CanonicalTypeIndex{static_cast<uint32_t>(
             i.ToConstant(instr->InputAt(handler_idx + 1)).ToInt32())};
         RpoNumber handler_rpo =
             i.ToConstant(instr->InputAt(handler_idx)).ToRpoNumber();
-        effect_handlers_.emplace_back(tag_index, GetLabel(handler_rpo),
-                                      masm()->pc_offset(), sig);
-      } else {
-        effect_handlers_.emplace_back(tag_index, nullptr, masm()->pc_offset(),
-                                      wasm::CanonicalTypeIndex::Invalid());
+        handler_label = GetLabel(handler_rpo);
       }
+      effect_handlers_[out_idx] = {handler_label, tag_index,
+                                   call_return_pc_offset, cont_sig};
     }
-    index = index - 3 * num_handlers - 1;
+    index = index - kInputsPerHandler * num_handlers - 1;
   }
 #endif
   if (instr->HasCallDescriptorFlag(CallDescriptor::kHasExceptionHandler)) {
@@ -1486,10 +1579,11 @@ DeoptimizationExit* CodeGenerator::BuildTranslation(
       current_source_position_, descriptor->bailout_id(), translation_index,
       pc_offset, entry.kind(), entry.reason(),
 #ifdef DEBUG
-      entry.node_id());
+      entry.node_id(),
 #else   // DEBUG
-      0);
+      0,
 #endif  // DEBUG
+      unwinding_info_writer_.CurrentState());
   if (immediate_args_count != 0) {
     auto immediate_args = zone()->New<ZoneVector<ImmediateOperand*>>(zone());
     InstructionOperandIterator imm_iter(
@@ -1510,11 +1604,9 @@ void CodeGenerator::AddTranslationForOperand(Instruction* instr,
   if (op->IsStackSlot()) {
     if (type.representation() == MachineRepresentation::kBit) {
       translations_.StoreBoolStackSlot(LocationOperand::cast(op)->index());
-    } else if (type == MachineType::Int8() || type == MachineType::Int16() ||
-               type == MachineType::Int32()) {
+    } else if (type == MachineType::Int32()) {
       translations_.StoreInt32StackSlot(LocationOperand::cast(op)->index());
-    } else if (type == MachineType::Uint8() || type == MachineType::Uint16() ||
-               type == MachineType::Uint32()) {
+    } else if (type == MachineType::Uint32()) {
       translations_.StoreUint32StackSlot(LocationOperand::cast(op)->index());
     } else if (type == MachineType::Int64()) {
       translations_.StoreInt64StackSlot(LocationOperand::cast(op)->index());
@@ -1557,11 +1649,9 @@ void CodeGenerator::AddTranslationForOperand(Instruction* instr,
     InstructionOperandConverter converter(this, instr);
     if (type.representation() == MachineRepresentation::kBit) {
       translations_.StoreBoolRegister(converter.ToRegister(op));
-    } else if (type == MachineType::Int8() || type == MachineType::Int16() ||
-               type == MachineType::Int32()) {
+    } else if (type == MachineType::Int32()) {
       translations_.StoreInt32Register(converter.ToRegister(op));
-    } else if (type == MachineType::Uint8() || type == MachineType::Uint16() ||
-               type == MachineType::Uint32()) {
+    } else if (type == MachineType::Uint32()) {
       translations_.StoreUint32Register(converter.ToRegister(op));
     } else if (type == MachineType::Int64()) {
       translations_.StoreInt64Register(converter.ToRegister(op));
@@ -1602,6 +1692,11 @@ void CodeGenerator::AddTranslationForOperand(Instruction* instr,
     CHECK(op->IsImmediate());
     InstructionOperandConverter converter(this, instr);
     Constant constant = converter.ToConstant(op);
+    if (type.representation() == MachineRepresentation::kNone) {
+      DCHECK_EQ(FrameStateDescriptor::kImpossibleValue, constant.ToInt32());
+      translations_.StoreOptimizedOut();
+      return;
+    }
     DeoptimizationLiteral literal;
 
 #if V8_ENABLE_WEBASSEMBLY
@@ -1654,12 +1749,7 @@ void CodeGenerator::AddTranslationForOperand(Instruction* instr,
             literal = DeoptimizationLiteral(isolate()->factory()->true_value());
           }
         } else {
-          DCHECK(type == MachineType::Int32() ||
-                 type == MachineType::Uint32() ||
-                 type.representation() == MachineRepresentation::kWord32 ||
-                 type.representation() == MachineRepresentation::kNone);
-          DCHECK(type.representation() != MachineRepresentation::kNone ||
-                 constant.ToInt32() == FrameStateDescriptor::kImpossibleValue);
+          CHECK_EQ(type.representation(), MachineRepresentation::kWord32);
           if (type == MachineType::Uint32()) {
             literal = DeoptimizationLiteral(
                 static_cast<double>(static_cast<uint32_t>(constant.ToInt32())));
@@ -1739,11 +1829,35 @@ DeoptimizationExit* CodeGenerator::AddDeoptimizationExit(
 }
 
 OutOfLineCode::OutOfLineCode(CodeGenerator* gen)
-    : frame_(gen->frame()), masm_(gen->masm()), next_(gen->ools_) {
+    : frame_(gen->frame()),
+      masm_(gen->masm()),
+      next_(gen->ools_),
+      unwinding_state_(gen->unwinding_info_writer_.CurrentState()) {
   gen->ools_ = this;
 }
 
 OutOfLineCode::~OutOfLineCode() = default;
+
+#if V8_ENABLE_WEBASSEMBLY
+namespace {
+class OutOfLineWasmSignatureMismatch final : public OutOfLineCode {
+ public:
+  using OutOfLineCode::OutOfLineCode;
+
+  void Generate() final { masm()->Abort(AbortReason::kWasmSignatureMismatch); }
+};
+}  // namespace
+
+Label* CodeGenerator::WasmSignatureMismatchLabel() {
+  if (!V8_ENABLE_SANDBOX_BOOL) return nullptr;
+  if (ool_wasm_signature_mismatch_ == nullptr) {
+    // Uses the first caller's unwinding state (fine; Abort never returns).
+    ool_wasm_signature_mismatch_ =
+        zone()->New<OutOfLineWasmSignatureMismatch>(this);
+  }
+  return ool_wasm_signature_mismatch_->entry();
+}
+#endif  // V8_ENABLE_WEBASSEMBLY
 
 }  // namespace compiler
 }  // namespace internal

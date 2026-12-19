@@ -188,18 +188,30 @@ protocol::DictionaryValue* V8InspectorSessionImpl::agentState(
 }
 
 std::unique_ptr<StringBuffer> V8InspectorSessionImpl::serializeForFrontend(
-    std::unique_ptr<protocol::Serializable> message) {
+    std::unique_ptr<protocol::Serializable> message,
+    std::optional<int> callId) {
   std::vector<uint8_t> cbor = message->Serialize();
   DCHECK(CheckCBORMessage(SpanFrom(cbor)).ok());
   if (use_binary_protocol_) return StringBufferFrom(std::move(cbor));
   std::vector<uint8_t> json;
-  CHECK(ConvertCBORToJSON(SpanFrom(cbor), &json).ok());
+  v8_crdtp::Status status = ConvertCBORToJSON(SpanFrom(cbor), &json);
+  if (status.error == v8_crdtp::Error::CBOR_STACK_LIMIT_EXCEEDED &&
+      callId.has_value()) {
+    return serializeForFrontend(
+        v8_crdtp::CreateErrorResponse(
+            callId.value(), v8_crdtp::DispatchResponse::ServerError(
+                                "Failed to convert response to JSON: " +
+                                status.ToASCIIString())),
+        std::nullopt);
+  }
+  CHECK(status.ok());
   return StringBufferFrom(std::move(json));
 }
 
 void V8InspectorSessionImpl::SendProtocolResponse(
     int callId, std::unique_ptr<protocol::Serializable> message) {
-  m_channel->sendResponse(callId, serializeForFrontend(std::move(message)));
+  m_channel->sendResponse(callId,
+                          serializeForFrontend(std::move(message), callId));
 }
 
 void V8InspectorSessionImpl::SendProtocolNotification(
@@ -385,8 +397,6 @@ void V8InspectorSessionImpl::reportAllContexts(V8RuntimeAgentImpl* agent) {
 
 void V8InspectorSessionImpl::dispatchProtocolMessage(
     StringView message, StringView associated_data) {
-  v8::Isolate::AllowJavascriptExecutionScope allow_script(
-      m_inspector->isolate());
   KeepSessionAliveScope keepAlive(*this);
 
   using v8_crdtp::span;

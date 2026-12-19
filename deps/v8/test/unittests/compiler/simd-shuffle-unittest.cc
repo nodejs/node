@@ -751,6 +751,74 @@ TEST_F(SimdShuffleTest, CanonicalMatchers) {
   }
 }
 
+TEST_F(SimdShuffleTest, CanonicalMatchersSwizzle) {
+  using CanonicalShuffle = SimdShuffle::CanonicalShuffle;
+  using CanonicalShufflePair =
+      std::pair<CanonicalShuffle, const std::array<uint8_t, kSimd128Size>>;
+  constexpr auto swizzle_shuffles = std::to_array<CanonicalShufflePair>({
+      {CanonicalShuffle::kS64x2Even,
+       {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7}},
+      {CanonicalShuffle::kS64x2Odd,
+       {8, 9, 10, 11, 12, 13, 14, 15, 8, 9, 10, 11, 12, 13, 14, 15}},
+      {CanonicalShuffle::kS32x4InterleaveLowHalves,
+       {0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 6, 7}},
+      {CanonicalShuffle::kS32x4InterleaveHighHalves,
+       {8, 9, 10, 11, 8, 9, 10, 11, 12, 13, 14, 15, 12, 13, 14, 15}},
+      {CanonicalShuffle::kS32x4Even,
+       {0, 1, 2, 3, 8, 9, 10, 11, 0, 1, 2, 3, 8, 9, 10, 11}},
+      {CanonicalShuffle::kS32x4Odd,
+       {4, 5, 6, 7, 12, 13, 14, 15, 4, 5, 6, 7, 12, 13, 14, 15}},
+      {CanonicalShuffle::kS32x4TransposeEven,
+       {0, 1, 2, 3, 0, 1, 2, 3, 8, 9, 10, 11, 8, 9, 10, 11}},
+      {CanonicalShuffle::kS32x4TransposeOdd,
+       {4, 5, 6, 7, 4, 5, 6, 7, 12, 13, 14, 15, 12, 13, 14, 15}},
+      {CanonicalShuffle::kS16x8InterleaveLowHalves,
+       {0, 1, 0, 1, 2, 3, 2, 3, 4, 5, 4, 5, 6, 7, 6, 7}},
+      {CanonicalShuffle::kS16x8InterleaveHighHalves,
+       {8, 9, 8, 9, 10, 11, 10, 11, 12, 13, 12, 13, 14, 15, 14, 15}},
+      {CanonicalShuffle::kS16x8Even,
+       {0, 1, 4, 5, 8, 9, 12, 13, 0, 1, 4, 5, 8, 9, 12, 13}},
+      {CanonicalShuffle::kS16x8Odd,
+       {2, 3, 6, 7, 10, 11, 14, 15, 2, 3, 6, 7, 10, 11, 14, 15}},
+      {CanonicalShuffle::kS16x8TransposeEven,
+       {0, 1, 0, 1, 4, 5, 4, 5, 8, 9, 8, 9, 12, 13, 12, 13}},
+      {CanonicalShuffle::kS16x8TransposeOdd,
+       {2, 3, 2, 3, 6, 7, 6, 7, 10, 11, 10, 11, 14, 15, 14, 15}},
+      {CanonicalShuffle::kS8x16InterleaveLowHalves,
+       {0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7}},
+      {CanonicalShuffle::kS8x16InterleaveHighHalves,
+       {8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15}},
+      {CanonicalShuffle::kS8x16Even,
+       {0, 2, 4, 6, 8, 10, 12, 14, 0, 2, 4, 6, 8, 10, 12, 14}},
+      {CanonicalShuffle::kS8x16Odd,
+       {1, 3, 5, 7, 9, 11, 13, 15, 1, 3, 5, 7, 9, 11, 13, 15}},
+      {CanonicalShuffle::kS8x16TransposeEven,
+       {0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 10, 10, 12, 12, 14, 14}},
+      {CanonicalShuffle::kS8x16TransposeOdd,
+       {1, 1, 3, 3, 5, 5, 7, 7, 9, 9, 11, 11, 13, 13, 15, 15}},
+  });
+
+  for (const auto& [canonical, shuffle] : swizzle_shuffles) {
+    EXPECT_EQ(CanonicalShuffle::kUnknown,
+              SimdShuffle::TryMatchCanonical(shuffle, /*is_swizzle=*/false));
+    EXPECT_EQ(canonical,
+              SimdShuffle::TryMatchCanonical(shuffle, /*is_swizzle=*/true));
+  }
+
+  // Sentinel bytes (0xFF) in half/quarter canonical patterns must never match
+  // byte index 15 when `is_swizzle` is true.
+  constexpr std::array<uint8_t, kSimd128HalfSize> half_sentinel_collision = {
+      0, 8, 0, 8, 15, 15, 15, 15};
+  EXPECT_EQ(CanonicalShuffle::kUnknown,
+            SimdShuffle::TryMatchCanonical(half_sentinel_collision,
+                                           /*is_swizzle=*/true));
+  constexpr std::array<uint8_t, kSimd128Size> full_sentinel_collision = {
+      0, 2, 4, 6, 0, 2, 4, 6, 15, 15, 15, 15, 15, 15, 15, 15};
+  EXPECT_EQ(CanonicalShuffle::kUnknown,
+            SimdShuffle::TryMatchCanonical(full_sentinel_collision,
+                                           /*is_swizzle=*/true));
+}
+
 TEST_F(SimdShuffleTest, CanonicalHalfSizeMatchers) {
   using CanonicalShuffle = SimdShuffle::CanonicalShuffle;
   using CanonicalHalfShufflePair =

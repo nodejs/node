@@ -6,12 +6,17 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
+#include <iterator>
 #include <memory>
 #include <queue>
+#include <sstream>
 #include <string_view>
 
 #include "src/api/api-inl.h"
+#include "src/base/bits.h"
 #include "src/base/enum-set.h"
+#include "src/base/numerics/checked_math.h"
 #include "src/base/platform/mutex.h"
 #include "src/base/platform/semaphore.h"
 #include "src/base/platform/time.h"
@@ -20,10 +25,12 @@
 #include "src/compiler/wasm-compiler.h"
 #include "src/debug/debug.h"
 #include "src/handles/global-handles-inl.h"
+#include "src/init/v8.h"
 #include "src/logging/counters.h"
 #include "src/logging/metrics.h"
 #include "src/objects/managed.h"
 #include "src/tracing/trace-event.h"
+#include "src/wasm/baseline/liftoff-compiler.h"
 #include "src/wasm/code-space-access.h"
 #include "src/wasm/compilation-environment-inl.h"
 #include "src/wasm/jump-table-assembler.h"
@@ -98,7 +105,8 @@ class V8_NODISCARD BackgroundCompileScope {
 
 enum CompilationPhase {
   kBlockingLiftoff = 0,
-  kNonblocking = 1,
+  kBlockingTurbofan = 1,
+  kNonblocking = 2,
   kNumPhases = kNonblocking + 1
 };
 
@@ -113,9 +121,9 @@ class CompilationUnitQueues {
   };
 
   explicit CompilationUnitQueues(int num_imported_functions,
-                                 int num_declared_functions)
+                                 int num_defined_functions)
       : num_imported_functions_(num_imported_functions),
-        num_declared_functions_(num_declared_functions) {
+        num_defined_functions_(num_defined_functions) {
     // Add one first queue, to add units to.
     queues_.emplace_back(std::make_unique<QueueImpl>(0));
 
@@ -127,11 +135,11 @@ class CompilationUnitQueues {
 #endif
 
     top_tier_compiled_ =
-        std::make_unique<std::atomic<bool>[]>(num_declared_functions);
+        std::make_unique<std::atomic<bool>[]>(num_defined_functions);
 
 #if !defined(__cpp_lib_atomic_value_initialization) || \
     __cpp_lib_atomic_value_initialization < 201911L
-    for (int i = 0; i < num_declared_functions; i++) {
+    for (int i = 0; i < num_defined_functions; i++) {
       std::atomic_init(&top_tier_compiled_.get()[i], false);
     }
 #endif
@@ -139,16 +147,13 @@ class CompilationUnitQueues {
 
   Queue* GetQueueForTask(int task_id) {
     int required_queues = task_id + 1;
-    {
-      base::MutexGuard queues_guard{&queues_mutex_};
-      if (V8_LIKELY(static_cast<int>(queues_.size()) >= required_queues)) {
-        return queues_[task_id].get();
-      }
+    base::MutexGuard queues_guard{&queues_mutex_};
+    int num_queues = static_cast<int>(queues_.size());
+    if (V8_LIKELY(num_queues >= required_queues)) {
+      return queues_[task_id].get();
     }
 
     // Otherwise increase the number of queues.
-    base::MutexGuard queues_guard{&queues_mutex_};
-    int num_queues = static_cast<int>(queues_.size());
     while (num_queues < required_queues) {
       int steal_from = num_queues + 1;
       queues_.emplace_back(std::make_unique<QueueImpl>(steal_from));
@@ -163,7 +168,7 @@ class CompilationUnitQueues {
     // should not happen *too* often. Thus aim for 4-8 publishes per thread, but
     // distribute it such that publishing is likely to happen at different
     // times.
-    int units_per_thread = num_declared_functions_ / num_queues;
+    int units_per_thread = num_defined_functions_ / num_queues;
     int min = std::max(10, units_per_thread / 8);
     int queue_id = 0;
     for (auto& queue : queues_) {
@@ -189,28 +194,21 @@ class CompilationUnitQueues {
   }
 
   void AddUnits(base::Vector<WasmCompilationUnit> blocking_liftoff_units,
+                base::Vector<WasmCompilationUnit> blocking_turbofan_units,
                 base::Vector<WasmCompilationUnit> nonblocking_units,
                 const WasmModule* module) {
-    DCHECK_LT(0, blocking_liftoff_units.size() + nonblocking_units.size());
+    DCHECK_LT(0, blocking_liftoff_units.size() +
+                     blocking_turbofan_units.size() + nonblocking_units.size());
     // Add to the individual queues in a round-robin fashion. No special care is
     // taken to balance them; they will be balanced by work stealing.
-    QueueImpl* queue;
-    {
-      int queue_to_add = next_queue_to_add.load(std::memory_order_relaxed);
-      base::MutexGuard queues_guard{&queues_mutex_};
-      while (!next_queue_to_add.compare_exchange_weak(
-          queue_to_add, next_task_id(queue_to_add, queues_.size()),
-          std::memory_order_relaxed)) {
-        // Retry with updated {queue_to_add}.
-      }
-      queue = queues_[queue_to_add].get();
-    }
-
+    QueueImpl* queue = GetNextQueueToAdd();
     base::MutexGuard guard(&queue->mutex);
     std::optional<base::MutexGuard> big_units_guard;
     for (auto pair :
          {std::make_pair(CompilationPhase::kBlockingLiftoff,
                          blocking_liftoff_units),
+          std::make_pair(CompilationPhase::kBlockingTurbofan,
+                         blocking_turbofan_units),
           std::make_pair(CompilationPhase::kNonblocking, nonblocking_units)}) {
       int phase = pair.first;
       base::Vector<WasmCompilationUnit> units = pair.second;
@@ -232,8 +230,7 @@ class CompilationUnitQueues {
     }
   }
 
-  void AddNonblockingPriorityUnit(WasmCompilationUnit unit, size_t priority) {
-    base::MutexGuard queues_guard{&queues_mutex_};
+  void AddNonblockingPriorityUnit(WasmCompilationUnit unit, int priority) {
     // Add to the individual queues in a round-robin fashion. No special care is
     // taken to balance them; they will be balanced by work stealing.
     // Priorities should only be seen as a hint here; without balancing, we
@@ -243,21 +240,12 @@ class CompilationUnitQueues {
     // add new units with higher priorities, and use the
     // {CompilationUnitQueues::top_tier_compiled_} array to discard units for
     // functions which are already being compiled.
-    int queue_to_add = next_queue_to_add.load(std::memory_order_relaxed);
-    while (!next_queue_to_add.compare_exchange_weak(
-        queue_to_add, next_task_id(queue_to_add, queues_.size()),
-        std::memory_order_relaxed)) {
-      // Retry with updated {queue_to_add}.
-    }
-
-    {
-      auto* queue = queues_[queue_to_add].get();
-      base::MutexGuard guard(&queue->mutex);
-      queue->nonblocking_priority_units.emplace(priority, unit);
-      num_priority_units_.fetch_add(1, std::memory_order_relaxed);
-      num_units_[CompilationPhase::kNonblocking].fetch_add(
-          1, std::memory_order_relaxed);
-    }
+    QueueImpl* queue = GetNextQueueToAdd();
+    base::MutexGuard guard(&queue->mutex);
+    queue->nonblocking_priority_units.emplace(priority, unit);
+    num_priority_units_.fetch_add(1, std::memory_order_relaxed);
+    num_units_[CompilationPhase::kNonblocking].fetch_add(
+        1, std::memory_order_relaxed);
   }
 
   // Get the current number of units in the queue for |phase|. This is only a
@@ -269,7 +257,7 @@ class CompilationUnitQueues {
   }
 
   void AllowAnotherTopTierJob(uint32_t func_index) {
-    top_tier_compiled_[declared_function_index(func_index)].store(
+    top_tier_compiled_[defined_function_index(func_index)].store(
         false, std::memory_order_relaxed);
   }
 
@@ -296,7 +284,7 @@ class CompilationUnitQueues {
     NonblockingPriorityUnit(int priority, WasmCompilationUnit unit)
         : priority(priority), unit(unit) {}
 
-    size_t priority;
+    int priority;
     WasmCompilationUnit unit;
 
     bool operator<(const NonblockingPriorityUnit& other) const {
@@ -339,9 +327,13 @@ class CompilationUnitQueues {
     int next_steal_task_id;
   };
 
-  int next_task_id(int task_id, size_t num_queues) const {
-    int next = task_id + 1;
-    return next == static_cast<int>(num_queues) ? 0 : next;
+  QueueImpl* GetNextQueueToAdd() {
+    base::MutexGuard queues_guard{&queues_mutex_};
+    int queue_to_add = next_queue_to_add_;
+    if (++next_queue_to_add_ == static_cast<int>(queues_.size())) {
+      next_queue_to_add_ = 0;
+    }
+    return queues_[queue_to_add].get();
   }
 
   std::optional<WasmCompilationUnit> GetNextUnitOfPhase(Queue* public_queue,
@@ -405,6 +397,24 @@ class CompilationUnitQueues {
     return unit;
   }
 
+  std::optional<WasmCompilationUnit> PopNonblockingPriorityUnit(
+      QueueImpl* queue) {
+    queue->mutex.AssertHeld();
+    while (!queue->nonblocking_priority_units.empty()) {
+      WasmCompilationUnit unit = queue->nonblocking_priority_units.top().unit;
+      queue->nonblocking_priority_units.pop();
+      num_priority_units_.fetch_sub(1, std::memory_order_relaxed);
+
+      if (!top_tier_compiled_[defined_function_index(unit.func_index())]
+               .exchange(true, std::memory_order_relaxed)) {
+        return unit;
+      }
+      num_units_[CompilationPhase::kNonblocking].fetch_sub(
+          1, std::memory_order_relaxed);
+    }
+    return {};
+  }
+
   std::optional<WasmCompilationUnit> GetNonblockingPriorityUnit(
       QueueImpl* queue) {
     // Fast path without locking.
@@ -415,17 +425,8 @@ class CompilationUnitQueues {
     int steal_task_id;
     {
       base::MutexGuard mutex_guard(&queue->mutex);
-      while (!queue->nonblocking_priority_units.empty()) {
-        auto unit = queue->nonblocking_priority_units.top().unit;
-        queue->nonblocking_priority_units.pop();
-        num_priority_units_.fetch_sub(1, std::memory_order_relaxed);
-
-        if (!top_tier_compiled_[declared_function_index(unit.func_index())]
-                 .exchange(true, std::memory_order_relaxed)) {
-          return unit;
-        }
-        num_units_[CompilationPhase::kNonblocking].fetch_sub(
-            1, std::memory_order_relaxed);
+      if (auto unit = PopNonblockingPriorityUnit(queue)) {
+        return unit;
       }
       steal_task_id = queue->next_steal_task_id;
     }
@@ -449,11 +450,12 @@ class CompilationUnitQueues {
   }
 
   // Steal units of {wanted_phase} from {steal_from_task_id} to {queue}. Return
-  // first stolen unit (rest put in queue of {task_id}), or {nullopt} if
+  // first stolen unit (rest put in {queue}), or {nullopt} if
   // {steal_from_task_id} had no units of {wanted_phase}.
-  // Hold a shared lock on {queues_mutex_} when calling this method.
+  // Hold {queues_mutex_} when calling this method.
   std::optional<WasmCompilationUnit> StealUnitsAndGetFirst(
       QueueImpl* queue, int steal_from_task_id, int wanted_phase) {
+    queues_mutex_.AssertHeld();
     auto* steal_queue = queues_[steal_from_task_id].get();
     // Cannot steal from own queue.
     if (steal_queue == queue) return {};
@@ -476,63 +478,51 @@ class CompilationUnitQueues {
     return returned_unit;
   }
 
-  // Steal one priority unit from {steal_from_task_id} to {task_id}. Return
+  // Steal one priority unit from {steal_from_task_id} to {queue}. Return
   // stolen unit, or {nullopt} if {steal_from_task_id} had no priority units.
-  // Hold a shared lock on {queues_mutex_} when calling this method.
+  // Hold {queues_mutex_} when calling this method.
   std::optional<WasmCompilationUnit> StealNonblockingPriorityUnit(
       QueueImpl* queue, int steal_from_task_id) {
-    auto* steal_queue = queues_[steal_from_task_id].get();
+    queues_mutex_.AssertHeld();
+    QueueImpl* steal_queue = queues_[steal_from_task_id].get();
     // Cannot steal from own queue.
     if (steal_queue == queue) return {};
     std::optional<WasmCompilationUnit> returned_unit;
     {
       base::MutexGuard guard(&steal_queue->mutex);
-      while (true) {
-        if (steal_queue->nonblocking_priority_units.empty()) return {};
-
-        auto unit = steal_queue->nonblocking_priority_units.top().unit;
-        steal_queue->nonblocking_priority_units.pop();
-        num_priority_units_.fetch_sub(1, std::memory_order_relaxed);
-
-        if (!top_tier_compiled_[declared_function_index(unit.func_index())]
-                 .exchange(true, std::memory_order_relaxed)) {
-          returned_unit = unit;
-          break;
-        }
-        num_units_[CompilationPhase::kNonblocking].fetch_sub(
-            1, std::memory_order_relaxed);
-      }
+      returned_unit = PopNonblockingPriorityUnit(steal_queue);
     }
+    if (!returned_unit) return {};
     base::MutexGuard guard(&queue->mutex);
     queue->next_steal_task_id = steal_from_task_id + 1;
     return returned_unit;
   }
 
-  int declared_function_index(int func_index) const {
+  int defined_function_index(int func_index) const {
     DCHECK_LE(num_imported_functions_, func_index);
-    DCHECK_LT(func_index, num_imported_functions_ + num_declared_functions_);
+    DCHECK_LT(func_index, num_imported_functions_ + num_defined_functions_);
     return func_index - num_imported_functions_;
   }
 
-  // {queues_mutex_} protectes {queues_};
+  // {queues_mutex_} protects {queues_} and {next_queue_to_add_}.
   mutable base::Mutex queues_mutex_;
   std::vector<std::unique_ptr<QueueImpl>> queues_;
+  int next_queue_to_add_ = 0;
 
   const int num_imported_functions_;
-  const int num_declared_functions_;
+  const int num_defined_functions_;
 
   BigUnitsQueue big_units_queue_;
 
   std::atomic<size_t> num_units_[CompilationPhase::kNumPhases];
   std::atomic<size_t> num_priority_units_{0};
   std::unique_ptr<std::atomic<bool>[]> top_tier_compiled_;
-  std::atomic<int> next_queue_to_add{0};
 };
 
 size_t CompilationUnitQueues::EstimateCurrentMemoryConsumption() const {
-  UPDATE_WHEN_CLASS_CHANGES(CompilationUnitQueues, 176);
-  UPDATE_WHEN_CLASS_CHANGES(QueueImpl, 112);
-  UPDATE_WHEN_CLASS_CHANGES(BigUnitsQueue, 88);
+  UPDATE_WHEN_CLASS_CHANGES(CompilationUnitQueues, 216);
+  UPDATE_WHEN_CLASS_CHANGES(QueueImpl, 136);
+  UPDATE_WHEN_CLASS_CHANGES(BigUnitsQueue, 120);
   // Not including sizeof(CompilationUnitQueues) because that's included in
   // sizeof(CompilationStateImpl).
   size_t result = 0;
@@ -541,18 +531,21 @@ size_t CompilationUnitQueues::EstimateCurrentMemoryConsumption() const {
     result += ContentSize(queues_) + queues_.size() * sizeof(QueueImpl);
     for (const auto& q : queues_) {
       base::MutexGuard guard(&q->mutex);
-      result += ContentSize(*q->units);
+      for (const auto& units : q->units) {
+        result += ContentSize(units);
+      }
       result += q->nonblocking_priority_units.size() *
                 sizeof(NonblockingPriorityUnit);
     }
   }
   {
     base::MutexGuard lock(&big_units_queue_.mutex);
-    result += big_units_queue_.units[0].size() * sizeof(BigUnit);
-    result += big_units_queue_.units[1].size() * sizeof(BigUnit);
+    for (const auto& units : big_units_queue_.units) {
+      result += units.size() * sizeof(BigUnit);
+    }
   }
   // For {top_tier_compiled_}.
-  result += sizeof(std::atomic<bool>) * num_declared_functions_;
+  result += sizeof(std::atomic<bool>) * num_defined_functions_;
   return result;
 }
 
@@ -573,11 +566,8 @@ class CompilationStateImpl {
   CompilationStateImpl(const std::shared_ptr<NativeModule>& native_module,
                        WasmDetectedFeatures detected_features);
   ~CompilationStateImpl() {
-    if (blocking_liftoff_compile_job_->IsValid()) {
-      blocking_liftoff_compile_job_->CancelAndDetach();
-    }
-    if (nonblocking_compile_job_->IsValid()) {
-      nonblocking_compile_job_->CancelAndDetach();
+    for (auto& job : compile_jobs_) {
+      if (job->IsValid()) job->CancelAndDetach();
     }
   }
 
@@ -636,12 +626,18 @@ class CompilationStateImpl {
   // events. The callback object must support being deleted from any thread.
   void AddCallback(std::unique_ptr<CompilationEventCallback> callback);
 
+  using HasAllFunctionBodies =
+      base::StrongAlias<struct HasAllFunctionBodiesTag, bool>;
+
   // Inserts new functions to compile and kicks off compilation.
   void CommitCompilationUnits(
       base::Vector<WasmCompilationUnit> blocking_liftoff_units,
-      base::Vector<WasmCompilationUnit> nonblocking_units);
+      base::Vector<WasmCompilationUnit> blocking_turbofan_units,
+      base::Vector<WasmCompilationUnit> nonblocking_units,
+      HasAllFunctionBodies has_all_function_bodies);
+  void CommitBlockingTurbofanUnit(WasmCompilationUnit);
   void CommitNonblockingCompilationUnit(WasmCompilationUnit);
-  void AddNonblockingPriorityCompilationUnit(WasmCompilationUnit, size_t);
+  void AddNonblockingPriorityCompilationUnit(WasmCompilationUnit, int priority);
 
   CompilationUnitQueues::Queue* GetQueueForCompileTask(int task_id);
 
@@ -652,7 +648,7 @@ class CompilationStateImpl {
 
   void OnDetectedFeatures(WasmDetectedFeatures detected);
   void SchedulePublishCompilationResults(
-      std::vector<UnpublishedWasmCode> unpublished_code,
+      base::Vector<UnpublishedWasmCode> unpublished_code,
       CompilationPhase phase);
 
   WasmDetectedFeatures detected_features() const {
@@ -665,6 +661,8 @@ class CompilationStateImpl {
       UpdateDetectedFeatures(WasmDetectedFeatures);
 
   size_t NumOutstandingCompilations(CompilationPhase phase) const;
+
+  int num_worker_threads() const { return num_worker_threads_; }
 
   void SetError();
 
@@ -684,7 +682,7 @@ class CompilationStateImpl {
   void AllowAnotherTopTierJobForAllFunctions() {
     const WasmModule* module = native_module_->module();
     uint32_t fn_start = module->num_imported_functions;
-    uint32_t fn_end = fn_start + module->num_declared_functions;
+    uint32_t fn_end = fn_start + module->num_defined_functions;
     base::MutexGuard mutex_guard(&module->type_feedback.mutex);
     std::unordered_map<uint32_t, FunctionTypeFeedback>& feedback_map =
         module->type_feedback.feedback_for_function;
@@ -727,7 +725,8 @@ class CompilationStateImpl {
   // been compiled to the top tier in the meantime.
   void TriggerCachingAfterTimeout();
 
-  std::vector<WasmCode*> PublishCode(base::Vector<UnpublishedWasmCode> codes);
+  base::SmallVector<WasmCode*, 1> PublishCode(
+      base::Vector<UnpublishedWasmCode> codes);
 
  private:
   // Trigger callbacks according to the internal counters below
@@ -739,7 +738,7 @@ class CompilationStateImpl {
   void TriggerCallbacks(base::EnumSet<CompilationEvent>);
 
   void PublishCompilationResults(
-      std::vector<UnpublishedWasmCode> unpublished_code);
+      base::Vector<UnpublishedWasmCode> unpublished_code);
 
   NativeModule* const native_module_;
   std::weak_ptr<NativeModule> const native_module_weak_;
@@ -760,12 +759,15 @@ class CompilationStateImpl {
 
   // The compile job handles, initialized right after construction of
   // {CompilationStateImpl}.
-  std::unique_ptr<JobHandle> blocking_liftoff_compile_job_;
-  std::unique_ptr<JobHandle> nonblocking_compile_job_;
+  std::unique_ptr<JobHandle> compile_jobs_[CompilationPhase::kNumPhases];
 
   // The compilation id to identify trace events linked to this compilation.
   static constexpr int kInvalidCompilationID = -1;
   int compilation_id_ = kInvalidCompilationID;
+
+  // Cached platform worker count to avoid repeated platform queries (which can
+  // acquire a lock in DCHECK builds) in TriggerTierUp.
+  const int num_worker_threads_;
 
   // Features detected to be used in this module. Features can be detected
   // as a module is being compiled.
@@ -778,6 +780,10 @@ class CompilationStateImpl {
   // that background compilation jobs can keep the storage alive while
   // compiling.
   std::shared_ptr<WireBytesStorage> wire_bytes_storage_;
+
+  // True once all function bodies in the code section have been received, so
+  // TurboFan compilation jobs ({kBlockingTurbofan} and {kNonblocking}) can run.
+  bool has_all_function_bodies_ = false;
 
   // End of fields protected by {mutex_}.
   //////////////////////////////////////////////////////////////////////////////
@@ -802,7 +808,7 @@ class CompilationStateImpl {
   // {kFinishedCompilationChunk} event.
   size_t bytes_since_last_chunk_ = 0;
 
-  // One byte per declared function, see bitfields defined below.
+  // One byte per defined function, see bitfields defined below.
   // This vector is initialized once to the right size, updates are *usually*
   // protected by the {callbacks_mutes_}, with exceptions during
   // initialization (see comment in
@@ -845,7 +851,7 @@ CompilationStateImpl* BackgroundCompileScope::compilation_state() const {
 }
 
 size_t CompilationStateImpl::EstimateCurrentMemoryConsumption() const {
-  UPDATE_WHEN_CLASS_CHANGES(CompilationStateImpl, 448);
+  UPDATE_WHEN_CLASS_CHANGES(CompilationStateImpl, 552);
   size_t result = sizeof(CompilationStateImpl);
 
   {
@@ -857,9 +863,9 @@ size_t CompilationStateImpl::EstimateCurrentMemoryConsumption() const {
   // need to acquire the {callbacks_mutex_}, which can cause deadlocks
   // when that mutex is already held elsewhere and another thread calls
   // into this function. So we rely on heuristics and informed guesses
-  // instead: {compilation_progress_} contains an entry for every declared
+  // instead: {compilation_progress_} contains an entry for every defined
   // function in the module...
-  result += sizeof(uint8_t) * native_module_->module()->num_declared_functions;
+  result += sizeof(uint8_t) * native_module_->module()->num_defined_functions;
   // ...and there are typically no more than a handful of {callbacks_}.
   constexpr size_t kAssumedNumberOfCallbacks = 4;
   constexpr size_t size_of_vector =
@@ -946,7 +952,7 @@ size_t CompilationState::EstimateCurrentMemoryConsumption() const {
   return Impl(this)->EstimateCurrentMemoryConsumption();
 }
 
-std::vector<WasmCode*> CompilationState::PublishCode(
+base::SmallVector<WasmCode*, 1> CompilationState::PublishCode(
     base::Vector<UnpublishedWasmCode> unpublished_code) {
   return Impl(this)->PublishCode(unpublished_code);
 }
@@ -1048,10 +1054,14 @@ class CompilationUnitBuilder {
   explicit CompilationUnitBuilder(NativeModule* native_module)
       : native_module_(native_module) {}
 
-  void AddBlockingLiftoffUnit(int func_index, ExecutionTier tier,
-                              Validation validation) {
-    blocking_liftoff_units_.emplace_back(func_index, tier, kNotForDebugging,
-                                         validation);
+  void AddBlockingLiftoffUnit(int func_index, Validation validation) {
+    blocking_liftoff_units_.emplace_back(func_index, ExecutionTier::kLiftoff,
+                                         kNotForDebugging, validation);
+  }
+
+  void AddBlockingTurbofanUnit(int func_index, Validation validation) {
+    blocking_turbofan_units_.emplace_back(func_index, ExecutionTier::kTurbofan,
+                                          kNotForDebugging, validation);
   }
 
   void AddNonblockingUnit(int func_index, ExecutionTier tier,
@@ -1061,15 +1071,25 @@ class CompilationUnitBuilder {
   }
 
   void Commit() {
-    if (blocking_liftoff_units_.empty() && nonblocking_units_.empty()) return;
     compilation_state()->CommitCompilationUnits(
         base::VectorOf(blocking_liftoff_units_),
-        base::VectorOf(nonblocking_units_));
+        base::VectorOf(blocking_turbofan_units_),
+        base::VectorOf(nonblocking_units_),
+        CompilationStateImpl::HasAllFunctionBodies{true});
     Clear();
+  }
+
+  void CommitBlockingLiftoffUnits() {
+    if (blocking_liftoff_units_.empty()) return;
+    compilation_state()->CommitCompilationUnits(
+        base::VectorOf(blocking_liftoff_units_), {}, {},
+        CompilationStateImpl::HasAllFunctionBodies{false});
+    blocking_liftoff_units_.clear();
   }
 
   void Clear() {
     blocking_liftoff_units_.clear();
+    blocking_turbofan_units_.clear();
     nonblocking_units_.clear();
   }
 
@@ -1082,6 +1102,7 @@ class CompilationUnitBuilder {
 
   NativeModule* const native_module_;
   std::vector<WasmCompilationUnit> blocking_liftoff_units_;
+  std::vector<WasmCompilationUnit> blocking_turbofan_units_;
   std::vector<WasmCompilationUnit> nonblocking_units_;
 };
 
@@ -1092,8 +1113,13 @@ DecodeResult ValidateSingleFunction(Zone* zone, const WasmModule* module,
                                     WasmDetectedFeatures* detected_features) {
   const WasmFunction* func = &module->functions[func_index];
   FunctionBody body{func->sig, func->code.offset(), code.begin(), code.end()};
-  return ValidateFunctionBody(zone, enabled_features, module, detected_features,
-                              body);
+  FunctionBodyHints hints;
+  DecodeResult result = ValidateFunctionBody(zone, enabled_features, module,
+                                             detected_features, body, &hints);
+  if (V8_LIKELY(result.ok())) {
+    func->set_hints(hints);
+  }
+  return result;
 }
 
 class CompileLazyTimingScope {
@@ -1144,18 +1170,34 @@ void CompileLazy(Isolate* isolate, NativeModule* native_module,
       is_in_debug_state ? kForDebugging : kNotForDebugging, kAlreadyValidated};
   CompilationEnv env = CompilationEnv::ForModule(native_module);
   WasmDetectedFeatures detected_features;
+  LiftoffCompilationContext* liftoff_context =
+      tiers.blocking_tier == ExecutionTier::kLiftoff
+          ? isolate->wasm_liftoff_context()
+          : nullptr;
   WasmCompilationResult result = blocking_unit.ExecuteCompilation(
       &env, compilation_state->GetWireBytesStorage().get(),
-      native_module->counter_updates(), &detected_features);
+      native_module->counter_updates(), &detected_features, liftoff_context);
+  if (!result.succeeded()) {
+    DCHECK_EQ(ExecutionTier::kLiftoff, tiers.blocking_tier);
+    DCHECK(!v8_flags.liftoff_only);
+    WasmCompilationUnit turbofan_unit{
+        func_index, ExecutionTier::kTurbofan,
+        is_in_debug_state ? kForDebugging : kNotForDebugging,
+        kAlreadyValidated};
+    result = turbofan_unit.ExecuteCompilation(
+        &env, compilation_state->GetWireBytesStorage().get(),
+        native_module->counter_updates(), &detected_features);
+  }
   compilation_state->OnDetectedFeatures(detected_features);
 
   // The module was fully validated before starting its execution, so lazy
   // compilation cannot fail.
   CHECK(result.succeeded());
 
+  UnpublishedWasmCode unpublished_code = native_module->AddCompiledCode(result);
+  if (liftoff_context) liftoff_context->ReleaseCode();
   WasmCodeRefScope code_ref_scope;
-  WasmCode* code =
-      native_module->PublishCode(native_module->AddCompiledCode(result));
+  WasmCode* code = native_module->PublishCode(std::move(unpublished_code));
   if (code == nullptr) {
     // Publishing only fails when well-known import assumptions in TurboFan code
     // were invalidated concurrently. Simply return; jumping to the jump table
@@ -1175,7 +1217,7 @@ void CompileLazy(Isolate* isolate, NativeModule* native_module,
   counters->wasm_lazily_compiled_functions()->Increment();
 
   if (v8_flags.wasm_lazy_compilation &&
-      tiers.blocking_tier < tiers.nonblocking_tier) {
+      result.result_tier < tiers.nonblocking_tier) {
     WasmCompilationUnit nonblocking_unit{func_index, tiers.nonblocking_tier,
                                          kNotForDebugging, kAlreadyValidated};
     compilation_state->CommitNonblockingCompilationUnit(nonblocking_unit);
@@ -1246,7 +1288,8 @@ class FeedbackMaker {
     WasmCodePointer handle = WasmCodePointer{untrusted_code_pointer};
     Address entry = GetProcessWideWasmCodePointerTable()
                         ->GetEntrypointWithoutSignatureCheck(handle);
-    WasmCodeRefScope code_ref_scope;
+    // The surrounding {TransitiveTypeFeedbackProcessor::Process*} opens a
+    // {WasmCodeRefScope} outside {type_feedback.mutex}.
     wasm::WasmCode* code = instance_data_->native_module()->Lookup(entry);
     if (!code || code->IsAnonymous()) {
       // Was not in the main table (e.g., because it's an imported function).
@@ -1289,7 +1332,7 @@ class FeedbackMaker {
 
   void AddResult(CallSiteFeedback feedback) {
     DCHECK_LT(seen_calls_, result_.size());
-    result_[seen_calls_] = feedback;
+    result_[seen_calls_] = std::move(feedback);
     ++seen_calls_;
   }
 
@@ -1314,13 +1357,14 @@ class FeedbackMaker {
                func_index_, seen_calls_, cache_usage_);
       }
       DCHECK_LE(cache_usage_, kMaxPolymorphism);
-      CallSiteFeedback::PolymorphicCase* polymorphic =
-          new CallSiteFeedback::PolymorphicCase[cache_usage_];
+      auto polymorphic =
+          base::UniqueArray<CallSiteFeedback::PolymorphicCase>::NewForOverwrite(
+              cache_usage_);
       for (int i = 0; i < cache_usage_; i++) {
         polymorphic[i].function_index = targets_cache_[i];
         polymorphic[i].absolute_call_frequency = counts_cache_[i];
       }
-      AddResult(CallSiteFeedback{polymorphic, cache_usage_});
+      AddResult(CallSiteFeedback{std::move(polymorphic)});
     }
     result_[seen_calls_ - 1].set_has_non_inlineable_targets(
         has_non_inlineable_targets_);
@@ -1364,8 +1408,22 @@ TransitiveTypeFeedbackProcessor::TransitiveTypeFeedbackProcessor(
       mutex_guard(&module_->type_feedback.mutex),
       feedback_for_function_(module_->type_feedback.feedback_for_function) {}
 
+void TransitiveTypeFeedbackProcessor::Process(
+    Isolate* isolate, Tagged<WasmTrustedInstanceData> trusted_instance_data,
+    int func_index) {
+  // The {WasmCodeRefScope} must outlive {type_feedback.mutex} to avoid
+  // lock-order inversion with {WasmEngine::mutex_} in {~WasmCodeRefScope}.
+  WasmCodeRefScope code_ref_scope;
+  TransitiveTypeFeedbackProcessor ttfp{isolate, trusted_instance_data};
+  ttfp.queue_.insert(func_index);
+  ttfp.ProcessQueue();
+}
+
 void TransitiveTypeFeedbackProcessor::ProcessAll(
     Isolate* isolate, Tagged<WasmTrustedInstanceData> trusted_instance_data) {
+  // The {WasmCodeRefScope} must outlive {type_feedback.mutex} to avoid
+  // lock-order inversion with {WasmEngine::mutex_} in {~WasmCodeRefScope}.
+  WasmCodeRefScope code_ref_scope;
   TransitiveTypeFeedbackProcessor ttfp{isolate, trusted_instance_data};
   const WasmModule* module = trusted_instance_data->native_module()->module();
   for (int func_index = module->num_imported_functions;
@@ -1376,7 +1434,7 @@ void TransitiveTypeFeedbackProcessor::ProcessAll(
 }
 
 void TransitiveTypeFeedbackProcessor::ProcessFunction(int func_index) {
-  int which_vector = declared_function_index(module_, func_index);
+  int which_vector = defined_function_index(module_, func_index);
   Tagged<Object> maybe_feedback =
       instance_data_->feedback_vectors()->get(which_vector);
   if (!IsFixedArray(maybe_feedback)) return;
@@ -1409,7 +1467,7 @@ void TransitiveTypeFeedbackProcessor::ProcessFunction(int func_index) {
   // See {UpdateCallRefOrIndirectIC} in {wasm.tq} for how this is written.
   // Since this is combining untrusted data ({feedback} vector on the JS heap)
   // with trusted data ({call_targets}), make sure to avoid an OOB access.
-  uint32_t checked_feedback_length = feedback->ulength().value();
+  const uint32_t checked_feedback_length = feedback->length().value();
   // The first slot is reserved for total invocation count.
   SBXCHECK_EQ(checked_feedback_length,
               call_targets.size() * FeedbackConstants::kSlotsPerInstruction +
@@ -1457,7 +1515,7 @@ void TransitiveTypeFeedbackProcessor::ProcessFunction(int func_index) {
       // Polymorphic call_ref or call_indirect.
       Tagged<FixedArray> polymorphic = Cast<FixedArray>(first_slot);
       DCHECK(IsUndefined(second_slot));
-      uint32_t checked_polymorphic_length = polymorphic->ulength().value();
+      const uint32_t checked_polymorphic_length = polymorphic->length().value();
       SBXCHECK_LE(checked_polymorphic_length,
                   FeedbackConstants::kSlotsPerInstruction * kMaxPolymorphism);
       if (sentinel_or_target == FunctionTypeFeedback::kCallRef) {
@@ -1531,7 +1589,7 @@ void TransitiveTypeFeedbackProcessor::ProcessFunction(int func_index) {
 
 void TriggerTierUp(Isolate* isolate,
                    Tagged<WasmTrustedInstanceData> trusted_instance_data,
-                   int func_index) {
+                   int func_index, AllowBackpressure allow_backpressure) {
   NativeModule* native_module = trusted_instance_data->native_module();
   CompilationStateImpl* compilation_state =
       Impl(native_module->compilation_state());
@@ -1539,14 +1597,55 @@ void TriggerTierUp(Isolate* isolate,
                                    kNotForDebugging, kAlreadyValidated};
 
   const WasmModule* module = native_module->module();
+  uint32_t next_budget = static_cast<uint32_t>(v8_flags.wasm_tiering_budget);
+  bool defer_first_time = false;
+  // Under background compilation backlog, reset the function's tiering budget
+  // to a larger value scaled proportionally to queue load per worker and defer
+  // first-time triggers once the queue is saturated (>= 2 units per worker).
+  // Already-queued hot functions still bump priority on their next trigger.
+  // Skip tiny test/fuzzer budgets (e.g. --jit-fuzzing sets budget = 1).
+  constexpr int kMinBudgetForBackpressure = 100'000;
+  if (allow_backpressure.value() && v8_flags.wasm_num_compilation_tasks > 0 &&
+      v8_flags.wasm_tiering_budget >= kMinBudgetForBackpressure) {
+    const size_t outstanding = compilation_state->NumOutstandingCompilations(
+        CompilationPhase::kNonblocking);
+    if (outstanding > 0) {
+      const int workers =
+          std::max(1, std::min(compilation_state->num_worker_threads(),
+                               v8_flags.wasm_num_compilation_tasks.value()));
+      // Consider the queue saturated once at least 2 units per worker are
+      // queued; scale the reset tiering budget linearly with queue load.
+      const uint64_t saturation_threshold =
+          uint64_t{2} * static_cast<uint64_t>(workers);
+      const uint64_t base_budget =
+          static_cast<uint64_t>(v8_flags.wasm_tiering_budget);
+      // Cap the backpressure multiplier at 16x (matching
+      // kStaleLiftoffBudgetFactor in Runtime_WasmTriggerTierUp) so tight
+      // Liftoff loops still service interrupts promptly, and clamp to kMaxInt
+      // because CheckTierUp triggers on a signed negative int32.
+      constexpr uint64_t kMaxBackpressureFactor = 16;
+      const uint64_t max_budget =
+          std::min<uint64_t>(base_budget * kMaxBackpressureFactor, kMaxInt);
+      const base::CheckedNumeric<uint64_t> scaled =
+          (base::CheckedNumeric<uint64_t>(saturation_threshold) + outstanding) *
+          base_budget / saturation_threshold;
+      next_budget = static_cast<uint32_t>(
+          std::min<uint64_t>(scaled.ValueOrDefault(max_budget), max_budget));
+      if (outstanding >= saturation_threshold) {
+        defer_first_time = true;
+      }
+    }
+  }
+
   int priority;
   {
     base::MutexGuard mutex_guard(&module->type_feedback.mutex);
-    int array_index = wasm::declared_function_index(module, func_index);
+    int array_index = wasm::defined_function_index(module, func_index);
     trusted_instance_data->tiering_budget_array()[array_index].store(
-        v8_flags.wasm_tiering_budget, std::memory_order_relaxed);
+        next_budget, std::memory_order_relaxed);
     int& stored_priority =
         module->type_feedback.feedback_for_function[func_index].tierup_priority;
+    if (defer_first_time && stored_priority == 0) return;
     if (stored_priority < kMaxInt) ++stored_priority;
     priority = stored_priority;
   }
@@ -1590,7 +1689,7 @@ void TierUpAllForTesting(
   WasmCodeRefScope code_ref_scope;
 
   uint32_t start = mod->num_imported_functions;
-  uint32_t end = start + mod->num_declared_functions;
+  uint32_t end = start + mod->num_defined_functions;
   for (uint32_t func_index = start; func_index < end; func_index++) {
     if (!native_module->HasCodeWithTier(func_index, ExecutionTier::kTurbofan)) {
       TierUpNowForTesting(isolate, trusted_instance_data, func_index);
@@ -1667,7 +1766,7 @@ void PublishDetectedFeatures(WasmDetectedFeatures detected_features,
   FOREACH_WASM_NON_FLAG_FEATURE(CHECK_USE_COUNTER)
 #undef CHECK_USE_COUNTER
 
-  static constexpr size_t kMaxFeatures = arraysize(kUseCounters) + 1;
+  static constexpr size_t kMaxFeatures = std::size(kUseCounters) + 1;
   base::SmallVector<Feature, kMaxFeatures> use_counter_features;
   if (is_initial_compilation) {
     // Always set the WasmModuleCompilation feature as a baseline for the other
@@ -1943,6 +2042,9 @@ CompilationExecutionResult ExecuteCompilationUnits(
   }
   TRACE_COMPILE("ExecuteCompilationUnits (task id %d)\n", task_id);
 
+  // Reuses memory across all Liftoff compilations of this task. The code of
+  // the results lives in this context until it was added to the native module.
+  LiftoffCompilationContext liftoff_context;
   std::vector<WasmCompilationResult> results_to_publish;
   while (true) {
     ExecutionTier current_tier = unit->tier();
@@ -1955,13 +2057,15 @@ CompilationExecutionResult ExecuteCompilationUnits(
       // (asynchronous): Execute the compilation.
       WasmCompilationResult result = unit->ExecuteCompilation(
           &env.value(), wire_bytes.get(), &counter_updates,
-          &per_function_detected_features);
+          &per_function_detected_features, &liftoff_context);
       global_detected_features.Add(per_function_detected_features);
       bool compilation_succeeded = result.succeeded();
-      ExecutionTier result_tier = result.result_tier;
       // We don't eagerly compile import wrappers any more.
       DCHECK_GE(unit->func_index(), env->module->num_imported_functions);
-      results_to_publish.emplace_back(std::move(result));
+      if (compilation_succeeded) {
+        DCHECK_EQ(result.result_tier, current_tier);
+        results_to_publish.emplace_back(std::move(result));
+      }
 
       bool yield = delegate && delegate->ShouldYield();
 
@@ -1970,31 +2074,53 @@ CompilationExecutionResult ExecuteCompilationUnits(
       if (compile_scope.cancelled()) return kYield;
 
       if (!compilation_succeeded) {
-        compile_scope.compilation_state()->SetError();
-        return kNoMoreUnits;
-      }
-
-      if (!unit->for_debugging() && result_tier != current_tier) {
-        compile_scope.native_module()->AddLiftoffBailout();
+        if (result.bailout_reason == kDecodeError || v8_flags.liftoff_only) {
+          compile_scope.compilation_state()->SetError();
+          return kNoMoreUnits;
+        }
+        DCHECK_EQ(current_tier, ExecutionTier::kLiftoff);
+        DCHECK_NE(result.bailout_reason, kNoReason);
+        if (!unit->for_debugging()) {
+          compile_scope.native_module()->AddLiftoffBailout();
+        }
+        compile_scope.native_module()->counter_updates()->AddAll(
+            std::move(counter_updates));
+        compile_scope.compilation_state()->OnDetectedFeatures(
+            global_detected_features);
+        global_detected_features = {};
+        WasmCompilationUnit turbofan_unit{
+            unit->func_index(), ExecutionTier::kTurbofan, unit->for_debugging(),
+            unit->validation()};
+        if (phase == CompilationPhase::kBlockingLiftoff) {
+          compile_scope.compilation_state()->CommitBlockingTurbofanUnit(
+              turbofan_unit);
+        } else {
+          DCHECK_EQ(phase, CompilationPhase::kNonblocking);
+          compile_scope.compilation_state()->CommitNonblockingCompilationUnit(
+              turbofan_unit);
+        }
       }
 
       // Yield or get next unit.
       if (yield ||
           !(unit = compile_scope.compilation_state()->GetNextCompilationUnit(
                 queue, phase))) {
-        std::vector<UnpublishedWasmCode> unpublished_code =
-            compile_scope.native_module()->AddCompiledCode(
-                base::VectorOf(results_to_publish));
         compile_scope.native_module()->counter_updates()->AddAll(
             std::move(counter_updates));
         DCHECK_EQ(0, counter_updates.NumOutstandingUpdates());
-        results_to_publish.clear();
         // Flush detected features before publishing code, which may trigger
         // {kFinishedBlockingCompilation} and publish detected features.
         compile_scope.compilation_state()->OnDetectedFeatures(
             global_detected_features);
-        compile_scope.compilation_state()->SchedulePublishCompilationResults(
-            std::move(unpublished_code), phase);
+        if (!results_to_publish.empty()) {
+          base::SmallVector<UnpublishedWasmCode, 1> unpublished_code =
+              compile_scope.native_module()->AddCompiledCode(
+                  base::VectorOf(results_to_publish));
+          results_to_publish.clear();
+          liftoff_context.ReleaseCode();
+          compile_scope.compilation_state()->SchedulePublishCompilationResults(
+              base::VectorOf(unpublished_code), phase);
+        }
         return yield ? kYield : kNoMoreUnits;
       }
 
@@ -2007,18 +2133,19 @@ CompilationExecutionResult ExecuteCompilationUnits(
       // results to start execution, and do not wait for a batch to fill up.
       bool liftoff_finished = unit->tier() != current_tier &&
                               unit->tier() == ExecutionTier::kTurbofan;
-      if (batch_full || liftoff_finished) {
-        std::vector<UnpublishedWasmCode> unpublished_code =
+      if ((batch_full || liftoff_finished) && !results_to_publish.empty()) {
+        base::SmallVector<UnpublishedWasmCode, 1> unpublished_code =
             compile_scope.native_module()->AddCompiledCode(
                 base::VectorOf(results_to_publish));
         results_to_publish.clear();
+        liftoff_context.ReleaseCode();
         // Flush detected features before publishing code, which may trigger
         // {kFinishedBlockingCompilation} and publish detected features.
         compile_scope.compilation_state()->OnDetectedFeatures(
             global_detected_features);
         global_detected_features = {};
         compile_scope.compilation_state()->SchedulePublishCompilationResults(
-            std::move(unpublished_code), phase);
+            base::VectorOf(unpublished_code), phase);
       }
     }
   }
@@ -2203,10 +2330,17 @@ class AsyncCompileJob::CompileStep {
 
   void Run(AsyncCompileJob* job, bool on_foreground) {
     if (on_foreground) {
-      HandleScope scope(job->isolate_specific_info_.isolate_);
+      Isolate* isolate = job->isolate_specific_info_.isolate_;
+      // Embedders may continue pumping foreground tasks or finish streaming
+      // while execution is terminating. Abort cleanly rather than running
+      // FinishCompilation/Fail with a pending termination exception.
+      if (V8_UNLIKELY(isolate->is_execution_terminating())) {
+        job->Abort();
+        return;
+      }
+      HandleScope scope(isolate);
       SaveAndSwitchContext saved_context(
-          job->isolate_specific_info_.isolate_,
-          *job->isolate_specific_info_.native_context_);
+          isolate, *job->isolate_specific_info_.native_context_);
       RunInForeground(job);
     } else {
       RunInBackground(job);
@@ -2237,7 +2371,10 @@ class AsyncCompileJob::CompileTask : public CancelableTask {
   void RunInternal() final {
     if (!job_) return;
     if (on_foreground_) ResetPendingForegroundTask();
-    job_->step_->Run(job_, on_foreground_);
+    // Keep the step alive on the stack because {Run} may destroy {job_} or
+    // replace {job_->step_}.
+    std::unique_ptr<CompileStep> step = std::move(job_->step_);
+    step->Run(job_, on_foreground_);
     // After execution, reset {job_} such that we don't try to reset the pending
     // foreground task when the task is deleted.
     job_ = nullptr;
@@ -2332,15 +2469,15 @@ struct ValidateFunctionsStreamingJobData {
     }
   };
 
-  void Initialize(int num_declared_functions) {
+  void Initialize(int num_defined_functions) {
     DCHECK_NULL(units);
-    units = base::UniqueArray<Unit>::NewForOverwrite(num_declared_functions);
+    units = base::UniqueArray<Unit>::NewForOverwrite(num_defined_functions);
     // Initially {next == end}.
     next_available_unit.store(units.begin(), std::memory_order_relaxed);
     end_of_available_units.store(units.begin(), std::memory_order_relaxed);
   }
 
-  void AddUnit(int declared_func_index, base::Vector<const uint8_t> code,
+  void AddUnit(int func_index, base::Vector<const uint8_t> code,
                JobHandle* job_handle) {
     DCHECK_NOT_NULL(units);
     // Write new unit to {*end}, then increment {end}. There is only one thread
@@ -2348,7 +2485,7 @@ struct ValidateFunctionsStreamingJobData {
     Unit* ptr = end_of_available_units.load(std::memory_order_relaxed);
     // Check invariant: {next <= end}.
     DCHECK_LE(next_available_unit.load(std::memory_order_relaxed), ptr);
-    *ptr++ = {declared_func_index, code};
+    *ptr++ = {func_index, code};
     // Use release semantics, so whoever loads this pointer (using acquire
     // semantics) sees all our previous stores.
     end_of_available_units.store(ptr, std::memory_order_release);
@@ -2402,10 +2539,24 @@ struct ValidateFunctionsStreamingJobData {
     }
   }
 
+  // TODO(https://crbug.com/455046584): Replace with a simple atomic bool again
+  // once the unexpected streaming validation failures are diagnosed.
+  void SetError(Unit unit, WasmError error) {
+    DCHECK(error.has_error());
+    base::MutexGuard guard(&error_mutex);
+    if (first_error.has_error() && first_error.offset() <= error.offset()) {
+      return;
+    }
+    failed_unit = unit;
+    first_error = std::move(error);
+  }
+
   base::UniqueArray<Unit> units;
   std::atomic<Unit*> next_available_unit;
   std::atomic<Unit*> end_of_available_units;
-  std::atomic<bool> found_error{false};
+  base::Mutex error_mutex;
+  Unit failed_unit;
+  WasmError first_error;
   std::atomic<WasmDetectedFeatures> detected_features;
 };
 
@@ -2424,14 +2575,16 @@ class ValidateFunctionsStreamingJob final : public JobTask {
     WasmDetectedFeatures detected_features;
     while (Unit unit = data_->GetUnit()) {
       validation_zone.Reset();
+      WasmDetectedFeatures per_function_detected_features;
       DecodeResult result = ValidateSingleFunction(
           &validation_zone, module_, unit.func_index, unit.code,
-          enabled_features_, &detected_features);
+          enabled_features_, &per_function_detected_features);
 
       if (result.failed()) {
-        data_->found_error.store(true, std::memory_order_relaxed);
+        data_->SetError(unit, std::move(result).error());
         break;
       }
+      detected_features |= per_function_detected_features;
       // After validating one function, check if we should yield.
       if (delegate->ShouldYield()) break;
     }
@@ -2519,9 +2672,8 @@ AsyncCompileJob::~AsyncCompileJob() {
   if (isolate_specific_info_.isolate_) {
     DCHECK_EQ(isolate_specific_info_.isolate_->thread_id(),
               base::ThreadId::Current());
-    isolate_specific_info_.isolate_->global_handles()->Destroy(
-        isolate_specific_info_.native_context_.location());
-    isolate_specific_info_.isolate_->global_handles()->Destroy(
+    GlobalHandles::Destroy(isolate_specific_info_.native_context_.location());
+    GlobalHandles::Destroy(
         isolate_specific_info_.incumbent_context_.location());
   }
 }
@@ -2569,10 +2721,10 @@ void AsyncCompileJob::FinishCompile(
   const WasmModule* module = native_module->module();
   auto compilation_state = Impl(native_module->compilation_state());
 
-  // Update the compilation state with feature detected during module decoding
-  // and (potentially) validation. We will publish all features below, in the
-  // current isolate, so ignore the return value here.
-  USE(compilation_state->UpdateDetectedFeatures(detected_features_));
+  // All paths into {FinishCompile} already populated {compilation_state} with
+  // the features detected during module decoding and validation.
+  DCHECK(
+      compilation_state->detected_features().contains_all(detected_features_));
 
   // If experimental PGO via files is enabled, load profile information now that
   // we have all wire bytes and know that the module is valid.
@@ -2714,35 +2866,41 @@ void AsyncCompileJob::Failed(std::string_view failure_reason) && {
   }
 
   DCHECK(!failure_reason.empty());
-  if (isolate->HasCrashKeyStringCallbacks()) {
+  if (V8::HasCrashKeyCallbacks()) {
     // Crash keys allocated via the embedder callback are process-wide and never
     // freed, while mutating a single CrashKey across threads requires external
     // synchronization (e.g. Crashpad's StringAnnotation::Set).
     static base::LazyMutex crash_key_mutex = LAZY_MUTEX_INITIALIZER;
     base::MutexGuard guard(crash_key_mutex.Pointer());
-    static v8::CrashKey crash_key = isolate->AllocateCrashKeyString(
+    static v8::CrashKey crash_key = V8::AllocateCrashKey(
         "v8-wasm-streaming-error", v8::CrashKeySize::Size1024);
-    isolate->SetCrashKeyString(crash_key, failure_reason);
+    V8::SetCrashKey(crash_key, failure_reason);
   }
 
   // Revalidate the whole module to produce a deterministic error message.
   constexpr bool kValidate = true;
-  WasmDetectedFeatures unused_detected_features;
+  WasmDetectedFeatures detected_features;
   ModuleResult result =
       DecodeWasmModule(enabled_features_, wire_bytes_.module_bytes(), kValidate,
-                       &unused_detected_features);
+                       &detected_features);
   ErrorThrower thrower(isolate, api_method_name_);
   if (result.failed()) {
     thrower.CompileFailed(std::move(result).error());
   } else {
     // The only possible reason why {result} might be okay is if the failure
-    // was due to compile-time imports checking.
+    // was due to compile-time imports checking (or feature incompatibilities
+    // introduced by compile-time imports).
     CHECK(!job->compile_imports_.empty());
     WasmError error = ValidateAndSetBuiltinImports(
         result.value().get(), wire_bytes_.module_bytes(), job->compile_imports_,
-        &unused_detected_features);
-    CHECK(error.has_error());
-    thrower.CompileError("%s", error.message().c_str());
+        &detected_features);
+    if (error.has_error()) {
+      thrower.CompileError("%s", error.message().c_str());
+    } else {
+      error = ValidateDetectedFeatures(detected_features);
+      CHECK(error.has_error());
+      thrower.CompileFailed(error);
+    }
   }
 
   v8::metrics::WasmModuleCompiled compile_event{
@@ -2786,12 +2944,30 @@ class AsyncCompileJob::CompilationStateCallback
           job_->compilation_finished_time_ = base::TimeTicks::Now();
         }
         if (job_->DecrementAndCheckFinisherCount()) {
-          // Install the native module in the cache, or reuse a conflicting one.
-          std::shared_ptr<NativeModule> final_native_module =
-              GetWasmEngine()->UpdateNativeModuleCache(
-                  false, job_->new_native_module_,
-                  job_->isolate_specific_info_.isolate_);
-          job_->DoSync<FinishCompilation>(std::move(final_native_module));
+          // For streaming compilation, if the stream ended before eager
+          // compilation finished, this is the first point where all detected
+          // features (from module decoding, lazy validation, and eager
+          // compilation) are known. Validate before caching the module.
+          WasmDetectedFeatures detected_features =
+              job_->detected_features_ |
+              job_->new_native_module_->compilation_state()
+                  ->detected_features();
+          if (WasmError feature_error =
+                  ValidateDetectedFeatures(detected_features)) {
+            GetWasmEngine()->UpdateNativeModuleCache(
+                true, job_->new_native_module_,
+                job_->isolate_specific_info_.isolate_);
+            job_->DoSync<Fail>("CompilationStateCallback: " +
+                               feature_error.message());
+          } else {
+            // Install the native module in the cache, or reuse a conflicting
+            // one.
+            std::shared_ptr<NativeModule> final_native_module =
+                GetWasmEngine()->UpdateNativeModuleCache(
+                    false, job_->new_native_module_,
+                    job_->isolate_specific_info_.isolate_);
+            job_->DoSync<FinishCompilation>(std::move(final_native_module));
+          }
         }
         break;
       case CompilationEvent::kFinishedCompilationChunk:
@@ -2895,6 +3071,9 @@ class AsyncCompileJob::DecodeModule : public AsyncCompileJob::CompileStep {
               module, job->wire_bytes_.module_bytes(), job->compile_imports_,
               &job->detected_features_)) {
         result = ModuleResult{std::move(error)};
+      } else if (WasmError feature_error =
+                     ValidateDetectedFeatures(job->detected_features_)) {
+        result = ModuleResult{std::move(feature_error)};
       }
     }
     if (result.failed()) {
@@ -2964,6 +3143,13 @@ class AsyncCompileJob::PrepareNativeModule : public CompileStep {
         // Fail compilation synchronously.
         job->DoSync<Fail>("PrepareNativeModule ValidateFunctions: " +
                           error.message());
+        return;
+      }
+      if (WasmError feature_error = ValidateDetectedFeatures(
+              job->detected_features_ |
+              final_native_module->compilation_state()->detected_features())) {
+        job->DoSync<Fail>("PrepareNativeModule ValidateDetectedFeatures: " +
+                          feature_error.message());
         return;
       }
     }
@@ -3094,7 +3280,7 @@ bool AsyncStreamingProcessor::ProcessSection(SectionCode section_code,
     // We reached a section after the code section, we do not need the
     // compilation_unit_builder_ anymore.
     CommitCompilationUnits();
-    compilation_unit_builder_.reset();
+    DCHECK_NULL(compilation_unit_builder_);
   }
   if (before_code_section_) {
     // Combine section hashes until code section.
@@ -3205,7 +3391,7 @@ bool AsyncStreamingProcessor::ProcessFunctionBody(
 
   if (!compiled) {
     if (!validate_functions_job_handle_) {
-      validate_functions_job_data_.Initialize(module->num_declared_functions);
+      validate_functions_job_data_.Initialize(module->num_defined_functions);
       validate_functions_job_handle_ = V8::GetCurrentPlatform()->CreateJob(
           TaskPriority::kUserVisible,
           std::make_unique<ValidateFunctionsStreamingJob>(
@@ -3223,7 +3409,17 @@ bool AsyncStreamingProcessor::ProcessFunctionBody(
 
 void AsyncStreamingProcessor::CommitCompilationUnits() {
   DCHECK(compilation_unit_builder_);
-  compilation_unit_builder_->Commit();
+  if (num_functions_ <
+      static_cast<int>(decoder_.module()->num_defined_functions)) {
+    // Hold back TurboFan units until all function bodies have been received,
+    // as inlining may inspect other functions in the module.
+    compilation_unit_builder_->CommitBlockingLiftoffUnits();
+  } else {
+    DCHECK_EQ(num_functions_,
+              static_cast<int>(decoder_.module()->num_defined_functions));
+    compilation_unit_builder_->Commit();
+    compilation_unit_builder_.reset();
+  }
 }
 
 void AsyncStreamingProcessor::OnFinishedChunk() {
@@ -3235,6 +3431,11 @@ void AsyncStreamingProcessor::OnFinishedChunk() {
 void AsyncStreamingProcessor::OnFinishedStream(
     base::UniqueArray<const uint8_t> bytes, bool after_error) {
   TRACE_STREAMING("Finish stream...\n");
+  if (V8_UNLIKELY(
+          job_->isolate_specific_info_.isolate_->is_execution_terminating())) {
+    OnAbort();
+    return;
+  }
   std::string failure_reason;
   ModuleResult module_result = decoder_.FinishDecoding();
   if (module_result.failed()) {
@@ -3252,8 +3453,46 @@ void AsyncStreamingProcessor::OnFinishedStream(
     // instead.
     validate_functions_job_handle_->Join();
     validate_functions_job_handle_.reset();
-    if (validate_functions_job_data_.found_error && failure_reason.empty()) {
-      failure_reason = "FunctionValidation failed";
+    if (validate_functions_job_data_.first_error.has_error() &&
+        failure_reason.empty()) {
+      // TODO(https://crbug.com/455046584): Remove the extra validation
+      // diagnostics once the root cause of unexpected streaming validation
+      // failures is identified.
+      const ValidateFunctionsStreamingJobData::Unit& unit =
+          validate_functions_job_data_.failed_unit;
+      const WasmError& error = validate_functions_job_data_.first_error;
+      std::ostringstream oss;
+      oss << "FunctionValidation: " << error.message();
+      const WasmModule* module = module_result.value().get();
+      WireBytesRef code_ref = module->functions[unit.func_index].code;
+      if (code_ref.end_offset() > bytes.size() ||
+          unit.code.size() != code_ref.length()) {
+        oss << " [section buffer bounds mismatch]";
+      } else if (std::memcmp(unit.code.begin(),
+                             bytes.begin() + code_ref.offset(),
+                             unit.code.size()) != 0) {
+        size_t diff_bytes = 0;
+        size_t diff_bits = 0;
+        const uint8_t* full_code = bytes.begin() + code_ref.offset();
+        for (size_t i = 0; i < unit.code.size(); ++i) {
+          uint8_t diff = unit.code[i] ^ full_code[i];
+          if (diff != 0) {
+            ++diff_bytes;
+            diff_bits += base::bits::CountPopulation(diff);
+          }
+        }
+        oss << " [section buffer mismatch: " << diff_bytes
+            << (diff_bytes == 1 ? " byte, " : " bytes, ") << diff_bits
+            << (diff_bits == 1 ? " bit]" : " bits]");
+      } else {
+        Zone validation_zone{GetWasmEngine()->allocator(), ZONE_NAME};
+        WasmDetectedFeatures unused_features;
+        DecodeResult reval = ValidateSingleFunction(
+            &validation_zone, module, unit.func_index, unit.code,
+            job_->enabled_features_, &unused_features);
+        oss << (reval.ok() ? " [revalidation ok]" : " [revalidation failed]");
+      }
+      failure_reason = std::move(oss).str();
     }
     job_->detected_features_ |=
         validate_functions_job_data_.detected_features.load(
@@ -3273,6 +3512,10 @@ void AsyncStreamingProcessor::OnFinishedStream(
       failure_reason = "ValidateBuiltinImports: " + error.message();
     } else {
       job_->detected_features_ |= detected_imports_features;
+      if (WasmError feature_error =
+              ValidateDetectedFeatures(job_->detected_features_)) {
+        failure_reason = "ValidateDetectedFeatures: " + feature_error.message();
+      }
     }
   }
 
@@ -3335,12 +3578,10 @@ void AsyncStreamingProcessor::OnFinishedStream(
   // Record the size of the wire bytes and the number of functions. In
   // synchronous and asynchronous (non-streaming) compilation, this happens in
   // {DecodeWasmModule}.
-  auto* module_size_histogram =
-      isolate->counters()->wasm_wasm_module_size_bytes();
-  module_size_histogram->AddSample(job_->wire_bytes_.module_bytes().length());
-  auto* num_functions_histogram =
-      isolate->counters()->wasm_functions_per_wasm_module();
-  num_functions_histogram->AddSample(static_cast<int>(num_functions_));
+  isolate->counters()->wasm_module_size_bytes()->AddSample(
+      job_->wire_bytes_.module_bytes().length());
+  isolate->counters()->wasm_functions_per_module()->AddSample(
+      static_cast<int>(num_functions_));
 
   std::shared_ptr<NativeModule> final_native_module = job_->new_native_module_;
   bool cache_hit = false;
@@ -3360,25 +3601,41 @@ void AsyncStreamingProcessor::OnFinishedStream(
     }
   } else {
     final_native_module->SetWireBytes(std::move(job_->bytes_copy_));
-  }
-
-  if (v8_flags.wasm_num_compilation_tasks == 0 || v8_flags.wasm_jitless) {
-    // In single-threaded mode there are no worker tasks that will do the
-    // compilation. We call {WaitForBlockingCompileJob} here so that the current
-    // thread participates and finishes the compilation.
-    Impl(final_native_module->compilation_state())->WaitForBlockingCompileJob();
+    // Publish features detected after {ProcessCodeSectionHeader} (streaming
+    // function validation, post-code sections, {FinishDecoding}, and builtin
+    // imports) before exposing {final_native_module} in {NativeModuleCache} or
+    // serializing it.
+    USE(Impl(final_native_module->compilation_state())
+            ->UpdateDetectedFeatures(job_->detected_features_));
+    if (v8_flags.wasm_num_compilation_tasks == 0 || v8_flags.wasm_jitless) {
+      // In single-threaded mode there are no worker tasks that will do the
+      // compilation. We call {WaitForBlockingCompileJob} here so that the
+      // current thread participates and finishes the compilation.
+      Impl(final_native_module->compilation_state())
+          ->WaitForBlockingCompileJob();
+    }
   }
 
   // Only decrement the finisher count *after* setting the wire bytes. The
   // native module needs to be ready to use when the last finisher is done.
   const bool needs_finish = job_->DecrementAndCheckFinisherCount();
   if (!cache_hit && needs_finish) {
-    const bool failed = job_->new_native_module_->compilation_state()->failed();
+    bool failed = job_->new_native_module_->compilation_state()->failed();
+    std::string failure_msg;
+    if (failed) {
+      failure_msg = "CompilationState failed";
+    } else if (WasmError feature_error = ValidateDetectedFeatures(
+                   job_->detected_features_ |
+                   job_->new_native_module_->compilation_state()
+                       ->detected_features())) {
+      failed = true;
+      failure_msg = "OnFinishedStream: " + feature_error.message();
+    }
     final_native_module = GetWasmEngine()->UpdateNativeModuleCache(
         failed, job_->new_native_module_, isolate);
     owns_cache_entry_ = false;
     if (failed) {
-      job_->DoSync<AsyncCompileJob::Fail>("CompilationState failed");
+      job_->DoSync<AsyncCompileJob::Fail>(std::move(failure_msg));
       return;
     }
   }
@@ -3418,6 +3675,15 @@ bool AsyncStreamingProcessor::Deserialize(
     bool can_finish_synchronously) {
   TRACE_EVENT("v8.wasm", "wasm.Deserialize");
   Isolate* isolate = job_->isolate_specific_info_.isolate_;
+  if (V8_UNLIKELY(isolate->is_execution_terminating())) {
+    DCHECK(!owns_cache_entry_);
+    DCHECK(!validate_functions_job_handle_);
+    wire_bytes = base::UniqueArray<const uint8_t>{};
+    job_->Abort();
+    // Return true so StreamingDecoder::Finish does not restore processor_ and
+    // fall back to compiling wire bytes on the now-aborted job.
+    return true;
+  }
   // DeserializeNativeModule assumes that it is executed in a HandleScope, and
   // that a context is set on the isolate.
   HandleScope scope(isolate);
@@ -3469,24 +3735,21 @@ CompilationStateImpl::CompilationStateImpl(
     : native_module_(native_module.get()),
       native_module_weak_(native_module),
       compilation_unit_queues_(native_module->num_imported_functions(),
-                               native_module->num_declared_functions()),
+                               native_module->num_defined_functions()),
+      num_worker_threads_(V8::GetCurrentPlatform()->NumberOfWorkerThreads()),
       detected_features_(detected_features) {}
 
 void CompilationStateImpl::InitCompileJob() {
-  DCHECK_NULL(blocking_liftoff_compile_job_);
-  DCHECK_NULL(nonblocking_compile_job_);
-  // Create the job, but don't spawn workers yet. This will happen on
+  // Create the jobs, but don't spawn workers yet. This will happen on
   // {NotifyConcurrencyIncrease}.
-  blocking_liftoff_compile_job_ = V8::GetCurrentPlatform()->CreateJob(
-      TaskPriority::kUserVisible,
-      std::make_unique<BackgroundCompileJob>(native_module_weak_,
-                                             CompilationPhase::kBlockingLiftoff,
-                                             IsolateGroup::current()));
-  nonblocking_compile_job_ = V8::GetCurrentPlatform()->CreateJob(
-      TaskPriority::kUserVisible,
-      std::make_unique<BackgroundCompileJob>(native_module_weak_,
-                                             CompilationPhase::kNonblocking,
-                                             IsolateGroup::current()));
+  for (int phase = 0; phase < CompilationPhase::kNumPhases; ++phase) {
+    DCHECK_NULL(compile_jobs_[phase]);
+    compile_jobs_[phase] = V8::GetCurrentPlatform()->CreateJob(
+        TaskPriority::kUserVisible,
+        std::make_unique<BackgroundCompileJob>(
+            native_module_weak_, static_cast<CompilationPhase>(phase),
+            IsolateGroup::current()));
+  }
 }
 
 void CompilationStateImpl::CancelCompilation(
@@ -3570,7 +3833,7 @@ void CompilationStateImpl::ApplyPgoInfoToInitialProgress(
   const WasmModule* module = native_module_->module();
   for (int func_index : pgo_info->executed_functions()) {
     uint8_t& progress =
-        compilation_progress_[declared_function_index(module, func_index)];
+        compilation_progress_[defined_function_index(module, func_index)];
     ExecutionTier old_blocking_tier =
         RequiredBlockingTierField::decode(progress);
     // If the function is already marked for eager compilation, we are good.
@@ -3588,7 +3851,7 @@ void CompilationStateImpl::ApplyPgoInfoToInitialProgress(
   // TurboFan (in the background, not blocking instantiation).
   for (int func_index : pgo_info->tiered_up_functions()) {
     uint8_t& progress =
-        compilation_progress_[declared_function_index(module, func_index)];
+        compilation_progress_[defined_function_index(module, func_index)];
     ExecutionTier old_blocking_tier =
         RequiredBlockingTierField::decode(progress);
     ExecutionTier old_nonblocking_tier =
@@ -3615,7 +3878,7 @@ void CompilationStateImpl::ApplyPgoInfoLate(ProfileInformation* pgo_info) {
   // Liftoff (in the background).
   for (int func_index : pgo_info->executed_functions()) {
     uint8_t& progress =
-        compilation_progress_[declared_function_index(module, func_index)];
+        compilation_progress_[defined_function_index(module, func_index)];
     ExecutionTier old_blocking_tier =
         RequiredBlockingTierField::decode(progress);
     // If the function is already marked for eager compilation, we are good.
@@ -3640,7 +3903,7 @@ void CompilationStateImpl::ApplyPgoInfoLate(ProfileInformation* pgo_info) {
   // TurboFan in the background.
   for (int func_index : pgo_info->tiered_up_functions()) {
     uint8_t& progress =
-        compilation_progress_[declared_function_index(module, func_index)];
+        compilation_progress_[defined_function_index(module, func_index)];
     ExecutionTier old_blocking_tier =
         RequiredBlockingTierField::decode(progress);
     ExecutionTier old_nonblocking_tier =
@@ -3684,9 +3947,19 @@ void CompilationStateImpl::InitializeCompilationProgress(
         ReachedTierField::encode(ExecutionTier::kNone);
     DCHECK_NULL(compilation_progress_);
     compilation_progress_ = base::UniqueArray<uint8_t>::New(
-        module->num_declared_functions, default_progress);
+        module->num_defined_functions, default_progress);
     if (default_tiers.blocking_tier != ExecutionTier::kNone) {
-      outstanding_blocking_units_ += module->num_declared_functions;
+      outstanding_blocking_units_ += module->num_defined_functions;
+      // All functions will be compiled eagerly, and Liftoff will store type
+      // feedback (call targets) for (most of) them. Reserve the space upfront
+      // to avoid repeated rehashing during compilation.
+      if (default_tiers.blocking_tier == ExecutionTier::kLiftoff &&
+          v8_flags.wasm_inlining && module->num_defined_functions > 0) {
+        TypeFeedbackStorage& type_feedback = module->type_feedback;
+        base::MutexGuard feedback_guard(&type_feedback.mutex);
+        type_feedback.feedback_for_function.reserve(
+            module->num_defined_functions);
+      }
     }
 
     if (native_module_->enabled_features().has_compilation_hints()) {
@@ -3694,13 +3967,13 @@ void CompilationStateImpl::InitializeCompilationProgress(
            module->compilation_priorities) {
         // If an imported function has a compilation hint, ignore it.
         if (function_index < module->num_imported_functions) continue;
-        uint32_t declared_function_index =
+        uint32_t defined_function_index =
             function_index - module->num_imported_functions;
         // If a function index is out of bounds, ignore it.
-        if (declared_function_index >= module->num_declared_functions) {
+        if (defined_function_index >= module->num_defined_functions) {
           continue;
         }
-        ApplyCompilationPriorityToInitialProgress(declared_function_index,
+        ApplyCompilationPriorityToInitialProgress(defined_function_index,
                                                   compilation_priority);
       }
     }
@@ -3744,7 +4017,7 @@ bool CompilationStateImpl::InitializeCompilationUnitForSingleFunction(
   // Also, this read here happens exactly once per function, only for the
   // initial compilation, and all accesses to `compilation_progress_` thereafter
   // are synchronized via `callbacks_mutex_`.
-  uint8_t function_progress = compilation_progress_[declared_function_index(
+  uint8_t function_progress = compilation_progress_[defined_function_index(
       native_module_->module(), function_index)];
   ExecutionTier required_blocking_tier =
       CompilationStateImpl::RequiredBlockingTierField::decode(
@@ -3757,8 +4030,12 @@ bool CompilationStateImpl::InitializeCompilationUnitForSingleFunction(
 
   bool created_units = false;
   if (reached_tier < required_blocking_tier) {
-    builder->AddBlockingLiftoffUnit(function_index, required_blocking_tier,
-                                    validation);
+    if (required_blocking_tier == ExecutionTier::kLiftoff) {
+      builder->AddBlockingLiftoffUnit(function_index, validation);
+    } else {
+      DCHECK_EQ(ExecutionTier::kTurbofan, required_blocking_tier);
+      builder->AddBlockingTurbofanUnit(function_index, validation);
+    }
     created_units = true;
   }
   if (reached_tier < required_nonblocking_tier &&
@@ -3777,9 +4054,9 @@ void CompilationStateImpl::InitializeCompilationUnits(
   {
     base::MutexGuard guard(&callbacks_mutex_);
     const WasmModule* module = native_module_->module();
-    DCHECK_EQ(module->num_declared_functions, compilation_progress_.size());
+    DCHECK_EQ(module->num_defined_functions, compilation_progress_.size());
     int start = module->num_imported_functions;
-    int end = start + module->num_declared_functions;
+    int end = start + module->num_defined_functions;
     for (int func_index = start; func_index < end; ++func_index) {
       InitializeCompilationUnitForSingleFunction(builder.get(), func_index,
                                                  kAlreadyValidated);
@@ -3807,7 +4084,7 @@ void CompilationStateImpl::InitializeCompilationProgressAfterDeserialization(
         RequiredNonblockingTierField::encode(ExecutionTier::kTurbofan) |
         ReachedTierField::encode(ExecutionTier::kTurbofan);
     compilation_progress_ = base::UniqueArray<uint8_t>::New(
-        module->num_declared_functions, kProgressAfterTurbofanDeserialization);
+        module->num_defined_functions, kProgressAfterTurbofanDeserialization);
 
     // Update compilation state for lazy functions.
     constexpr uint8_t kProgressForLazyFunctions =
@@ -3815,7 +4092,7 @@ void CompilationStateImpl::InitializeCompilationProgressAfterDeserialization(
         RequiredNonblockingTierField::encode(ExecutionTier::kNone) |
         ReachedTierField::encode(ExecutionTier::kNone);
     for (auto func_index : lazy_functions) {
-      compilation_progress_[declared_function_index(module, func_index)] =
+      compilation_progress_[defined_function_index(module, func_index)] =
           kProgressForLazyFunctions;
     }
 
@@ -3830,9 +4107,9 @@ void CompilationStateImpl::InitializeCompilationProgressAfterDeserialization(
     for (auto func_index : eager_functions) {
       // Check that {func_index} is not contained in {lazy_functions}.
       DCHECK_EQ(
-          compilation_progress_[declared_function_index(module, func_index)],
+          compilation_progress_[defined_function_index(module, func_index)],
           kProgressAfterTurbofanDeserialization);
-      compilation_progress_[declared_function_index(module, func_index)] =
+      compilation_progress_[defined_function_index(module, func_index)] =
           progress_for_eager_functions;
     }
     DCHECK_NE(ExecutionTier::kNone, default_tiers.blocking_tier);
@@ -3870,34 +4147,57 @@ void CompilationStateImpl::AddCallback(
 
 void CompilationStateImpl::CommitCompilationUnits(
     base::Vector<WasmCompilationUnit> blocking_liftoff_units,
-    base::Vector<WasmCompilationUnit> nonblocking_units) {
+    base::Vector<WasmCompilationUnit> blocking_turbofan_units,
+    base::Vector<WasmCompilationUnit> nonblocking_units,
+    HasAllFunctionBodies has_all_function_bodies) {
   base::MutexGuard guard{&mutex_};
-  if (!blocking_liftoff_units.empty() || !nonblocking_units.empty()) {
-    compilation_unit_queues_.AddUnits(blocking_liftoff_units, nonblocking_units,
-                                      native_module_->module());
+  bool finished_receiving_bodies =
+      !has_all_function_bodies_ && has_all_function_bodies;
+  if (has_all_function_bodies) {
+    has_all_function_bodies_ = true;
+  }
+  if (!blocking_liftoff_units.empty() || !blocking_turbofan_units.empty() ||
+      !nonblocking_units.empty()) {
+    compilation_unit_queues_.AddUnits(
+        blocking_liftoff_units, blocking_turbofan_units, nonblocking_units,
+        native_module_->module());
   }
   if (!blocking_liftoff_units.empty()) {
-    DCHECK(blocking_liftoff_compile_job_->IsValid());
-    blocking_liftoff_compile_job_->NotifyConcurrencyIncrease();
+    DCHECK(compile_jobs_[CompilationPhase::kBlockingLiftoff]->IsValid());
+    compile_jobs_[CompilationPhase::kBlockingLiftoff]
+        ->NotifyConcurrencyIncrease();
   }
-  if (!nonblocking_units.empty()) {
-    DCHECK(nonblocking_compile_job_->IsValid());
-    nonblocking_compile_job_->NotifyConcurrencyIncrease();
+  if (!has_all_function_bodies_) return;
+  for (auto [phase, units] :
+       {std::make_pair(CompilationPhase::kBlockingTurbofan,
+                       blocking_turbofan_units),
+        std::make_pair(CompilationPhase::kNonblocking, nonblocking_units)}) {
+    if (!units.empty() ||
+        (finished_receiving_bodies &&
+         compilation_unit_queues_.GetSizeForPhase(phase) > 0)) {
+      DCHECK(compile_jobs_[phase]->IsValid());
+      compile_jobs_[phase]->NotifyConcurrencyIncrease();
+    }
   }
+}
+
+void CompilationStateImpl::CommitBlockingTurbofanUnit(
+    WasmCompilationUnit unit) {
+  CommitCompilationUnits({}, {&unit, 1}, {}, HasAllFunctionBodies{false});
 }
 
 void CompilationStateImpl::CommitNonblockingCompilationUnit(
     WasmCompilationUnit unit) {
-  CommitCompilationUnits({}, {&unit, 1});
+  CommitCompilationUnits({}, {}, {&unit, 1}, HasAllFunctionBodies{true});
 }
 
 void CompilationStateImpl::AddNonblockingPriorityCompilationUnit(
-    WasmCompilationUnit unit, size_t priority) {
+    WasmCompilationUnit unit, int priority) {
   compilation_unit_queues_.AddNonblockingPriorityUnit(unit, priority);
   // We should not have a {CodeSpaceWriteScope} open at this point, as
   // {NotifyConcurrencyIncrease} can spawn new threads which could inherit PKU
   // permissions (which would be a security issue).
-  nonblocking_compile_job_->NotifyConcurrencyIncrease();
+  compile_jobs_[CompilationPhase::kNonblocking]->NotifyConcurrencyIncrease();
 }
 
 CompilationUnitQueues::Queue* CompilationStateImpl::GetQueueForCompileTask(
@@ -3925,7 +4225,7 @@ void CompilationStateImpl::OnFinishedUnits(
 
   if (!v8_flags.wasm_jitless) {
     DCHECK_EQ(compilation_progress_.size(),
-              native_module_->module()->num_declared_functions);
+              native_module_->module()->num_defined_functions);
   }
 
   bool has_nonblocking_code = false;
@@ -3950,9 +4250,8 @@ void CompilationStateImpl::OnFinishedUnits(
       // This view on the compilation progress may differ from the actually
       // compiled code. Any lazily compiled function does not contribute to the
       // compilation progress but may publish code to the code manager.
-      uint8_t& function_progress =
-          compilation_progress_[declared_function_index(
-              native_module_->module(), code->index())];
+      uint8_t& function_progress = compilation_progress_[defined_function_index(
+          native_module_->module(), code->index())];
       ExecutionTier required_blocking_tier =
           RequiredBlockingTierField::decode(function_progress);
       ExecutionTier reached_tier = ReachedTierField::decode(function_progress);
@@ -4187,7 +4486,7 @@ WasmDetectedFeatures CompilationStateImpl::UpdateDetectedFeatures(
 }
 
 void CompilationStateImpl::PublishCompilationResults(
-    std::vector<UnpublishedWasmCode> unpublished_code) {
+    base::Vector<UnpublishedWasmCode> unpublished_code) {
   if (unpublished_code.empty()) return;
 
 #if DEBUG
@@ -4198,13 +4497,13 @@ void CompilationStateImpl::PublishCompilationResults(
     DCHECK_LT(func_index, native_module_->num_functions());
   }
 #endif
-  PublishCode(base::VectorOf(unpublished_code));
+  PublishCode(unpublished_code);
 }
 
-std::vector<WasmCode*> CompilationStateImpl::PublishCode(
+base::SmallVector<WasmCode*, 1> CompilationStateImpl::PublishCode(
     base::Vector<UnpublishedWasmCode> code) {
   WasmCodeRefScope code_ref_scope;
-  std::vector<WasmCode*> published_code =
+  base::SmallVector<WasmCode*, 1> published_code =
       native_module_->PublishCode(std::move(code));
   // Defer logging code in case wire bytes were not fully received yet.
   if (native_module_->log_code() && native_module_->HasWireBytes()) {
@@ -4216,7 +4515,8 @@ std::vector<WasmCode*> CompilationStateImpl::PublishCode(
 }
 
 void CompilationStateImpl::SchedulePublishCompilationResults(
-    std::vector<UnpublishedWasmCode> unpublished_code, CompilationPhase phase) {
+    base::Vector<UnpublishedWasmCode> unpublished_code,
+    CompilationPhase phase) {
   PublishState& state = publish_state_[phase];
   {
     base::MutexGuard guard(&state.mutex_);
@@ -4224,25 +4524,29 @@ void CompilationStateImpl::SchedulePublishCompilationResults(
       // Add new code to the queue and return.
       state.publish_queue_.reserve(state.publish_queue_.size() +
                                    unpublished_code.size());
-      for (auto& c : unpublished_code) {
+      for (UnpublishedWasmCode& c : unpublished_code) {
         state.publish_queue_.emplace_back(std::move(c));
       }
       return;
     }
     state.publisher_running_ = true;
   }
-  while (true) {
-    PublishCompilationResults(std::move(unpublished_code));
-    unpublished_code.clear();
+  PublishCompilationResults(unpublished_code);
 
-    // Keep publishing new code that came in.
-    base::MutexGuard guard(&state.mutex_);
-    DCHECK(state.publisher_running_);
-    if (state.publish_queue_.empty()) {
-      state.publisher_running_ = false;
-      return;
+  std::vector<UnpublishedWasmCode> queued_code;
+  while (true) {
+    {
+      // Keep publishing new code that came in.
+      base::MutexGuard guard(&state.mutex_);
+      DCHECK(state.publisher_running_);
+      if (state.publish_queue_.empty()) {
+        state.publisher_running_ = false;
+        return;
+      }
+      queued_code.swap(state.publish_queue_);
     }
-    unpublished_code.swap(state.publish_queue_);
+    PublishCompilationResults(base::VectorOf(queued_code));
+    queued_code.clear();
   }
 }
 
@@ -4263,8 +4567,13 @@ void CompilationStateImpl::SetError() {
 }
 
 void CompilationStateImpl::WaitForBlockingCompileJob() {
-  if (blocking_liftoff_compile_job_->IsValid()) {
-    blocking_liftoff_compile_job_->Join();
+  // Blocking compile jobs must be joined at most once by the compilation that
+  // created the NativeModule (never on a cache hit), since JobHandle::Join()
+  // is not thread-safe and invalidates the handle.
+  for (CompilationPhase phase : {CompilationPhase::kBlockingLiftoff,
+                                 CompilationPhase::kBlockingTurbofan}) {
+    DCHECK(compile_jobs_[phase]->IsValid());
+    compile_jobs_[phase]->Join();
   }
 #ifdef DEBUG
   base::EnumSet<CompilationEvent> events{
@@ -4277,7 +4586,7 @@ void CompilationStateImpl::WaitForBlockingCompileJob() {
 
 void CompilationStateImpl::TierUpAllFunctions() {
   const WasmModule* module = native_module_->module();
-  uint32_t num_wasm_functions = module->num_declared_functions;
+  uint32_t num_wasm_functions = module->num_defined_functions;
   WasmCodeRefScope code_ref_scope;
   CompilationUnitBuilder builder(native_module_);
   for (uint32_t i = 0; i < num_wasm_functions; ++i) {
@@ -4316,7 +4625,7 @@ void CompilationStateImpl::TierUpAllFunctions() {
 
 std::shared_ptr<wasm::WasmWrapperHandle> CompileImportWrapperForTest(
     Isolate* isolate, ImportCallKind kind, const CanonicalSig* sig,
-    int expected_arity, Suspend suspend) {
+    uint16_t expected_arity, Suspend suspend) {
   if (v8_flags.wasm_jitless) {
     return nullptr;
   }

@@ -8,22 +8,87 @@
 #include "src/sandbox/cppheap-pointer-table.h"
 // Include the non-inl header before the rest of the headers.
 
+#include "include/cppgc/internal/caged-heap.h"
+#include "src/common/ptr-compr-inl.h"
 #include "src/sandbox/compactible-external-entity-table-inl.h"
 
 #ifdef V8_COMPRESS_POINTERS
 
+#if defined(V8_COMPRESS_CPPHEAP_POINTERS) && !defined(CPPGC_CAGED_HEAP)
+#error "V8_COMPRESS_CPPHEAP_POINTERS requires CPPGC_CAGED_HEAP"
+#endif
+
 namespace v8 {
 namespace internal {
+
+// static
+CppHeapPointerTableEntry::Payload CppHeapPointerTableEntry::Payload::ForPointer(
+    Address value, CppHeapPointerTag tag) {
+  DCHECK_NE(tag, CppHeapPointerTag::kFreeEntryTag);
+  DCHECK_NE(tag, CppHeapPointerTag::kEvacuationEntryTag);
+#ifdef V8_COMPRESS_CPPHEAP_POINTERS
+  DCHECK(!value || cppgc::internal::CagedHeapBase::IsWithinCage(
+                       reinterpret_cast<const void*>(value)));
+  value = cppgc::internal::CagedHeapBase::OffsetFromAddress(
+      reinterpret_cast<const void*>(value));
+#endif  // V8_COMPRESS_CPPHEAP_POINTERS
+  // Top bits must be zero, otherwise we'd lose information when shifting.
+  DCHECK_EQ(0, value >> (kBitsPerSystemPointer - kCppHeapPointerPayloadShift));
+  return Payload(value, tag);
+}
+
+// static
+CppHeapPointerTableEntry::Payload
+CppHeapPointerTableEntry::Payload::ForEvacuationEntry(Address handle_location) {
+#ifdef V8_COMPRESS_CPPHEAP_POINTERS
+  DCHECK_EQ(
+      V8HeapCompressionScheme::GetPtrComprCageBaseAddress(handle_location),
+      V8HeapCompressionScheme::base());
+  handle_location = V8HeapCompressionScheme::CompressAny(handle_location);
+#endif  // V8_COMPRESS_CPPHEAP_POINTERS
+  // Top bits must be zero, otherwise we'd lose information when shifting.
+  DCHECK_EQ(0, handle_location >>
+                   (kBitsPerSystemPointer - kCppHeapPointerPayloadShift));
+  return Payload(handle_location, CppHeapPointerTag::kEvacuationEntryTag);
+}
+
+// static
+CppHeapPointerTableEntry::Payload
+CppHeapPointerTableEntry::Payload::ForFreelistEntry(uint32_t next_entry_index) {
+  static_assert(kMaxCppHeapPointers <= std::numeric_limits<uint32_t>::max());
+  return Payload(next_entry_index, CppHeapPointerTag::kFreeEntryTag);
+}
+
+// static
+CppHeapPointerTableEntry::Payload
+CppHeapPointerTableEntry::Payload::ForZappedEntry() {
+  return Payload(kNullAddress, CppHeapPointerTag::kZappedEntryTag);
+}
+
+Address CppHeapPointerTableEntry::Payload::DecodePointer(
+    CppHeapPointerTagRange tag_range) const {
+  Address ptr = Untag(tag_range);
+#ifdef V8_COMPRESS_CPPHEAP_POINTERS
+  if (ptr) ptr += cppgc::internal::CagedHeapBase::GetBase();
+#endif  // V8_COMPRESS_CPPHEAP_POINTERS
+  return ptr;
+}
+
+Address
+CppHeapPointerTableEntry::Payload::ExtractEvacuationEntryHandleLocation()
+    const {
+  DCHECK(ContainsEvacuationEntry());
+  Address ptr = Base::ExtractEvacuationEntryHandleLocation();
+#ifdef V8_COMPRESS_CPPHEAP_POINTERS
+  ptr += V8HeapCompressionScheme::base();
+#endif  // V8_COMPRESS_CPPHEAP_POINTERS
+  return ptr;
+}
 
 void CppHeapPointerTableEntry::MakePointerEntry(Address value,
                                                 CppHeapPointerTag tag,
                                                 bool mark_as_alive) {
-  // Top bits must be zero, otherwise we'd loose information when shifting.
-  DCHECK_EQ(0, value >> (kBitsPerSystemPointer - kCppHeapPointerPayloadShift));
-  DCHECK_NE(tag, CppHeapPointerTag::kFreeEntryTag);
-  DCHECK_NE(tag, CppHeapPointerTag::kEvacuationEntryTag);
-
-  Payload new_payload(value, tag);
+  Payload new_payload = Payload::ForPointer(value, tag);
   DCHECK(!new_payload.HasMarkBitSet());
   if (V8_UNLIKELY(mark_as_alive)) {
     new_payload.SetMarkBit();
@@ -35,19 +100,16 @@ Address CppHeapPointerTableEntry::GetPointer(
     CppHeapPointerTagRange tag_range) const {
   auto payload = payload_.load(std::memory_order_acquire);
   DCHECK(payload.ContainsPointer());
-  return payload.Untag(tag_range);
+  return payload.DecodePointer(tag_range);
 }
 
 void CppHeapPointerTableEntry::SetPointer(Address value,
                                           CppHeapPointerTag tag) {
-  // Top bits must be zero, otherwise we'd loose information when shifting.
-  DCHECK_EQ(0, value >> (kBitsPerSystemPointer - kCppHeapPointerPayloadShift));
-  DCHECK_NE(tag, CppHeapPointerTag::kFreeEntryTag);
-  DCHECK_NE(tag, CppHeapPointerTag::kEvacuationEntryTag);
+  const Payload encoded = Payload::ForPointer(value, tag);
   auto old_payload = payload_.load(std::memory_order_relaxed);
   while (true) {
     DCHECK(old_payload.ContainsPointer());
-    Payload new_payload(value, tag);
+    Payload new_payload = encoded;
     if (old_payload.HasMarkBitSet()) {
       new_payload.SetMarkBit();
     }
@@ -66,14 +128,12 @@ bool CppHeapPointerTableEntry::HasPointer(
 }
 
 void CppHeapPointerTableEntry::MakeZappedEntry() {
-  Payload new_payload(kNullAddress, CppHeapPointerTag::kZappedEntryTag);
-  payload_.store(new_payload, std::memory_order_relaxed);
+  payload_.store(Payload::ForZappedEntry(), std::memory_order_relaxed);
 }
 
 void CppHeapPointerTableEntry::MakeFreelistEntry(uint32_t next_entry_index) {
-  static_assert(kMaxCppHeapPointers <= std::numeric_limits<uint32_t>::max());
-  Payload new_payload(next_entry_index, CppHeapPointerTag::kFreeEntryTag);
-  payload_.store(new_payload, std::memory_order_relaxed);
+  payload_.store(Payload::ForFreelistEntry(next_entry_index),
+                 std::memory_order_relaxed);
 }
 
 std::optional<uint32_t> CppHeapPointerTableEntry::GetNextFreelistEntryIndex()
@@ -99,8 +159,8 @@ bool CppHeapPointerTableEntry::Mark() {
 }
 
 void CppHeapPointerTableEntry::MakeEvacuationEntry(Address handle_location) {
-  Payload new_payload(handle_location, CppHeapPointerTag::kEvacuationEntryTag);
-  payload_.store(new_payload, std::memory_order_relaxed);
+  payload_.store(Payload::ForEvacuationEntry(handle_location),
+                 std::memory_order_relaxed);
 }
 
 bool CppHeapPointerTableEntry::HasEvacuationEntry() const {
@@ -108,17 +168,10 @@ bool CppHeapPointerTableEntry::HasEvacuationEntry() const {
   return payload.ContainsEvacuationEntry();
 }
 
-void CppHeapPointerTableEntry::CopyFrom(const CppHeapPointerTableEntry& other) {
-  auto payload = other.payload_.load(std::memory_order_relaxed);
-  payload_.store(payload, std::memory_order_relaxed);
-}
-
-void CppHeapPointerTableEntry::Evacuate(CppHeapPointerTableEntry& dest,
-                                        EvacuateMarkMode mode) {
+void CppHeapPointerTableEntry::Evacuate(CppHeapPointerTableEntry& dest) {
   auto payload = payload_.load(std::memory_order_relaxed);
   // We expect to only evacuate entries containing external pointers.
   DCHECK(payload.ContainsPointer());
-  DCHECK_EQ(mode, EvacuateMarkMode::kLeaveUnmarked);
   DCHECK(!payload.HasMarkBitSet());
 
   dest.payload_.store(payload, std::memory_order_relaxed);
@@ -150,17 +203,6 @@ CppHeapPointerHandle CppHeapPointerTable::AllocateAndInitializeEntry(
   CppHeapPointerHandle handle = IndexToHandle(index);
 
   return handle;
-}
-
-CppHeapPointerHandle CppHeapPointerTable::DuplicateEntry(
-    Space* space, CppHeapPointerHandle handle) {
-  DCHECK_NE(handle, kNullCppHeapPointerHandle);
-  uint32_t old_index = HandleToIndex(handle);
-  uint32_t new_index = AllocateEntry(space);
-  if (new_index == 0) return kNullCppHeapPointerHandle;
-
-  at(new_index).CopyFrom(at(old_index));
-  return IndexToHandle(new_index);
 }
 
 void CppHeapPointerTable::Mark(Space* space, CppHeapPointerHandle handle,

@@ -40,7 +40,7 @@ bool JSArray::SetLengthWouldNormalize(Heap* heap, uint32_t new_length) {
 
 void JSArray::SetContent(Isolate* isolate, DirectHandle<JSArray> array,
                          DirectHandle<FixedArrayBase> storage) {
-  const uint32_t storage_len = storage->ulength().value();
+  const uint32_t storage_len = storage->length().value();
   JSObject::EnsureCanContainElements(isolate, Cast<JSObject>(array), storage,
                                      storage_len, ALLOW_COPIED_DOUBLE_ELEMENTS);
 #ifdef DEBUG
@@ -52,7 +52,7 @@ void JSArray::SetContent(Isolate* isolate, DirectHandle<JSArray> array,
     DCHECK_NE(map, roots.fixed_double_array_map());
     if (IsSmiElementsKind(array->GetElementsKind())) {
       auto elems = Cast<FixedArray>(storage);
-      const uint32_t elems_len = elems->ulength().value();
+      const uint32_t elems_len = elems->length().value();
       Tagged<Object> the_hole = roots.the_hole_value();
       for (uint32_t i = 0; i < elems_len; i++) {
         Tagged<Object> candidate = elems->get(i);

@@ -1225,7 +1225,18 @@ CordRepBtree::ExtractResult CordRepBtree::ExtractAppendBuffer(
   while (tree->size() == 1) {
     int height = tree->height();
     rep = tree->Edge(kBack);
-    Delete(tree);
+
+    if (tree->refcount.IsOne()) {
+      // `tree` is unshared, so we can transfer ownership of `rep` directly and
+      // free `tree` without touching `rep`'s refcount.
+      Delete(tree);
+    } else {
+      // `tree` is shared, so keep it alive for other owners: take a new
+      // reference on `rep` before releasing our reference on `tree`.
+      CordRep::Ref(rep);
+      CordRep::Unref(tree);
+    }
+
     if (height == 0) {
       // We consumed the leaf: return the sole data edge as the new tree.
       result.tree = rep;

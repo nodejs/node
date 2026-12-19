@@ -1,9 +1,14 @@
-//===-- A class to store high precision floating point numbers --*- C++ -*-===//
+//===----------------------------------------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
+//===----------------------------------------------------------------------===//
+///
+/// \file
+/// Arbitrary-precision binary floating-point type DyadicFloat<Bits>.
+///
 //===----------------------------------------------------------------------===//
 
 #ifndef LLVM_LIBC_SRC___SUPPORT_FPUTIL_DYADIC_FLOAT_H
@@ -17,12 +22,11 @@
 #include "src/__support/FPUtil/multiply_add.h"
 #include "src/__support/FPUtil/rounding_mode.h"
 #include "src/__support/big_int.h"
+#include "src/__support/common.h"
 #include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/macros/optimization.h" // LIBC_UNLIKELY
 #include "src/__support/macros/properties/types.h"
-
-#include <stddef.h>
 
 namespace LIBC_NAMESPACE_DECL {
 namespace fputil {
@@ -76,15 +80,9 @@ rounding_direction(const LIBC_NAMESPACE::UInt<Bits> &value, size_t rshift,
   case FE_TOWARDZERO:
     return -1;
   case FE_DOWNWARD:
-    return logical_sign.is_neg() &&
-                   (rshift < Bits && (value << (Bits - rshift)) != 0)
-               ? +1
-               : -1;
+    return logical_sign.is_neg() ? +1 : -1;
   case FE_UPWARD:
-    return logical_sign.is_pos() &&
-                   (rshift < Bits && (value << (Bits - rshift)) != 0)
-               ? +1
-               : -1;
+    return logical_sign.is_pos() ? +1 : -1;
   default:
     __builtin_unreachable();
   }
@@ -186,7 +184,8 @@ template <size_t Bits> struct DyadicFloat {
   // The integer core of generic_as().  The destination is named by FPType, so
   // it also covers formats with no usable native type (float16 without
   // _Float16).
-  template <FPType DstType, bool ShouldSignalExceptions>
+  template <FPType DstType, bool ShouldSignalExceptions,
+            bool UnderflowAfterRounding = UNDERFLOW_AFTER_ROUNDING>
   LIBC_INLINE LIBC_CONSTEXPR_DEFAULT typename FPRep<DstType>::StorageType
   generic_as_bits() const {
     using DstRep = FPRep<DstType>;
@@ -247,6 +246,7 @@ template <size_t Bits> struct DyadicFloat {
     StorageType out_biased_exp = 0;
     StorageType out_mantissa = 0;
     bool round = false;
+    bool half_round = false;
     bool sticky = false;
     bool underflow = false;
 
@@ -255,8 +255,6 @@ template <size_t Bits> struct DyadicFloat {
       underflow = true;
     } else if (unbiased_exp == -DstRep::EXP_BIAS - DstRep::FRACTION_LEN) {
       round = true;
-      // underflow is detected pre-rounding FE_UNDERFLOW may be raised
-      // even if rounding produces a non-underflow result
       underflow = true;
       MantissaType sticky_mask = (MantissaType(1) << (Bits - 1)) - 1;
       sticky = (mantissa & sticky_mask) != 0;
@@ -274,6 +272,7 @@ template <size_t Bits> struct DyadicFloat {
       if (extra_fraction_len > 0) {
         MantissaType round_mask = MantissaType(1) << (extra_fraction_len - 1);
         round = (mantissa & round_mask) != 0;
+        half_round = (mantissa & (round_mask >> 1)) != 0;
         MantissaType sticky_mask = round_mask - 1;
         sticky = (mantissa & sticky_mask) != 0;
       }
@@ -283,56 +282,65 @@ template <size_t Bits> struct DyadicFloat {
 
     bool lsb = (out_mantissa & 1) != 0;
 
-    StorageType result =
-        DstRep::create_value(sign, out_biased_exp, out_mantissa).uintval();
+    DstRep result = DstRep::create_value(sign, out_biased_exp, out_mantissa);
 
+    // Skip rounding-mode detection on exact conversions: quick_get_round()
+    // performs inexact float arithmetic and would spuriously raise FE_INEXACT.
+    if (round || sticky) {
 #ifdef LIBC_MATH_HAS_ASSUME_ROUND_NEAREST_ONLY
-    if (round && (lsb || sticky))
-      ++result;
-#else
-    switch (quick_get_round()) {
-    case FE_TONEAREST:
       if (round && (lsb || sticky))
-        ++result;
-      break;
-    case FE_DOWNWARD:
-      if (sign.is_neg() && (round || sticky))
-        ++result;
-      break;
-    case FE_UPWARD:
-      if (sign.is_pos() && (round || sticky))
-        ++result;
-      break;
-    default:
-      break;
-    }
+        result = result.next_toward_inf();
+#else
+      int rounding = quick_get_round();
+      if ((rounding == FE_TONEAREST && round && (lsb || sticky)) ||
+          (rounding == FE_DOWNWARD && sign.is_neg()) ||
+          (rounding == FE_UPWARD && sign.is_pos()))
+        result = result.next_toward_inf();
 #endif // LIBC_MATH_HAS_ASSUME_ROUND_NEAREST_ONLY
 
-    if (ShouldSignalExceptions && (round || sticky)) {
-      if (DstRep(result).is_inf()) {
-        set_errno_if_required(ERANGE);
-        raise_overflow_except_if_required<ExceptT>();
-      } else if (underflow) {
-        set_errno_if_required(ERANGE);
-        raise_underflow_except_if_required<ExceptT>();
-      } else {
-        raise_except_if_required(FE_INEXACT);
+      if constexpr (ShouldSignalExceptions) {
+        if (result.is_inf()) {
+          set_errno_if_required(ERANGE);
+          raise_overflow_except_if_required<ExceptT>();
+        } else {
+          // When subnormal rounding carries up to min_normal, p-bit unbounded
+          // rounding also reaches min_normal iff round == 1 and either
+          // half_round == 1 (FE_TONEAREST) or sticky != 0 (away from zero).
+          if constexpr (UnderflowAfterRounding) {
+            if (underflow && result.is_normal()) {
+#ifdef LIBC_MATH_HAS_ASSUME_ROUND_NEAREST_ONLY
+              underflow = !(round && half_round);
+#else
+              bool next_bit = (rounding == FE_TONEAREST) ? half_round : sticky;
+              underflow = !(round && next_bit);
+#endif // LIBC_MATH_HAS_ASSUME_ROUND_NEAREST_ONLY
+            }
+          }
+          if (underflow) {
+            set_errno_if_required(ERANGE);
+            raise_underflow_except_if_required<ExceptT>();
+          } else {
+            raise_except_if_required(FE_INEXACT);
+          }
+        }
       }
     }
 
-    return result;
+    return result.uintval();
   }
 
-  template <typename T, bool ShouldSignalExceptions>
+  template <typename T, bool ShouldSignalExceptions,
+            bool UnderflowAfterRounding = UNDERFLOW_AFTER_ROUNDING>
   LIBC_INLINE LIBC_CONSTEXPR_DEFAULT cpp::enable_if_t<
       cpp::is_floating_point_v<T> && (FPBits<T>::FRACTION_LEN < Bits), T>
   generic_as() const {
-    return FPBits<T>(
-               generic_as_bits<get_fp_type<T>(), ShouldSignalExceptions>())
+    return FPBits<T>(generic_as_bits<get_fp_type<T>(), ShouldSignalExceptions,
+                                     UnderflowAfterRounding>())
         .get_val();
   }
 
   template <typename T, bool ShouldSignalExceptions = true,
+            bool UnderflowAfterRounding = UNDERFLOW_AFTER_ROUNDING,
             typename = cpp::enable_if_t<cpp::is_floating_point_v<T> &&
                                             (FPBits<T>::FRACTION_LEN < Bits),
                                         void>>
@@ -407,7 +415,7 @@ template <size_t Bits> struct DyadicFloat {
     bool sticky_bit = !(mantissa & sticky_mask).is_zero();
     int round_and_sticky = int(round_bit) * 2 + int(sticky_bit);
 
-    T d_lo;
+    T d_lo{};
 
     if (LIBC_UNLIKELY(exp_lo <= 0)) {
       // d_lo is denormal, but the output is normal.
@@ -454,12 +462,26 @@ template <size_t Bits> struct DyadicFloat {
         r_bits -= IMPLICIT_MASK;
       }
 
-      // Underflow exception and ERANGE are signaled when an unrounded result
-      // in the denormal range is inexact, even if destination rounding rounds
-      // it up to min_normal.
       if (ShouldSignalExceptions && round_and_sticky) {
-        set_errno_if_required(ERANGE);
-        raise_underflow_except_if_required<T>();
+        bool underflow = true;
+        if constexpr (UnderflowAfterRounding) {
+          if (r_bits & FPBits<T>::EXP_MASK) {
+            bool half_round_bit = !(mantissa & (round_mask >> 1)).is_zero();
+#ifdef LIBC_MATH_HAS_ASSUME_ROUND_NEAREST_ONLY
+            underflow = !(round_bit && half_round_bit);
+#else
+            bool next_bit = (quick_get_round() == FE_TONEAREST) ? half_round_bit
+                                                                : sticky_bit;
+            underflow = !(round_bit && next_bit);
+#endif // LIBC_MATH_HAS_ASSUME_ROUND_NEAREST_ONLY
+          }
+        }
+        if (underflow) {
+          set_errno_if_required(ERANGE);
+          raise_underflow_except_if_required<T>();
+        } else {
+          raise_except_if_required(FE_INEXACT);
+        }
       }
 
       return FPBits<T>(r_bits).get_val();
@@ -471,6 +493,7 @@ template <size_t Bits> struct DyadicFloat {
   // Assume that it is already normalized.
   // Output is rounded correctly with respect to the current rounding mode.
   template <typename T, bool ShouldSignalExceptions = true,
+            bool UnderflowAfterRounding = UNDERFLOW_AFTER_ROUNDING,
             typename = cpp::enable_if_t<cpp::is_floating_point_v<T> &&
                                             (FPBits<T>::FRACTION_LEN < Bits),
                                         void>>
@@ -484,9 +507,9 @@ template <size_t Bits> struct DyadicFloat {
                   || cpp::is_same_v<T, float128>
 #endif
     )
-      return generic_as<T, ShouldSignalExceptions>();
+      return generic_as<T, ShouldSignalExceptions, UnderflowAfterRounding>();
     else
-      return fast_as<T, ShouldSignalExceptions>();
+      return fast_as<T, ShouldSignalExceptions, UnderflowAfterRounding>();
   }
 
   template <typename T,
@@ -754,6 +777,20 @@ LIBC_INLINE constexpr DyadicFloat<Bits>
 multiply_add(const DyadicFloat<Bits> &a, const DyadicFloat<Bits> &b,
              const DyadicFloat<Bits> &c) {
   return quick_add(c, quick_mul(a, b));
+}
+
+template <size_t Bits>
+LIBC_INLINE constexpr DyadicFloat<Bits>
+multiply_sub(const DyadicFloat<Bits> &a, const DyadicFloat<Bits> &b,
+             const DyadicFloat<Bits> &c) {
+  return quick_sub(quick_mul(a, b), c);
+}
+
+template <size_t Bits>
+LIBC_INLINE constexpr DyadicFloat<Bits>
+sub_multiply(const DyadicFloat<Bits> &a, const DyadicFloat<Bits> &b,
+             const DyadicFloat<Bits> &c) {
+  return quick_sub(a, quick_mul(b, c));
 }
 
 // Simple exponentiation implementation for printf. Only handles positive

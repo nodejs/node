@@ -149,11 +149,8 @@
 // have compatible signatures and calling conventions.
 // Disabled on PowerPC and MIPS where non-local/template calls cannot be
 // tail-called (PPC ELFv2 TOC-pointer restoration; MIPS backend limitation).
-// Disabled on Windows on Arm64, where clang-cl 19 fails to tail-call
-// {Decoder::read_leb_swar}, which returns a {std::pair}.
-#if defined(__clang__) && defined(__has_cpp_attribute) &&            \
-    !defined(V8_HOST_ARCH_PPC64) && !defined(V8_HOST_ARCH_MIPS64) && \
-    !(defined(V8_OS_WIN) && defined(V8_HOST_ARCH_ARM64))
+#if defined(__clang__) && defined(__has_cpp_attribute) && \
+    !defined(V8_HOST_ARCH_PPC64) && !defined(V8_HOST_ARCH_MIPS64)
 #if __has_cpp_attribute(clang::musttail)
 #define V8_MUSTTAIL [[clang::musttail]]
 #endif

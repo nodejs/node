@@ -52,4 +52,55 @@ d8.file.execute("test/mjsunit/wasm/wasm-module-builder.js");
     instance.exports.fill();
     instance.exports.run();
   }
+  console.profileEnd();
+})();
+
+// Repeatedly suspend back to the central stack while CPU profiling to stress
+// sampling during the secondary -> central stack transition.
+(function TestSuspendToCentralStackProfiler() {
+  let builder = new WasmModuleBuilder();
+  let sig_v_v = builder.addType(kSig_v_v);
+  let cont_index = builder.addCont(sig_v_v);
+  let tag = builder.addTag(kSig_v_v);
+  let kSuspends = 200;
+
+  let child = builder.addFunction("child", sig_v_v)
+      .addLocals(kWasmI32, 1)
+      .addBody([
+        kExprLoop, kWasmVoid,
+          kExprSuspend, tag,
+          kExprLocalGet, 0,
+          kExprI32Const, 1,
+          kExprI32Add,
+          kExprLocalTee, 0,
+          kExprI32Const, ...wasmSignedLeb(kSuspends),
+          kExprI32LtU,
+          kExprBrIf, 0,
+        kExprEnd,
+      ]);
+  builder.addDeclarativeElementSegment([child.index]);
+
+  builder.addFunction("run", kSig_v_v)
+      .addLocals(wasmRefNullType(cont_index), 1)
+      .addBody([
+        kExprRefFunc, child.index,
+        kExprContNew, cont_index,
+        kExprLocalSet, 0,
+        kExprLoop, kWasmVoid,
+          kExprBlock, kWasmRef, cont_index,
+            kExprLocalGet, 0,
+            kExprResume, cont_index, 1, kOnSuspend, tag, 0,
+            kExprReturn,
+          kExprEnd,
+          kExprLocalSet, 0,
+          kExprBr, 0,
+        kExprEnd,
+      ]).exportFunc();
+
+  const instance = builder.instantiate();
+  console.profile();
+  for (let i = 0; i < 50; ++i) {
+    instance.exports.run();
+  }
+  console.profileEnd();
 })();

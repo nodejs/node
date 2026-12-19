@@ -46,6 +46,23 @@ class WithHeapSnapshot : public TMixin {
     return root;
   }
 
+  void ExpectLocation(const HeapSnapshot* snapshot, const HeapEntry* entry,
+                      std::optional<int> expected_line) {
+    const EntrySourceLocation* loc = nullptr;
+    for (const auto& entry_loc : snapshot->locations()) {
+      if (entry_loc.entry_index == entry->index()) {
+        loc = &entry_loc;
+        break;
+      }
+    }
+    if (expected_line.has_value()) {
+      ASSERT_NE(nullptr, loc);
+      EXPECT_EQ(expected_line.value(), loc->line);
+    } else {
+      EXPECT_EQ(nullptr, loc);
+    }
+  }
+
  protected:
   void TestMergedWrapperNode(v8::HeapProfiler::HeapSnapshotMode snapshot_mode);
 };
@@ -1066,6 +1083,156 @@ TEST_F(HeapSnapshotTest, ScriptSourceStringsUntruncated) {
       GetBoolEdge(regular_string_entry, "truncated");
   ASSERT_TRUE(regular_truncated.has_value());
   EXPECT_TRUE(regular_truncated.value());
+}
+
+TEST_F(HeapSnapshotTest, ClassPrototypes) {
+  HandleScope scope(i_isolate());
+
+  RunJS(
+      "function Func() {}\n"
+      "class Standalone {}\n"
+      "class Base {}\n"
+      "class Derived extends Base {}\n"
+      "class NullBase extends null {}\n"
+      "class Unused {}\n"
+      "class Tagged {}\n"
+      "Tagged.prototype[Symbol.toStringTag] = 'CustomTag';\n"
+      "class SlowProto { m() {} }\n"
+      "delete SlowProto.prototype.m;\n"
+      "function makeLoopObject() {\n"
+      "  class LoopClass {}\n"
+      "  return new LoopClass();\n"
+      "}\n"
+      "globalThis.func_inst = new Func();\n"
+      "globalThis.func_proto = Func.prototype;\n"
+      "globalThis.standalone_inst = new Standalone();\n"
+      "globalThis.standalone_proto = Standalone.prototype;\n"
+      "globalThis.base_inst = new Base();\n"
+      "globalThis.base_proto = Base.prototype;\n"
+      "globalThis.derived_inst = new Derived();\n"
+      "globalThis.derived_proto = Derived.prototype;\n"
+      "globalThis.null_base_proto = NullBase.prototype;\n"
+      "globalThis.unused_proto = Unused.prototype;\n"
+      "globalThis.tagged_inst = new Tagged();\n"
+      "globalThis.tagged_proto = Tagged.prototype;\n"
+      "globalThis.slow_proto = SlowProto.prototype;\n"
+      "globalThis.promoted_base = new Base();\n"
+      "Object.create(globalThis.promoted_base);\n"
+      "globalThis.promoted_derived = new Derived();\n"
+      "Object.create(globalThis.promoted_derived);\n"
+      "globalThis.loop_objs = [];\n"
+      "for (let i = 0; i < 5; ++i) "
+      "globalThis.loop_objs.push(makeLoopObject());\n");
+
+  auto get_js_object = [&](const char* expr) {
+    return Cast<JSObject>(v8::Utils::OpenHandle(*RunJS(expr)));
+  };
+
+  Handle<JSObject> func_inst_obj = get_js_object("func_inst");
+  Handle<JSObject> func_proto_obj = get_js_object("func_proto");
+  Handle<JSObject> standalone_inst_obj = get_js_object("standalone_inst");
+  Handle<JSObject> standalone_proto_obj = get_js_object("standalone_proto");
+  Handle<JSObject> base_inst_obj = get_js_object("base_inst");
+  Handle<JSObject> base_proto_obj = get_js_object("base_proto");
+  Handle<JSObject> derived_inst_obj = get_js_object("derived_inst");
+  Handle<JSObject> derived_proto_obj = get_js_object("derived_proto");
+  Handle<JSObject> null_base_proto_obj = get_js_object("null_base_proto");
+  Handle<JSObject> unused_proto_obj = get_js_object("unused_proto");
+  Handle<JSObject> tagged_inst_obj = get_js_object("tagged_inst");
+  Handle<JSObject> tagged_proto_obj = get_js_object("tagged_proto");
+  Handle<JSObject> slow_proto_obj = get_js_object("slow_proto");
+  Handle<JSObject> promoted_base_obj = get_js_object("promoted_base");
+  Handle<JSObject> promoted_derived_obj = get_js_object("promoted_derived");
+
+  HeapSnapshot* snapshot = TakeHeapSnapshot();
+
+  auto get_entry = [&](Handle<JSObject> obj) {
+    const HeapEntry* entry = GetEntryFor(i_isolate(), snapshot, *obj);
+    CHECK_NOT_NULL(entry);
+    return entry;
+  };
+  auto count_object_entries = [&](const char* name) {
+    int count = 0;
+    for (const HeapEntry& entry : snapshot->entries()) {
+      if (entry.type() == HeapEntry::kObject &&
+          strcmp(entry.name(), name) == 0) {
+        ++count;
+      }
+    }
+    return count;
+  };
+
+  const HeapEntry* func_inst = get_entry(func_inst_obj);
+  const HeapEntry* func_proto = get_entry(func_proto_obj);
+  const HeapEntry* standalone_inst = get_entry(standalone_inst_obj);
+  const HeapEntry* standalone_proto = get_entry(standalone_proto_obj);
+  const HeapEntry* base_inst = get_entry(base_inst_obj);
+  const HeapEntry* base_proto = get_entry(base_proto_obj);
+  const HeapEntry* derived_inst = get_entry(derived_inst_obj);
+  const HeapEntry* derived_proto = get_entry(derived_proto_obj);
+  const HeapEntry* null_base_proto = get_entry(null_base_proto_obj);
+  const HeapEntry* unused_proto = get_entry(unused_proto_obj);
+  const HeapEntry* tagged_inst = get_entry(tagged_inst_obj);
+  const HeapEntry* tagged_proto = get_entry(tagged_proto_obj);
+  const HeapEntry* slow_proto = get_entry(slow_proto_obj);
+  const HeapEntry* promoted_base = get_entry(promoted_base_obj);
+  const HeapEntry* promoted_derived = get_entry(promoted_derived_obj);
+
+  // Function constructor and prototype baseline.
+  EXPECT_STREQ("Func", func_inst->name());
+  ExpectLocation(snapshot, func_inst, 0);
+  EXPECT_STREQ("Object", func_proto->name());
+  ExpectLocation(snapshot, func_proto, std::nullopt);
+  EXPECT_EQ(1, count_object_entries("Func"));
+
+  // ES6 class instances (including instances promoted to prototype maps).
+  EXPECT_STREQ("Standalone", standalone_inst->name());
+  ExpectLocation(snapshot, standalone_inst, 1);
+
+  EXPECT_STREQ("Base", base_inst->name());
+  ExpectLocation(snapshot, base_inst, 2);
+
+  EXPECT_STREQ("Derived", derived_inst->name());
+  ExpectLocation(snapshot, derived_inst, 3);
+
+  EXPECT_STREQ("Tagged", tagged_inst->name());
+  ExpectLocation(snapshot, tagged_inst, 6);
+
+  EXPECT_STREQ("Base", promoted_base->name());
+  ExpectLocation(snapshot, promoted_base, 2);
+
+  EXPECT_STREQ("Derived", promoted_derived->name());
+  ExpectLocation(snapshot, promoted_derived, 3);
+
+  // ES6 class prototypes.
+  EXPECT_STREQ("Object", standalone_proto->name());
+  ExpectLocation(snapshot, standalone_proto, std::nullopt);
+  EXPECT_EQ(1, count_object_entries("Standalone"));
+
+  EXPECT_STREQ("Object", base_proto->name());
+  ExpectLocation(snapshot, base_proto, std::nullopt);
+
+  EXPECT_STREQ("Base", derived_proto->name());
+  ExpectLocation(snapshot, derived_proto, 2);
+  EXPECT_EQ(2, count_object_entries("Derived"));
+
+  EXPECT_STREQ("Object", null_base_proto->name());
+  ExpectLocation(snapshot, null_base_proto, std::nullopt);
+  EXPECT_EQ(0, count_object_entries("NullBase"));
+
+  EXPECT_STREQ("Object", unused_proto->name());
+  ExpectLocation(snapshot, unused_proto, std::nullopt);
+  EXPECT_EQ(0, count_object_entries("Unused"));
+
+  EXPECT_STREQ("CustomTag", tagged_proto->name());
+  ExpectLocation(snapshot, tagged_proto, std::nullopt);
+  EXPECT_EQ(1, count_object_entries("Tagged"));
+
+  EXPECT_STREQ("Object", slow_proto->name());
+  ExpectLocation(snapshot, slow_proto, std::nullopt);
+  EXPECT_EQ(0, count_object_entries("SlowProto"));
+
+  EXPECT_EQ(5, count_object_entries("LoopClass"));
 }
 
 #if V8_ENABLE_WEBASSEMBLY

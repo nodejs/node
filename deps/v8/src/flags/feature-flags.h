@@ -47,6 +47,8 @@
   then(feature_name, description)
 #else
 #define IF_REVEC_ENABLED(then, feature_name, description)
+// If the build flag is not defined, we add a read-only flag in
+// flag-definitions.h instead.
 #endif  // V8_ENABLE_WASM_SIMD256_REVEC
 
 #ifdef V8_ENABLE_SPARKPLUG_PLUS
@@ -74,14 +76,9 @@
                                                                                \
   JS_FEATURE(js_source_phase_imports, "source phase imports")                  \
                                                                                \
-  IF_SPARKPLUG_PLUS_ENABLED(INTERNAL_FEATURE, sparkplug_inline_smi,            \
-                            "inline the Smi fast path of embedded feedback "   \
-                            "operations into JS baseline code")                \
-                                                                               \
-  /* Instruction Tracing tool convention (early prototype, might change) */    \
-  /* Tool convention: https://github.com/WebAssembly/tool-conventions */       \
-  /* V8 side owner: jabraham */                                                \
-  WASM_FEATURE(instruction_tracing, "instruction tracing section")             \
+  INTERNAL_FEATURE(sparkplug_inline_smi,                                       \
+                   "inline the Smi fast path of embedded feedback "            \
+                   "operations into JS baseline code")                         \
                                                                                \
   /* Shared-Everything Threads proposal. */                                    \
   /* https://github.com/WebAssembly/shared-everything-threads */               \
@@ -163,8 +160,10 @@
                                                                                \
   JS_FEATURE(js_defer_import_eval, "defer import eval")                        \
                                                                                \
-  JS_FEATURE(js_regexp_buffer_boundaries,                                      \
-             "RegExp \\A \\z \\Z buffer boundary assertions")                  \
+  JS_FEATURE(js_iterator_chunking, "iterator chunking")                        \
+                                                                               \
+  /* https://crbug.com/540020490 */                                            \
+  JS_FEATURE(js_await_dictionary, "await dictionary")                          \
                                                                                \
   /* V8 side owner: leszeks */                                                 \
   INTERNAL_FEATURE(always_specialize_for_script_context,                       \
@@ -179,8 +178,10 @@
   WASM_FEATURE(custom_descriptors, "custom descriptors")                       \
                                                                                \
   /* Wasm Re-vectorization (no proposal, engine optimization only). */         \
+  /* https://crbug.com/42202660 */                                             \
   /* V8 side owner: jkummerow */                                               \
-  /* Staged in 15.4 */                                                         \
+  /* Staged in 15.5 */                                                         \
+  /* Finch trial: V8WasmRevectorize (x64 Desktop, Canary/Dev, 2026-12) */      \
   IF_REVEC_ENABLED(INTERNAL_FEATURE, wasm_revectorize,                         \
                    "128 to 256 bit SIMD re-vectorization for Wasm")            \
                                                                                \
@@ -220,6 +221,13 @@
   JS_FEATURE(js_iterator_includes, "Iterator.prototype.includes")              \
                                                                                \
   JS_FEATURE(js_import_text, "import text")                                    \
+                                                                               \
+  JS_FEATURE(js_regexp_buffer_boundaries,                                      \
+             "RegExp \\A \\z \\Z buffer boundary assertions")                  \
+                                                                               \
+  /* https://crbug.com/408032143 */                                            \
+  JS_FEATURE(js_nonextensible_applies_to_private,                              \
+             "non-extensibility includes private fields")                      \
                                                                                \
   /* Legacy exception handling proposal. */                                    \
   /* https://github.com/WebAssembly/exception-handling */                      \

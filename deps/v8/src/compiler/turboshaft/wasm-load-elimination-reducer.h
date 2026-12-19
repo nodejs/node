@@ -12,6 +12,7 @@
 #endif  // !V8_ENABLE_WEBASSEMBLY
 
 #include "src/base/doubly-threaded-list.h"
+#include "src/base/intrusive-set.h"
 #include "src/compiler/turboshaft/assembler.h"
 #include "src/compiler/turboshaft/builtin-call-descriptors.h"
 #include "src/compiler/turboshaft/graph.h"
@@ -19,6 +20,7 @@
 #include "src/compiler/turboshaft/snapshot-table-opindex.h"
 #include "src/compiler/turboshaft/utils.h"
 #include "src/wasm/wasm-subtyping.h"
+#include "src/zone/zone-containers.h"
 #include "src/zone/zone.h"
 
 namespace v8::internal::compiler::turboshaft {
@@ -39,8 +41,7 @@ static constexpr int kArrayLengthFieldIndex = -1;
 static constexpr int kStringPrepareForGetCodeunitIndex = -2;
 static constexpr int kStringAsWtf16Index = -3;
 static constexpr int kAnyConvertExternIndex = -4;
-static constexpr int kAssertNotNullIndex = -5;
-static constexpr int kGetDescIndex = -6;
+static constexpr int kGetDescIndex = -5;
 
 // All "load-like" special cases use the same fake size and type. The specific
 // values we use don't matter; for accurate alias analysis, the type should
@@ -60,16 +61,23 @@ struct WasmMemoryAddress {
            type_index == other.type_index && size == other.size &&
            mutability == other.mutability;
   }
+
+  template <typename H>
+  friend H AbslHashValue(H h, const WasmMemoryAddress& mem) {
+    return H::combine(std::move(h), mem.base, mem.offset, mem.type_index.index,
+                      mem.size, mem.mutability);
+  }
 };
 
-inline size_t hash_value(WasmMemoryAddress const& mem) {
-  return fast_hash_combine(mem.base, mem.offset, mem.type_index, mem.size,
-                           mem.mutability);
-}
+struct BaseData;
+class WasmMemoryContentTable;
 
 struct KeyData {
   using Key = SnapshotTableKey<OpIndex, KeyData>;
   WasmMemoryAddress mem = {};
+  // Cached pointer to the BaseData for `mem.base` (populated for mutable keys
+  // on first insertion into `base_keys_`).
+  BaseData* base_data = nullptr;
   // Pointers to the previous and the next Keys at the same base.
   Key* prev_same_base = nullptr;
   Key next_same_base = {};
@@ -94,37 +102,79 @@ struct BaseListTraits {
 
 struct BaseData {
   using Key = SnapshotTable<OpIndex, KeyData>::Key;
-  // List of every value at this base that has an offset rather than an index.
+  // List of every active mutable key at this base.
   v8::base::DoublyThreadedList<Key, BaseListTraits> with_offsets;
+  base::IntrusiveSetIndex maybe_aliasing_index = {};
+  base::IntrusiveSetIndex mutable_shared_index = {};
+  uint32_t mutable_shared_key_count = 0;
+};
+static_assert(std::is_trivially_destructible_v<BaseData>);
+
+struct GetMaybeAliasingBaseIndex {
+  base::IntrusiveSetIndex& operator()(BaseData* base_data) const {
+    return base_data->maybe_aliasing_index;
+  }
+};
+
+struct GetMutableSharedBaseIndex {
+  base::IntrusiveSetIndex& operator()(BaseData* base_data) const {
+    return base_data->mutable_shared_index;
+  }
+};
+
+class AliasTable
+    : public ChangeTrackingSparseOpIndexSnapshotTable<AliasTable, bool,
+                                                      OpIndex> {
+ public:
+  explicit AliasTable(Zone* zone)
+      : ChangeTrackingSparseOpIndexSnapshotTable(zone) {}
+
+  void SetMemoryTable(WasmMemoryContentTable* memory) {
+    DCHECK_NULL(memory_);
+    DCHECK_NOT_NULL(memory);
+    memory_ = memory;
+  }
+
+  void OnNewKey(Key key, bool value) { DCHECK(!value); }
+
+  void OnValueChange(Key key, bool old_value, bool new_value);
+
+ private:
+  WasmMemoryContentTable* memory_ = nullptr;
 };
 
 class WasmMemoryContentTable
     : public ChangeTrackingSnapshotTable<WasmMemoryContentTable, OpIndex,
                                          KeyData> {
  public:
-  using MemoryAddress = WasmMemoryAddress;
-
-  explicit WasmMemoryContentTable(
-      PipelineData* data, Zone* zone,
-      SparseOpIndexSnapshotTable<bool>& non_aliasing_objects,
-      FixedOpIndexSidetable<OpIndex>& replacements, Graph& graph)
+  explicit WasmMemoryContentTable(const wasm::WasmModule* module, Zone* zone,
+                                  AliasTable& non_aliasing_objects,
+                                  FixedOpIndexSidetable<OpIndex>& replacements,
+                                  Graph& graph)
       : ChangeTrackingSnapshotTable(zone),
         non_aliasing_objects_(non_aliasing_objects),
         replacements_(replacements),
-        data_(data),
         graph_(graph),
+        module_(module),
         all_keys_(zone),
         base_keys_(zone),
-        offset_keys_(zone) {}
+        offset_keys_(zone),
+        maybe_aliasing_bases_(zone),
+        mutable_shared_bases_(zone),
+        allocated_immutable_fields_(zone) {
+    non_aliasing_objects_.SetMemoryTable(this);
+  }
 
   void OnNewKey(Key key, OpIndex value) {
-    if (value.valid()) {
+    if (value.valid() && key.data().mem.mutability) {
       AddKeyInBaseOffsetMaps(key);
     }
   }
 
   void OnValueChange(Key key, OpIndex old_value, OpIndex new_value) {
     DCHECK_NE(old_value, new_value);
+    // `base_keys_` and `offset_keys_` only track mutable keys for invalidation.
+    if (!key.data().mem.mutability) return;
     if (old_value.valid() && !new_value.valid()) {
       RemoveKeyFromBaseOffsetMaps(key);
     } else if (new_value.valid() && !old_value.valid()) {
@@ -150,12 +200,14 @@ class WasmMemoryContentTable
       // this base.
       auto base_keys = base_keys_.find(base);
       if (base_keys == base_keys_.end()) return;
-      for (auto it = base_keys->second.with_offsets.begin();
-           it != base_keys->second.with_offsets.end();) {
+      BaseData* base_data = base_keys->second;
+      for (auto it = base_data->with_offsets.begin();
+           it != base_data->with_offsets.end();) {
         Key key = *it;
+        DCHECK(key.data().mem.mutability);
         DCHECK_EQ(key.data().mem.base, base);
         if (offset == key.data().mem.offset) {
-          it = base_keys->second.with_offsets.RemoveAt(it);
+          it = base_data->with_offsets.RemoveAt(it);
           Set(key, OpIndex::Invalid());
         } else {
           ++it;
@@ -169,15 +221,9 @@ class WasmMemoryContentTable
     for (auto it = offset_keys->second.begin();
          it != offset_keys->second.end();) {
       Key key = *it;
+      DCHECK(key.data().mem.mutability);
       DCHECK_EQ(offset, key.data().mem.offset);
-      OpIndex other_base = key.data().mem.base;
-
-      // If {other_base} is guaranteed non-aliasing, it cannot alias with
-      // {base}.
-      if (non_aliasing_objects_.Get(other_base)) {
-        ++it;
-        continue;
-      }
+      DCHECK(!non_aliasing_objects_.Get(key.data().mem.base));
 
       if (TypesUnrelated(type_index, key.data().mem.type_index)) {
         ++it;
@@ -201,68 +247,69 @@ class WasmMemoryContentTable
   }
 
   // Invalidates all Keys that are not known as non-aliasing.
-  enum class EntriesWithOffsets { kInvalidate, kKeep };
-  template <EntriesWithOffsets offsets = EntriesWithOffsets::kInvalidate>
   void InvalidateMaybeAliasing() {
-    // We find current active keys through {base_keys_} so that we can bail out
-    // for whole buckets non-aliasing buckets (if we had gone through
-    // {offset_keys_} instead, then for each key we would've had to check
-    // whether it was non-aliasing or not).
-    for (auto& base_keys : base_keys_) {
-      OpIndex base = base_keys.first;
-      if (non_aliasing_objects_.Get(base)) continue;
-      if constexpr (offsets == EntriesWithOffsets::kInvalidate) {
-        for (auto it = base_keys.second.with_offsets.begin();
-             it != base_keys.second.with_offsets.end();) {
-          Key key = *it;
-          if (key.data().mem.mutability == false) {
-            ++it;
-            continue;
-          }
-          // It's important to remove with RemoveAt before Setting the key to
-          // invalid, otherwise OnKeyChange will remove {key} from {base_keys},
-          // which will invalidate {it}.
-          it = base_keys.second.with_offsets.RemoveAt(it);
-          Set(key, OpIndex::Invalid());
-        }
+    for (BaseData* base_data : maybe_aliasing_bases_) {
+      DCHECK(!base_data->with_offsets.empty());
+      for (auto it = base_data->with_offsets.begin();
+           it != base_data->with_offsets.end();) {
+        Key key = *it;
+        DCHECK(key.data().mem.mutability);
+        DCHECK(!non_aliasing_objects_.Get(key.data().mem.base));
+        // It's important to remove with RemoveAt before Setting the key to
+        // invalid, otherwise OnValueChange will remove {key} from {base_data},
+        // which will invalidate {it}.
+        it = base_data->with_offsets.RemoveAt(it);
+        Set(key, OpIndex::Invalid());
       }
+      DCHECK(!maybe_aliasing_bases_.Contains(base_data));
     }
+    DCHECK(maybe_aliasing_bases_.empty());
   }
 
   void InvalidateMutableSharedBase() {
-    for (auto& base_keys : base_keys_) {
-      for (auto it = base_keys.second.with_offsets.begin();
-           it != base_keys.second.with_offsets.end();) {
+    for (BaseData* base_data : mutable_shared_bases_) {
+      DCHECK_GT(base_data->mutable_shared_key_count, 0);
+      for (auto it = base_data->with_offsets.begin();
+           it != base_data->with_offsets.end();) {
         Key key = *it;
-        if (!key.data().mem.mutability ||
-            // As long as we do not have indirect strings in shared space,
-            // shared string shape cannot change and it is safe to keep
-            // kStringPrepareForGetCodeunitIndex (which is the only mutable
-            // loadlike type).
-            key.data().mem.type_index == kLoadLikeType ||
-            !module_->type(key.data().mem.type_index).is_shared) {
+        DCHECK(key.data().mem.mutability);
+        // As long as we do not have indirect strings in shared space,
+        // shared string shape cannot change and it is safe to keep
+        // kStringPrepareForGetCodeunitIndex (which is the only mutable
+        // loadlike type).
+        if (!IsSharedStructKey(key)) {
           ++it;
           continue;
         }
         // It's important to remove with RemoveAt before Setting the key to
-        // invalid, otherwise OnKeyChange will remove {key} from {base_keys},
+        // invalid, otherwise OnValueChange will remove {key} from {base_data},
         // which will invalidate {it}.
-        it = base_keys.second.with_offsets.RemoveAt(it);
+        it = base_data->with_offsets.RemoveAt(it);
         Set(key, OpIndex::Invalid());
       }
+      DCHECK_EQ(base_data->mutable_shared_key_count, 0);
+      DCHECK(!mutable_shared_bases_.Contains(base_data));
     }
+    DCHECK(mutable_shared_bases_.empty());
   }
 
   OpIndex Find(const StructGetOp& get) {
+    OpIndex base = ResolveBase(get.object());
     if (get.is_get_desc()) {
-      return FindImpl(ResolveBase(get.object()), kGetDescIndex, get.type_index,
-                      kTaggedSize, false);
+      return FindImpl(base, kGetDescIndex, get.type_index, kTaggedSize, false);
     }
     int32_t offset = WasmStruct::FieldOffset(get.type, get.field_index);
     uint8_t size = get.type->field(get.field_index).value_kind_size();
-    bool mutability = get.type->mutability(get.field_index);
-    return FindImpl(ResolveBase(get.object()), offset, get.type_index, size,
-                    mutability);
+    if (get.type->mutability(get.field_index)) {
+      return FindImpl(base, offset, get.type_index, size, true);
+    }
+    // Check allocation initializers first; they aren't stored in {all_keys_}.
+    if (OpIndex found =
+            FindAllocatedImmutableField(base, get.field_index, get.type_index);
+        found.valid()) {
+      return found;
+    }
+    return FindImpl(base, offset, get.type_index, size, false);
   }
 
   bool HasValueWithIncorrectMutability(const StructSetOp& set) {
@@ -287,20 +334,26 @@ class WasmMemoryContentTable
                     kLoadLikeSize, LoadLikeMutability(offset_sentinel));
   }
 
-  OpIndex FindImpl(OpIndex object, int offset, wasm::ModuleTypeIndex type_index,
-                   uint8_t size, bool mutability,
-                   OptionalOpIndex index = OptionalOpIndex::Nullopt()) {
-    WasmMemoryAddress mem{object, offset, type_index, size, mutability};
-    auto key = all_keys_.find(mem);
-    if (key == all_keys_.end()) return OpIndex::Invalid();
-    return Get(key->second);
-  }
-
   void Insert(const StructSetOp& set) {
     OpIndex base = ResolveBase(set.object());
     int32_t offset = WasmStruct::FieldOffset(set.type, set.field_index);
     uint8_t size = set.type->field(set.field_index).value_kind_size();
     bool mutability = set.type->mutability(set.field_index);
+    // Immutable fields are only ever written by their initializer.
+    DCHECK_IMPLIES(!mutability, set.kind == StructSetOp::Kind::kInitialize);
+    // The initializer of an immutable field of a {WasmAllocateStruct} is a
+    // flow-insensitive fact, see {allocated_immutable_fields_}. Descriptor
+    // structs are allocated by a builtin call instead; their initializers take
+    // the regular path below.
+    if (!mutability && graph_.Get(base).Is<WasmAllocateStructOp>()) {
+      DCHECK_EQ(graph_.Get(base).Cast<WasmAllocateStructOp>().type_index,
+                set.type_index);
+      OpIndex& value = allocated_immutable_fields_[{base, set.field_index}];
+      // On a loop revisit we find the entry of the previous visit.
+      DCHECK(!value.valid() || value == set.value());
+      value = set.value();
+      return;
+    }
     Insert(base, offset, set.type_index, size, mutability, set.value());
   }
 
@@ -324,46 +377,6 @@ class WasmMemoryContentTable
            LoadLikeMutability(offset_sentinel), value_idx);
   }
 
-#ifdef DEBUG
-  void Print() {
-    std::cout << "WasmMemoryContentTable:\n";
-    for (const auto& base_keys : base_keys_) {
-      for (Key key : base_keys.second.with_offsets) {
-        std::cout << "  * " << key.data().mem.base << " - "
-                  << key.data().mem.offset << " ==> " << Get(key) << "\n";
-      }
-    }
-  }
-#endif  // DEBUG
-
- private:
-  void Insert(OpIndex base, int32_t offset, wasm::ModuleTypeIndex type_index,
-              uint8_t size, bool mutability, OpIndex value) {
-    DCHECK_EQ(base, ResolveBase(base));
-
-    WasmMemoryAddress mem{base, offset, type_index, size, mutability};
-    auto existing_key = all_keys_.find(mem);
-    if (existing_key != all_keys_.end()) {
-      if (mutability) {
-        Set(existing_key->second, value);
-      } else {
-        SetNoNotify(existing_key->second, value);
-      }
-      return;
-    }
-
-    // Creating a new key.
-    Key key = NewKey({mem});
-    all_keys_.insert({mem, key});
-    if (mutability) {
-      Set(key, value);
-    } else {
-      // Call `SetNoNotify` to avoid calls to `OnNewKey` and `OnValueChanged`.
-      SetNoNotify(key, value);
-    }
-  }
-
- public:
   OpIndex ResolveBase(OpIndex base) {
     while (true) {
       if (replacements_[base] != OpIndex::Invalid()) {
@@ -388,62 +401,194 @@ class WasmMemoryContentTable
     return base;
   }
 
-  void AddKeyInBaseOffsetMaps(Key key) {
-    // Inserting in {base_keys_}.
-    OpIndex base = key.data().mem.base;
-    auto base_keys = base_keys_.find(base);
-    if (base_keys != base_keys_.end()) {
-      base_keys->second.with_offsets.PushFront(key);
+#ifdef DEBUG
+  void Print() {
+    std::cout << "WasmMemoryContentTable:\n";
+    for (const auto& base_keys : base_keys_) {
+      for (Key key : base_keys.second->with_offsets) {
+        std::cout << "  * " << key.data().mem.base << " - "
+                  << key.data().mem.offset << " ==> " << Get(key) << "\n";
+      }
+    }
+  }
+#endif  // DEBUG
+
+ private:
+  friend class AliasTable;
+
+  // A {WasmAllocateStruct} and the index of one of its fields.
+  using ImmutableFieldKey = std::pair<OpIndex, int>;
+
+  // `offset_keys_` only holds potentially-aliasing keys, so keys must be
+  // removed when their base becomes non-aliasing and inserted when it becomes
+  // potentially-aliasing.
+  void OnAliasingChange(OpIndex base, bool became_non_aliasing) {
+    auto it = base_keys_.find(base);
+    if (it == base_keys_.end()) return;
+    BaseData* base_data = it->second;
+    if (base_data->with_offsets.empty()) return;
+
+    if (became_non_aliasing) {
+      // Transitioned from maybe-aliasing to non-aliasing (via snapshot
+      // rollback/replay).
+      DCHECK(maybe_aliasing_bases_.Contains(base_data));
+      maybe_aliasing_bases_.Remove(base_data);
+      for (Key key : base_data->with_offsets) {
+        v8::base::DoublyThreadedList<Key, OffsetListTraits>::Remove(key);
+      }
     } else {
-      BaseData data;
-      data.with_offsets.PushFront(key);
-      base_keys_.insert({base, std::move(data)});
+      // Transitioned from non-aliasing to maybe-aliasing (escaped or merged).
+      DCHECK(!maybe_aliasing_bases_.Contains(base_data));
+      maybe_aliasing_bases_.Add(base_data);
+      for (Key key : base_data->with_offsets) {
+        offset_keys_[key.data().mem.offset].PushFront(key);
+      }
+    }
+  }
+
+  bool IsSharedStructKey(Key key) const {
+    wasm::ModuleTypeIndex type_index = key.data().mem.type_index;
+    return type_index != kLoadLikeType && module_->type(type_index).is_shared;
+  }
+
+  OpIndex FindImpl(OpIndex object, int offset, wasm::ModuleTypeIndex type_index,
+                   uint8_t size, bool mutability) {
+    WasmMemoryAddress mem{object, offset, type_index, size, mutability};
+    auto key = all_keys_.find(mem);
+    if (key == all_keys_.end()) return OpIndex::Invalid();
+    return Get(key->second);
+  }
+
+  void Insert(OpIndex base, int32_t offset, wasm::ModuleTypeIndex type_index,
+              uint8_t size, bool mutability, OpIndex value) {
+    DCHECK_EQ(base, ResolveBase(base));
+
+    WasmMemoryAddress mem{base, offset, type_index, size, mutability};
+    auto existing_key = all_keys_.find(mem);
+    if (existing_key != all_keys_.end()) {
+      Set(existing_key->second, value);
+      return;
     }
 
-    // Inserting in {offset_keys_}.
-    int offset = key.data().mem.offset;
-    auto offset_keys = offset_keys_.find(offset);
-    if (offset_keys != offset_keys_.end()) {
-      offset_keys->second.PushFront(key);
+    // Creating a new key.
+    Key key = NewKey({mem});
+    all_keys_.insert({mem, key});
+    Set(key, value);
+  }
+
+  // Returns the value that the immutable field {field_index} of {object} was
+  // initialized with, if {object} is a {WasmAllocateStruct} of {type_index} or
+  // of one of its subtypes.
+  OpIndex FindAllocatedImmutableField(OpIndex object, int field_index,
+                                      wasm::ModuleTypeIndex type_index) const;
+
+  void AddKeyInBaseOffsetMaps(Key key) {
+    DCHECK(key.data().mem.mutability);
+    // Inserting in {base_keys_}.
+    OpIndex base = key.data().mem.base;
+    BaseData* base_data = key.data().base_data;
+    if (base_data == nullptr) {
+      auto [it, inserted] = base_keys_.try_emplace(base, nullptr);
+      if (inserted) {
+        it->second = zone()->New<BaseData>();
+      }
+      base_data = it->second;
+      key.data().base_data = base_data;
+    }
+    bool was_empty = base_data->with_offsets.empty();
+    base_data->with_offsets.PushFront(key);
+
+    bool is_maybe_aliasing;
+    if (was_empty) {
+      is_maybe_aliasing = !non_aliasing_objects_.Get(base);
+      if (is_maybe_aliasing) {
+        DCHECK(!maybe_aliasing_bases_.Contains(base_data));
+        maybe_aliasing_bases_.Add(base_data);
+      }
     } else {
-      v8::base::DoublyThreadedList<Key, OffsetListTraits> list;
-      list.PushFront(key);
-      offset_keys_.insert({offset, std::move(list)});
+      is_maybe_aliasing = maybe_aliasing_bases_.Contains(base_data);
+      DCHECK_EQ(is_maybe_aliasing, !non_aliasing_objects_.Get(base));
+    }
+
+    if (is_maybe_aliasing) {
+      // Inserting in {offset_keys_}.
+      offset_keys_[key.data().mem.offset].PushFront(key);
+    }
+
+    if (IsSharedStructKey(key)) {
+      if (base_data->mutable_shared_key_count++ == 0) {
+        mutable_shared_bases_.Add(base_data);
+      }
     }
   }
 
   void RemoveKeyFromBaseOffsetMaps(Key key) {
-    // Removing from {base_keys_}.
+    DCHECK(key.data().mem.mutability);
+    // Removing from {base_keys_} and {offset_keys_}.
     v8::base::DoublyThreadedList<Key, BaseListTraits>::Remove(key);
     v8::base::DoublyThreadedList<Key, OffsetListTraits>::Remove(key);
+    BaseData* base_data = key.data().base_data;
+    DCHECK_NOT_NULL(base_data);
+    if (base_data->with_offsets.empty()) {
+      DCHECK_EQ(maybe_aliasing_bases_.Contains(base_data),
+                !non_aliasing_objects_.Get(key.data().mem.base));
+      if (maybe_aliasing_bases_.Contains(base_data)) {
+        maybe_aliasing_bases_.Remove(base_data);
+      }
+    }
+    if (IsSharedStructKey(key)) {
+      DCHECK_GT(base_data->mutable_shared_key_count, 0);
+      if (--base_data->mutable_shared_key_count == 0) {
+        mutable_shared_bases_.Remove(base_data);
+      }
+    }
   }
 
-  SparseOpIndexSnapshotTable<bool>& non_aliasing_objects_;
+  AliasTable& non_aliasing_objects_;
   FixedOpIndexSidetable<OpIndex>& replacements_;
 
-  PipelineData* data_;
   Graph& graph_;
 
-  const wasm::WasmModule* module_ = data_->wasm_module();
-
-  // TODO(dmercadier): consider using a faster datastructure than
-  // ZoneUnorderedMap for {all_keys_}, {base_keys_} and {offset_keys_}.
+  const wasm::WasmModule* module_;
 
   // A map containing all of the keys, for fast lookup of a specific
-  // MemoryAddress.
-  ZoneUnorderedMap<WasmMemoryAddress, Key> all_keys_;
-  // Map from base OpIndex to keys associated with this base.
-  ZoneUnorderedMap<OpIndex, BaseData> base_keys_;
-  // Map from offsets to keys associated with this offset.
-  ZoneUnorderedMap<int, v8::base::DoublyThreadedList<Key, OffsetListTraits>>
+  // WasmMemoryAddress.
+  ZoneAbslFlatHashMap<WasmMemoryAddress, Key> all_keys_;
+  // Map from base OpIndex to Zone-allocated BaseData tracking mutable keys at
+  // this base. Zone allocation provides pointer stability across `base_keys_`
+  // rehashes (for `KeyData::base_data` and the intrusive sets) and keeps
+  // removed entries alive during `ZoneIntrusiveSet` iteration.
+  ZoneAbslFlatHashMap<OpIndex, BaseData*> base_keys_;
+  // Map from offsets to active mutable maybe-aliasing keys at this offset.
+  ZoneAbslFlatHashMap<int, v8::base::DoublyThreadedList<Key, OffsetListTraits>>
       offset_keys_;
+  // Set of maybe-aliasing bases that currently have at least one active
+  // mutable key.
+  ZoneIntrusiveSet<BaseData*, GetMaybeAliasingBaseIndex> maybe_aliasing_bases_;
+  // Set of bases that currently have at least one active mutable key of a
+  // shared Wasm struct type.
+  ZoneIntrusiveSet<BaseData*, GetMutableSharedBaseIndex> mutable_shared_bases_;
+  // The values that immutable fields of {WasmAllocateStruct}s are initialized
+  // with, keyed by allocation and field index. These are flow-insensitive
+  // facts: the initializing store runs once per allocation, before anything
+  // can read the object, so it dominates every read of the object, and the
+  // field is never written again.
+  // We never erase entries; that is safe across loop revisits because neither
+  // the key nor the value depends on {replacements_} or on snapshot state.
+  ZoneAbslFlatHashMap<ImmutableFieldKey, OpIndex> allocated_immutable_fields_;
 };
+
+inline void AliasTable::OnValueChange(Key key, bool old_value, bool new_value) {
+  DCHECK_NE(old_value, new_value);
+  DCHECK_NOT_NULL(memory_);
+  memory_->OnAliasingChange(key.data(), new_value);
+}
 
 }  // namespace wle
 
 class V8_EXPORT_PRIVATE WasmLoadEliminationAnalyzer {
  public:
-  using AliasTable = SparseOpIndexSnapshotTable<bool>;
+  using AliasTable = wle::AliasTable;
   using AliasKey = AliasTable::Key;
   using AliasSnapshot = AliasTable::Snapshot;
 
@@ -452,11 +597,13 @@ class V8_EXPORT_PRIVATE WasmLoadEliminationAnalyzer {
 
   WasmLoadEliminationAnalyzer(PipelineData* data, Graph& graph,
                               Zone* phase_zone)
-      : graph_(graph),
+      : pipeline_kind_(data->pipeline_kind()),
+        graph_(graph),
         phase_zone_(phase_zone),
         replacements_(graph.op_id_count(), phase_zone, &graph),
         non_aliasing_objects_(phase_zone),
-        memory_(data, phase_zone, non_aliasing_objects_, replacements_, graph_),
+        memory_(data->wasm_module(), phase_zone, non_aliasing_objects_,
+                replacements_, graph_),
         block_to_snapshot_mapping_(graph.block_count(), phase_zone),
         predecessor_alias_snapshots_(phase_zone),
         predecessor_memory_snapshots_(phase_zone),
@@ -471,26 +618,21 @@ class V8_EXPORT_PRIVATE WasmLoadEliminationAnalyzer {
   void ProcessStructGet(OpIndex op_idx, const StructGetOp& op);
   void ProcessStructSet(OpIndex op_idx, const StructSetOp& op);
   void ProcessArrayLength(OpIndex op_idx, const ArrayLengthOp& op);
-  void ProcessArrayGet(OpIndex op_idx, const ArrayGetOp& op);
-  void ProcessArraySet(OpIndex op_idx, const ArraySetOp& op);
+  void ProcessArrayGet(const ArrayGetOp& op);
+  void ProcessArraySet(const ArraySetOp& op);
   void ProcessWasmAllocateArray(OpIndex op_idx, const WasmAllocateArrayOp& op);
-  void ProcessWasmAllocateStruct(OpIndex op_idx,
-                                 const WasmAllocateStructOp& op);
-  void ProcessStringAsWtf16(OpIndex op_idx, const StringAsWtf16Op& op);
-  void ProcessStringPrepareForGetCodeUnit(
-      OpIndex op_idx, const StringPrepareForGetCodeUnitOp& op);
-  void ProcessAnyConvertExtern(OpIndex op_idx, const AnyConvertExternOp& op);
-  void ProcessAssertNotNull(OpIndex op_idx, const AssertNotNullOp& op);
-  void ProcessCall(OpIndex op_idx, const CallOp& op);
+  void ProcessWasmAllocateStruct(OpIndex op_idx);
+  void ProcessLoadLike(OpIndex op_idx, OpIndex object, int offset_sentinel);
+  void ProcessCall(const CallOp& op);
   void ProcessPhi(OpIndex op_idx, const PhiOp& op);
   OpIndex MaybeReplacePhi(const PhiOp& phi);
 
-  void ProcessStructAtomicRMW(OpIndex op_idx, const StructAtomicRMWOp& op);
-  void ProcessArrayAtomicRMW(OpIndex op_idx, const ArrayAtomicRMWOp& op);
-  void ProcessLoad(OpIndex op_idx, const LoadOp& op);
-  void ProcessStore(OpIndex op_idx, const StoreOp& op);
+  void ProcessStructAtomicRMW(const StructAtomicRMWOp& op);
+  void ProcessArrayAtomicRMW(const ArrayAtomicRMWOp& op);
+  void ProcessLoad(const LoadOp& op);
+  void ProcessStore(const StoreOp& op);
 
-  void DcheckWordBinop(OpIndex op_idx, const WordBinopOp& binop);
+  void DcheckWordBinop(const WordBinopOp& binop);
 
   // BeginBlock initializes the various SnapshotTables for {block}, and returns
   // true if {block} is a loop that should be revisited.
@@ -512,6 +654,7 @@ class V8_EXPORT_PRIVATE WasmLoadEliminationAnalyzer {
   void InvalidateAllNonAliasingInputs(const Operation& op);
   void InvalidateIfAlias(OpIndex op_idx);
 
+  TurboshaftPipelineKind pipeline_kind_;
   Graph& graph_;
   Zone* phase_zone_;
 
@@ -526,9 +669,9 @@ class V8_EXPORT_PRIVATE WasmLoadEliminationAnalyzer {
   };
   FixedBlockSidetable<std::optional<Snapshot>> block_to_snapshot_mapping_;
 
-  // {predecessor_alias_napshots_}, {predecessor_maps_snapshots_} and
-  // {predecessor_memory_snapshots_} are used as temporary vectors when starting
-  // to process a block. We store them as members to avoid reallocation.
+  // {predecessor_alias_snapshots_} and {predecessor_memory_snapshots_} are used
+  // as temporary vectors when starting to process a block. We store them as
+  // members to avoid reallocation.
   ZoneVector<AliasSnapshot> predecessor_alias_snapshots_;
   ZoneVector<MemorySnapshot> predecessor_memory_snapshots_;
 

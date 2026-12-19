@@ -97,5 +97,25 @@ TEST_F(MemoryControllerTest, OldGenerationAllocationLimit) {
                 max_old_generation_size, new_space_capacity));
 }
 
+TEST_F(MemoryControllerTest, BoundAllocationLimitWhenMinExceedsHalfwayToMax) {
+  const uint64_t current_size = 10 * MB;
+  const uint64_t limit = 20 * MB;
+  const size_t new_space_capacity = 1 * MB;
+
+  EXPECT_EQ(100u * MB,
+            V8HeapTrait::BoundAllocationLimit(current_size, limit, 100u * MB,
+                                              150u * MB, new_space_capacity));
+  EXPECT_EQ(100u * MB, V8HeapTrait::BoundAllocationLimit(
+                           current_size, 200u * MB, 100u * MB, 150u * MB,
+                           new_space_capacity));
+
+  // Mirrors 32-bit GlobalMemorySizeFromV8Size saturating max_global_memory_size
+  // at SIZE_MAX while min_global_memory_size stays at 2 * min_old_generation.
+  const size_t saturated_32bit_max = std::numeric_limits<uint32_t>::max();
+  EXPECT_EQ(3000u * MB, GlobalMemoryTrait::BoundAllocationLimit(
+                            current_size, limit, 3000u * MB,
+                            saturated_32bit_max, new_space_capacity));
+}
+
 }  // namespace internal
 }  // namespace v8

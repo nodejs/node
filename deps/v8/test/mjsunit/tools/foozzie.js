@@ -39,6 +39,18 @@ assertEquals(undefined, new this.constructor().performance.mark());
 assertEquals(undefined, new this.constructor().performance.measure());
 assertEquals(undefined, new this.constructor().performance.measureMemory());
 
+// Deterministic requestAnimationFrame timestamp.
+let raf_calls = 0;
+requestAnimationFrame(timestamp => {
+  raf_calls++;
+  assertEquals(0, timestamp);
+});
+new this.constructor().requestAnimationFrame(timestamp => {
+  raf_calls++;
+  assertEquals(0, timestamp);
+});
+setTimeout(() => assertEquals(2, raf_calls));
+
 // Worker messages follow a predefined deterministic pattern.
 const worker = new Worker(``, {type: 'string'});
 assertEquals(0, worker.getMessage());

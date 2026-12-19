@@ -1019,8 +1019,6 @@ Response V8DebuggerAgentImpl::getPossibleBreakpoints(
   *locations =
       std::make_unique<protocol::Array<protocol::Debugger::BreakLocation>>();
 
-  // TODO(1106269): Return an error instead of capping the number of
-  // breakpoints.
   const size_t numBreakpointsToSend =
       std::min(v8Locations.size(), kMaxNumBreakpoints);
   for (size_t i = 0; i < numBreakpointsToSend; ++i) {
@@ -1036,6 +1034,46 @@ Response V8DebuggerAgentImpl::getPossibleBreakpoints(
     (*locations)->emplace_back(std::move(breakLocation));
   }
   return Response::Success();
+}
+
+namespace {
+
+// Call frame ids are client controlled, and CallFrameScope only validates the
+// context id part. The paused stack can contain frames of other context groups
+// (for example, below a nested message loop), so also check that the frame
+// behind the ordinal belongs to the session's context group. See
+// src/inspector/SECURITY.md. Frames of unregistered or destroyed contexts
+// (context group 0) are rejected too. |result| may be null.
+Response findCallFrame(v8::Isolate* isolate, V8InspectorImpl* inspector,
+                       int contextGroupId, size_t frameOrdinal,
+                       std::unique_ptr<v8::debug::StackTraceIterator>* result) {
+  auto it = v8::debug::StackTraceIterator::Create(
+      isolate, static_cast<int>(frameOrdinal));
+  if (it->Done() ||
+      inspector->contextGroupId(it->GetContextId()) != contextGroupId) {
+    return Response::ServerError("Could not find call frame with given id");
+  }
+  if (result) *result = std::move(it);
+  return Response::Success();
+}
+
+}  // namespace
+
+Response V8DebuggerAgentImpl::getScopeChain(
+    const String16& callFrameId, std::unique_ptr<Array<Scope>>* scopeChain) {
+  if (!enabled()) return Response::ServerError(kDebuggerNotEnabled);
+  if (!isPaused()) return Response::ServerError(kDebuggerNotPaused);
+  InjectedScript::CallFrameScope scope(m_session, callFrameId);
+  Response response = scope.initialize();
+  if (!response.IsSuccess()) return response;
+
+  std::unique_ptr<v8::debug::StackTraceIterator> it;
+  response = findCallFrame(m_isolate, m_inspector, m_session->contextGroupId(),
+                           scope.frameOrdinal(), &it);
+  if (!response.IsSuccess()) return response;
+  auto scopeIterator = it->GetScopeIterator();
+  return buildScopes(m_isolate, scopeIterator.get(), scope.injectedScript(),
+                     scopeChain);
 }
 
 Response V8DebuggerAgentImpl::continueToLocation(
@@ -1293,6 +1331,13 @@ Response V8DebuggerAgentImpl::restartFrame(
   InjectedScript::CallFrameScope scope(m_session, callFrameId);
   Response response = scope.initialize();
   if (!response.IsSuccess()) return response;
+
+  response = findCallFrame(m_isolate, m_inspector, m_session->contextGroupId(),
+                           scope.frameOrdinal(), nullptr);
+  if (!response.IsSuccess()) {
+    // Same error as for an unknown frame below.
+    return Response::ServerError("Restarting frame failed");
+  }
   int callFrameOrdinal = static_cast<int>(scope.frameOrdinal());
 
   if (!m_debugger->restartFrame(m_session->contextGroupId(),
@@ -1703,6 +1748,11 @@ Response V8DebuggerAgentImpl::evaluateOnCallFrame(
   Response response = scope.initialize();
   if (!response.IsSuccess()) return response;
 
+  std::unique_ptr<v8::debug::StackTraceIterator> it;
+  response = findCallFrame(m_isolate, m_inspector, m_session->contextGroupId(),
+                           scope.frameOrdinal(), &it);
+  if (!response.IsSuccess()) return response;
+
   if (includeCommandLineAPI.value_or(false)) {
     scope.installCommandLineAPI();
     if (scope.tryCatch().HasCaught()) {
@@ -1710,12 +1760,6 @@ Response V8DebuggerAgentImpl::evaluateOnCallFrame(
     }
   }
   if (silent.value_or(false)) scope.ignoreExceptionsAndMuteConsole();
-
-  int frameOrdinal = static_cast<int>(scope.frameOrdinal());
-  auto it = v8::debug::StackTraceIterator::Create(m_isolate, frameOrdinal);
-  if (it->Done()) {
-    return Response::ServerError("Could not find call frame with given id");
-  }
 
   if (scopeNumber.has_value()) {
     auto scopeIterator = it->GetScopeIterator();
@@ -1764,16 +1808,17 @@ Response V8DebuggerAgentImpl::setVariableValue(
   InjectedScript::CallFrameScope scope(m_session, callFrameId);
   Response response = scope.initialize();
   if (!response.IsSuccess()) return response;
+
+  std::unique_ptr<v8::debug::StackTraceIterator> it;
+  response = findCallFrame(m_isolate, m_inspector, m_session->contextGroupId(),
+                           scope.frameOrdinal(), &it);
+  if (!response.IsSuccess()) return response;
+
   v8::Local<v8::Value> newValue;
   response = scope.injectedScript()->resolveCallArgument(newValueArgument.get(),
                                                          &newValue);
   if (!response.IsSuccess()) return response;
 
-  int frameOrdinal = static_cast<int>(scope.frameOrdinal());
-  auto it = v8::debug::StackTraceIterator::Create(m_isolate, frameOrdinal);
-  if (it->Done()) {
-    return Response::ServerError("Could not find call frame with given id");
-  }
   auto scopeIterator = it->GetScopeIterator();
   while (!scopeIterator->Done() && scopeNumber > 0) {
     --scopeNumber;
@@ -1819,9 +1864,13 @@ Response V8DebuggerAgentImpl::setAsyncCallStackDepth(int depth) {
   if (!enabled() && !m_session->runtimeAgent()->enabled()) {
     return Response::ServerError(kDebuggerNotEnabled);
   }
+  setAsyncCallStackDepthImpl(depth);
+  return Response::Success();
+}
+
+void V8DebuggerAgentImpl::setAsyncCallStackDepthImpl(int depth) {
   m_state->setInteger(DebuggerAgentState::asyncCallStackDepth, depth);
   m_debugger->setAsyncCallStackDepth(this, depth);
-  return Response::Success();
 }
 
 Response V8DebuggerAgentImpl::setBlackboxPatterns(

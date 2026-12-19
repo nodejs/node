@@ -148,6 +148,11 @@ ValidateFunctions(const WasmModule*, WasmEnabledFeatures enabled_features,
                   base::Vector<const uint8_t> wire_bytes,
                   WasmDetectedFeatures* detected_features);
 
+// Validate that the detected features of a module are mutually compatible
+// (e.g., legacy exception handling is not combined with new features).
+V8_EXPORT_PRIVATE WasmError
+ValidateDetectedFeatures(WasmDetectedFeatures detected_features);
+
 WasmError GetWasmErrorWithName(base::Vector<const uint8_t> wire_bytes,
                                int func_index, const WasmModule* module,
                                WasmError error);

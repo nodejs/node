@@ -85,7 +85,7 @@ promiseTestTrace(
   'ShadowRealm importValue throw object',
   () => shadowRealm.importValue('./shadowrealm-skip-3-throw-object.mjs', 'foo'),
   [
-    "TypeError: Cannot import in ShadowRealm ([object Object])",
+    "TypeError: Cannot import in ShadowRealm (#<Object>)",
   ], [
     // No inner stack trace.
     "at myFunc",

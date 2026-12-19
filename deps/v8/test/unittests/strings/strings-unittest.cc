@@ -1420,10 +1420,11 @@ TEST_F(StringsTest, SliceFromExternal) {
   if (!v8_flags.string_slices) return;
   Factory* factory = i_isolate()->factory();
   v8::HandleScope scope(v8_isolate());
-  OneByteVectorResource resource(
-      v8::base::Vector<const char>("abcdefghijklmnopqrstuvwxyz", 26));
   Handle<String> string =
-      factory->NewExternalStringFromOneByte(&resource).ToHandleChecked();
+      factory
+          ->NewExternalStringFromOneByte(
+              new StaticOneByteResource("abcdefghijklmnopqrstuvwxyz"))
+          .ToHandleChecked();
   CHECK(IsExternalString(*string));
   DirectHandle<String> slice = factory->NewSubString(string, 1, 25);
   CHECK(IsSlicedString(*slice));
@@ -1431,8 +1432,6 @@ TEST_F(StringsTest, SliceFromExternal) {
   CHECK_EQ(Cast<SlicedString>(*slice)->parent(), *string);
   CHECK(IsExternalString(Cast<SlicedString>(*slice)->parent()));
   CHECK(slice->IsFlat());
-  // This avoids the GC from trying to free stack allocated resources.
-  i::Cast<i::ExternalString>(string)->ReleaseResourceForTesting(i_isolate());
 }
 
 static void ExternalizeDuringJsonStringifyCallback(
@@ -1852,11 +1851,11 @@ TEST_F(StringsTest, HashArrayIndexStrings) {
   i::Isolate* isolate = i_isolate();
 
   i::HashSeed seed(isolate);
-  CHECK_EQ(Name::HashBits::decode(StringHasher::MakeArrayIndexHash(
+  CHECK_EQ(Name::Hash::HashBits::decode(StringHasher::MakeArrayIndexHash(
                0 /* value */, 1 /* length */, seed)),
            isolate->factory()->zero_string()->hash());
 
-  CHECK_EQ(Name::HashBits::decode(StringHasher::MakeArrayIndexHash(
+  CHECK_EQ(Name::Hash::HashBits::decode(StringHasher::MakeArrayIndexHash(
                1 /* value */, 1 /* length */, seed)),
            isolate->factory()->one_string()->hash());
 
@@ -2229,6 +2228,7 @@ TEST_F(StringsUninitializedTest,
             "Array.from(iter)\n");
         CHECK(result.IsEmpty());
         CHECK(try_catch.HasTerminated());
+        isolate->CancelTerminateExecution();
       }
       isolate->Dispose();
     }
@@ -2248,7 +2248,7 @@ TEST_F(StringsUninitializedTest,
     }
     static void NotifyCallback(
         const v8::FunctionCallbackInfo<v8::Value>& args) {
-      auto self = Unwrap(args.DataV2().As<Value>());
+      auto self = Unwrap(args.Data().As<Value>());
       {
         v8::base::MutexGuard guard(self->m_);
         self->did_enter_loop_ = true;

@@ -194,6 +194,15 @@ class StringBuiltinsAssembler : public CodeStubAssembler {
       const NodeFunction0& regexp_call, const NodeFunction1& generic_call);
 
  private:
+  // Like CopyStringCharacters for one-byte to one-byte copies of
+  // 0 < |character_count| <= 16 characters. Copies without a loop.
+  template <typename T>
+  void CopyShortOneByteStringCharacters(TNode<T> from_string,
+                                        TNode<String> to_string,
+                                        TNode<IntPtrT> from_index,
+                                        TNode<IntPtrT> to_index,
+                                        TNode<IntPtrT> character_count);
+
   template <typename T>
   TNode<String> AllocAndCopyStringCharacters(TNode<T> from,
                                              TNode<String> tagged_source,

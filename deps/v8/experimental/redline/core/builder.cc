@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "experimental/redline/core/ast_builder.h"
+#include "experimental/redline/core/environment.h"
 #include "experimental/redline/core/known_keys.h"
 
 namespace redline {
@@ -93,14 +94,25 @@ const char* JsTypeName(JsType type) {
   return "?";
 }
 
-Builder::Builder(Tree* tree, Random* rng) : tree_(tree), rng_(rng) {}
+Builder::Builder(Tree* tree, Random* rng, const Environment* env)
+    : tree_(tree), rng_(rng), env_(env) {}
 Builder::~Builder() = default;
 
 void Builder::Invalidate() {
   scopes_.reset();
   parents_valid_ = false;
+  first_binding_by_name_.clear();
+  first_binding_valid_ = false;
+  module_index_.reset();
   // used_names_ only grows; names of removed code stay reserved, which is
   // harmless.
+}
+
+ModuleIndex& Builder::module_index() {
+  if (module_index_ == nullptr) {
+    module_index_ = NewModuleIndex();
+  }
+  return *module_index_;
 }
 
 namespace {
@@ -146,6 +158,9 @@ void Builder::BuildParentMap() {
 }
 
 Node* Builder::ParentOf(Node* node) {
+  if (node == nullptr) {
+    return nullptr;
+  }
   if (!parents_valid_) {
     BuildParentMap();
   }
@@ -167,13 +182,40 @@ int Builder::LeadingDirectives(const std::vector<Statement*>& list) {
   return n;
 }
 
-template <typename F>
-void Builder::ForEachStatementList(F&& f) {
+Node* Builder::ResolveFocusRoot() {
+  if (focus_root_ == nullptr) {
+    return tree_->root();
+  }
+  Node* found = nullptr;
   Walk(tree_->root(), [&](Node* node) {
+    if (found != nullptr) {
+      return false;
+    }
+    if (node == focus_root_) {
+      found = node;
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
+
+template <typename F>
+void Builder::ForEachStatementList(Node* start, F&& f) {
+  Walk(start, [&](Node* node) {
     switch (node->kind) {
       case NodeKind::kProgram:
-        f(&node->Cast<Program>()->body, node);
+        if (!node->Cast<Program>()->is_bundle()) {
+          f(&node->Cast<Program>()->body, node);
+        }
         break;
+      case NodeKind::kBundleModule: {
+        auto* mod = node->Cast<BundleModule>();
+        if (mod->part_kind != BundlePartKind::kRawModule) {
+          f(&mod->body, mod);
+        }
+        break;
+      }
       case NodeKind::kBlockStatement:
         f(&node->Cast<BlockStatement>()->body, node);
         break;
@@ -192,29 +234,42 @@ void Builder::ForEachStatementList(F&& f) {
 
 std::vector<Builder::Slot> Builder::InsertionSlots() {
   std::vector<Slot> slots;
-  ForEachStatementList([&](std::vector<Statement*>* list, Node* owner) {
-    size_t first = static_cast<size_t>(LeadingDirectives(*list));
-    for (size_t i = first; i <= list->size(); i++) {
-      slots.push_back({list, i, owner});
-    }
-  });
+  ForEachStatementList(
+      ResolveFocusRoot(), [&](std::vector<Statement*>* list, Node* owner) {
+        size_t first = static_cast<size_t>(LeadingDirectives(*list));
+        for (size_t i = first; i <= list->size(); i++) {
+          slots.push_back({list, i, owner});
+        }
+      });
   return slots;
 }
 
 std::vector<Builder::Slot> Builder::StatementSlots() {
   std::vector<Slot> slots;
-  ForEachStatementList([&](std::vector<Statement*>* list, Node* owner) {
-    size_t first = static_cast<size_t>(LeadingDirectives(*list));
-    for (size_t i = first; i < list->size(); i++) {
-      slots.push_back({list, i, owner});
-    }
-  });
+  ForEachStatementList(
+      ResolveFocusRoot(), [&](std::vector<Statement*>* list, Node* owner) {
+        size_t first = static_cast<size_t>(LeadingDirectives(*list));
+        for (size_t i = first; i < list->size(); i++) {
+          slots.push_back({list, i, owner});
+        }
+      });
   return slots;
 }
 
 Builder::Slot Builder::RandomInsertionSlot() {
   std::vector<Slot> slots = InsertionSlots();
   if (slots.empty()) {
+    if (focus_root_ != nullptr) {
+      return Slot{};
+    }
+    if (tree_->root()->is_bundle()) {
+      for (BundleModule* mod : tree_->root()->modules) {
+        if (mod->part_kind != BundlePartKind::kRawModule) {
+          return Slot{&mod->body, 0, mod};
+        }
+      }
+      return Slot{};
+    }
     return Slot{&tree_->root()->body, 0, tree_->root()};
   }
   return rng_->Pick(slots);
@@ -230,17 +285,18 @@ Builder::Slot Builder::RandomStatementSlot() {
 
 Builder::Slot Builder::SlotOf(Statement* statement) {
   Slot result;
-  ForEachStatementList([&](std::vector<Statement*>* list, Node* owner) {
-    if (result.valid()) {
-      return;
-    }
-    for (size_t i = 0; i < list->size(); i++) {
-      if ((*list)[i] == statement) {
-        result = {list, i, owner};
-        return;
-      }
-    }
-  });
+  ForEachStatementList(tree_->root(),
+                       [&](std::vector<Statement*>* list, Node* owner) {
+                         if (result.valid()) {
+                           return;
+                         }
+                         for (size_t i = 0; i < list->size(); i++) {
+                           if ((*list)[i] == statement) {
+                             result = {list, i, owner};
+                             return;
+                           }
+                         }
+                       });
   return result;
 }
 
@@ -327,7 +383,7 @@ Builder::Slot Builder::Blockify(Statement* statement) {
 
 std::vector<Builder::MemberSlot> Builder::MemberSlots() {
   std::vector<MemberSlot> slots;
-  Walk(tree_->root(), [&](Node* node) {
+  Walk(ResolveFocusRoot(), [&](Node* node) {
     size_t size = 0;
     if (auto* body = node->As<ClassBody>()) {
       size = body->members.size();
@@ -361,7 +417,7 @@ void Builder::InsertMember(const MemberSlot& slot, Node* member) {
 
 std::vector<Node*> Builder::Collect(const std::function<bool(Node*)>& pred) {
   std::vector<Node*> result;
-  Walk(tree_->root(), [&](Node* node) {
+  Walk(ResolveFocusRoot(), [&](Node* node) {
     if (pred(node)) {
       result.push_back(node);
     }
@@ -498,7 +554,16 @@ ExpressionRole Builder::RoleOf(Node* node) {
     case NodeKind::kBreakStatement:
     case NodeKind::kContinueStatement:
     case NodeKind::kCatchClause:  // the parameter
+    case NodeKind::kImportDeclaration:
+    case NodeKind::kImportSpecifier:
+    case NodeKind::kImportAttribute:
+    case NodeKind::kExportNamedDeclaration:
+    case NodeKind::kExportSpecifier:
+    case NodeKind::kExportAllDeclaration:
       return ExpressionRole::kNotReplaceable;
+    case NodeKind::kExportDefaultDeclaration:
+      return node->IsExpression() ? ExpressionRole::kValue
+                                  : ExpressionRole::kNotReplaceable;
     case NodeKind::kTaggedTemplateExpression:
       if (parent->Cast<TaggedTemplateExpression>()->quasi == node) {
         return ExpressionRole::kNotReplaceable;
@@ -528,8 +593,12 @@ ExpressionRole Builder::RoleOf(Node* node) {
 }
 
 std::vector<Expression*> Builder::ValueExpressions() {
+  Node* start = ResolveFocusRoot();
   std::vector<Expression*> result;
-  Walk(tree_->root(), [&](Node* node) {
+  Walk(start, [&](Node* node) {
+    if (focus_root_ != nullptr && node == start && start->IsFunction()) {
+      return true;
+    }
     if (node->IsExpression() && RoleOf(node) == ExpressionRole::kValue) {
       result.push_back(node->Cast<Expression>());
     }
@@ -625,6 +694,22 @@ Builder::Context Builder::ContextAt(Node* node) {
           c.strict = c.strict || n->Cast<Program>()->strict;
         }
         break;
+      case NodeKind::kBundleModule: {
+        auto* mod = n->Cast<BundleModule>();
+        if (mod->part_kind != BundlePartKind::kScript) {
+          c.in_module = true;
+          c.strict = true;
+          if (!code_boundary) {
+            c.in_async = true;
+            if (child == node && ParentOf(node) == mod) {
+              c.in_module_top_level = true;
+            }
+          }
+        } else if (!code_boundary) {
+          c.strict = c.strict || mod->strict;
+        }
+        break;
+      }
       case NodeKind::kForStatement:
       case NodeKind::kWhileStatement:
       case NodeKind::kDoWhileStatement:
@@ -740,6 +825,13 @@ Builder::Context Builder::ContextAtSlot(const Slot& slot) {
   // inside that loop/switch, and ContextAt() deliberately ignores the
   // node's own loop markers.
   Context c = ContextAt(slot.owner);
+  if (slot.owner->kind == NodeKind::kBundleModule &&
+      slot.owner->Cast<BundleModule>()->part_kind != BundlePartKind::kScript) {
+    c.in_module = true;
+    c.in_module_top_level = true;
+    c.in_async = true;
+    c.strict = true;
+  }
   if (slot.owner->kind == NodeKind::kSwitchCase) {
     c.in_switch = true;
   }
@@ -797,12 +889,16 @@ JsType NamespacedConstructorType(std::string_view ns, std::string_view name) {
 // `Ns.Name` as two identifiers, or false.
 bool NamespacePath(const Expression* e, std::string_view* ns,
                    std::string_view* name) {
-  auto* member = e->As<MemberExpression>();
-  if (member == nullptr || member->computed) {
+  if (e == nullptr) {
     return false;
   }
-  auto* object = member->object->As<Identifier>();
-  auto* property = member->property->As<Identifier>();
+  const auto* member = e->As<MemberExpression>();
+  if (member == nullptr || member->computed || member->object == nullptr ||
+      member->property == nullptr) {
+    return false;
+  }
+  const auto* object = member->object->As<Identifier>();
+  const auto* property = member->property->As<Identifier>();
   if (object == nullptr || property == nullptr) {
     return false;
   }
@@ -811,11 +907,181 @@ bool NamespacePath(const Expression* e, std::string_view* ns,
   return true;
 }
 
+bool IsGlobalIdentifier(Builder* builder, const Identifier* id) {
+  return id != nullptr &&
+         (builder == nullptr || builder->scopes().BindingOf(id) == nullptr);
+}
+
+// Maximum recursion depth for local type propagation.
+constexpr int kMaxTypeDepth = 8;
+// Maximum depth for scanning assignment writes to an uninitialized binding.
+constexpr int kMaxAssignmentDepth = 6;
+// Maximum references scanned to infer a binding's type from assignments.
+constexpr size_t kMaxAssignmentScans = 8;
+// Maximum top-level statements scanned in a callee body for return types.
+constexpr size_t kMaxReturnScans = 16;
+
+// Type of a known global identifier, or `kUnknown`.
+JsType GuessGlobalType(std::string_view name) {
+  if (name == "undefined") {
+    return JsType::kNullish;
+  }
+  if (name == "NaN" || name == "Infinity") {
+    return JsType::kNumber;
+  }
+  if (name == "Math" || name == "JSON" || name == "Reflect" ||
+      name == "Atomics" || name == "globalThis" || name == "Intl" ||
+      name == "Temporal" || name == "console") {
+    return JsType::kObject;
+  }
+  if (name == "Object" || name == "Array" || name == "Function" ||
+      name == "Map" || name == "Set" || name == "WeakMap" ||
+      name == "WeakSet" || name == "WeakRef" ||
+      name == "FinalizationRegistry" || name == "Promise" || name == "RegExp" ||
+      name == "Date" || name == "Error" || name == "TypeError" ||
+      name == "RangeError" || name == "ReferenceError" ||
+      name == "SyntaxError" || name == "URIError" || name == "EvalError" ||
+      name == "AggregateError" || name == "Symbol" || name == "BigInt" ||
+      name == "Number" || name == "String" || name == "Boolean" ||
+      name == "Proxy" || name == "ArrayBuffer" || name == "SharedArrayBuffer" ||
+      name == "DataView" || name == "DisposableStack" ||
+      name == "AsyncDisposableStack" || name == "Iterator" ||
+      name == "parseInt" || name == "parseFloat" || name == "isNaN" ||
+      name == "isFinite" || (name.size() > 5 && name.ends_with("Array"))) {
+    return JsType::kFunction;
+  }
+  return JsType::kUnknown;
+}
+
+// Common prototype method return types for non-computed calls `obj.method()`.
+JsType GuessMethodReturnType(std::string_view method) {
+  if (method == "keys" || method == "values" || method == "entries" ||
+      method == "matchAll") {
+    // Arrays, typed arrays, maps, sets and strings return iterators.
+    return JsType::kIterator;
+  }
+  if (method == "toString" || method == "toLocaleString" ||
+      method == "toFixed" || method == "toExponential" ||
+      method == "toPrecision" || method == "trim" || method == "trimStart" ||
+      method == "trimEnd" || method == "toLowerCase" ||
+      method == "toUpperCase" || method == "charAt" || method == "padStart" ||
+      method == "padEnd" || method == "repeat" || method == "substring" ||
+      method == "substr" || method == "replace" || method == "replaceAll" ||
+      method == "join" || method == "normalize") {
+    return JsType::kString;
+  }
+  if (method == "includes" || method == "startsWith" || method == "endsWith" ||
+      method == "has" || method == "delete" || method == "test" ||
+      method == "some" || method == "every" || method == "hasOwnProperty" ||
+      method == "isPrototypeOf" || method == "propertyIsEnumerable") {
+    return JsType::kBoolean;
+  }
+  if (method == "indexOf" || method == "lastIndexOf" ||
+      method == "charCodeAt" || method == "codePointAt" ||
+      method == "localeCompare" || method == "search" ||
+      method == "findIndex" || method == "findLastIndex" || method == "push" ||
+      method == "unshift") {
+    return JsType::kNumber;
+  }
+  if (method == "split" || method == "map" || method == "filter" ||
+      method == "flat" || method == "flatMap" || method == "toReversed" ||
+      method == "toSorted" || method == "toSpliced" || method == "toArray") {
+    return JsType::kArray;
+  }
+  if (method == "bind") {
+    return JsType::kFunction;
+  }
+  if (method == "then" || method == "catch" || method == "finally") {
+    return JsType::kPromise;
+  }
+  return JsType::kUnknown;
+}
+
+// Returns the `FunctionData` of `binding`, or nullptr.
+const FunctionData* DeclaredFunction(const Binding* binding) {
+  if (binding == nullptr || binding->declaration == nullptr) {
+    return nullptr;
+  }
+  const Node* decl = binding->declaration;
+  if (auto* declarator = decl->As<VariableDeclarator>()) {
+    if (declarator->target != binding->identifier ||
+        declarator->init == nullptr) {
+      return nullptr;
+    }
+    decl = declarator->init;
+  }
+  return AsFunctionData(decl);
+}
+
+const FunctionData* DeclaredCalleeFunction(Builder* builder,
+                                           const Binding* binding, int depth) {
+  if (binding == nullptr) {
+    return nullptr;
+  }
+  if (binding->kind == BindingKind::kImport && builder != nullptr) {
+    ResolvedExport resolved;
+    if (ResolveImportedExport(*builder, binding, &resolved, depth + 1)) {
+      if (resolved.declaration != nullptr) {
+        if (const FunctionData* fn = AsFunctionData(resolved.declaration)) {
+          return fn;
+        }
+      }
+      if (resolved.binding != nullptr) {
+        return DeclaredFunction(resolved.binding);
+      }
+    }
+    return nullptr;
+  }
+  return DeclaredFunction(binding);
+}
+
 }  // namespace
 
 // static
-JsType Builder::GuessType(const Expression* e) {
-  if (e == nullptr) {
+JsType Builder::GuessFunctionReturnType(Builder* builder,
+                                        const Environment* env,
+                                        const FunctionData* fn, int depth) {
+  if (fn == nullptr || depth > kMaxTypeDepth) {
+    return JsType::kUnknown;
+  }
+  if (fn->is_async && !fn->is_generator) {
+    return JsType::kPromise;
+  }
+  if (fn->is_generator) {
+    return fn->is_async ? JsType::kUnknown : JsType::kIterator;
+  }
+  if (fn->expression_body != nullptr) {
+    return GuessExpression(builder, env, fn->expression_body, depth + 1);
+  }
+  if (fn->body == nullptr || depth > 2) {
+    return JsType::kUnknown;
+  }
+  JsType inferred = JsType::kUnknown;
+  size_t count = std::min(fn->body->body.size(), kMaxReturnScans);
+  for (size_t i = 0; i < count; i++) {
+    const auto* ret = fn->body->body[i]->As<ReturnStatement>();
+    if (ret == nullptr) {
+      continue;
+    }
+    JsType t = ret->argument != nullptr
+                   ? GuessExpression(builder, env, ret->argument, depth + 1)
+                   : JsType::kNullish;
+    if (t == JsType::kUnknown) {
+      return JsType::kUnknown;
+    }
+    if (inferred == JsType::kUnknown) {
+      inferred = t;
+    } else if (inferred != t) {
+      return JsType::kUnknown;
+    }
+  }
+  return inferred;
+}
+
+// static
+JsType Builder::GuessExpression(Builder* builder, const Environment* env,
+                                const Expression* e, int depth) {
+  if (e == nullptr || depth > kMaxTypeDepth) {
     return JsType::kUnknown;
   }
   switch (e->kind) {
@@ -833,6 +1099,7 @@ JsType Builder::GuessType(const Expression* e) {
     case NodeKind::kRegExpLiteral:
       return JsType::kRegExp;
     case NodeKind::kArrayExpression:
+    case NodeKind::kWasmBytesLiteral:
       return JsType::kArray;
     case NodeKind::kObjectExpression:
       return JsType::kObject;
@@ -842,17 +1109,51 @@ JsType Builder::GuessType(const Expression* e) {
     case NodeKind::kClassExpression:
       return JsType::kClass;
     case NodeKind::kIdentifier: {
-      std::string_view name = e->Cast<Identifier>()->name;
-      if (name == "undefined") {
-        return JsType::kNullish;
+      const auto* id = e->Cast<Identifier>();
+      if (builder != nullptr) {
+        if (const Binding* binding = builder->scopes().BindingOf(id)) {
+          return builder->GuessBindingType(binding, depth + 1);
+        }
       }
-      if (name == "NaN" || name == "Infinity") {
+      return GuessGlobalType(id->name);
+    }
+    case NodeKind::kChainExpression:
+      return GuessExpression(builder, env,
+                             e->Cast<ChainExpression>()->expression, depth + 1);
+    case NodeKind::kMemberExpression: {
+      const auto* m = e->Cast<MemberExpression>();
+      if (m->computed || m->object == nullptr || m->property == nullptr) {
+        return JsType::kUnknown;
+      }
+      const auto* prop = m->property->As<Identifier>();
+      if (prop == nullptr) {
+        return JsType::kUnknown;
+      }
+      if (env != nullptr) {
+        if (const auto* obj_id = m->object->As<Identifier>();
+            IsGlobalIdentifier(builder, obj_id)) {
+          JsType static_type =
+              env->LookupNamespacePropertyType(obj_id->name, prop->name);
+          if (static_type != JsType::kUnknown) {
+            return static_type;
+          }
+        }
+        JsType recv = GuessExpression(builder, env, m->object, depth + 1);
+        if (recv != JsType::kUnknown) {
+          JsType prop_type = env->LookupPropertyType(recv, prop->name);
+          if (prop_type != JsType::kUnknown) {
+            return prop_type;
+          }
+        }
+      }
+      if (prop->name == "length" || prop->name == "byteLength" ||
+          prop->name == "byteOffset") {
         return JsType::kNumber;
       }
       return JsType::kUnknown;
     }
     case NodeKind::kUnaryExpression: {
-      auto* u = e->Cast<UnaryExpression>();
+      const auto* u = e->Cast<UnaryExpression>();
       switch (u->op) {
         case UnaryOp::kNot:
         case UnaryOp::kDelete:
@@ -864,16 +1165,19 @@ JsType Builder::GuessType(const Expression* e) {
         case UnaryOp::kMinus:
         case UnaryOp::kPlus:
         case UnaryOp::kBitNot:
-          return u->op == UnaryOp::kPlus                     ? JsType::kNumber
-                 : GuessType(u->argument) == JsType::kBigInt ? JsType::kBigInt
-                                                             : JsType::kNumber;
+          return u->op == UnaryOp::kPlus
+                     ? JsType::kNumber
+                     : (GuessExpression(builder, env, u->argument, depth + 1) ==
+                                JsType::kBigInt
+                            ? JsType::kBigInt
+                            : JsType::kNumber);
       }
       return JsType::kUnknown;
     }
     case NodeKind::kUpdateExpression:
       return JsType::kNumber;
     case NodeKind::kBinaryExpression: {
-      auto* b = e->Cast<BinaryExpression>();
+      const auto* b = e->Cast<BinaryExpression>();
       switch (b->op) {
         case BinaryOp::kEq:
         case BinaryOp::kNotEq:
@@ -887,7 +1191,8 @@ JsType Builder::GuessType(const Expression* e) {
         case BinaryOp::kInstanceof:
           return JsType::kBoolean;
         case BinaryOp::kAdd: {
-          JsType l = GuessType(b->left), r = GuessType(b->right);
+          JsType l = GuessExpression(builder, env, b->left, depth + 1);
+          JsType r = GuessExpression(builder, env, b->right, depth + 1);
           if (l == JsType::kString || r == JsType::kString) {
             return JsType::kString;
           }
@@ -900,45 +1205,79 @@ JsType Builder::GuessType(const Expression* e) {
           return JsType::kUnknown;
         }
         default:
-          return GuessType(b->left) == JsType::kBigInt ? JsType::kBigInt
-                                                       : JsType::kNumber;
+          return GuessExpression(builder, env, b->left, depth + 1) ==
+                         JsType::kBigInt
+                     ? JsType::kBigInt
+                     : JsType::kNumber;
       }
     }
     case NodeKind::kLogicalExpression: {
-      auto* l = e->Cast<LogicalExpression>();
-      JsType a = GuessType(l->left), b = GuessType(l->right);
+      const auto* l = e->Cast<LogicalExpression>();
+      JsType a = GuessExpression(builder, env, l->left, depth + 1);
+      JsType b = GuessExpression(builder, env, l->right, depth + 1);
       return a == b ? a : JsType::kUnknown;
     }
     case NodeKind::kConditionalExpression: {
-      auto* c = e->Cast<ConditionalExpression>();
-      JsType a = GuessType(c->consequent), b = GuessType(c->alternate);
+      const auto* c = e->Cast<ConditionalExpression>();
+      JsType a = GuessExpression(builder, env, c->consequent, depth + 1);
+      JsType b = GuessExpression(builder, env, c->alternate, depth + 1);
       return a == b ? a : JsType::kUnknown;
     }
     case NodeKind::kAssignmentExpression:
-      return GuessType(e->Cast<AssignmentExpression>()->right);
+      return GuessExpression(builder, env,
+                             e->Cast<AssignmentExpression>()->right, depth + 1);
     case NodeKind::kSequenceExpression: {
-      auto* s = e->Cast<SequenceExpression>();
-      return s->expressions.empty() ? JsType::kUnknown
-                                    : GuessType(s->expressions.back());
+      const auto* s = e->Cast<SequenceExpression>();
+      return s->expressions.empty()
+                 ? JsType::kUnknown
+                 : GuessExpression(builder, env, s->expressions.back(),
+                                   depth + 1);
     }
-    case NodeKind::kAwaitExpression:
+    case NodeKind::kImportExpression:
+      return JsType::kPromise;
+    case NodeKind::kAwaitExpression: {
+      if (const ImportExpression* imp = UnwrapDynamicImport(e);
+          imp != nullptr && !imp->is_source) {
+        return JsType::kObject;
+      }
       return JsType::kUnknown;
+    }
     case NodeKind::kNewExpression: {
-      auto* n = e->Cast<NewExpression>();
-      auto* callee = n->callee->As<Identifier>();
+      const auto* n = e->Cast<NewExpression>();
+      if (n->callee == nullptr) {
+        return JsType::kObject;
+      }
+      const auto* callee = n->callee->As<Identifier>();
       if (callee == nullptr) {
         std::string_view ns, member;
         if (NamespacePath(n->callee, &ns, &member)) {
-          JsType type = NamespacedConstructorType(ns, member);
-          if (type != JsType::kUnknown) {
-            return type;
+          const auto* ns_id =
+              n->callee->Cast<MemberExpression>()->object->As<Identifier>();
+          if (IsGlobalIdentifier(builder, ns_id)) {
+            JsType type = env != nullptr
+                              ? env->LookupNamespaceCtorType(ns, member)
+                              : NamespacedConstructorType(ns, member);
+            if (type != JsType::kUnknown) {
+              return type;
+            }
           }
         }
         return JsType::kObject;
       }
+      if (builder != nullptr &&
+          builder->scopes().BindingOf(callee) != nullptr) {
+        return JsType::kObject;
+      }
+      if (env != nullptr) {
+        JsType type = env->LookupGlobalCtorType(callee->name);
+        return type != JsType::kUnknown ? type : JsType::kObject;
+      }
       std::string_view name = callee->name;
       if (name == "Array") {
         return JsType::kArray;
+      }
+      if (name == "Function") {
+        return JsType::kFunction;
       }
       if (name == "Map") {
         return JsType::kMap;
@@ -982,23 +1321,35 @@ JsType Builder::GuessType(const Expression* e) {
       if (name == "SharedArrayBuffer") {
         return JsType::kSharedArrayBuffer;
       }
-      if (name == "String") {
-        return JsType::kObject;
-      }
-      if (name == "Number") {
+      if (name == "String" || name == "Number") {
         return JsType::kObject;
       }
       if (name.size() > 5 && name.ends_with("Array")) {
         return JsType::kTypedArray;  // Uint8Array, Float64Array, ...
       }
-      if (name.size() > 5 && name.ends_with("Error")) {
+      if (name == "Error" || (name.size() > 5 && name.ends_with("Error"))) {
         return JsType::kError;
       }
       return JsType::kObject;
     }
     case NodeKind::kCallExpression: {
-      auto* c = e->Cast<CallExpression>();
-      if (auto* callee = c->callee->As<Identifier>()) {
+      const auto* c = e->Cast<CallExpression>();
+      if (c->callee == nullptr) {
+        return JsType::kUnknown;
+      }
+      if (const auto* callee = c->callee->As<Identifier>()) {
+        if (builder != nullptr) {
+          if (const Binding* callee_binding =
+                  builder->scopes().BindingOf(callee)) {
+            return GuessFunctionReturnType(
+                builder, env,
+                DeclaredCalleeFunction(builder, callee_binding, depth),
+                depth + 1);
+          }
+        }
+        if (env != nullptr) {
+          return env->LookupGlobalCallReturnType(callee->name);
+        }
         std::string_view name = callee->name;
         if (name == "String") {
           return JsType::kString;
@@ -1006,7 +1357,7 @@ JsType Builder::GuessType(const Expression* e) {
         if (name == "Number" || name == "parseInt" || name == "parseFloat") {
           return JsType::kNumber;
         }
-        if (name == "Boolean") {
+        if (name == "Boolean" || name == "isNaN" || name == "isFinite") {
           return JsType::kBoolean;
         }
         if (name == "BigInt") {
@@ -1021,12 +1372,64 @@ JsType Builder::GuessType(const Expression* e) {
         if (name == "Object") {
           return JsType::kObject;
         }
+        if (name == "RegExp") {
+          return JsType::kRegExp;
+        }
+        if (name == "Function") {
+          return JsType::kFunction;
+        }
+        if (name == "Error" || (name.size() > 5 && name.ends_with("Error"))) {
+          return JsType::kError;
+        }
         return JsType::kUnknown;
       }
-      if (auto* member = c->callee->As<MemberExpression>()) {
-        auto* object = member->object->As<Identifier>();
-        auto* property = member->property->As<Identifier>();
-        if (property != nullptr && !member->computed && object == nullptr) {
+      if (const auto* member = c->callee->As<MemberExpression>()) {
+        if (member->computed || member->object == nullptr ||
+            member->property == nullptr) {
+          return JsType::kUnknown;
+        }
+        const auto* object = member->object->As<Identifier>();
+        const auto* property = member->property->As<Identifier>();
+        if (property == nullptr) {
+          return JsType::kUnknown;
+        }
+        if (env != nullptr) {
+          if (IsGlobalIdentifier(builder, object)) {
+            JsType ns_ret = env->LookupNamespaceCallReturnType(object->name,
+                                                               property->name);
+            if (ns_ret != JsType::kUnknown) {
+              return ns_ret;
+            }
+          }
+          std::string_view ns, name;
+          if (NamespacePath(member->object, &ns, &name)) {
+            const auto* root_id = member->object->Cast<MemberExpression>()
+                                      ->object->As<Identifier>();
+            if (IsGlobalIdentifier(builder, root_id)) {
+              std::string full_ns(ns);
+              full_ns.push_back('.');
+              full_ns.append(name);
+              JsType ns_ret =
+                  env->LookupNamespaceCallReturnType(full_ns, property->name);
+              if (ns_ret != JsType::kUnknown) {
+                return ns_ret;
+              }
+            }
+          }
+          JsType recv =
+              GuessExpression(builder, env, member->object, depth + 1);
+          if (recv != JsType::kUnknown) {
+            JsType ret = env->LookupMethodReturnType(recv, property->name);
+            if (ret != JsType::kUnknown) {
+              return ret;
+            }
+          }
+          if (recv == JsType::kUnknown) {
+            return GuessMethodReturnType(property->name);
+          }
+          return JsType::kUnknown;
+        }
+        if (object == nullptr) {
           // Static factories of namespaced types: Temporal.PlainDate.from(..),
           // Temporal.Now.instant().
           std::string_view ns, name;
@@ -1048,9 +1451,7 @@ JsType Builder::GuessType(const Expression* e) {
               }
             }
           }
-        }
-        if (object == nullptr || property == nullptr || member->computed) {
-          return JsType::kUnknown;
+          return GuessMethodReturnType(property->name);
         }
         std::string_view o = object->name, p = property->name;
         if (o == "Math") {
@@ -1061,22 +1462,38 @@ JsType Builder::GuessType(const Expression* e) {
         }
         if (o == "Object") {
           if (p == "keys" || p == "values" || p == "entries" ||
-              p == "getOwnPropertyNames") {
+              p == "getOwnPropertyNames" || p == "getOwnPropertySymbols") {
             return JsType::kArray;
+          }
+          if (p == "is" || p == "hasOwn" || p == "isFrozen" ||
+              p == "isSealed" || p == "isExtensible") {
+            return JsType::kBoolean;
           }
           return JsType::kObject;
         }
         if (o == "Array") {
-          return JsType::kArray;
+          return p == "isArray" ? JsType::kBoolean : JsType::kArray;
         }
         if (o == "String") {
           return JsType::kString;
         }
         if (o == "Number") {
+          if (p == "isNaN" || p == "isFinite" || p == "isInteger" ||
+              p == "isSafeInteger") {
+            return JsType::kBoolean;
+          }
           return JsType::kNumber;
         }
-        if (o == "Reflect" && p == "ownKeys") {
-          return JsType::kArray;
+        if (o == "Reflect") {
+          if (p == "ownKeys") {
+            return JsType::kArray;
+          }
+          if (p == "has" || p == "set" || p == "deleteProperty" ||
+              p == "defineProperty" || p == "setPrototypeOf" ||
+              p == "isExtensible" || p == "preventExtensions") {
+            return JsType::kBoolean;
+          }
+          return JsType::kUnknown;
         }
         if (o == "Promise") {
           return JsType::kPromise;
@@ -1084,11 +1501,7 @@ JsType Builder::GuessType(const Expression* e) {
         if (o == "Iterator" && p != "prototype") {
           return JsType::kIterator;  // Iterator.from, concat, zip, zipKeyed
         }
-        if (p == "keys" || p == "values" || p == "entries" || p == "matchAll") {
-          // Arrays, typed arrays, maps, sets and strings return iterators.
-          return JsType::kIterator;
-        }
-        return JsType::kUnknown;
+        return GuessMethodReturnType(p);
       }
       return JsType::kUnknown;
     }
@@ -1097,7 +1510,19 @@ JsType Builder::GuessType(const Expression* e) {
   }
 }
 
-JsType Builder::GuessType(const Binding* binding) {
+// static
+JsType Builder::GuessType(const Expression* e, const Environment* env) {
+  return GuessExpression(nullptr, env, e, 0);
+}
+
+JsType Builder::GuessExpressionType(const Expression* e, int depth) {
+  return GuessExpression(this, env_, e, depth);
+}
+
+JsType Builder::GuessBindingType(const Binding* binding, int depth) {
+  if (binding == nullptr || depth > kMaxTypeDepth) {
+    return JsType::kUnknown;
+  }
   switch (binding->kind) {
     case BindingKind::kFunction:
     case BindingKind::kFunctionName:
@@ -1109,21 +1534,132 @@ JsType Builder::GuessType(const Binding* binding) {
       return JsType::kError;
     case BindingKind::kImplicit:
       return JsType::kObject;  // arguments
-    case BindingKind::kParameter:
+    case BindingKind::kImport: {
+      if (binding->declaration != nullptr) {
+        if (auto* spec = binding->declaration->As<ImportSpecifier>()) {
+          if (spec->spec_kind == ImportSpecifierKind::kNamespace) {
+            return JsType::kObject;
+          }
+        }
+      }
+      ResolvedExport resolved;
+      if (ResolveImportedExport(*this, binding, &resolved, depth + 1)) {
+        return resolved.type;
+      }
       return JsType::kUnknown;
+    }
+    case BindingKind::kParameter: {
+      if (binding->identifier != nullptr) {
+        Node* id_parent = ParentOf(binding->identifier);
+        if (id_parent != nullptr) {
+          if (id_parent->Is<RestElement>()) {
+            Node* container = ParentOf(id_parent);
+            return container != nullptr && container->Is<ObjectPattern>()
+                       ? JsType::kObject
+                       : JsType::kArray;
+          }
+          if (auto* ap = id_parent->As<AssignmentPattern>();
+              ap != nullptr && ap->left == binding->identifier) {
+            JsType t = GuessExpression(this, env_, ap->right, depth + 1);
+            if (t != JsType::kUnknown) {
+              return t;
+            }
+          }
+        }
+      }
+      break;
+    }
     default:
       break;
   }
-  if (binding->declaration == nullptr) {
+  if (binding->declaration != nullptr) {
+    if (auto* declarator = binding->declaration->As<VariableDeclarator>()) {
+      if (declarator->target == binding->identifier) {
+        if (declarator->init != nullptr) {
+          JsType t = GuessExpression(this, env_, declarator->init, depth + 1);
+          if (t != JsType::kUnknown) {
+            return t;
+          }
+        } else {
+          Node* decl = ParentOf(declarator);
+          Node* loop = decl != nullptr ? ParentOf(decl) : nullptr;
+          if (auto* for_in =
+                  loop != nullptr ? loop->As<ForInStatement>() : nullptr;
+              for_in != nullptr && for_in->left == decl) {
+            return JsType::kString;
+          }
+        }
+      } else if (binding->identifier != nullptr) {
+        Node* id_parent = ParentOf(binding->identifier);
+        if (id_parent != nullptr) {
+          if (id_parent->Is<RestElement>()) {
+            Node* container = ParentOf(id_parent);
+            if (container != nullptr && container->Is<ArrayPattern>()) {
+              return JsType::kArray;
+            }
+            if (container != nullptr && container->Is<ObjectPattern>()) {
+              return JsType::kObject;
+            }
+          } else if (auto* ap = id_parent->As<AssignmentPattern>();
+                     ap != nullptr && ap->left == binding->identifier) {
+            JsType t = GuessExpression(this, env_, ap->right, depth + 1);
+            if (t != JsType::kUnknown) {
+              return t;
+            }
+          }
+        }
+      }
+    }
+  }
+  // Infer from local writes when the declaration gives no type, for example
+  // guarded declarations (`let x` then `try { x = init } catch {}`).
+  if (!binding->assigned || depth > kMaxAssignmentDepth) {
     return JsType::kUnknown;
   }
-  if (auto* declarator = binding->declaration->As<VariableDeclarator>()) {
-    if (declarator->target != binding->identifier) {
+  JsType inferred = JsType::kUnknown;
+  size_t checked = 0;
+  for (Identifier* ref : binding->references) {
+    if (++checked > kMaxAssignmentScans) {
+      break;
+    }
+    Node* parent = ParentOf(ref);
+    if (parent == nullptr) {
+      continue;
+    }
+    JsType write_type = JsType::kUnknown;
+    if (auto* assign = parent->As<AssignmentExpression>();
+        assign != nullptr && assign->left == ref) {
+      if (assign->op == AssignOp::kAssign) {
+        write_type = GuessExpression(this, env_, assign->right, depth + 1);
+      } else if (assign->op != AssignOp::kAddAssign &&
+                 assign->op != AssignOp::kOrAssign &&
+                 assign->op != AssignOp::kAndAssign &&
+                 assign->op != AssignOp::kNullishAssign) {
+        write_type = GuessExpression(this, env_, assign->right, depth + 1) ==
+                             JsType::kBigInt
+                         ? JsType::kBigInt
+                         : JsType::kNumber;
+      }
+    } else if (auto* upd = parent->As<UpdateExpression>();
+               upd != nullptr && upd->argument == ref) {
+      write_type = JsType::kNumber;
+    } else {
+      continue;
+    }
+    if (write_type == JsType::kUnknown) {
+      continue;
+    }
+    if (inferred == JsType::kUnknown) {
+      inferred = write_type;
+    } else if (inferred != write_type) {
       return JsType::kUnknown;
     }
-    return GuessType(declarator->init);
   }
-  return JsType::kUnknown;
+  return inferred;
+}
+
+JsType Builder::GuessType(const Binding* binding, int depth) {
+  return GuessBindingType(binding, depth);
 }
 
 Variable Builder::ToVariable(Binding* binding) {
@@ -1132,6 +1668,31 @@ Variable Builder::ToVariable(Binding* binding) {
   v.binding = binding;
   v.type = GuessType(binding);
   v.is_constant = binding->is_constant();
+  if (binding->kind == BindingKind::kImport) {
+    if (binding->declaration != nullptr) {
+      if (const auto* spec = binding->declaration->As<ImportSpecifier>();
+          spec != nullptr &&
+          spec->spec_kind == ImportSpecifierKind::kNamespace) {
+        v.is_namespace = true;
+      }
+    }
+    if (!v.is_namespace) {
+      ResolvedExport resolved;
+      if (ResolveImportedExport(*this, binding, &resolved) &&
+          resolved.is_namespace) {
+        v.is_namespace = true;
+      }
+    }
+  } else if (binding->declaration != nullptr) {
+    if (const auto* declarator = binding->declaration->As<VariableDeclarator>();
+        declarator != nullptr && declarator->target == binding->identifier &&
+        declarator->init != nullptr) {
+      if (const ImportExpression* imp = UnwrapDynamicImport(declarator->init);
+          imp != nullptr && !imp->is_source) {
+        v.is_namespace = true;
+      }
+    }
+  }
   return v;
 }
 
@@ -1216,35 +1777,27 @@ std::vector<Variable> Builder::OfType(const std::vector<Variable>& candidates,
 
 namespace {
 
-// The parameters of the function or class constructor that `binding`
-// declares, or nullptr if `binding` does not declare one.
-const std::vector<Expression*>* DeclaredParameters(const Binding* binding) {
+// The parameters of the function or class constructor that `declaration`
+// declares, or nullptr if `declaration` does not declare one.
+const std::vector<Expression*>* DeclaredParametersOfNode(
+    const Node* declaration, const Identifier* binding_identifier) {
   static const std::vector<Expression*> kNone;
-  const Node* declaration = binding->declaration;
   if (declaration == nullptr) {
     return nullptr;
   }
   const ClassBody* body = nullptr;
   if (auto* declarator = declaration->As<VariableDeclarator>()) {
-    if (declarator->target != binding->identifier ||
+    if (declarator->target != binding_identifier ||
         declarator->init == nullptr) {
       return nullptr;
     }
     declaration = declarator->init;
   }
-  if (auto* fn = declaration->As<FunctionDeclaration>()) {
+  if (auto* fn = AsFunctionData(declaration)) {
     return &fn->params;
   }
-  if (auto* fn = declaration->As<FunctionExpression>()) {
-    return &fn->params;
-  }
-  if (auto* fn = declaration->As<ArrowFunctionExpression>()) {
-    return &fn->params;
-  }
-  if (auto* cls = declaration->As<ClassDeclaration>()) {
+  if (auto* cls = AsClassData(declaration)) {
     body = cls->body;
-  } else if (auto* cls_expr = declaration->As<ClassExpression>()) {
-    body = cls_expr->body;
   }
   if (body == nullptr) {
     return nullptr;
@@ -1265,40 +1818,68 @@ const std::vector<Expression*>* DeclaredParameters(const Binding* binding) {
 // its parameter types, and the call stays in the program.
 void DeriveParameters(Builder& builder, const Binding* binding,
                       BindingInfo* info) {
-  const std::vector<Expression*>* params = DeclaredParameters(binding);
+  const std::vector<Expression*>* params = nullptr;
+  const Binding* target_binding = binding;
+  if (binding->kind == BindingKind::kImport) {
+    ResolvedExport resolved;
+    if (ResolveImportedExport(builder, binding, &resolved)) {
+      if (resolved.binding != nullptr) {
+        target_binding = resolved.binding;
+        params = DeclaredParametersOfNode(resolved.binding->declaration,
+                                          resolved.binding->identifier);
+      } else {
+        params = DeclaredParametersOfNode(resolved.declaration, nullptr);
+      }
+    }
+  } else {
+    params =
+        DeclaredParametersOfNode(binding->declaration, binding->identifier);
+  }
   if (params == nullptr || params->empty()) {
     return;
   }
-  for (Identifier* reference : binding->references) {
-    Node* parent = builder.ParentOf(reference);
-    const std::vector<Expression*>* args = nullptr;
-    if (parent == nullptr) {
-      continue;
+  auto fill_from_refs = [&](const Binding* ref_binding) {
+    if (ref_binding == nullptr) {
+      return false;
     }
-    if (auto* call = parent->As<CallExpression>();
-        call != nullptr && call->callee == reference) {
-      args = &call->arguments;
-    } else if (auto* construct = parent->As<NewExpression>();
-               construct != nullptr && construct->callee == reference) {
-      args = &construct->arguments;
-    }
-    if (args == nullptr) {
-      continue;
-    }
-    for (size_t i = 0; i < params->size(); i++) {
-      JsType type = JsType::kUnknown;
-      if (i < args->size() && !(*args)[i]->Is<SpreadElement>()) {
-        const Expression* arg = (*args)[i];
-        const Binding* arg_binding = nullptr;
-        if (auto* id = arg->As<Identifier>()) {
-          arg_binding = builder.scopes().BindingOf(id);
-        }
-        type = arg_binding != nullptr ? builder.GuessType(arg_binding)
-                                      : Builder::GuessType(arg);
+    for (Identifier* reference : ref_binding->references) {
+      Node* parent = builder.ParentOf(reference);
+      const std::vector<Expression*>* args = nullptr;
+      if (parent == nullptr) {
+        continue;
       }
-      info->parameters.push_back(type);
+      if (auto* call = parent->As<CallExpression>();
+          call != nullptr && call->callee == reference) {
+        args = &call->arguments;
+      } else if (auto* construct = parent->As<NewExpression>();
+                 construct != nullptr && construct->callee == reference) {
+        args = &construct->arguments;
+      }
+      if (args == nullptr) {
+        continue;
+      }
+      const size_t limit =
+          std::min(params->size(), Builder::kMaxRecordedParameters);
+      info->parameters.reserve(limit);
+      for (size_t i = 0; i < limit; i++) {
+        JsType type = JsType::kUnknown;
+        if (i < args->size() && !(*args)[i]->Is<SpreadElement>()) {
+          const Expression* arg = (*args)[i];
+          const Binding* arg_binding = nullptr;
+          if (auto* id = arg->As<Identifier>()) {
+            arg_binding = builder.scopes().BindingOf(id);
+          }
+          type = arg_binding != nullptr ? builder.GuessType(arg_binding)
+                                        : builder.GuessExpressionType(arg);
+        }
+        info->parameters.push_back(type);
+      }
+      return true;
     }
-    return;
+    return false;
+  };
+  if (!fill_from_refs(binding) && target_binding != binding) {
+    fill_from_refs(target_binding);
   }
 }
 
@@ -1312,6 +1893,56 @@ void DeriveKeys(Builder& builder, const Binding* binding, BindingInfo* info) {
 
 }  // namespace
 
+void Builder::EnsureFirstBindingByName() {
+  if (first_binding_valid_) {
+    return;
+  }
+  first_binding_by_name_.clear();
+  const auto& bindings = scopes().bindings();
+  first_binding_by_name_.reserve(bindings.size());
+  for (const Binding* binding : bindings) {
+    if (binding->kind != BindingKind::kImplicit) {
+      auto [it, inserted] = first_binding_by_name_.try_emplace(
+          binding->name, NameBindingSlot{binding, true});
+      if (!inserted) {
+        it->second.unique = false;
+      }
+    }
+  }
+  first_binding_valid_ = true;
+}
+
+BindingInfo& Builder::InfoEntry(const Binding* binding) {
+  if (binding == nullptr) {
+    return InfoEntry(std::string_view());
+  }
+  if (binding->identifier == nullptr) {
+    return InfoEntry(binding->name);
+  }
+  auto it = decl_binding_info_.find(binding->identifier);
+  if (it != decl_binding_info_.end()) {
+    return it->second;
+  }
+  if (recorded_names_.contains(binding->name)) {
+    EnsureFirstBindingByName();
+    auto fit = first_binding_by_name_.find(binding->name);
+    if (fit != first_binding_by_name_.end() && fit->second.unique) {
+      if (auto bit = binding_info_.find(binding->name);
+          bit != binding_info_.end()) {
+        return decl_binding_info_.try_emplace(binding->identifier, bit->second)
+            .first->second;
+      }
+    }
+  }
+  BindingInfo info;
+  if (binding->kind != BindingKind::kImplicit) {
+    DeriveParameters(*this, binding, &info);
+    DeriveKeys(*this, binding, &info);
+  }
+  return decl_binding_info_.try_emplace(binding->identifier, std::move(info))
+      .first->second;
+}
+
 BindingInfo& Builder::InfoEntry(std::string_view name) {
   auto it = binding_info_.find(name);
   if (it != binding_info_.end()) {
@@ -1319,11 +1950,17 @@ BindingInfo& Builder::InfoEntry(std::string_view name) {
   }
   // Derive the facts once, for the first binding with this name.
   BindingInfo info;
-  for (const Binding* binding : scopes().bindings()) {
-    if (binding->name == name && binding->kind != BindingKind::kImplicit) {
-      DeriveParameters(*this, binding, &info);
-      DeriveKeys(*this, binding, &info);
-      break;
+  if (!name.empty()) {
+    EnsureFirstBindingByName();
+    if (auto fit = first_binding_by_name_.find(name);
+        fit != first_binding_by_name_.end()) {
+      const Binding* binding = fit->second.first;
+      if (binding->identifier != nullptr) {
+        info = InfoEntry(binding);
+      } else {
+        DeriveParameters(*this, binding, &info);
+        DeriveKeys(*this, binding, &info);
+      }
     }
   }
   return binding_info_.try_emplace(tree_->Intern(name), std::move(info))
@@ -1331,7 +1968,19 @@ BindingInfo& Builder::InfoEntry(std::string_view name) {
 }
 
 BindingInfo& Builder::RecordInfo(std::string_view name) {
-  return InfoEntry(name);
+  BindingInfo& entry = InfoEntry(name);
+  if (!name.empty()) {
+    // Reuse the interned key stored in `binding_info_`.
+    recorded_names_.insert(binding_info_.find(name)->first);
+  }
+  return entry;
+}
+
+BindingInfo& Builder::RecordInfo(const Variable& var) {
+  if (var.binding != nullptr && var.binding->identifier != nullptr) {
+    return InfoEntry(var.binding);
+  }
+  return RecordInfo(var.name);
 }
 
 const BindingInfo* Builder::InfoOf(std::string_view name) {
@@ -1340,6 +1989,24 @@ const BindingInfo* Builder::InfoOf(std::string_view name) {
     return nullptr;
   }
   return &info;
+}
+
+const BindingInfo* Builder::InfoOf(const Binding* binding) {
+  if (binding == nullptr) {
+    return nullptr;
+  }
+  const BindingInfo& info = InfoEntry(binding);
+  if (info.parameters.empty() && info.keys.empty()) {
+    return nullptr;
+  }
+  return &info;
+}
+
+const BindingInfo* Builder::InfoOf(const Variable& var) {
+  if (var.binding != nullptr) {
+    return InfoOf(var.binding);
+  }
+  return InfoOf(var.name);
 }
 
 // --- names -------------------------------------------------------------------

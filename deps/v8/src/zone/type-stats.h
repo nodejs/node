@@ -15,6 +15,7 @@
 namespace v8 {
 namespace internal {
 
+class Isolate;
 class TypeStats;
 
 #ifdef V8_ENABLE_PRECISE_ZONE_STATS
@@ -45,8 +46,13 @@ class TypeStats {
   // Merges other stats into this stats object.
   void MergeWith(const TypeStats& other);
 
-  // Prints recorded statisticts to stdout.
-  void Dump() const;
+  // Clears all recorded statistics.
+  void Clear() { map_.clear(); }
+
+  bool empty() const { return map_.empty(); }
+
+  // Prints recorded statistics to stdout.
+  void Dump(const Isolate* isolate) const;
 
  private:
   struct StatsEntry {
@@ -55,7 +61,6 @@ class TypeStats {
     size_t deallocated_bytes = 0;
     size_t instance_size = 0;
   };
-
   void Add(std::type_index type_id, const StatsEntry& other_entry) {
     StatsEntry& entry = map_[type_id];
     entry.allocation_count += other_entry.allocation_count;

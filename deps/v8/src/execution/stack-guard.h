@@ -43,7 +43,29 @@ class V8_EXPORT_PRIVATE V8_NODISCARD StackGuard final {
   // The simulator uses a separate JS stack. Limits on the JS stack might have
   // to be adjusted in order to reflect overflows of the C stack, because we
   // cannot rely on the interleaving of frames on the simulator.
-  void AdjustStackLimitForSimulator();
+  // This scope sets jslimit_ to kInterruptLimit when the host C stack has
+  // overflowed on simulator entry, and restores it on exit if no real
+  // interrupts are pending.
+  class V8_NODISCARD AdjustStackLimitForSimulatorScope final {
+   public:
+    explicit AdjustStackLimitForSimulatorScope(StackGuard* stack_guard)
+        : stack_guard_(stack_guard),
+          adjusted_(stack_guard_->AdjustStackLimitForSimulator()) {}
+    ~AdjustStackLimitForSimulatorScope() {
+      if (V8_UNLIKELY(adjusted_)) {
+        stack_guard_->ResetStackLimitForSimulator();
+      }
+    }
+    AdjustStackLimitForSimulatorScope(
+        const AdjustStackLimitForSimulatorScope&) = delete;
+    AdjustStackLimitForSimulatorScope& operator=(
+        const AdjustStackLimitForSimulatorScope&) = delete;
+
+   private:
+    StackGuard* const stack_guard_;
+    const bool adjusted_;
+  };
+
   // Reset the limit to the real limit after the stack overflow, if any.
   void ResetStackLimitForSimulator();
 #endif
@@ -163,6 +185,10 @@ class V8_EXPORT_PRIVATE V8_NODISCARD StackGuard final {
   // long-running computations that are not GC-safe.
   bool HasTerminationRequest();
 
+  bool HasPendingInterrupts() {
+    return thread_local_.has_interrupt_requested(InterruptLevel::kAnyEffect);
+  }
+
   static constexpr int kSizeInBytes = 8 * kSystemPointerSize;
 
   static char* Iterate(RootVisitor* v, char* thread_storage) {
@@ -177,6 +203,9 @@ class V8_EXPORT_PRIVATE V8_NODISCARD StackGuard final {
 
   void SetStackLimitInternal(const ExecutionAccess& lock, uintptr_t limit,
                              uintptr_t jslimit);
+#ifdef USE_SIMULATOR
+  bool AdjustStackLimitForSimulator();
+#endif
 
   // You should hold the ExecutionAccess lock when calling this method.
   bool has_pending_interrupts(const ExecutionAccess& lock) {

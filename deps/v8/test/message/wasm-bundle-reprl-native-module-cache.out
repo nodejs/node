@@ -1,0 +1,5 @@
+part 1 before call, uncompiled: true
+part 1 after call, uncompiled: false
+part 1 cache hit, uncompiled: false
+part 2 fresh, uncompiled: true
+part 2 cache hit after gc, uncompiled: false

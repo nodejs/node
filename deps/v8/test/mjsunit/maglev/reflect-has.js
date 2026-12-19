@@ -52,3 +52,17 @@ assertTrue(testReflectHasPolymorphic(obj1));
 assertFalse(testReflectHasPolymorphic(obj2));
 
 assertThrows(() => testReflectHasPolymorphic(42), TypeError);
+
+const proto = { a: 1 };
+const child = Object.create(proto);
+function ensureValidityCell(o) {
+  return o.__no_such_property__;
+}
+%PrepareFunctionForOptimization(ensureValidityCell);
+ensureValidityCell(child);
+ensureValidityCell(child);
+assertTrue(testReflectHasPolymorphic(child));
+assertTrue(testReflectHasPolymorphic(child));
+delete proto.a;
+assertFalse(testReflectHasPolymorphic(child));
+assertFalse(testReflectHasPolymorphic(child));

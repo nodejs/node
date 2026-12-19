@@ -241,3 +241,90 @@ builder.addFunction("resume_throw_ref_resuspend", kSig_i_v)
   assertEquals(kReturn, instance.exports.resume_throw_ref_suspended_caught());
   assertEquals(kSuspend, instance.exports.resume_throw_ref_resuspend());
 })();
+
+// Verify that 0-handler resume_throw and resume_throw_ref on a suspended
+// continuation store nullptr in StackMemory::effect_handlers_ and are skipped
+// cleanly when the resumed stack catches the exception and resuspends to an
+// outer handler.
+(function TestZeroHandlerResumeThrowOnSuspendedStack() {
+  print(arguments.callee.name);
+  let b = new WasmModuleBuilder();
+  let sig_v_v = b.addType(kSig_v_v);
+  let cont_idx = b.addCont(sig_v_v);
+  let suspend_tag = b.addTag(kSig_v_v);
+  let throw_tag = b.addTag(kSig_v_i);
+
+  let inner = b.addFunction('inner', sig_v_v)
+      .addBody([
+        kExprBlock, kWasmI32,
+          kExprTryTable, kWasmVoid, 1, kCatchNoRef, throw_tag, 0,
+            kExprSuspend, suspend_tag,
+          kExprEnd,
+          kExprUnreachable,
+        kExprEnd,
+        kExprI32Const, kExceptionValue,
+        kExprI32Ne,
+        kExprIf, kWasmVoid, kExprUnreachable, kExprEnd,
+        kExprSuspend, suspend_tag,
+      ]);
+
+  let get_exn = b.addFunction('get_exn', makeSig([], [kWasmExnRef]))
+      .addBody([
+        kExprBlock, kExnRefCode,
+          kExprTryTable, kWasmVoid, 1, kCatchAllRef, 0,
+            kExprI32Const, kExceptionValue,
+            kExprThrow, throw_tag,
+          kExprEnd,
+          kExprUnreachable,
+        kExprEnd,
+      ]);
+
+  function addMiddle(name, resume_throw_body) {
+    return b.addFunction(name, sig_v_v)
+        .addLocals(wasmRefNullType(cont_idx), 1)
+        .addBody([
+          kExprBlock, kWasmRef, cont_idx,
+            kExprRefFunc, inner.index,
+            kExprContNew, cont_idx,
+            kExprResume, cont_idx, 1, kOnSuspend, suspend_tag, 0,
+            kExprUnreachable,
+          kExprEnd,
+          kExprLocalSet, 0,
+          ...resume_throw_body,
+        ]);
+  }
+  let mid_throw = addMiddle('mid_throw', [
+    kExprI32Const, kExceptionValue,
+    kExprLocalGet, 0,
+    kExprResumeThrow, cont_idx, throw_tag, 0,
+  ]);
+  let mid_throw_ref = addMiddle('mid_throw_ref', [
+    kExprCallFunction, get_exn.index,
+    kExprLocalGet, 0,
+    kExprResumeThrowRef, cont_idx, 0,
+  ]);
+  b.addDeclarativeElementSegment(
+      [inner.index, mid_throw.index, mid_throw_ref.index]);
+
+  function addDriver(name, mid_fn) {
+    b.addFunction(name, kSig_i_v)
+        .addBody([
+          kExprBlock, kWasmRef, cont_idx,
+            kExprRefFunc, mid_fn.index,
+            kExprContNew, cont_idx,
+            kExprResume, cont_idx, 1, kOnSuspend, suspend_tag, 0,
+            kExprI32Const, 0,
+            kExprReturn,
+          kExprEnd,
+          kExprResume, cont_idx, 0,
+          kExprI32Const, 42,
+        ])
+        .exportFunc();
+  }
+  addDriver('run_throw', mid_throw);
+  addDriver('run_throw_ref', mid_throw_ref);
+
+  let inst = b.instantiate();
+  assertEquals(42, inst.exports.run_throw());
+  assertEquals(42, inst.exports.run_throw_ref());
+})();

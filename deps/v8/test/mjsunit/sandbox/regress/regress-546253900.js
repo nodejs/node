@@ -9,42 +9,12 @@ const memv = new DataView(new Sandbox.MemoryView(0, CAGE_VIEW_SIZE));
 
 const u32 = (address) => memv.getUint32(address, true);
 const w32 = (address, value) => memv.setUint32(address, value, true);
-const u64 = (address) => memv.getBigUint64(address, true);
 
-// JSArrayBuffer layout tail:
-//   raw_byte_length_ (bounded size, 8) | raw_max_byte_length_ (8)
-//   | backing_store_ (sandboxed ptr, 8) | extension_ (EPT handle, 4)
-// Bounded sizes are stored shifted left by kBoundedSizeShift == 29.
-function findArrayBufferExtensionOffset() {
-  const length = 0x41410;
-  const probe = new ArrayBuffer(length);
-  const address = Sandbox.getAddressOf(probe);
-  const size = Sandbox.getSizeOf(probe);
-  const encodedLength = BigInt(length) << 29n;
-  for (let offset = 0; offset + 8 <= size; offset += 4) {
-    if (u64(address + offset) === encodedLength) return offset + 24;
-  }
-  throw new Error("could not locate JSArrayBuffer::extension_");
-}
-
-// WasmMemoryObject layout:
-//   ... | array_buffer_ (tagged, 4) | managed_backing_store_ (tagged, 4) | ...
-function findWasmMemoryFieldOffsets(memory) {
-  const address = Sandbox.getAddressOf(memory);
-  const size = Sandbox.getSizeOf(memory);
-  const taggedBuffer = (Sandbox.getAddressOf(memory.buffer) + 1) >>> 0;
-  for (let offset = 0; offset + 4 <= size; offset += 4) {
-    if (u32(address + offset) === taggedBuffer) {
-      return {
-        arrayBuffer: offset,
-        managedBackingStore: offset + 4,
-      };
-    }
-  }
-  throw new Error("could not locate WasmMemoryObject::array_buffer_");
-}
-
-const extensionOffset = findArrayBufferExtensionOffset();
+const extensionOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('JS_ARRAY_BUFFER_TYPE'), 'extension');
+const managedBackingStoreOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('WASM_MEMORY_OBJECT_TYPE'),
+    'managed_backing_store');
 
 // A is transported to the worker but deliberately left unregistered.
 const memoryA =
@@ -60,10 +30,6 @@ const keeper =
 const sabA = memoryA.buffer;
 const sabB = memoryB.buffer;
 
-const fieldsA = findWasmMemoryFieldOffsets(memoryA);
-const fieldsB = findWasmMemoryFieldOffsets(memoryB);
-const fieldsKeeper = findWasmMemoryFieldOffsets(keeper);
-
 const sabAAddress = Sandbox.getAddressOf(sabA);
 const sabBAddress = Sandbox.getAddressOf(sabB);
 const memoryAAddress = Sandbox.getAddressOf(memoryA);
@@ -71,23 +37,22 @@ const memoryBAddress = Sandbox.getAddressOf(memoryB);
 const keeperAddress = Sandbox.getAddressOf(keeper);
 
 const savedExtension = u32(sabAAddress + extensionOffset);
-const savedManaged =
-    u32(memoryAAddress + fieldsA.managedBackingStore);
+const savedManaged = u32(memoryAAddress + managedBackingStoreOffset);
 
 function substituteBackingStoreB() {
   w32(sabAAddress + extensionOffset, u32(sabBAddress + extensionOffset));
 
   // These tagged writes satisfy the DCHECK in WasmMemoryObject::GetArrayBuffer()
   // for dcheck_always_on builds.
-  w32(keeperAddress + fieldsKeeper.managedBackingStore, savedManaged);
-  w32(memoryAAddress + fieldsA.managedBackingStore,
-      u32(memoryBAddress + fieldsB.managedBackingStore));
+  w32(keeperAddress + managedBackingStoreOffset, savedManaged);
+  w32(memoryAAddress + managedBackingStoreOffset,
+      u32(memoryBAddress + managedBackingStoreOffset));
 }
 
 function restoreBackingStoreA() {
   w32(sabAAddress + extensionOffset, savedExtension);
-  w32(memoryAAddress + fieldsA.managedBackingStore,
-      u32(keeperAddress + fieldsKeeper.managedBackingStore));
+  w32(memoryAAddress + managedBackingStoreOffset,
+      u32(keeperAddress + managedBackingStoreOffset));
 }
 
 const workerSource = `

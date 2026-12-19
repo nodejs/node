@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "src/heap/marking.h"
+
 #include <limits>
 
 #include "src/heap/marking-inl.h"
@@ -12,33 +14,6 @@ namespace internal {
 namespace {
 constexpr MarkBit::CellType kAllBitsSetInCellValue =
     std::numeric_limits<MarkBit::CellType>::max();
-}
-
-bool MarkingBitmap::AllBitsSetInRange(MarkBitIndex start_index,
-                                      MarkBitIndex end_index) const {
-  if (start_index >= end_index) return false;
-  end_index--;
-
-  const CellIndex start_cell_index = IndexToCell(start_index);
-  MarkBit::CellType start_index_mask = IndexInCellMask(start_index);
-  const CellIndex end_cell_index = IndexToCell(end_index);
-  MarkBit::CellType end_index_mask = IndexInCellMask(end_index);
-
-  MarkBit::CellType matching_mask;
-  if (start_cell_index != end_cell_index) {
-    matching_mask = ~(start_index_mask - 1);
-    if ((cells()[start_cell_index] & matching_mask) != matching_mask) {
-      return false;
-    }
-    for (unsigned int i = start_cell_index + 1; i < end_cell_index; i++) {
-      if (cells()[i] != kAllBitsSetInCellValue) return false;
-    }
-    matching_mask = end_index_mask | (end_index_mask - 1);
-    return ((cells()[end_cell_index] & matching_mask) == matching_mask);
-  } else {
-    matching_mask = end_index_mask | (end_index_mask - start_index_mask);
-    return (cells()[end_cell_index] & matching_mask) == matching_mask;
-  }
 }
 
 bool MarkingBitmap::AllBitsClearInRange(MarkBitIndex start_index,
@@ -148,6 +123,39 @@ MarkBit MarkBit::FromForTesting(Tagged<HeapObject> heap_object) {
   return MarkingBitmap::MarkBitFromAddress(Isolate::Current(),
                                            heap_object.ptr());
 }
+
+void MemoryChunkLiveBytesMap::IncrementSlow(const Isolate* isolate,
+                                            Entry& entry, MemoryChunk* chunk,
+                                            intptr_t bytes) {
+  if (entry.chunk != nullptr) {
+    // Write back the existing entry.
+    SbxCast<MutablePage>(entry.chunk->Metadata(isolate))
+        ->IncrementLiveBytesAtomically(entry.live_bytes);
+  }
+  // Now just replace it with the new entry.
+  entry.chunk = chunk;
+  entry.live_bytes = bytes;
+}
+
+void MemoryChunkLiveBytesMap::FlushAndClear(const Isolate* isolate) {
+  for (auto& entry : map_) {
+    if (entry.chunk) {
+      SbxCast<MutablePage>(entry.chunk->Metadata(isolate))
+          ->IncrementLiveBytesAtomically(entry.live_bytes);
+      entry.chunk = nullptr;
+      entry.live_bytes = 0;
+    }
+  }
+}
+
+#ifdef DEBUG
+void MemoryChunkLiveBytesMap::AssertEmpty() const {
+  for (const auto& entry : map_) {
+    DCHECK_NULL(entry.chunk);
+    DCHECK_EQ(entry.live_bytes, 0);
+  }
+}
+#endif  // DEBUG
 
 }  // namespace internal
 }  // namespace v8

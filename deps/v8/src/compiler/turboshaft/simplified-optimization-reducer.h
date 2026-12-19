@@ -5,6 +5,10 @@
 #ifndef V8_COMPILER_TURBOSHAFT_SIMPLIFIED_OPTIMIZATION_REDUCER_H_
 #define V8_COMPILER_TURBOSHAFT_SIMPLIFIED_OPTIMIZATION_REDUCER_H_
 
+#include <optional>
+#include <utility>
+
+#include "src/compiler/js-heap-broker.h"
 #include "src/compiler/turboshaft/assembler.h"
 #include "src/compiler/turboshaft/graph.h"
 #include "src/compiler/turboshaft/index.h"
@@ -66,22 +70,30 @@ class SimplifiedOptimizationReducer : public Next {
           // When converting to a single bit, signedness doesn't matter.
           if (convert->input_rep == RegisterRepresentation::Word32() &&
               kind == TruncateJSPrimitiveToUntaggedOp::UntaggedKind::kBit) {
-            return __ Word32Select(__ Word32Equal(convert->input<Word32>(), 0),
-                                   0, 1);
+            return __ IsNonZero(convert->input<Word32>());
           }
           break;
         }
 
         case ConvertUntaggedToJSPrimitiveOp::JSPrimitiveKind::kSmi: {
-          if (convert->input_rep == RegisterRepresentation::Word32() &&
-              kind == TruncateJSPrimitiveToUntaggedOp::UntaggedKind::kInt32) {
+          DCHECK_EQ(convert->input_rep, RegisterRepresentation::Word32());
+          if (kind == TruncateJSPrimitiveToUntaggedOp::UntaggedKind::kInt32) {
             return convert->input<Word32>();
+          }
+          if (kind == TruncateJSPrimitiveToUntaggedOp::UntaggedKind::kBit) {
+            return __ IsNonZero(convert->input<Word32>());
+          }
+          break;
+        }
+        case ConvertUntaggedToJSPrimitiveOp::JSPrimitiveKind::kBoolean: {
+          DCHECK_EQ(convert->input_rep, RegisterRepresentation::Word32());
+          if (kind == TruncateJSPrimitiveToUntaggedOp::UntaggedKind::kBit) {
+            return __ IsNonZero(convert->input<Word32>());
           }
           break;
         }
 
         case ConvertUntaggedToJSPrimitiveOp::JSPrimitiveKind::kBigInt:
-        case ConvertUntaggedToJSPrimitiveOp::JSPrimitiveKind::kBoolean:
         case ConvertUntaggedToJSPrimitiveOp::JSPrimitiveKind::kString:
           break;
       }
@@ -101,6 +113,21 @@ class SimplifiedOptimizationReducer : public Next {
         return __ Word32Constant(DoubleToInt32(heap_number->value()));
       } else if (Tagged<Oddball> oddball; TryCast(*cst, &oddball)) {
         return __ Word32Constant(DoubleToInt32(oddball->to_number_raw()));
+      }
+    }
+
+    if (kind == TruncateJSPrimitiveToUntaggedOp::UntaggedKind::kBit) {
+      if (auto bool_val = TryConstantFoldToBoolean(input)) {
+        return __ Word32Constant(*bool_val);
+      }
+      if (const SelectOp* select = matcher_.TryCast<SelectOp>(input)) {
+        auto true_val = TryConstantFoldToBoolean(select->vtrue());
+        if (!true_val) goto no_change;
+        auto false_val = TryConstantFoldToBoolean(select->vfalse());
+        if (!false_val) goto no_change;
+        if (*true_val == *false_val) return __ Word32Constant(*true_val);
+        return *true_val ? __ IsNonZero(select->cond())
+                         : __ Word32Equal(select->cond(), 0);
       }
     }
 
@@ -306,7 +333,75 @@ class SimplifiedOptimizationReducer : public Next {
     goto no_change;
   }
 
+  V<Word32> REDUCE(Float64SameValue)(V<Float64> left, V<Float64> right) {
+    LABEL_BLOCK(no_change) { return Next::ReduceFloat64SameValue(left, right); }
+    if (ShouldSkipOptimizationStep()) goto no_change;
+
+    i::Float64 left_cst;
+    i::Float64 right_cst;
+    bool left_is_const = matcher_.MatchFloat64Constant(left, &left_cst);
+    bool right_is_const = matcher_.MatchFloat64Constant(right, &right_cst);
+    if (left_is_const && right_is_const) {
+      bool same = (left_cst.is_nan() && right_cst.is_nan()) ||
+                  left_cst.get_bits() == right_cst.get_bits();
+      return __ Word32Constant(same);
+    }
+    if (!left_is_const && !right_is_const) goto no_change;
+
+    if (left_is_const) {
+      std::swap(left, right);
+      right_cst = left_cst;
+    }
+    if (right_cst.is_nan()) {
+      return __ Float64IsNaN(left);
+    }
+    if (right_cst.get_scalar() != 0.0) {
+      return __ Float64Equal(left, right);
+    }
+    // Compare raw bits for zero so negative zero and positive zero stay
+    // distinct.
+    uint64_t bits = right_cst.get_bits();
+    if constexpr (Is64()) {
+      return __ Word64Equal(__ BitcastFloat64ToWord64(left), bits);
+    } else {
+      DCHECK_EQ(static_cast<uint32_t>(bits), 0);
+      return __ Word32BitwiseAnd(
+          __ Word32Equal(__ Float64ExtractLowWord32(left), 0),
+          __ Word32Equal(__ Float64ExtractHighWord32(left),
+                         static_cast<uint32_t>(bits >> 32)));
+    }
+  }
+
  private:
+  std::optional<bool> TryConstantFoldToBoolean(V<Any> value) {
+    const ConstantOp* cst = matcher_.TryCast<ConstantOp>(value);
+    if (cst == nullptr) return std::nullopt;
+    switch (cst->kind) {
+      case ConstantOp::Kind::kSmi:
+        return cst->smi().value() != 0;
+
+      case ConstantOp::Kind::kNumber: {
+        i::Float64 num = cst->number();
+        return !num.is_nan() && num.get_scalar() != 0.0;
+      }
+
+      case ConstantOp::Kind::kHeapObject:
+      case ConstantOp::Kind::kCompressedHeapObject: {
+        JSHeapBroker* broker = __ data()->broker();
+        if (broker == nullptr) return std::nullopt;
+
+        UnparkedScopeIfNeeded scope(broker);
+        AllowHandleDereference allow_handle_dereference;
+        OptionalHeapObjectRef ref = TryMakeRef(broker, cst->handle());
+        if (!ref.has_value()) return std::nullopt;
+        return ref->TryGetBooleanValue(broker);
+      }
+
+      default:
+        return std::nullopt;
+    }
+  }
+
   const OperationMatcher& matcher_ = __ matcher();
 };
 

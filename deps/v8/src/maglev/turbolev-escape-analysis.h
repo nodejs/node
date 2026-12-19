@@ -59,10 +59,10 @@ namespace v8::internal::maglev {
 // not possible to elide it, it will switch to state kCannotElide.
 enum class CandidateStatus { kCanMaybeElide, kCannotElide };
 
-using Candidates = ZoneAbslFlatHashMap<InlinedAllocation*, CandidateStatus>;
+using Candidates = ZoneAbslFlatHashMap<Allocation*, CandidateStatus>;
 
 struct ObjectField {
-  InlinedAllocation* base = nullptr;
+  Allocation* base = nullptr;
   int offset = 0;
 
   bool operator==(const ObjectField& other) const {
@@ -125,8 +125,9 @@ struct EscapeAnalysisData {
 
   // Number of predecessor snapshots that were merged to create the current
   // snapshot. This is the predecessor count of the current block, except when
-  // visiting a loop header for the 1st time, where the backedge predecessor
-  // hasn't been visited yet and thus has no snapshot.
+  // visiting a loop header for the 1st time (where the backedge predecessor
+  // hasn't been visited yet and thus has no snapshot), or for a loop header
+  // without a forward predecessor (where the backedge snapshot is skipped).
   int merged_predecessor_count = 0;
 
   ZoneAbslFlatHashMap<NodeBase*, Snapshot> snapshots;
@@ -140,15 +141,23 @@ struct EscapeAnalysisData {
   // handlers predecessors in a side table fairly easily.
   bool has_exception_handler = false;
 
-  // When the CandidateAnalyzer encounters a LoadTaggedField, it must resolve it
-  // right away, rather than resolving it once its users are visited, so that if
-  // we have a store in between the load and its users, users still see the
-  // right value (cf escape-analysis-regress-531021852-1.js for an example).
-  ZoneAbslFlatHashMap<LoadTaggedField*, ValueNode*> loaded_values;
+  // When the CandidateAnalyzer encounters a LoadTaggedField,
+  // LoadContextSlotNoCells, or LoadContextSlot, it must resolve it right away,
+  // rather than resolving it once its users are visited, so that if we have a
+  // store in between the load and its users, users still see the right value
+  // (cf escape-analysis-regress-531021852-1.js for an example).
+  ZoneAbslFlatHashMap<ValueNode*, ValueNode*> loaded_values;
+
+  void RecordLoadedValue(ValueNode* load, ValueNode* resolved) {
+    DCHECK(load->Is<LoadTaggedField>() || load->Is<LoadContextSlotNoCells>() ||
+           load->Is<LoadContextSlot>());
+    DCHECK(!resolved->UnwrapAliases()->Is<TrustedConstant>());
+    loaded_values.insert_or_assign(load, resolved);
+  }
 
   // If there is a key `alloc1` with values `{ alloc2, alloc3 }`, then it means
   // that if `alloc1` cannot be elided, then neither can `alloc2` and `alloc3`.
-  ZoneUnorderedMap<InlinedAllocation*, ZoneUnorderedSet<InlinedAllocation*>*>
+  ZoneUnorderedMap<Allocation*, ZoneUnorderedSet<Allocation*>*>
       alloc_dependencies;
 
   // {new_phis} is a map from BasicBlock to the new phis that need to be
@@ -166,10 +175,10 @@ struct EscapeAnalysisData {
   //
   //   1. When we enter a loop, we push it to {loop_stack}.
   //
-  //   2. When we encounter an InlinedAllocation, we look in {loop_stack} what
+  //   2. When we encounter an Allocation, we look in {loop_stack} what
   //      the current loop is, and we record it in {alloc_definition_loop}.
   //
-  //   3. When we escape an InlinedAllocation, we set the
+  //   3. When we escape an Allocation, we set the
   //      `has_escaped_candidate` field of all loops in {loop_stack} to true,
   //      until we reach its defining loop (which won't need revisit).
   //
@@ -180,7 +189,7 @@ struct EscapeAnalysisData {
     bool has_escaped_candidate;
   };
   ZoneVector<LoopHeader> loop_stack;
-  ZoneAbslFlatHashMap<InlinedAllocation*, BasicBlock*> alloc_definition_loop;
+  ZoneAbslFlatHashMap<Allocation*, BasicBlock*> alloc_definition_loop;
 
   MaglevGraphLabeller* labeller() {
     DCHECK(compilation_info->has_graph_labeller());
@@ -192,6 +201,9 @@ struct EscapeAnalysisData {
   }
   ValueNode* ResolveBase(ValueNode* node, int predecessor_index = -1);
 
+  bool IsIncompatibleLoad(const ValueNode* node, const Allocation* alloc,
+                          ValueNode* replacement) const;
+
   ValueNode* ResolveLoadBase(Input base_input, int offset, ValueNode* fallback,
                              int predecessor_index = -1) {
     return ResolveLoadBase(base_input.node(), offset, fallback,
@@ -202,16 +214,16 @@ struct EscapeAnalysisData {
 
   Key TryGetKeyFor(ObjectField addr);
 
-  InlinedAllocation* TryGetCandidateInlinedAllocation(
-      Input input, int predecessor_index = -1) {
+  Allocation* TryGetCandidateInlinedAllocation(Input input,
+                                               int predecessor_index = -1) {
     return TryGetCandidateInlinedAllocation(input.node(), predecessor_index);
   }
-  InlinedAllocation* TryGetCandidateInlinedAllocation(
-      ValueNode* node, int predecessor_index = -1);
+  Allocation* TryGetCandidateInlinedAllocation(ValueNode* node,
+                                               int predecessor_index = -1);
 
-  base::SmallVector<compiler::MapRef, 8> GetMaps(InlinedAllocation* alloc);
+  base::SmallVector<compiler::MapRef, 8> GetMaps(Allocation* alloc);
 
-  bool HasMapFor(InlinedAllocation* alloc) {
+  bool HasMapFor(Allocation* alloc) {
     DCHECK_EQ(alloc, TryGetCandidateInlinedAllocation(alloc));
     ObjectField addr = ObjectField{alloc, 0};
     Key key = TryGetKeyFor(addr);
@@ -221,14 +233,13 @@ struct EscapeAnalysisData {
 
   // {value} is being stored into {base}. As a result, if {base} is not
   // escaped, then {value} cannot be escaped either.
-  void RecordDependentAllocation(InlinedAllocation* base,
-                                 InlinedAllocation* value);
+  void RecordDependentAllocation(Allocation* base, Allocation* value);
 
   void MarkAsEscapedIfCandidate(ValueNode* node, int predecessor_index = -1);
 
-  void MarkAsEscaped(InlinedAllocation* alloc);
+  void MarkAsEscaped(Allocation* alloc);
 
-  bool HasEscaped(InlinedAllocation* alloc);
+  bool HasEscaped(Allocation* alloc);
 
   // Reads the value of a field, unwrapping any Identity nodes.
   //
@@ -246,16 +257,16 @@ struct EscapeAnalysisData {
   // track additional load opcodes in loaded_values.
   ValueNode* GetFieldValue(Key key) {
     ValueNode* value = field_values.Get(key);
-    return value ? value->UnwrapIdentities() : nullptr;
+    return value ? value->UnwrapAliases() : nullptr;
   }
   ValueNode* GetPredecessorFieldValue(Key key, int predecessor_index) {
     DCHECK_GE(predecessor_index, 0);
     ValueNode* value = field_values.GetPredecessorValue(key, predecessor_index);
-    return value ? value->UnwrapIdentities() : nullptr;
+    return value ? value->UnwrapAliases() : nullptr;
   }
 
-  ValueNode* Get(InlinedAllocation* base, int field);
-  Key GetOrCreateKey(InlinedAllocation* base, int field);
+  ValueNode* Get(Allocation* base, int field);
+  Key GetOrCreateKey(Allocation* base, int field);
 };
 
 class EscapeAnalysis {

@@ -10,6 +10,7 @@
 
 #include "src/base/sanitizer/msan.h"
 #include "src/heap/marking-state-inl.h"
+#include "src/heap/spaces.h"
 
 namespace v8 {
 namespace internal {
@@ -48,9 +49,6 @@ AllocationResult MainAllocator::AllocateFastUnaligned(
 
   MSAN_ALLOCATED_UNINITIALIZED_MEMORY(obj.address(), size_in_bytes.value());
 
-  DCHECK_IMPLIES(black_allocation_ == BlackAllocation::kAlwaysEnabled,
-                 space_heap()->marking_state()->IsMarked(obj));
-
   return AllocationResult::FromObject(obj);
 }
 
@@ -73,13 +71,12 @@ AllocationResult MainAllocator::AllocateFastAligned(
   }
 
   if (filler_size > 0) {
-    obj = space_heap()->PrecedeWithFiller(obj, filler_size);
+    DCHECK(is_main_thread() || in_gc() || IsAnyWritableSharedSpace(identity()));
+    obj = space_heap()->PrecedeWithFiller(obj, filler_size,
+                                          GetExecutability(identity()));
   }
 
   MSAN_ALLOCATED_UNINITIALIZED_MEMORY(obj.address(), size_in_bytes.value());
-
-  DCHECK_IMPLIES(black_allocation_ == BlackAllocation::kAlwaysEnabled,
-                 space_heap()->marking_state()->IsMarked(obj));
 
   return AllocationResult::FromObject(obj);
 }
@@ -104,6 +101,8 @@ int MainAllocator::GetFillToAlign(Address address,
   }
   return 0;
 }
+
+AllocationSpace MainAllocator::identity() const { return space_->identity(); }
 
 }  // namespace internal
 }  // namespace v8

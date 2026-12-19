@@ -31,6 +31,7 @@
 #include "absl/container/internal/unordered_map_lookup_test.h"
 #include "absl/container/internal/unordered_map_members_test.h"
 #include "absl/container/internal/unordered_map_modifiers_test.h"
+#include "absl/hash/hash.h"
 #include "absl/log/check.h"
 #include "absl/meta/type_traits.h"
 
@@ -307,58 +308,6 @@ TEST(FlatHashMap, EraseIf) {
   }
 }
 
-TEST(FlatHashMap, CForEach) {
-  flat_hash_map<int, int> m;
-  std::vector<std::pair<int, int>> expected;
-  for (int i = 0; i < 100; ++i) {
-    {
-      SCOPED_TRACE("mutable object iteration");
-      std::vector<std::pair<int, int>> v;
-      absl::container_internal::c_for_each_fast(
-          m, [&v](std::pair<const int, int>& p) { v.push_back(p); });
-      EXPECT_THAT(v, UnorderedElementsAreArray(expected));
-    }
-    {
-      SCOPED_TRACE("const object iteration");
-      std::vector<std::pair<int, int>> v;
-      const flat_hash_map<int, int>& cm = m;
-      absl::container_internal::c_for_each_fast(
-          cm, [&v](const std::pair<const int, int>& p) { v.push_back(p); });
-      EXPECT_THAT(v, UnorderedElementsAreArray(expected));
-    }
-    {
-      SCOPED_TRACE("const object iteration");
-      std::vector<std::pair<int, int>> v;
-      absl::container_internal::c_for_each_fast(
-          flat_hash_map<int, int>(m),
-          [&v](std::pair<const int, int>& p) { v.push_back(p); });
-      EXPECT_THAT(v, UnorderedElementsAreArray(expected));
-    }
-    m[i] = i;
-    expected.emplace_back(i, i);
-  }
-}
-
-TEST(FlatHashMap, CForEachMutate) {
-  flat_hash_map<int, int> s;
-  std::vector<std::pair<int, int>> expected;
-  for (int i = 0; i < 100; ++i) {
-    std::vector<std::pair<int, int>> v;
-    absl::container_internal::c_for_each_fast(
-        s, [&v](std::pair<const int, int>& p) {
-          v.push_back(p);
-          p.second++;
-        });
-    EXPECT_THAT(v, UnorderedElementsAreArray(expected));
-    for (auto& p : expected) {
-      p.second++;
-    }
-    EXPECT_THAT(s, UnorderedElementsAreArray(expected));
-    s[i] = i;
-    expected.emplace_back(i, i);
-  }
-}
-
 TEST(FlatHashMap, NodeHandleMutableKeyAccess) {
   flat_hash_map<std::string, std::string> map;
 
@@ -400,9 +349,18 @@ TEST(FlatHashMap, Reserve) {
 TEST(FlatHashMap, RecursiveTypeCompiles) {
   struct RecursiveType {
     flat_hash_map<int, RecursiveType> m;
+    flat_hash_map<int, RecursiveType>::iterator it;
+    flat_hash_map<int, RecursiveType>::const_iterator cit;
+    void Erase(int key) { m.erase(key); }
   };
   RecursiveType t;
   t.m[0] = RecursiveType{};
+  t.it = t.m.begin();
+  t.cit = t.m.cbegin();
+  EXPECT_NE(t.it, t.m.end());
+  EXPECT_NE(t.cit, t.m.cend());
+  t.Erase(0);
+  EXPECT_TRUE(t.m.empty());
 }
 
 TEST(FlatHashMap, FlatHashMapPolicyDestroyReturnsTrue) {
@@ -414,6 +372,13 @@ TEST(FlatHashMap, FlatHashMapPolicyDestroyReturnsTrue) {
           nullptr, nullptr))()));
   EXPECT_FALSE((decltype(FlatHashMapPolicy<int, std::unique_ptr<int>>::destroy<
                          std::allocator<char>>(nullptr, nullptr))()));
+}
+
+TEST(FlatHashMap, NonStandardLayoutKeyAndValueUseTypeErasedSlotFns) {
+  using Policy = FlatHashMapPolicy<NonStandardLayout, NonStandardLayout>;
+  EXPECT_NE((Policy::get_hash_slot_fn<absl::Hash<NonStandardLayout>,
+                                      /*kIsDefault=*/true, /*kSeedShift=*/0>()),
+            nullptr);
 }
 
 struct InconsistentHashEqType {

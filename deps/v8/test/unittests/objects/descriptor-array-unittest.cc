@@ -222,6 +222,40 @@ DirectHandle<JSFunction> CreateCsaTransitionArrayLookup(Isolate* isolate) {
   return result_function;
 }
 
+// Create descriptor array with the created names by appending fields to some
+// map. DescriptorArray marking relies on the fact that it's attached to an
+// owning map.
+Handle<Map> CreateMapWithFields(Isolate* isolate,
+                                const std::vector<Handle<Name>>& names) {
+  Handle<Map> map = Map::Create(isolate, 0);
+
+  DirectHandle<FieldType> any_type = FieldType::Any(isolate);
+
+  {
+    // Avoid O(N^3) VerifyLookupTable() calls across the intermediate
+    // Map::CopyWithField steps; CheckDescriptorArrayLookups() verifies the
+    // final table below.
+#ifdef ENABLE_SLOW_DCHECKS
+    FlagScope<bool> no_slow_asserts(&v8_flags.enable_slow_asserts, false);
+#endif  // ENABLE_SLOW_DCHECKS
+    for (size_t i = 0; i < names.size(); ++i) {
+      HandleScope scope(isolate);
+      DirectHandle<Map> new_map =
+          Map::CopyWithField(isolate, map, names[i], any_type, NONE,
+                             PropertyConstness::kMutable,
+                             Representation::Tagged(), OMIT_TRANSITION)
+              .ToHandleChecked();
+      map.PatchValue(*new_map);
+    }
+    // Sweep dead intermediate Maps from old space so subsequent --verify-heap
+    // passes (including Isolate teardown) do not re-verify all O(N) dead Maps.
+    isolate->heap()->CollectGarbage(OLD_SPACE,
+                                    GarbageCollectionReason::kTesting);
+  }
+
+  return map;
+}
+
 }  // namespace
 
 using DescriptorArrayTest = TestWithNativeContext;
@@ -230,7 +264,7 @@ TEST_F(DescriptorArrayTest, DescriptorArrayHashCollisionMassive) {
   Isolate* isolate = i_isolate();
   HandleScope handle_scope(isolate);
 
-  static_assert(Name::HashFieldTypeBits::kSize == 2,
+  static_assert(Name::Hash::HashFieldTypeBits::kSize == 2,
                 "This test might require updating if more HashFieldType values "
                 "are introduced");
 
@@ -238,7 +272,7 @@ TEST_F(DescriptorArrayTest, DescriptorArrayHashCollisionMassive) {
 
   // Use the same hash value for all names.
   uint32_t hash = static_cast<uint32_t>(
-      isolate->GenerateIdentityHash(Name::HashBits::kMax));
+      isolate->GenerateIdentityHash(Name::Hash::HashBits::kMax));
 
   for (int i = 0; i < kMaxNumberOfDescriptors / 2; ++i) {
     // Add pairs of names having the same base hash value but having different
@@ -250,19 +284,7 @@ TEST_F(DescriptorArrayTest, DescriptorArrayHashCollisionMassive) {
     names.push_back(NewNameWithHash(isolate, "b", hash, second_is_integer));
   }
 
-  // Create descriptor array with the created names by appending fields to some
-  // map. DescriptorArray marking relies on the fact that it's attached to an
-  // owning map.
-  Handle<Map> map = Map::Create(isolate, 0);
-
-  DirectHandle<FieldType> any_type = FieldType::Any(isolate);
-
-  for (size_t i = 0; i < names.size(); ++i) {
-    map = Map::CopyWithField(isolate, map, names[i], any_type, NONE,
-                             PropertyConstness::kMutable,
-                             Representation::Tagged(), OMIT_TRANSITION)
-              .ToHandleChecked();
-  }
+  Handle<Map> map = CreateMapWithFields(isolate, names);
 
   DirectHandle<JSFunction> csa_lookup = CreateCsaDescriptorArrayLookup(isolate);
 
@@ -277,7 +299,7 @@ TEST_F(DescriptorArrayTest, DescriptorArrayHashCollision) {
   Isolate* isolate = i_isolate();
   HandleScope handle_scope(isolate);
 
-  static_assert(Name::HashFieldTypeBits::kSize == 2,
+  static_assert(Name::Hash::HashFieldTypeBits::kSize == 2,
                 "This test might require updating if more HashFieldType values "
                 "are introduced");
 
@@ -288,7 +310,7 @@ TEST_F(DescriptorArrayTest, DescriptorArrayHashCollision) {
     if (i % 2 == 0) {
       // Change hash value for every pair of names.
       hash = static_cast<uint32_t>(
-          isolate->GenerateIdentityHash(Name::HashBits::kMax));
+          isolate->GenerateIdentityHash(Name::Hash::HashBits::kMax));
     }
 
     // Add pairs of names having the same base hash value but having different
@@ -300,19 +322,7 @@ TEST_F(DescriptorArrayTest, DescriptorArrayHashCollision) {
     names.push_back(NewNameWithHash(isolate, "b", hash, second_is_integer));
   }
 
-  // Create descriptor array with the created names by appending fields to some
-  // map. DescriptorArray marking relies on the fact that it's attached to an
-  // owning map.
-  Handle<Map> map = Map::Create(isolate, 0);
-
-  DirectHandle<FieldType> any_type = FieldType::Any(isolate);
-
-  for (size_t i = 0; i < names.size(); ++i) {
-    map = Map::CopyWithField(isolate, map, names[i], any_type, NONE,
-                             PropertyConstness::kMutable,
-                             Representation::Tagged(), OMIT_TRANSITION)
-              .ToHandleChecked();
-  }
+  Handle<Map> map = CreateMapWithFields(isolate, names);
 
   DirectHandle<JSFunction> csa_lookup = CreateCsaDescriptorArrayLookup(isolate);
 
@@ -327,7 +337,7 @@ TEST_F(DescriptorArrayTest, TransitionArrayHashCollisionMassive) {
   Isolate* isolate = i_isolate();
   HandleScope handle_scope(isolate);
 
-  static_assert(Name::HashFieldTypeBits::kSize == 2,
+  static_assert(Name::Hash::HashFieldTypeBits::kSize == 2,
                 "This test might require updating if more HashFieldType values "
                 "are introduced");
 
@@ -335,7 +345,7 @@ TEST_F(DescriptorArrayTest, TransitionArrayHashCollisionMassive) {
 
   // Use the same hash value for all names.
   uint32_t hash = static_cast<uint32_t>(
-      isolate->GenerateIdentityHash(Name::HashBits::kMax));
+      isolate->GenerateIdentityHash(Name::Hash::HashBits::kMax));
 
   for (int i = 0; i < TransitionsAccessor::kMaxNumberOfTransitions / 2; ++i) {
     // Add pairs of names having the same base hash value but having different
@@ -379,7 +389,7 @@ TEST_F(DescriptorArrayTest, TransitionArrayHashCollision) {
   Isolate* isolate = i_isolate();
   HandleScope handle_scope(isolate);
 
-  static_assert(Name::HashFieldTypeBits::kSize == 2,
+  static_assert(Name::Hash::HashFieldTypeBits::kSize == 2,
                 "This test might require updating if more HashFieldType values "
                 "are introduced");
 
@@ -387,13 +397,13 @@ TEST_F(DescriptorArrayTest, TransitionArrayHashCollision) {
 
   // Use the same hash value for all names.
   uint32_t hash = static_cast<uint32_t>(
-      isolate->GenerateIdentityHash(Name::HashBits::kMax));
+      isolate->GenerateIdentityHash(Name::Hash::HashBits::kMax));
 
   for (int i = 0; i < TransitionsAccessor::kMaxNumberOfTransitions / 2; ++i) {
     if (i % 2 == 0) {
       // Change hash value for every pair of names.
       hash = static_cast<uint32_t>(
-          isolate->GenerateIdentityHash(Name::HashBits::kMax));
+          isolate->GenerateIdentityHash(Name::Hash::HashBits::kMax));
     }
     // Add pairs of names having the same base hash value but having different
     // values of is_integer bit.

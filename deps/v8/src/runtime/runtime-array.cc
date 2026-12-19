@@ -35,6 +35,15 @@ RUNTIME_FUNCTION(Runtime_TransitionElementsKindWithKind) {
   return *object;
 }
 
+RUNTIME_FUNCTION(Runtime_ArrayShift) {
+  HandleScope scope(isolate);
+  DCHECK_EQ(1, args.length());
+  DirectHandle<JSArray> array = args.at<JSArray>(0);
+  ElementsKind kind = array->GetElementsKind();
+  DCHECK(IsFastElementsKind(kind));
+  return ElementsAccessor::ForKind(kind)->Shift(isolate, array);
+}
+
 RUNTIME_FUNCTION(Runtime_NewArray) {
   HandleScope scope(isolate);
   DCHECK_LE(3, args.length());
@@ -174,7 +183,7 @@ RUNTIME_FUNCTION(Runtime_GrowArrayElements) {
   if (value < 0) return Smi::zero();
   uint32_t index = static_cast<uint32_t>(value);
 
-  uint32_t capacity = object->elements()->ulength().value();
+  const uint32_t capacity = object->elements()->length().value();
 
   if (index >= capacity) {
     bool has_grown;

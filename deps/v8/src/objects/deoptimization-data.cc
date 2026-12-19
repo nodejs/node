@@ -241,7 +241,7 @@ void print_pc(std::ostream& os, int pc) {
 }  // namespace
 
 void DeoptimizationData::PrintDeoptimizationData(std::ostream& os) const {
-  if (ulength().value() == 0) {
+  if (length().value() == 0) {
     os << "Deoptimization Input Data invalidated by lazy deoptimization\n";
     return;
   }
@@ -297,7 +297,7 @@ DeoptTranslationIterator::DeoptTranslationIterator(
 DeoptimizationFrameTranslation::Iterator::Iterator(
     Tagged<DeoptimizationFrameTranslation> buffer, int index)
     : DeoptTranslationIterator(
-          base::Vector<uint8_t>(buffer->begin(), buffer->ulength().value()),
+          base::Vector<uint8_t>(buffer->begin(), buffer->length().value()),
           index) {}
 
 int32_t DeoptTranslationIterator::NextOperand() {

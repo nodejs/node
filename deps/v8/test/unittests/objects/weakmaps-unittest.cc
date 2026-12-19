@@ -238,7 +238,7 @@ TEST_F(WeakMapsTest, WeakMapScavenge) {
   CHECK(EphemeronHashTableContainsKey(
       Cast<EphemeronHashTable>(weakmap->table()), *object));
 
-  if (!v8_flags.minor_ms) {
+  {
     // CSS prevents promoting objects to the old generation.
     DisableConservativeStackScanningScopeForTesting no_stack_scanning(
         isolate->heap());

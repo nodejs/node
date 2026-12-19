@@ -95,6 +95,11 @@ struct GraphBuilder {
   struct BlockData {
     Block* block;
     V<EagerFrameState> final_frame_state;
+    // True once this scheduled block has emitted control-flow edges to its
+    // successors. False if the block was unreachable, terminated early (e.g.
+    // via `Unreachable` or `DeadValue`), or ended with a non-branching
+    // terminator (`Return`, `Deoptimize`, `Throw`, `TailCall`).
+    bool has_emitted_control = false;
   };
   NodeAuxData<OpIndex> op_mapping{phase_zone};
   ZoneVector<BlockData> block_mapping{schedule.RpoBlockCount(), phase_zone};
@@ -243,6 +248,19 @@ struct GraphBuilder {
   TurnTaggedSignedInputIntoSmi(OpIndex value, MemoryRepresentation rep,
                                WriteBarrierKind write_barrier);
 
+  void FinalizeLoopIfBackedge(BasicBlock* block) {
+    // If this used to be a backedge, we need to turn the loop header into a
+    // regular block.
+    if (block->control() == BasicBlock::Control::kGoto) {
+      Block* target = Map(block->SuccessorAt(0));
+      if (target->IsLoop() && target->IsBound()) {
+        DCHECK(block->SuccessorAt(0)->IsLoopHeader());
+        DCHECK_GE(block->rpo_number(), block->SuccessorAt(0)->rpo_number());
+        __ FinalizeLoop(target);
+      }
+    }
+  }
+
   OpIndex Process(Node* node, BasicBlock* block,
                   const base::SmallVector<int, 16>& predecessor_permutation,
                   V<EagerFrameState>& dominating_frame_state,
@@ -259,16 +277,7 @@ std::optional<BailoutReason> GraphBuilder::Run() {
   for (BasicBlock* block : *schedule.rpo_order()) {
     Block* target_block = Map(block);
     if (!__ Bind(target_block)) {
-      // If this used to be a backedge, we need to turn the loop header into a
-      // regular block.
-      if (block->control() == BasicBlock::Control::kGoto) {
-        Block* target = Map(block->SuccessorAt(0));
-        if (target->IsLoop() && target->IsBound()) {
-          DCHECK(block->SuccessorAt(0)->IsLoopHeader());
-          DCHECK_GT(block->rpo_number(), block->SuccessorAt(0)->rpo_number());
-          __ FinalizeLoop(target);
-        }
-      }
+      FinalizeLoopIfBackedge(block);
       continue;
     }
 
@@ -286,8 +295,9 @@ std::optional<BailoutReason> GraphBuilder::Run() {
                        predecessors[j]->rpo_number();
               });
 
-    // Skip loop back-edge predecessors: their final_frame_state hasn't been
-    // computed yet at header-visit time.
+    // Skip loop back-edge predecessors (their final_frame_state hasn't been
+    // computed yet at header-visit time) and predecessors that did not emit
+    // control edges (unreachable or terminated early).
     V<EagerFrameState> dominating_frame_state = V<EagerFrameState>::Invalid();
     bool first_fs = true;
     for (BasicBlock* pred : predecessors) {
@@ -296,8 +306,11 @@ std::optional<BailoutReason> GraphBuilder::Run() {
         DCHECK(block->IsLoopHeader());
         continue;
       }
-      V<EagerFrameState> pred_fs =
-          block_mapping[pred->rpo_number()].final_frame_state;
+      const BlockData& pred_data = block_mapping[pred->rpo_number()];
+      if (!pred_data.has_emitted_control) {
+        continue;
+      }
+      V<EagerFrameState> pred_fs = pred_data.final_frame_state;
       if (first_fs) {
         dominating_frame_state = pred_fs;
         first_fs = false;
@@ -307,15 +320,9 @@ std::optional<BailoutReason> GraphBuilder::Run() {
       }
     }
 
-    // Provisionally store the incoming frame state here as the block's final
-    // frame state, such that the successor blocks can still compute their
-    // dominating_frame_state even if this block terminates prematurely due to
-    // `Unreachable` or `DeadValue`. In this block contains a new Checkpoint, we
-    // will overwrite this block's `final_frame_state` after visiting all
-    // operations.
-    block_mapping[block->rpo_number()].final_frame_state =
-        dominating_frame_state;
-
+    // Regions stay within a single basic block, unless terminated early by
+    // `Unreachable` or `Throw` before `FinishRegion`.
+    inside_region = false;
     std::optional<BailoutReason> bailout = std::nullopt;
     for (Node* node : *block->nodes()) {
       if (V8_UNLIKELY(node->InputCount() >=
@@ -331,7 +338,10 @@ std::optional<BailoutReason> GraphBuilder::Run() {
     }
     // We have terminated this block with `Unreachable`, so we stop generation
     // here and continue with the next block.
-    if (!__ current_block()) continue;
+    if (!__ current_block()) {
+      FinalizeLoopIfBackedge(block);
+      continue;
+    }
 
     if (Node* node = block->control_input()) {
       if (V8_UNLIKELY(node->InputCount() >=
@@ -362,14 +372,17 @@ std::optional<BailoutReason> GraphBuilder::Run() {
           DCHECK(destination->IsLoop());
           FixLoopPhis(block->SuccessorAt(0));
         }
+        block_mapping[block->rpo_number()].has_emitted_control = true;
         break;
       }
       case BasicBlock::kBranch:
       case BasicBlock::kSwitch:
+      case BasicBlock::kCall:
+        block_mapping[block->rpo_number()].has_emitted_control = true;
+        break;
       case BasicBlock::kReturn:
       case BasicBlock::kDeoptimize:
       case BasicBlock::kThrow:
-      case BasicBlock::kCall:
       case BasicBlock::kTailCall:
         break;
       case BasicBlock::kNone:
@@ -490,25 +503,32 @@ OpIndex GraphBuilder::Process(
     }
 
     case IrOpcode::kPhi: {
+      MachineRepresentation machine_rep = PhiRepresentationOf(op);
+      if (machine_rep == MachineRepresentation::kNone) {
+        // A Phi with MachineRepresentation::kNone has Type::None() and is
+        // therefore unreachable.
+        __ Unreachable();
+        return OpIndex::Invalid();
+      }
       int input_count = op->ValueInputCount();
       RegisterRepresentation rep =
-          RegisterRepresentation::FromMachineRepresentation(
-              PhiRepresentationOf(op));
+          RegisterRepresentation::FromMachineRepresentation(machine_rep);
       if (__ current_block()->IsLoop()) {
         DCHECK_EQ(input_count, 2);
         return __ PendingLoopPhi(Map(node->InputAt(0)), rep);
       } else {
         base::SmallVector<OpIndex, 16> inputs;
         for (int i = 0; i < input_count; ++i) {
-          // If this predecessor end with an unreachable (and doesn't jump to
-          // this merge block), we skip its Phi input.
-          Block* pred = Map(block->PredecessorAt(predecessor_permutation[i]));
-          if (!pred->IsBound() ||
-              pred->LastOperation(__ output_graph()).Is<UnreachableOp>()) {
+          // If this predecessor was unreachable or terminated early (even
+          // after being split into multiple Turboshaft blocks), it never
+          // emitted an edge to this merge block, so skip its Phi input.
+          BasicBlock* pred = block->PredecessorAt(predecessor_permutation[i]);
+          if (!block_mapping[pred->rpo_number()].has_emitted_control) {
             continue;
           }
           inputs.push_back(Map(node->InputAt(predecessor_permutation[i])));
         }
+        DCHECK_EQ(inputs.size(), __ current_block()->PredecessorCount());
         return __ Phi(base::VectorOf(inputs), rep);
       }
     }
@@ -1713,10 +1733,11 @@ OpIndex GraphBuilder::Process(
       Node* value = node->InputAt(2);
       ObjectAccess const& access = ObjectAccessOf(node->op());
       bool initializing_transitioning = inside_region;
+      uint8_t element_size_log2 = 0;
       __ Store(Map(object), Map(offset), Map(value),
                StoreOp::Kind::TaggedBase(),
                MemoryRepresentation::FromMachineType(access.machine_type),
-               access.write_barrier_kind, kHeapObjectTag,
+               access.write_barrier_kind, kHeapObjectTag, element_size_log2,
                initializing_transitioning);
       return OpIndex::Invalid();
     }
@@ -1826,7 +1847,11 @@ OpIndex GraphBuilder::Process(
         rep = MemoryRepresentation::Uint32();
       }
 #endif  // V8_COMPRESS_POINTERS
-      OpIndex value = __ Load(Map(object), kind, rep, access.offset);
+      GCReordering gc_reordering = access.mutable_by_gc
+                                       ? GCReordering::kDisallowed
+                                       : GCReordering::kAllowed;
+      OpIndex value =
+          __ Load(Map(object), kind, rep, access.offset, gc_reordering);
 #ifdef V8_COMPRESS_POINTERS
       if (is_external_pointer_handle) {
         value = __ LoadExternalPointer(value, access.external_pointer_tag);
@@ -2041,7 +2066,7 @@ OpIndex GraphBuilder::Process(
 
     case IrOpcode::kLoadRootRegister:
       // Inlined usage of wasm root register operation in JS.
-      return assembler.ReduceLoadRootRegister();
+      return __ LoadRootRegister();
 
     case IrOpcode::kStringCharCodeAt:
       return __ StringCharCodeAt(Map(node->InputAt(0)), Map(node->InputAt(1)));
@@ -2226,8 +2251,11 @@ OpIndex GraphBuilder::Process(
 
       } else {
         DCHECK(dominating_frame_state.valid());
-        __ DeoptimizeIfNot(check, dominating_frame_state,
-                           DeoptimizeReason::kOutOfBounds,
+        DeoptimizeReason reason =
+            (params.flags() & CheckBoundsFlag::kSpeculativeBoundsCheck)
+                ? DeoptimizeReason::kSpeculativeBoundsCheckFailed
+                : DeoptimizeReason::kOutOfBounds;
+        __ DeoptimizeIfNot(check, dominating_frame_state, reason,
                            params.check_parameters().feedback());
       }
       return index;
@@ -2308,224 +2336,41 @@ OpIndex GraphBuilder::Process(
       FastApiCallFunction c_function = params.c_function();
       const int c_arg_count = params.argument_count();
 
-      base::SmallVector<OpIndex, 16> slow_call_arguments;
       DCHECK_EQ(node->op()->ValueInputCount(),
-                c_arg_count + FastApiCallNode::kCallbackData +
-                    n.SlowCallArgumentCount());
-      OpIndex slow_call_callee = Map(n.SlowCallArgument(0));
-      for (int i = 1; i < n.SlowCallArgumentCount(); ++i) {
-        slow_call_arguments.push_back(Map(n.SlowCallArgument(i)));
-      }
-      V<LazyFrameState> frame_state =
-          V<LazyFrameState>::Cast(slow_call_arguments.back());
+                FastApiCallNode::ArityForArgc(c_arg_count));
+      V<LazyFrameState> frame_state = Map(n.FrameState());
 
-      auto convert_fallback_return = [this](Variable value,
-                                            CFunctionInfo::Int64Representation
-                                                int64_rep,
-                                            CTypeInfo::Type return_type,
-                                            V<Object> result) {
-#define ELSE_UNREACHABLE                                    \
-  ELSE {                                                    \
-    __ RuntimeAbort(AbortReason::kFastCallFallbackInvalid); \
-  }
-        switch (return_type) {
-          case CTypeInfo::Type::kVoid:
-            __ SetVariable(value, __ UndefinedConstant());
-            return;
-          case CTypeInfo::Type::kBool:
-            // Check that the return value is actually a boolean.
-            IF (LIKELY(__ Word32BitwiseOr(
-                    __ TaggedEqual(result, __ TrueConstant()),
-                    __ TaggedEqual(result, __ FalseConstant())))) {
-              __ SetVariable(
-                  value, __ ConvertJSPrimitiveToUntagged(
-                             V<Boolean>::Cast(result),
-                             ConvertJSPrimitiveToUntaggedOp::UntaggedKind::kBit,
-                             ConvertJSPrimitiveToUntaggedOp::InputAssumptions::
-                                 kBoolean));
-            }
-            ELSE_UNREACHABLE
-            return;
-          case CTypeInfo::Type::kInt32:
-            IF (LIKELY(__ ObjectIsNumber(result))) {
-              __ SetVariable(
-                  value,
-                  __ ConvertJSPrimitiveToUntagged(
-                      V<Number>::Cast(result),
-                      ConvertJSPrimitiveToUntaggedOp::UntaggedKind::kInt32,
-                      ConvertJSPrimitiveToUntaggedOp::InputAssumptions::
-                          kNumberOrOddball));
-            }
-            ELSE_UNREACHABLE
-            return;
-          case CTypeInfo::Type::kUint32:
-            IF (LIKELY(__ ObjectIsNumber(result))) {
-              __ SetVariable(
-                  value,
-                  __ ConvertJSPrimitiveToUntagged(
-                      V<Number>::Cast(result),
-                      ConvertJSPrimitiveToUntaggedOp::UntaggedKind::kUint32,
-                      ConvertJSPrimitiveToUntaggedOp::InputAssumptions::
-                          kNumberOrOddball));
-            }
-            ELSE_UNREACHABLE
-            return;
-          case CTypeInfo::Type::kInt64:
-            if (int64_rep == CFunctionInfo::Int64Representation::kBigInt) {
-              IF (LIKELY(__ ObjectIsBigInt(result))) {
-                __ SetVariable(
-                    value,
-                    __ TruncateJSPrimitiveToUntagged(
-                        V<BigInt>::Cast(result),
-                        TruncateJSPrimitiveToUntaggedOp::UntaggedKind::kInt64,
-                        TruncateJSPrimitiveToUntaggedOp::InputAssumptions::
-                            kBigInt));
-              }
-              ELSE_UNREACHABLE
-            } else {
-              DCHECK_EQ(int64_rep, CFunctionInfo::Int64Representation::kNumber);
-              IF (LIKELY(__ ObjectIsNumber(result))) {
-                V<turboshaft::Tuple<Word64, Word32>> tuple =
-                    __ TryTruncateFloat64ToInt64(
-                        V<Float64>::Cast(__ ConvertJSPrimitiveToUntagged(
-                            V<Number>::Cast(result),
-                            ConvertJSPrimitiveToUntaggedOp::UntaggedKind::
-                                kFloat64,
-                            ConvertJSPrimitiveToUntaggedOp::InputAssumptions::
-                                kNumberOrOddball)));
-                IF (__ Word32Equal(__ template Projection<1>(tuple),
-                                   TryChangeOp::kSuccessValue)) {
-                  __ SetVariable(value, __ ChangeInt64ToFloat64(
-                                            __ template Projection<0>(tuple)));
-                }
-                ELSE_UNREACHABLE
-              }
-              ELSE_UNREACHABLE
-            }
-            return;
-          case CTypeInfo::Type::kUint64:
-            if (int64_rep == CFunctionInfo::Int64Representation::kBigInt) {
-              IF (LIKELY(__ ObjectIsBigInt(result))) {
-                __ SetVariable(
-                    value,
-                    __ TruncateJSPrimitiveToUntagged(
-                        V<BigInt>::Cast(result),
-                        // Truncation from BigInt to int64 and uint64 is the
-                        // same.
-                        TruncateJSPrimitiveToUntaggedOp::UntaggedKind::kInt64,
-                        TruncateJSPrimitiveToUntaggedOp::InputAssumptions::
-                            kBigInt));
-              }
-              ELSE_UNREACHABLE
-            } else {
-              DCHECK_EQ(int64_rep, CFunctionInfo::Int64Representation::kNumber);
-              IF (LIKELY(__ ObjectIsNumber(result))) {
-                V<turboshaft::Tuple<Word64, Word32>> tuple =
-                    __ TryTruncateFloat64ToUint64(
-                        V<Float64>::Cast(__ ConvertJSPrimitiveToUntagged(
-                            V<Number>::Cast(result),
-                            ConvertJSPrimitiveToUntaggedOp::UntaggedKind::
-                                kFloat64,
-                            ConvertJSPrimitiveToUntaggedOp::InputAssumptions::
-                                kNumberOrOddball)));
-                IF (__ Word32Equal(__ template Projection<1>(tuple),
-                                   TryChangeOp::kSuccessValue)) {
-                  __ SetVariable(value, __ ChangeUint64ToFloat64(
-                                            __ template Projection<0>(tuple)));
-                }
-                ELSE_UNREACHABLE
-              }
-              ELSE_UNREACHABLE
-            }
-            return;
-          case CTypeInfo::Type::kFloat32:
-          case CTypeInfo::Type::kFloat64:
-            IF (LIKELY(__ ObjectIsNumber(result))) {
-              V<Float64> f = V<Float64>::Cast(__ ConvertJSPrimitiveToUntagged(
-                  V<Number>::Cast(result),
-                  ConvertJSPrimitiveToUntaggedOp::UntaggedKind::kFloat64,
-                  ConvertJSPrimitiveToUntaggedOp::InputAssumptions::
-                      kNumberOrOddball));
-              if (return_type == CTypeInfo::Type::kFloat32) {
-                __ SetVariable(value, __ TruncateFloat64ToFloat32(f));
-              } else {
-                __ SetVariable(value, f);
-              }
-            }
-            ELSE_UNREACHABLE
-            return;
-          case CTypeInfo::Type::kPointer:
-            __ SetVariable(value, result);
-            return;
-          case CTypeInfo::Type::kAny:
-          case CTypeInfo::Type::kSeqOneByteString:
-          case CTypeInfo::Type::kV8Value:
-          case CTypeInfo::Type::kApiObject:
-          case CTypeInfo::Type::kUint8:
-            UNREACHABLE();
-        }
-        UNREACHABLE();
-
-#undef ELSE_UNREACHABLE
-      };
-
-      // Prepare FastCallApiOp parameters.
+      // Prepare FastApiCallOp parameters.
       base::SmallVector<OpIndex, 16> arguments;
       for (int i = 0; i < c_arg_count; ++i) {
         arguments.push_back(Map(NodeProperties::GetValueInput(node, i)));
       }
       V<Object> data_argument = Map(n.CallbackData());
-
       V<Context> context = Map(n.Context());
 
-      const FastApiCallParameters* parameters =
-          FastApiCallParameters::Create(c_function, __ graph_zone());
+      const bool needs_eager_frame_state =
+          fast_api_call::NeedsEagerFrameState(c_function.signature);
+      OptionalV<EagerFrameState> eager_frame_state =
+          needs_eager_frame_state
+              ? OptionalV<EagerFrameState>(dominating_frame_state)
+              : OptionalV<EagerFrameState>::Nullopt();
 
-      // There is one return in addition to the return value of the C function,
-      // which indicates if a fast API call actually happened.
+      const FastApiCallParameters* parameters = FastApiCallParameters::Create(
+          c_function, params.feedback(), __ graph_zone());
+
       CTypeInfo return_type = parameters->c_signature()->ReturnInfo();
-      int return_count = 2;
 
       // Allocate the out_reps vector in the zone, so that it lives through the
       // whole compilation.
       const base::Vector<RegisterRepresentation> out_reps =
-          graph_zone->AllocateVector<RegisterRepresentation>(return_count);
-      out_reps[0] = RegisterRepresentation::Word32();
-      out_reps[1] = RegisterRepresentation::FromCTypeInfo(
+          graph_zone->AllocateVector<RegisterRepresentation>(1);
+      out_reps[0] = RegisterRepresentation::FromCTypeInfo(
           return_type, parameters->c_signature()->GetInt64Representation());
 
       ThrowingScope throwing_scope(this, block, is_final_control);
-      V<Tuple<Word32, Any>> fast_call_result =
-          __ FastApiCall(frame_state, data_argument, context,
-                         base::VectorOf(arguments), parameters, out_reps);
-
-      V<Word32> result_state = __ template Projection<0>(fast_call_result);
-      V<Any> result_value =
-          __ template Projection<1>(fast_call_result, out_reps[1]);
-      Variable result = __ NewVariable(out_reps[1]);
-      __ SetVariable(result, result_value);
-
-      IF (UNLIKELY(
-              __ Word32Equal(result_state, FastApiCallOp::kFailureValue))) {
-        // We need to generate a fallback (both fast and slow call) in case
-        // the generated code might fail, in case e.g. a Smi was passed where
-        // a JSObject was expected and an error must be thrown.
-        // None of this usually holds true for Wasm functions with
-        // primitive types only, so we avoid generating an extra branch here.
-
-        V<Object> fallback_result = V<Object>::Cast(__ Call(
-            slow_call_callee, frame_state, base::VectorOf(slow_call_arguments),
-            TSCallDescriptor::Create(params.descriptor(), CanThrow{true},
-                                     LazyDeoptOnThrow{false},
-                                     __ graph_zone())));
-
-        convert_fallback_return(
-            result, parameters->c_signature()->GetInt64Representation(),
-            return_type.GetType(), fallback_result);
-      }
-      V<Any> value = __ GetVariable(result);
-
-      return value;
+      return __ FastApiCall(frame_state, eager_frame_state, data_argument,
+                            context, base::VectorOf(arguments), parameters,
+                            out_reps);
     }
 
     case IrOpcode::kRuntimeAbort:
@@ -2641,12 +2486,12 @@ OpIndex GraphBuilder::Process(
       LoadOp::Kind kind;
       switch (p.kind()) {
         case MemoryAccessKind::kNormal:
-          kind = LoadOp::Kind::RawAligned().Atomic();
+          kind = LoadOp::Kind::RawAligned().Atomic(p.order());
           break;
         case MemoryAccessKind::kUnaligned:
           UNREACHABLE();
         case MemoryAccessKind::kTrapping:
-          kind = LoadOp::Kind::RawAligned().Atomic().Trapping();
+          kind = LoadOp::Kind::Trapping().Atomic(p.order());
           break;
       }
       RegisterRepresentation result_rep =
@@ -2684,18 +2529,18 @@ OpIndex GraphBuilder::Process(
       StoreOp::Kind kind;
       switch (p.kind()) {
         case MemoryAccessKind::kNormal:
-          kind = StoreOp::Kind::RawAligned().Atomic();
+          kind = StoreOp::Kind::RawAligned().Atomic(p.order());
           break;
         case MemoryAccessKind::kUnaligned:
           UNREACHABLE();
         case MemoryAccessKind::kTrapping:
-          kind = StoreOp::Kind::RawAligned().Atomic().Trapping();
+          kind = StoreOp::Kind::Trapping().Atomic(p.order());
           break;
       }
       __ Store(
           base, offset, value, kind,
           MemoryRepresentation::FromMachineRepresentation(p.representation()),
-          p.write_barrier_kind(), p.order(), 0, 0, true);
+          p.write_barrier_kind(), 0, 0, true);
       return OpIndex::Invalid();
     }
 

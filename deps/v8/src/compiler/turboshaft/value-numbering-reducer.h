@@ -128,7 +128,9 @@ class ValueNumberingReducer : public Next {
  public:
   TURBOSHAFT_REDUCER_BOILERPLATE(ValueNumbering)
 
-  ValueNumberingReducer() : block_end_epochs_(Asm().phase_zone()) {}
+  ValueNumberingReducer()
+      : block_end_write_epochs_(Asm().phase_zone()),
+        block_end_gc_epochs_(Asm().phase_zone()) {}
 
   template <typename Op>
   static constexpr bool CanBeGVNed() {
@@ -187,17 +189,19 @@ class ValueNumberingReducer : public Next {
       // RetainOp has CanWrite property but doesn't actually write.
       return;
     }
-    if (std::optional<OpEffects> effects = Op::EffectsIfStatic()) {
-      if (effects.value().can_write()) {
-        TRACE("> incrementing epoch");
-        current_epoch_++;
+    OpEffects effects = [&]() {
+      if (std::optional<OpEffects> static_effects = Op::EffectsIfStatic()) {
+        return static_effects.value();
       }
-    } else {
-      const Op& op = Asm().Get(idx).template Cast<Op>();
-      if (op.Effects().can_write()) {
-        TRACE("> incrementing epoch");
-        current_epoch_++;
-      }
+      return Asm().Get(idx).template Cast<Op>().Effects();
+    }();
+    if (effects.can_write()) {
+      TRACE("> incrementing write_epoch");
+      current_write_epoch_++;
+    }
+    if (effects.can_allocate) {
+      TRACE("> incrementing gc_epoch");
+      current_gc_epoch_++;
     }
   }
 
@@ -223,27 +227,33 @@ class ValueNumberingReducer : public Next {
   }
 
   void RecordOldEpochAndSetNew(Block* block) {
-    // Recording epoch for previous block.
+    // Recording epoch for previous block. If it ends in CheckException, the
+    // epochs are only updated for the throwing operation after this point, so
+    // the catch block relies on CatchBlockBegin to advance them.
+    static_assert(CatchBlockBeginOp::effects.can_allocate);
     if (current_block_ != nullptr) {
-      block_end_epochs_[current_block_->index()] = current_epoch_;
+      block_end_write_epochs_[current_block_->index()] = current_write_epoch_;
+      block_end_gc_epochs_[current_block_->index()] = current_gc_epoch_;
     }
 
-    int max_predecessor_epoch = 0;
+    int max_predecessor_write_epoch = 0;
+    int max_predecessor_gc_epoch = 0;
     for (Block* pred : block->Predecessors()) {
-      if (block_end_epochs_[pred->index()] != 0) {
-        max_predecessor_epoch = std::max<int>(max_predecessor_epoch,
-                                              block_end_epochs_[pred->index()]);
-      }
+      max_predecessor_write_epoch = std::max(
+          max_predecessor_write_epoch, block_end_write_epochs_[pred->index()]);
+      max_predecessor_gc_epoch = std::max(max_predecessor_gc_epoch,
+                                          block_end_gc_epochs_[pred->index()]);
     }
-    current_epoch_ = max_predecessor_epoch;
+    current_write_epoch_ = max_predecessor_write_epoch;
+    current_gc_epoch_ = max_predecessor_gc_epoch;
     current_block_ = block;
 
     if (block->IsLoop()) {
-      // We assume that the backedge might invalidate everything that requires
-      // an epoch check. So, we increment the current_epoch, thus guaranteeing
-      // that we won't replace any CanRead operation in the loop by an operation
-      // from before the loop.
-      current_epoch_++;
+      // It is not yet known whether the loop body writes or triggers a GC,
+      // which would reach the header through the backedge. Advance both epochs
+      // to be safe.
+      current_write_epoch_++;
+      current_gc_epoch_++;
     }
   }
 
@@ -283,6 +293,9 @@ class ValueNumberingReducer : public Next {
     BlockIndex block;
     size_t hash = 0;
     Entry* depth_neighboring_entry = nullptr;
+    // The write epoch or the GC epoch that {value} was computed in, depending
+    // on its operation (see CurrentWriteOrGCEpoch). kMaxEpoch if it depends on
+    // neither.
     int epoch = kMaxEpoch;
 
     bool IsEmpty() const { return hash == 0; }
@@ -302,16 +315,47 @@ class ValueNumberingReducer : public Next {
       // GVNing DeoptimizeIf even though its effect would otherwise prevent it.
       return true;
     }
+    if constexpr (std::is_same_v<Op, TaggedBitcastOp>) {
+      // A bitcast between a heap object and its address is a raw heap access
+      // only because a moving GC changes the address. It stays valid within a
+      // GC epoch.
+      return true;
+    }
     if constexpr (std::is_same_v<Op, LoadOp>) {
       if (!op.index().valid() && op.offset == offsetof(HeapObject, map_)) {
         // We don't GVN loads at offset kMapOffset, because they could be string
         // maps loads, which can get invalidated on GCs and we don't increment
-        // {current_epoch_} on operations that can_allocate but only on those
-        // that can_write.
+        // {current_write_epoch_} on operations that can_allocate but only on
+        // those that can_write.
         return false;
       }
     }
     return EffectsAllowGVN(op.Effects());
+  }
+
+  // Returns the current value of the epoch that {op} depends on: the write
+  // epoch for reads of mutable memory, the GC epoch for conversions between
+  // heap objects and their addresses. Returns nullopt for operations that never
+  // become stale.
+  template <class Op>
+  std::optional<int> CurrentWriteOrGCEpoch(const Op& op) const {
+    if constexpr (std::is_same_v<Op, TaggedBitcastOp>) {
+      switch (op.kind) {
+        case TaggedBitcastOp::Kind::kSmi:
+        case TaggedBitcastOp::Kind::kTagAndSmiBits:
+          return std::nullopt;
+        case TaggedBitcastOp::Kind::kHeapObject:
+        case TaggedBitcastOp::Kind::kAny:
+          return current_gc_epoch_;
+      }
+      UNREACHABLE();
+    }
+    if constexpr (std::is_same_v<Op, LoadOp>) {
+      if (op.kind.is_immutable) return std::nullopt;
+      return current_write_epoch_;
+    }
+    if (op.Effects().can_read_mutable_memory()) return current_write_epoch_;
+    return std::nullopt;
   }
 
   template <class Op>
@@ -328,14 +372,14 @@ class ValueNumberingReducer : public Next {
     }
     RehashIfNeeded();
 
+    int epoch = CurrentWriteOrGCEpoch(op).value_or(kMaxEpoch);
     size_t hash;
     Entry* entry = Find(op, &hash);
     if (entry->IsEmpty()) {
       // {op} is not present in the state, inserting it.
-      TRACE("> Could not GVN, but recording into table. epoch="
-            << current_epoch_);
+      TRACE("> Could not GVN, but recording into table. epoch=" << epoch);
       *entry = Entry{op_idx, Asm().current_block()->index(), hash,
-                     depths_heads_.back(), current_epoch_};
+                     depths_heads_.back(), epoch};
       depths_heads_.back() = entry;
       ++entry_count_;
       return op_idx;
@@ -349,19 +393,10 @@ class ValueNumberingReducer : public Next {
   }
 
   template <class Op>
-  bool NeedsEpochCheck(const Op& op) {
-    if constexpr (std::is_same_v<Op, LoadOp>) {
-      // Immutable loads don't need epoch check.
-      return !op.template Cast<LoadOp>().kind.is_immutable;
-    }
-    return op.Effects().can_read_mutable_memory();
-  }
-
-  template <class Op>
   Entry* Find(const Op& op, size_t* hash_ret = nullptr) {
-    bool needs_epoch_check = NeedsEpochCheck(op);
+    std::optional<int> epoch = CurrentWriteOrGCEpoch(op);
     constexpr bool same_block_only = std::is_same_v<Op, PhiOp>;
-    size_t hash = ComputeHash<same_block_only>(op, needs_epoch_check);
+    size_t hash = ComputeHash<same_block_only>(op, epoch);
     size_t start_index = hash & mask_;
     for (size_t i = start_index;; i = NextEntryIndex(i)) {
       Entry& entry = table_[i];
@@ -377,7 +412,7 @@ class ValueNumberingReducer : public Next {
         if (entry_op.Is<Op>() &&
             (!same_block_only ||
              entry.block == Asm().current_block()->index()) &&
-            (!needs_epoch_check || (current_epoch_ == entry.epoch)) &&
+            (!epoch.has_value() || *epoch == entry.epoch) &&
             entry_op.Cast<Op>().EqualsForGVN(op)) {
           TRACE("> Found! Will GVN.");
           return &entry;
@@ -462,13 +497,13 @@ class ValueNumberingReducer : public Next {
   }
 
   template <bool same_block_only, class Op>
-  size_t ComputeHash(const Op& op, bool needs_epoch_check) {
+  size_t ComputeHash(const Op& op, std::optional<int> epoch) {
     size_t hash = op.hash_value();
     if (same_block_only) {
       hash = fast_hash_combine(Asm().current_block()->index(), hash);
     }
-    if (needs_epoch_check) {
-      hash = fast_hash_combine(current_epoch_, hash);
+    if (epoch.has_value()) {
+      hash = fast_hash_combine(*epoch, hash);
     }
     if (V8_UNLIKELY(hash == 0)) return 1;
     return hash;
@@ -492,10 +527,14 @@ class ValueNumberingReducer : public Next {
   size_t entry_count_ = 0;
   ZoneVector<Entry*> depths_heads_{Asm().phase_zone()};
   ScopeCounter disabled_scope_;
-  int current_epoch_ = 0;
+  // Incremented on operations that can write.
+  int current_write_epoch_ = 0;
+  // Incremented on operations that can trigger a GC.
+  int current_gc_epoch_ = 0;
 
   Block* current_block_ = nullptr;
-  GrowingBlockSidetable<int> block_end_epochs_;
+  GrowingBlockSidetable<int> block_end_write_epochs_;
+  GrowingBlockSidetable<int> block_end_gc_epochs_;
 };
 
 }  // namespace turboshaft

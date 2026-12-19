@@ -38,6 +38,13 @@ class EntryFrameConstants : public AllStatic {
 
   // Rest of parameters passed to JSRunMicrotasksEntry.
   static constexpr int kMicrotaskQueueArgOffset = +3 * kSystemPointerSize;
+
+  // Rest of parameters passed to JSBuiltinEntry.
+  static constexpr int kBuiltinEntryArgOffset = +3 * kSystemPointerSize;
+  static constexpr int kBuiltinArg0Offset = +4 * kSystemPointerSize;
+  static constexpr int kBuiltinArg1Offset = +5 * kSystemPointerSize;
+  static constexpr int kBuiltinArg2Offset = +6 * kSystemPointerSize;
+  static constexpr int kBuiltinArg3Offset = +7 * kSystemPointerSize;
 };
 
 class WasmLiftoffSetupFrameConstants : public TypedFrameConstants {
@@ -57,7 +64,7 @@ class WasmLiftoffSetupFrameConstants : public TypedFrameConstants {
 
   // SP-relative.
   static constexpr int kWasmInstanceDataOffset = 2 * kSystemPointerSize;
-  static constexpr int kDeclaredFunctionIndexOffset = 1 * kSystemPointerSize;
+  static constexpr int kDefinedFunctionIndexOffset = 1 * kSystemPointerSize;
   static constexpr int kNativeModuleOffset = 0;
 };
 

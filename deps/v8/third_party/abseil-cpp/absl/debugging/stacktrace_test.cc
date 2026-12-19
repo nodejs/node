@@ -30,6 +30,11 @@
 #include "absl/base/optimization.h"
 #include "absl/types/span.h"
 
+#if defined(__aarch64__) && defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 static int g_should_fixup_calls = 0;
 static int g_fixup_calls = 0;
 static bool g_enable_fixup = false;
@@ -339,13 +344,13 @@ ABSL_ATTRIBUTE_NO_SANITIZE_ADDRESS void SigUsr1Handler(int, siginfo_t*, void*) {
   ABSL_BLOCK_TAIL_CALL_OPTIMIZATION();
 }
 
-ABSL_ATTRIBUTE_NOINLINE ABSL_ATTRIBUTE_NO_SANITIZE_ADDRESS void RaiseSignal() {
+ABSL_ATTRIBUTE_NO_SANITIZE_ADDRESS ABSL_ATTRIBUTE_NOINLINE void RaiseSignal() {
   g_return_address = __builtin_return_address(0);
   raise(SIGUSR1);
   ABSL_BLOCK_TAIL_CALL_OPTIMIZATION();
 }
 
-ABSL_ATTRIBUTE_NOINLINE ABSL_ATTRIBUTE_NO_SANITIZE_ADDRESS void
+ABSL_ATTRIBUTE_NO_SANITIZE_ADDRESS ABSL_ATTRIBUTE_NOINLINE void
 TestNestedSignal() {
   constexpr size_t kAltstackSize = 1 << 14;
   // Allocate altstack on regular stack to make sure it'll have a higher
@@ -377,6 +382,81 @@ TEST(StackTrace, NestedSignal) {
   // Verify we can unwind past the nested signal handlers.
   TestNestedSignal();
   EXPECT_TRUE(g_sigusr2_raised);
+}
+#endif
+
+// Excluded under TSan: TSan intercepts sigaction() and invokes handlers via its
+// own runtime trampoline rather than directly from __kernel_rt_sigreturn.
+#if defined(__aarch64__) && defined(__linux__) && defined(__GNUC__) && \
+    !defined(ABSL_HAVE_THREAD_SANITIZER)
+// State for SignalHandlerWithContext: exercises unwinding through a signal
+// handler whose prologue signs its saved return address (__kernel_rt_sigreturn)
+// under PAC-RET.
+struct DirectSignalState {
+  static constexpr int kMaxStackDepth = 64;
+  bool handled = false;
+  int depth = 0;
+  const void* expected_ra = nullptr;
+  void* result[kMaxStackDepth] = {};
+};
+
+DirectSignalState g_direct_signal;
+
+ABSL_ATTRIBUTE_NO_SANITIZE_ADDRESS void DirectSignalHandler(int, siginfo_t*,
+                                                            void* uc) {
+  absl::base_internal::ErrnoSaver errno_saver;
+  g_direct_signal.depth = absl::GetStackTraceWithContext(
+      g_direct_signal.result, DirectSignalState::kMaxStackDepth, 0, uc,
+      nullptr);
+  g_direct_signal.handled = true;
+}
+
+ABSL_ATTRIBUTE_NO_SANITIZE_ADDRESS ABSL_ATTRIBUTE_NOINLINE void
+TriggerDirectSignal(intptr_t pid, intptr_t tid) {
+  g_direct_signal.expected_ra = __builtin_return_address(0);
+  void* fp = __builtin_frame_address(0);
+  register intptr_t x8 __asm__("x8") = SYS_tgkill;
+  register intptr_t x0 __asm__("x0") = pid;
+  register intptr_t x1 __asm__("x1") = tid;
+  register intptr_t x2 __asm__("x2") = SIGUSR1;
+  // Invoke tgkill inline rather than via raise() so x30 still holds our return
+  // address (matching fp[1]) when the signal arrives. Passing fp and clobbering
+  // x30 forces a full frame record (and PAC signing under PAC-RET) before
+  // svc #0. If NextStackFrame fails to recognize __kernel_rt_sigreturn (for
+  // example because PAC bits were not stripped), it walks the kernel's
+  // synthetic signal frame_record in addition to our frame, duplicating
+  // expected_ra in the trace.
+  asm volatile("svc #0"
+               : "+r"(x0)
+               : "r"(x8), "r"(x1), "r"(x2), "r"(fp)
+               : "memory", "x30");
+  static_cast<void>(x0);
+  ABSL_BLOCK_TAIL_CALL_OPTIMIZATION();
+}
+
+TEST(StackTrace, SignalHandlerWithContext) {
+  if (!absl::debugging_internal::StackTraceWorksForTest()) {
+    GTEST_SKIP() << "Stack traces are not expected to work in this config";
+  }
+
+  g_direct_signal = DirectSignalState{};
+  struct sigaction act{};
+  struct sigaction old_act{};
+  act.sa_sigaction = DirectSignalHandler;
+  act.sa_flags = SA_SIGINFO;
+  sigemptyset(&act.sa_mask);
+  ASSERT_EQ(sigaction(SIGUSR1, &act, &old_act), 0) << strerror(errno);
+  const Cleanup restore_sigaction([&old_act]() {
+    EXPECT_EQ(sigaction(SIGUSR1, &old_act, nullptr), 0) << strerror(errno);
+  });
+
+  TriggerDirectSignal(getpid(), syscall(SYS_gettid));
+
+  ASSERT_TRUE(g_direct_signal.handled);
+  EXPECT_THAT(
+      absl::MakeSpan(g_direct_signal.result,
+                     static_cast<size_t>(g_direct_signal.depth)),
+      Contains(g_direct_signal.expected_ra).Times(1));
 }
 #endif
 

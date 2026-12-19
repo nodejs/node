@@ -23,8 +23,8 @@ class ModuleGenerationTest
     // Enable GC, required by `ResetTypeCanonicalizer`.
     v8_flags.expose_gc.Set(true);
 
-    // Random module generation mixed the old and new EH proposal; allow that
-    // generally.
+    // Random module generation mixes legacy EH with new EH and other new Wasm
+    // features; allow that generally.
     // Note that for libfuzzer fuzzers this is implied by `--fuzzing`, but for
     // now we are more selective here and only enable this one flag.
     v8_flags.wasm_allow_mixed_eh_for_testing.Set(true);

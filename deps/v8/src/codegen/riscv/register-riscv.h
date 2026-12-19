@@ -5,6 +5,8 @@
 #ifndef V8_CODEGEN_RISCV_REGISTER_RISCV_H_
 #define V8_CODEGEN_RISCV_REGISTER_RISCV_H_
 
+#include <iterator>
+
 #include "src/codegen/register-base.h"
 #include "src/codegen/riscv/constants-riscv.h"
 
@@ -293,7 +295,7 @@ DEFINE_REGISTER_NAMES(VRegister, VECTOR_REGISTERS)
 
 // Give alias names to registers for calling conventions.
 constexpr Register kCArgRegs[] = {a0, a1, a2, a3, a4, a5, a6, a7};
-constexpr int kRegisterPassedArguments = arraysize(kCArgRegs);
+constexpr int kRegisterPassedArguments = std::size(kCArgRegs);
 constexpr int kFPRegisterPassedArguments = 8;
 
 constexpr Register kReturnRegister0 = a0;

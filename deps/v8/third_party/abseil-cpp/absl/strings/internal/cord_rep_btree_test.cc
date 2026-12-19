@@ -1569,6 +1569,93 @@ TEST(CordRepBtreeTest, ExtractAppendBufferShared) {
   CordRep::Unref(node);
 }
 
+TEST(CordRepBtreeTest, ExtractAppendBufferSharedLeftChild) {
+  AutoUnref refs;
+  std::vector<CordRep*> flats = CreateFlatsFromString("abcdef", 3);
+  CordRepBtree* leaf1 = CordRepBtree::Create(flats[0]);
+  CordRepBtree* leaf2 = CordRepBtree::Create(flats[1]);
+  CordRepBtree* node = CordRepBtree::New(leaf1, leaf2);
+  refs.Ref(leaf1);
+
+  CordRepBtree::ExtractResult result = ExtractLast(node);
+  ASSERT_THAT(result, EqExtractResult(flats[0], flats[1]));
+  refs.Add(result.tree);
+  refs.Add(result.extracted);
+
+  EXPECT_THAT(leaf1, IsNode(0));
+  EXPECT_TRUE(leaf1->refcount.IsOne());
+  EXPECT_THAT(flats[0]->refcount.Get(), Eq(2u));
+  EXPECT_TRUE(flats[1]->refcount.IsOne());
+  EXPECT_THAT(CordToString(leaf1), Eq("abc"));
+}
+
+TEST(CordRepBtreeTest, ExtractAppendBufferSharedLeftNodePrivateLeaf) {
+  AutoUnref refs;
+  std::vector<CordRep*> flats = CreateFlatsFromString("abcdef", 3);
+  CordRepBtree* leaf1 = CordRepBtree::Create(flats[0]);
+  CordRepBtree* left = CordRepBtree::New(leaf1);
+  CordRepBtree* leaf2 = CordRepBtree::Create(flats[1]);
+  CordRepBtree* right = CordRepBtree::New(leaf2);
+  CordRepBtree* root = CordRepBtree::New(left, right);
+  refs.Ref(left);
+
+  CordRepBtree::ExtractResult result = ExtractLast(root);
+  ASSERT_THAT(result, EqExtractResult(flats[0], flats[1]));
+  refs.Add(result.tree);
+  refs.Add(result.extracted);
+
+  EXPECT_THAT(left, IsNode(1));
+  EXPECT_TRUE(left->refcount.IsOne());
+  EXPECT_TRUE(leaf1->refcount.IsOne());
+  EXPECT_THAT(flats[0]->refcount.Get(), Eq(2u));
+  EXPECT_THAT(CordToString(left), Eq("abc"));
+}
+
+TEST(CordRepBtreeTest, ExtractAppendBufferPrivateLeftNodeSharedLeaf) {
+  AutoUnref refs;
+  std::vector<CordRep*> flats = CreateFlatsFromString("abcdef", 3);
+  CordRepBtree* leaf1 = CordRepBtree::Create(flats[0]);
+  CordRepBtree* left = CordRepBtree::New(leaf1);
+  CordRepBtree* leaf2 = CordRepBtree::Create(flats[1]);
+  CordRepBtree* right = CordRepBtree::New(leaf2);
+  CordRepBtree* root = CordRepBtree::New(left, right);
+  refs.Ref(leaf1);
+
+  CordRepBtree::ExtractResult result = ExtractLast(root);
+  ASSERT_THAT(result, EqExtractResult(flats[0], flats[1]));
+  refs.Add(result.tree);
+  refs.Add(result.extracted);
+
+  EXPECT_THAT(leaf1, IsNode(0));
+  EXPECT_TRUE(leaf1->refcount.IsOne());
+  EXPECT_THAT(flats[0]->refcount.Get(), Eq(2u));
+  EXPECT_THAT(CordToString(leaf1), Eq("abc"));
+}
+
+TEST(CordRepBtreeTest, ExtractAppendBufferSharedLeftNodeMultiEdgeLeaf) {
+  AutoUnref refs;
+  std::vector<CordRep*> flats = CreateFlatsFromString("abcdefghi", 3);
+  CordRepBtree* leaf1 = CreateTree({flats[0], flats[1]});
+  CordRepBtree* left = CordRepBtree::New(leaf1);
+  CordRepBtree* leaf2 = CordRepBtree::Create(flats[2]);
+  CordRepBtree* right = CordRepBtree::New(leaf2);
+  CordRepBtree* root = CordRepBtree::New(left, right);
+  refs.Ref(left);
+
+  CordRepBtree::ExtractResult result = ExtractLast(root);
+  ASSERT_THAT(result, EqExtractResult(leaf1, flats[2]));
+  refs.Add(result.tree);
+  refs.Add(result.extracted);
+
+  EXPECT_THAT(left, IsNode(1));
+  EXPECT_THAT(leaf1, IsNode(0));
+  EXPECT_TRUE(left->refcount.IsOne());
+  EXPECT_THAT(leaf1->refcount.Get(), Eq(2u));
+  EXPECT_TRUE(flats[0]->refcount.IsOne());
+  EXPECT_TRUE(flats[1]->refcount.IsOne());
+  EXPECT_THAT(CordToString(left), Eq("abcdef"));
+}
+
 }  // namespace
 }  // namespace cord_internal
 ABSL_NAMESPACE_END

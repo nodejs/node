@@ -11,6 +11,9 @@
 #include "src/base/macros.h"
 #include "src/base/platform/mutex.h"
 #include "src/logging/tracing-flags.h"
+#ifdef V8_ENABLE_PRECISE_ZONE_STATS
+#include "src/zone/type-stats.h"
+#endif
 
 namespace v8 {
 
@@ -85,11 +88,12 @@ class V8_EXPORT_PRIVATE AccountingAllocator {
 // or at least use `TracingAccountingAllocator` in more places instead.
 // As of 2026-01, we are often creating Zones from `AccountingAllocator`s,
 // which then don't appear in the tracing output of `--trace-zone-stats`.
-class TracingAccountingAllocator : public AccountingAllocator {
+class V8_EXPORT_PRIVATE TracingAccountingAllocator
+    : public AccountingAllocator {
  public:
   explicit TracingAccountingAllocator(Isolate* isolate)
       : AccountingAllocator(isolate) {}
-  ~TracingAccountingAllocator() = default;
+  ~TracingAccountingAllocator() override;
 
  protected:
   void TraceZoneCreationImpl(const Zone* zone) override;

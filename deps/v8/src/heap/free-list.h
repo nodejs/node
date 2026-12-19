@@ -19,7 +19,6 @@ namespace v8 {
 namespace internal {
 
 namespace heap {
-class HeapTester;
 class TestCodePageAllocatorScope;
 }  // namespace heap
 
@@ -149,19 +148,11 @@ class FreeListCategory {
 //   bytes), the first category considered is the 18th (which holds objects of
 //   2k to 4k), while for larger objects, the first category considered will be
 //   one that guarantees a 1.85k+ bytes overallocation. A secondary fast path is
-//   used for tiny objects (size <= 128) when SmallBlocksMode::kAllow is used,
-//   in order to consider categories from 256 to 2048 bytes for them.
+//   used for tiny objects (size <= 128) in order to consider categories from
+//   256 to 2048 bytes for them.
 class V8_EXPORT_PRIVATE FreeList {
  public:
-  enum class SmallBlocksMode { kAllow, kProhibit };
-
-  // Creates a Freelist of the default class.
-  static std::unique_ptr<FreeList> CreateFreeList();
-  // Creates a Freelist for new space.
-  static std::unique_ptr<FreeList> CreateFreeListForNewSpace();
-
-  explicit FreeList(
-      SmallBlocksMode small_blocks_mode = SmallBlocksMode::kAllow);
+  FreeList();
 
   // Adds a node on the free list. The block of size {size_in_bytes} starting
   // at {start} is placed on the free list. The return value is the number of
@@ -184,11 +175,10 @@ class V8_EXPORT_PRIVATE FreeList {
   // Returns a page containing an entry for a given type, or nullptr otherwise.
   NormalPage* GetPageForSize(size_t size_in_bytes);
 
-  void Reset();
-  void ResetForNonBlackAllocatedPages();
+  void ResetForNonBlackAllocatedPages(const Isolate* isolate);
 
   // Return the number of bytes available on the free list.
-  size_t Available() {
+  size_t Available() const {
     VerifyAvailable();
     return available_;
   }
@@ -217,10 +207,9 @@ class V8_EXPORT_PRIVATE FreeList {
   static constexpr int kNumberOfCategories = 24;
   static constexpr FreeListCategoryType kLastCategory = kNumberOfCategories - 1;
 
-  size_t min_block_size() const { return min_block_size_; }
-
   template <typename Callback>
-  void ForAllFreeListCategories(FreeListCategoryType type, Callback callback) {
+  void ForAllFreeListCategories(FreeListCategoryType type,
+                                Callback callback) const {
     FreeListCategory* current = categories_[type];
     while (current != nullptr) {
       FreeListCategory* next = current->next();
@@ -230,7 +219,7 @@ class V8_EXPORT_PRIVATE FreeList {
   }
 
   template <typename Callback>
-  void ForAllFreeListCategories(Callback callback) {
+  void ForAllFreeListCategories(Callback callback) const {
     for (int i = kFirstCategory; i < kNumberOfCategories; i++) {
       ForAllFreeListCategories(static_cast<FreeListCategoryType>(i), callback);
     }
@@ -243,7 +232,8 @@ class V8_EXPORT_PRIVATE FreeList {
  private:
   class FreeListCategoryIterator final {
    public:
-    FreeListCategoryIterator(FreeList* free_list, FreeListCategoryType type)
+    FreeListCategoryIterator(const FreeList* free_list,
+                             FreeListCategoryType type)
         : current_(free_list->categories_[type]) {}
 
     bool HasNext() const { return current_ != nullptr; }
@@ -293,11 +283,11 @@ class V8_EXPORT_PRIVATE FreeList {
                 kTinyObjectMaxSize * 2);
 
 #ifdef DEBUG
-  size_t SumFreeLists();
-  bool IsVeryLong();
+  size_t SumFreeLists() const;
+  bool IsVeryLong() const;
 #endif
 
-  void VerifyAvailable() {
+  void VerifyAvailable() const {
     DCHECK(IsVeryLong() || available_ == SumFreeLists());
   }
 
@@ -385,9 +375,6 @@ class V8_EXPORT_PRIVATE FreeList {
   }
 
   inline NormalPage* GetPageForCategoryType(FreeListCategoryType type);
-
-  size_t min_block_size_ = 0;
-  SmallBlocksMode small_blocks_mode_;
 
   // The cache is overallocated by one so that the last element is always
   // defined, and when updating the cache, we can always use cache[i+1] as long

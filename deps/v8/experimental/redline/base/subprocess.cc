@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -55,6 +56,34 @@ void SetNonBlocking(int fd) {
 }
 
 }  // namespace
+
+void DisableCoreDumps(pid_t pid) {
+  struct rlimit limit = {0, 0};
+  std::string reason;
+  if (prlimit(pid, RLIMIT_CORE, nullptr, &limit) != 0) {
+    reason = strerror(errno);
+  } else if (limit.rlim_max < kNoCoreDumpLimit) {
+    reason = "the hard limit is 0";
+  } else {
+    // Only the soft limit changes (see the header).
+    limit.rlim_cur = kNoCoreDumpLimit;
+    if (prlimit(pid, RLIMIT_CORE, &limit, nullptr) == 0) {
+      return;
+    }
+    reason = strerror(errno);
+  }
+  // One warning for each Redline process, not one for each child.
+  static std::atomic<bool> warned{false};
+  if (!warned.exchange(true)) {
+    REDLINE_WARN("subprocess",
+                 "cannot set RLIMIT_CORE of a child process to 1 (%s). If "
+                 "/proc/sys/kernel/core_pattern is a pipe, each crash of d8 "
+                 "waits for the core dump handler, and a crash can count as a "
+                 "timeout. Start Redline with a hard core limit of 1 or more, "
+                 "not with `ulimit -c 0`",
+                 reason.c_str());
+  }
+}
 
 SubprocessResult RunSubprocess(const std::vector<std::string>& argv,
                                int64_t timeout_ms,
@@ -135,8 +164,7 @@ SubprocessResult RunSubprocess(const std::vector<std::string>& argv,
   // No core dumps from children (they may crash on purpose). Setting this on
   // the child pid avoids racing with other threads or suppressing core dumps
   // for redline itself.
-  struct rlimit no_core = {0, 0};
-  prlimit(pid, RLIMIT_CORE, &no_core, nullptr);
+  DisableCoreDumps(pid);
   result.started = true;
   SetNonBlocking(out_pipe[0]);
   SetNonBlocking(err_pipe[0]);

@@ -561,7 +561,7 @@ class V8_GSL_POINTER Tagged<HeapObject> : public StrongTaggedBase {
     return is_null();
   }
 
-  Address address() const { return this->ptr() - kHeapObjectTag; }
+  constexpr Address address() const { return this->ptr() - kHeapObjectTag; }
 
  protected:
   V8_INLINE constexpr explicit Tagged(Address ptr) : Base(ptr) {}

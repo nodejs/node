@@ -121,9 +121,6 @@ class V8_EXPORT_PRIVATE WasmLoadElimination final
   Reduction ReduceWasmStructGet(Node* node);
   Reduction ReduceWasmStructSet(Node* node);
   Reduction ReduceWasmArrayLength(Node* node);
-  Reduction ReduceWasmArrayInitializeLength(Node* node);
-  Reduction ReduceStringPrepareForGetCodeunit(Node* node);
-  Reduction ReduceStringAsWtf16(Node* node);
   Reduction ReduceAnyConvertExtern(Node* node);
   Reduction ReduceEffectPhi(Node* node);
   Reduction ReduceStart(Node* node);

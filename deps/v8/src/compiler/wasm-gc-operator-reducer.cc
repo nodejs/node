@@ -35,12 +35,7 @@ Reduction WasmGCOperatorReducer::Reduce(Node* node) {
     case IrOpcode::kAssertNotNull:
       return ReduceAssertNotNull(node);
     case IrOpcode::kIsNull:
-    case IrOpcode::kIsNotNull:
       return ReduceCheckNull(node);
-    case IrOpcode::kWasmTypeCheck:
-      return ReduceWasmTypeCheck(node);
-    case IrOpcode::kWasmTypeCheckAbstract:
-      return ReduceWasmTypeCheckAbstract(node);
     case IrOpcode::kWasmTypeCast:
       return ReduceWasmTypeCast(node);
     case IrOpcode::kWasmTypeCastAbstract:
@@ -199,9 +194,8 @@ Reduction WasmGCOperatorReducer::ReduceWasmArrayLength(Node* node) {
                                    false);
 }
 
-// If the condition of this node's branch is a type check or a null check,
-// add the additional information about the type-checked node to the path
-// state.
+// If the condition of this node's branch is a null check, add the additional
+// nullability information about the checked node to the path state.
 Reduction WasmGCOperatorReducer::ReduceIf(Node* node, bool condition) {
   DCHECK(node->opcode() == IrOpcode::kIfTrue ||
          node->opcode() == IrOpcode::kIfFalse);
@@ -211,39 +205,17 @@ Reduction WasmGCOperatorReducer::ReduceIf(Node* node, bool condition) {
   if (!IsReduced(branch)) return NoChange();
   ControlPathTypes parent_state = GetState(branch);
   Node* condition_node = NodeProperties::GetValueInput(branch, 0);
-  switch (condition_node->opcode()) {
-    case IrOpcode::kWasmTypeCheck:
-    case IrOpcode::kWasmTypeCheckAbstract: {
-      if (!condition) break;
-      Node* object = NodeProperties::GetValueInput(condition_node, 0);
-      wasm::TypeInModule object_type = ObjectTypeFromContext(object, branch);
-      if (object_type.type.is_uninhabited()) return NoChange();
-
-      wasm::ValueType to_type =
-          OpParameter<WasmTypeCheckConfig>(condition_node->op()).to;
-
-      wasm::TypeInModule new_type =
-          wasm::Intersection(object_type.type, to_type, module_);
-      return UpdateNodeAndAliasesTypes(node, parent_state, object, new_type,
-                                       true);
-    }
-    case IrOpcode::kIsNull:
-    case IrOpcode::kIsNotNull: {
-      Node* object = NodeProperties::GetValueInput(condition_node, 0);
-      Node* control = NodeProperties::GetControlInput(condition_node);
-      wasm::TypeInModule object_type = ObjectTypeFromContext(object, control);
-      if (object_type.type.is_uninhabited()) return NoChange();
-      // If the checked value is null, narrow the type to the corresponding
-      // null type, otherwise to a non-null reference.
-      bool is_null =
-          condition == (condition_node->opcode() == IrOpcode::kIsNull);
-      object_type.type = is_null ? wasm::ToNullSentinel(object_type)
+  if (condition_node->opcode() == IrOpcode::kIsNull) {
+    Node* object = NodeProperties::GetValueInput(condition_node, 0);
+    Node* control = NodeProperties::GetControlInput(condition_node);
+    wasm::TypeInModule object_type = ObjectTypeFromContext(object, control);
+    if (object_type.type.is_uninhabited()) return NoChange();
+    // If the checked value is null, narrow the type to the corresponding
+    // null type, otherwise to a non-null reference.
+    object_type.type = condition ? wasm::ToNullSentinel(object_type)
                                  : object_type.type.AsNonNull();
-      return UpdateNodeAndAliasesTypes(node, parent_state, object, object_type,
-                                       true);
-    }
-    default:
-      break;
+    return UpdateNodeAndAliasesTypes(node, parent_state, object, object_type,
+                                     true);
   }
   return TakeStatesFromFirstControl(node);
 }
@@ -298,8 +270,7 @@ Reduction WasmGCOperatorReducer::ReduceAssertNotNull(Node* node) {
 }
 
 Reduction WasmGCOperatorReducer::ReduceCheckNull(Node* node) {
-  DCHECK(node->opcode() == IrOpcode::kIsNull ||
-         node->opcode() == IrOpcode::kIsNotNull);
+  DCHECK_EQ(node->opcode(), IrOpcode::kIsNull);
   Node* object = NodeProperties::GetValueInput(node, 0);
   Node* control = NodeProperties::GetControlInput(node);
 
@@ -308,20 +279,14 @@ Reduction WasmGCOperatorReducer::ReduceCheckNull(Node* node) {
 
   // Optimize the check away if the argument is known to be non-null.
   if (object_type.type.is_non_nullable()) {
-    ReplaceWithValue(node,
-                     SetType(gasm_.Int32Constant(
-                                 node->opcode() == IrOpcode::kIsNull ? 0 : 1),
-                             wasm::kWasmI32));
+    ReplaceWithValue(node, SetType(gasm_.Int32Constant(0), wasm::kWasmI32));
     node->Kill();
     return Replace(object);  // Irrelevant replacement.
   }
 
   // Optimize the check away if the argument is known to be null.
   if (object->opcode() == IrOpcode::kNull) {
-    ReplaceWithValue(node,
-                     SetType(gasm_.Int32Constant(
-                                 node->opcode() == IrOpcode::kIsNull ? 1 : 0),
-                             wasm::kWasmI32));
+    ReplaceWithValue(node, SetType(gasm_.Int32Constant(1), wasm::kWasmI32));
     node->Kill();
     return Replace(object);  // Irrelevant replacement.
   }
@@ -496,121 +461,6 @@ Reduction WasmGCOperatorReducer::ReduceWasmTypeCastAbstract(Node* node) {
 
   return UpdateNodeAndAliasesTypes(node, GetState(control), node, new_type,
                                    false);
-}
-
-Reduction WasmGCOperatorReducer::ReduceWasmTypeCheck(Node* node) {
-  DCHECK_EQ(node->opcode(), IrOpcode::kWasmTypeCheck);
-  Node* object = NodeProperties::GetValueInput(node, 0);
-  Node* rtt = NodeProperties::GetValueInput(node, 1);
-  Node* effect = NodeProperties::GetEffectInput(node);
-  Node* control = NodeProperties::GetControlInput(node);
-
-  wasm::TypeInModule object_type = ObjectTypeFromContext(object, control);
-  if (object_type.type.is_uninhabited()) return NoChange();
-  if (InDeadBranch(rtt)) return NoChange();
-  wasm::TypeInModule rtt_type = NodeProperties::GetType(rtt).AsWasm();
-  DCHECK_EQ(object_type.module, rtt_type.module);
-
-  if (wasm::IsHeapSubtypeOf(object_type.type.heap_type(),
-                            rtt_type.type.heap_type(), object_type.module)) {
-    bool null_succeeds =
-        OpParameter<WasmTypeCheckConfig>(node->op()).to.is_nullable();
-    // Type cast will fail only on null.
-    gasm_.InitializeEffectControl(effect, control);
-    Node* condition = SetType(object_type.type.is_nullable() && !null_succeeds
-                                  ? gasm_.IsNotNull(object, object_type.type)
-                                  : gasm_.Int32Constant(1),
-                              wasm::kWasmI32);
-    ReplaceWithValue(node, condition);
-    node->Kill();
-    return Replace(condition);
-  }
-
-  if (wasm::HeapTypesUnrelated(object_type.type.heap_type(),
-                               rtt_type.type.heap_type(), object_type.module)) {
-    bool null_succeeds =
-        OpParameter<WasmTypeCheckConfig>(node->op()).to.is_nullable();
-    Node* condition = nullptr;
-    if (null_succeeds && object_type.type.is_nullable()) {
-      // The cast only succeeds in case of null.
-      gasm_.InitializeEffectControl(effect, control);
-      condition =
-          SetType(gasm_.IsNull(object, object_type.type), wasm::kWasmI32);
-    } else {
-      // The cast never succeeds.
-      condition = SetType(gasm_.Int32Constant(0), wasm::kWasmI32);
-    }
-    ReplaceWithValue(node, condition);
-    node->Kill();
-    return Replace(condition);
-  }
-
-  // TODO(12166): Think about modules below if we have cross-module inlining.
-
-  // Update the from-type in the type cast.
-  WasmTypeCheckConfig current_config =
-      OpParameter<WasmTypeCheckConfig>(node->op());
-  NodeProperties::ChangeOp(node, gasm_.simplified()->WasmTypeCheck(
-                                     {object_type.type, current_config.to,
-                                      current_config.exactness}));
-
-  return TakeStatesFromFirstControl(node);
-}
-
-Reduction WasmGCOperatorReducer::ReduceWasmTypeCheckAbstract(Node* node) {
-  DCHECK_EQ(node->opcode(), IrOpcode::kWasmTypeCheckAbstract);
-  Node* object = NodeProperties::GetValueInput(node, 0);
-  Node* effect = NodeProperties::GetEffectInput(node);
-  Node* control = NodeProperties::GetControlInput(node);
-  WasmTypeCheckConfig config = OpParameter<WasmTypeCheckConfig>(node->op());
-
-  wasm::TypeInModule object_type = ObjectTypeFromContext(object, control);
-  if (object_type.type.is_uninhabited()) return NoChange();
-  const bool null_succeeds = config.to.is_nullable();
-
-  if (wasm::IsHeapSubtypeOf(object_type.type.heap_type(), config.to.heap_type(),
-                            object_type.module)) {
-    // Type cast will fail only on null.
-    gasm_.InitializeEffectControl(effect, control);
-    Node* condition = SetType(object_type.type.is_nullable() && !null_succeeds
-                                  ? gasm_.IsNotNull(object, object_type.type)
-                                  : gasm_.Int32Constant(1),
-                              wasm::kWasmI32);
-    ReplaceWithValue(node, condition);
-    node->Kill();
-    return Replace(condition);
-  }
-
-  // This can never result from user code, only from internal shortcuts,
-  // e.g. when using externrefs as strings.
-  const bool implicit_internalize =
-      config.from.AsNullable() == wasm::kWasmExternRef &&
-      wasm::IsHeapSubtypeOf(config.to.heap_type(), wasm::kWasmAnyRef,
-                            object_type.module);
-  if (!implicit_internalize &&
-      wasm::HeapTypesUnrelated(object_type.type.heap_type(),
-                               config.to.heap_type(), object_type.module)) {
-    Node* condition = nullptr;
-    if (null_succeeds && object_type.type.is_nullable()) {
-      // The cast only succeeds in case of null.
-      gasm_.InitializeEffectControl(effect, control);
-      condition =
-          SetType(gasm_.IsNull(object, object_type.type), wasm::kWasmI32);
-    } else {
-      // The cast never succeeds.
-      condition = SetType(gasm_.Int32Constant(0), wasm::kWasmI32);
-    }
-    ReplaceWithValue(node, condition);
-    node->Kill();
-    return Replace(condition);
-  }
-
-  // Update the from-type in the type cast.
-  NodeProperties::ChangeOp(
-      node, gasm_.simplified()->WasmTypeCheckAbstract(
-                {object_type.type, config.to, config.exactness}));
-
-  return TakeStatesFromFirstControl(node);
 }
 
 void WasmGCOperatorReducer::UpdateSourcePosition(Node* new_node,

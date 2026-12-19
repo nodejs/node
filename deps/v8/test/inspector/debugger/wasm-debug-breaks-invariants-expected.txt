@@ -1,0 +1,18 @@
+Tests ExecuteWasmDebugBreaks invariants.
+
+Running test: testDisableBreaksInEvaluate
+Evaluating Wasm with disableBreaks: true
+Paused reasons after disableBreaks: []
+Evaluating Wasm normally (break_on_entry preserved)
+Paused reasons after normal eval: ["instrumentation"]
+
+Running test: testPauseAfterInstrumentation
+Paused reasons: ["instrumentation","other"]
+
+Running test: testPauseOnNextCallSkipsBlackboxedWasm
+Paused in function: jsTarget
+
+Running test: testNeverPauseHereWhileStepping
+Subcase A pauses: ["other","step"]
+Subcase B pauses: ["other","step"]
+Subcase C exception paused with multiple false breakpoints: false

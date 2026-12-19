@@ -47,6 +47,11 @@ V8_INLINE void CheckMemoryIsZero(const void* address, size_t size) {
 #define CPPGC_SHOULD_ZAP_MEMORY 0
 #endif
 
+// Free memory can only be purged when zapping and inaccessibility checks are
+// disabled, because zapping or verifying free ranges would otherwise fault
+// purged pages back in or crash on decommitted memory.
+constexpr bool CanPurgeMemory() { return !CPPGC_SHOULD_ZAP_MEMORY; }
+
 // Together `SetMemoryAccessible()` and `SetMemoryInaccessible()` form the
 // memory access model for allocation and free.
 
@@ -56,28 +61,11 @@ void SetMemoryAccessible(void* address, size_t size);
 void SetMemoryInaccessible(void* address, size_t size);
 void CheckMemoryIsInaccessible(const void* address, size_t size);
 
-constexpr bool CheckMemoryIsInaccessibleIsNoop() {
-#if defined(V8_USE_MEMORY_SANITIZER)
-
-  return true;
-
-#elif defined(V8_USE_ADDRESS_SANITIZER)
-
-  return false;
-
-#else  // Debug builds.
-
-  return false;
-
-#endif  // Debug builds.
-}
-
 #else
 
 // Nothing to be done for release builds.
 V8_INLINE void SetMemoryAccessible(void* address, size_t size) {}
 V8_INLINE void CheckMemoryIsInaccessible(const void* address, size_t size) {}
-constexpr bool CheckMemoryIsInaccessibleIsNoop() { return true; }
 
 V8_INLINE void SetMemoryInaccessible(void* address, size_t size) {
   memset(address, 0, size);

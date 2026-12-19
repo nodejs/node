@@ -219,6 +219,8 @@ class ABSL_ATTRIBUTE_VIEW Span {
   static constexpr size_type npos = static_cast<size_type>(-1);
 
   constexpr Span() noexcept : Span(nullptr, 0) {}
+
+  ABSL_ATTRIBUTE_UNSAFE_CONTAINER_CONSTRUCTOR
   constexpr Span(pointer array ABSL_ATTRIBUTE_LIFETIME_BOUND,
                  size_type length) noexcept
       : ptr_(array), len_(length) {}
@@ -237,7 +239,9 @@ class ABSL_ATTRIBUTE_VIEW Span {
   explicit Span(
       V& v
           ABSL_ATTRIBUTE_LIFETIME_BOUND) noexcept  // NOLINT(runtime/references)
-      : Span(span_internal::GetData(v), v.size()) {}
+      // SAFETY: `GetData(v)` and `v.size()` describe the same contiguous
+      // container `v`.
+      : ABSL_UNSAFE_BUFFERS(Span(span_internal::GetData(v), v.size())) {}
 
   // Implicit reference constructor for a read-only `Span<const T>` type
   template <typename V, typename = EnableIfConvertibleFrom<V>,
@@ -245,7 +249,9 @@ class ABSL_ATTRIBUTE_VIEW Span {
             typename = span_internal::EnableIfNotIsView<V>>
   // NOLINTNEXTLINE(google-explicit-constructor)
   constexpr Span(const V& v ABSL_ATTRIBUTE_LIFETIME_BOUND) noexcept
-      : Span(span_internal::GetData(v), v.size()) {}
+      // SAFETY: `GetData(v)` and `v.size()` describe the same contiguous
+      // container `v`.
+      : ABSL_UNSAFE_BUFFERS(Span(span_internal::GetData(v), v.size())) {}
 
   // Overloads of the above two functions that are only enabled for view types.
   // This is so we can drop the ABSL_ATTRIBUTE_LIFETIME_BOUND annotation. These
@@ -255,12 +261,16 @@ class ABSL_ATTRIBUTE_VIEW Span {
             typename = EnableIfValueIsMutable<V>,
             span_internal::EnableIfIsView<V> = 0>
   explicit Span(V& v) noexcept  // NOLINT(runtime/references)
-      : Span(span_internal::GetData(v), v.size()) {}
+      // SAFETY: `GetData(v)` and `v.size()` describe the same contiguous view
+      // `v`.
+      : ABSL_UNSAFE_BUFFERS(Span(span_internal::GetData(v), v.size())) {}
   template <typename V, typename = EnableIfConvertibleFrom<V>,
             typename = EnableIfValueIsConst<V>,
             span_internal::EnableIfIsView<V> = 0>
   constexpr Span(const V& v) noexcept  // NOLINT(google-explicit-constructor)
-      : Span(span_internal::GetData(v), v.size()) {}
+      // SAFETY: `GetData(v)` and `v.size()` describe the same contiguous view
+      // `v`.
+      : ABSL_UNSAFE_BUFFERS(Span(span_internal::GetData(v), v.size())) {}
 
   // Implicit constructor from an initializer list, making it possible to pass a
   // brace-enclosed initializer list to a function expecting a `Span`. Such
@@ -301,7 +311,8 @@ class ABSL_ATTRIBUTE_VIEW Span {
             typename = EnableIfValueIsConst<LazyT>>
   Span(std::initializer_list<value_type> v
            ABSL_ATTRIBUTE_LIFETIME_BOUND) noexcept  // NOLINT(runtime/explicit)
-      : Span(v.begin(), v.size()) {}
+      // SAFETY: `v.begin()` and `v.size()` describe the backing array of `v`.
+      : ABSL_UNSAFE_BUFFERS(Span(v.begin(), v.size())) {}
 
   // Accessors
 
@@ -459,8 +470,12 @@ class ABSL_ATTRIBUTE_VIEW Span {
   //   absl::MakeSpan(vec).subspan(4);     // {}
   //   absl::MakeSpan(vec).subspan(5);     // throws std::out_of_range
   constexpr Span subspan(size_type pos = 0, size_type len = npos) const {
-    return (pos <= size()) ? Span(data() + pos, (std::min)(size() - pos, len))
-                           : (ThrowStdOutOfRange("pos > size()"), Span());
+    // SAFETY: `pos <= size()`, so `data() + pos` and `min(size() - pos, len)`
+    // stay within `[data(), data() + size())`.
+    return (pos <= size())
+               ? ABSL_UNSAFE_BUFFERS(
+                     Span(data() + pos, (std::min)(size() - pos, len)))
+               : (ThrowStdOutOfRange("pos > size()"), Span());
   }
 
   // Span::first()
@@ -475,7 +490,8 @@ class ABSL_ATTRIBUTE_VIEW Span {
   //   absl::MakeSpan(vec).first(3);  // {10, 11, 12}
   //   absl::MakeSpan(vec).first(5);  // throws std::out_of_range
   constexpr Span first(size_type len) const {
-    return (len <= size()) ? Span(data(), len)
+    // SAFETY: `len <= size()` ensures `[data(), data() + len)` is in bounds.
+    return (len <= size()) ? ABSL_UNSAFE_BUFFERS(Span(data(), len))
                            : (ThrowStdOutOfRange("len > size()"), Span());
   }
 
@@ -491,8 +507,11 @@ class ABSL_ATTRIBUTE_VIEW Span {
   //   absl::MakeSpan(vec).last(3);  // {11, 12, 13}
   //   absl::MakeSpan(vec).last(5);  // throws std::out_of_range
   constexpr Span last(size_type len) const {
-    return (len <= size()) ? Span(size() - len + data(), len)
-                           : (ThrowStdOutOfRange("len > size()"), Span());
+    // SAFETY: `len <= size()` ensures `[data() + (size() - len), data() +
+    // size())` is in bounds.
+    return (len <= size())
+               ? ABSL_UNSAFE_BUFFERS(Span(size() - len + data(), len))
+               : (ThrowStdOutOfRange("len > size()"), Span());
   }
 
   // Support for absl::Hash.
@@ -716,14 +735,15 @@ constexpr bool operator>=(Span<T> a, const U& b) {
 // or pass the container directly instead of using `&v[0]` or `&v[v.size()]`.
 //
 template <int&... ExplicitArgumentBarrier, typename T>
-constexpr Span<T> MakeSpan(T* absl_nullable ptr ABSL_ATTRIBUTE_LIFETIME_BOUND,
-                           size_t size) noexcept {
+ABSL_ATTRIBUTE_UNSAFE_CONTAINER_CONSTRUCTOR constexpr Span<T> MakeSpan(
+    T* absl_nullable ptr ABSL_ATTRIBUTE_LIFETIME_BOUND, size_t size) noexcept {
   return Span<T>(ptr, size);
 }
 
 template <int&... ExplicitArgumentBarrier, typename T>
-Span<T> MakeSpan(T* absl_nullable begin ABSL_ATTRIBUTE_LIFETIME_BOUND,
-                 T* absl_nullable end) noexcept {
+ABSL_ATTRIBUTE_UNSAFE_CONTAINER_CONSTRUCTOR Span<T> MakeSpan(
+    T* absl_nullable begin ABSL_ATTRIBUTE_LIFETIME_BOUND,
+    T* absl_nullable end) noexcept {
   absl::base_internal::HardeningAssertLE(begin, end);
   return Span<T>(begin, static_cast<size_t>(end - begin));
 }
@@ -733,7 +753,8 @@ constexpr auto MakeSpan(C& c) noexcept  // NOLINT(runtime/references)
     -> std::enable_if_t<span_internal::IsView<C>::value,
                         decltype(absl::MakeSpan(span_internal::GetData(c),
                                                 c.size()))> {
-  return MakeSpan(span_internal::GetData(c), c.size());
+  // SAFETY: `GetData(c)` and `c.size()` describe the same contiguous view `c`.
+  return ABSL_UNSAFE_BUFFERS(MakeSpan(span_internal::GetData(c), c.size()));
 }
 
 template <int&... ExplicitArgumentBarrier, typename C>
@@ -742,7 +763,9 @@ constexpr auto MakeSpan(
     -> std::enable_if_t<!span_internal::IsView<C>::value,
                         decltype(absl::MakeSpan(span_internal::GetData(c),
                                                 c.size()))> {
-  return MakeSpan(span_internal::GetData(c), c.size());
+  // SAFETY: `GetData(c)` and `c.size()` describe the same contiguous container
+  // `c`.
+  return ABSL_UNSAFE_BUFFERS(MakeSpan(span_internal::GetData(c), c.size()));
 }
 
 template <int&... ExplicitArgumentBarrier, typename T, size_t N>
@@ -776,31 +799,39 @@ constexpr Span<T> MakeSpan(
 //   ProcessInts(absl::MakeConstSpan(std::vector<int>{ 0, 0, 0 }));
 //
 template <int&... ExplicitArgumentBarrier, typename T>
-constexpr Span<const T> MakeConstSpan(
-    T* absl_nullable ptr ABSL_ATTRIBUTE_LIFETIME_BOUND, size_t size) noexcept {
+ABSL_ATTRIBUTE_UNSAFE_CONTAINER_CONSTRUCTOR constexpr Span<const T>
+MakeConstSpan(T* absl_nullable ptr ABSL_ATTRIBUTE_LIFETIME_BOUND,
+              size_t size) noexcept {
   return Span<const T>(ptr, size);
 }
 
 template <int&... ExplicitArgumentBarrier, typename T>
-Span<const T> MakeConstSpan(T* absl_nullable begin
-                                ABSL_ATTRIBUTE_LIFETIME_BOUND,
-                            T* absl_nullable end) noexcept {
+ABSL_ATTRIBUTE_UNSAFE_CONTAINER_CONSTRUCTOR Span<const T> MakeConstSpan(
+    T* absl_nullable begin ABSL_ATTRIBUTE_LIFETIME_BOUND,
+    T* absl_nullable end) noexcept {
   absl::base_internal::HardeningAssertLE(begin, end);
   return Span<const T>(begin, end - begin);
 }
 
 template <int&... ExplicitArgumentBarrier, typename C>
 constexpr auto MakeConstSpan(const C& c) noexcept
-    -> std::enable_if_t<span_internal::IsView<C>::value,
-                        decltype(MakeSpan(c))> {
-  return MakeSpan(c);
+    -> std::enable_if_t<
+        span_internal::IsView<C>::value,
+        decltype(absl::MakeConstSpan(span_internal::GetData(c), c.size()))> {
+  // SAFETY: `GetData(c)` and `c.size()` describe the same contiguous view `c`.
+  return ABSL_UNSAFE_BUFFERS(
+      MakeConstSpan(span_internal::GetData(c), c.size()));
 }
 
 template <int&... ExplicitArgumentBarrier, typename C>
 constexpr auto MakeConstSpan(const C& c ABSL_ATTRIBUTE_LIFETIME_BOUND) noexcept
-    -> std::enable_if_t<!span_internal::IsView<C>::value,
-                        decltype(MakeSpan(c))> {
-  return MakeSpan(c);
+    -> std::enable_if_t<
+        !span_internal::IsView<C>::value,
+        decltype(absl::MakeConstSpan(span_internal::GetData(c), c.size()))> {
+  // SAFETY: `GetData(c)` and `c.size()` describe the same contiguous container
+  // `c`.
+  return ABSL_UNSAFE_BUFFERS(
+      MakeConstSpan(span_internal::GetData(c), c.size()));
 }
 
 template <int&... ExplicitArgumentBarrier, typename T, size_t N>

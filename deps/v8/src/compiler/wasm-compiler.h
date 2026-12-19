@@ -14,7 +14,6 @@
 
 // Clients of this interface shouldn't depend on lots of compiler internals.
 // Do not include anything else from src/compiler here!
-#include "src/codegen/compiler.h"
 #include "src/compiler/wasm-compiler-definitions.h"
 #include "src/runtime/runtime.h"
 #include "src/wasm/function-body-decoder.h"
@@ -39,7 +38,7 @@ class SourcePositionTable;
 
 namespace wasm {
 class WireBytesStorage;
-enum Suspend : int;
+enum Suspend : uint8_t;
 enum CallOrigin { kCalledFromWasm, kCalledFromJS };
 }  // namespace wasm
 
@@ -61,9 +60,9 @@ wasm::WasmCompilationResult CompileWasmCapiCallWrapper(
 wasm::WasmCompilationResult CompileWasmJSFastCallWrapper(
     const wasm::CanonicalSig*, DirectHandle<JSReceiver> callable);
 
-// Returns a TurboshaftCompilationJob object for a JS to Wasm wrapper.
-std::unique_ptr<OptimizedCompilationJob> NewJSToWasmCompilationJob(
-    Isolate* isolate, const wasm::CanonicalSig* sig);
+// Compiles a JS-to-Wasm wrapper synchronously.
+DirectHandle<Code> CompileJSToWasmWrapper(Isolate* isolate,
+                                          const wasm::CanonicalSig* sig);
 
 // Compiles a stub with C++ linkage, to be called from Execution::CallWasm,
 // which knows how to feed it its parameters.
@@ -104,7 +103,9 @@ bool TryWasmInlining(int fct_index, wasm::NativeModule* native_module,
 
 void BuildInlinedJSToWasmWrapper(Zone* zone, MachineGraph* mcgraph,
                                  const wasm::CanonicalSig* signature,
-                                 Isolate* isolate, Node* frame_state);
+                                 Isolate* isolate, Node* frame_state,
+                                 Handle<TrustedObject> implicit_arg,
+                                 WasmCodePointer call_target);
 
 AssemblerOptions WasmAssemblerOptions();
 AssemblerOptions WasmStubAssemblerOptions();

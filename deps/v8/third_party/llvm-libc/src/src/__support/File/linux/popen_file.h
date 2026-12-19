@@ -18,6 +18,7 @@
 #include "src/__support/File/file.h"
 #include "src/__support/File/file_mode.h"
 #include "src/__support/File/linux/file.h"
+#include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/threads/mutex.h"
 
@@ -26,7 +27,7 @@ namespace LIBC_NAMESPACE_DECL {
 // A LinuxFile connected to a pipe to a child process created by popen. Open
 // popen streams are kept on their own list, so that each new popen child can
 // close the streams of earlier popen calls.
-class PopenFile : public LinuxFile {
+class PopenFile : public CustomFile {
   pid_t pid = -1;
   PopenFile *popen_prev = nullptr;
   PopenFile *popen_next = nullptr;
@@ -34,24 +35,30 @@ class PopenFile : public LinuxFile {
   static PopenFile *popen_list;
   static Mutex popen_list_lock;
 
-  // Removes |f| from the popen list, then closes and frees it like a
-  // LinuxFile. This does not wait for the child process.
+  // Removes |f| from the popen list and closes its pipe descriptor without
+  // freeing |f|. This does not wait for the child process.
   static int popen_file_close(File *f);
+  static void popen_file_destroy(File *f);
+
+  static constexpr File::Ops POPEN_FILE_OPS{
+      &FilePlatform::write, &FilePlatform::read, &FilePlatform::seek,
+      &popen_file_close, &popen_file_destroy};
 
 public:
-  PopenFile(int file_descriptor, uint8_t *buffer, size_t buffer_size,
-            int buffer_mode, bool owned, FileMode mode)
-      : LinuxFile(file_descriptor, buffer, buffer_size, buffer_mode, owned,
-                  mode, &popen_file_close) {}
+  LIBC_INLINE PopenFile(int file_descriptor, uint8_t *buffer,
+                        size_t buffer_size, int buffer_mode, bool owned,
+                        FileMode mode)
+      : CustomFile(&POPEN_FILE_OPS, buffer, buffer_size, buffer_mode, owned,
+                   mode, file_descriptor) {}
 
-  pid_t get_pid() const { return pid; }
-  void set_pid(pid_t new_pid) { pid = new_pid; }
+  LIBC_INLINE pid_t get_pid() const { return pid; }
+  LIBC_INLINE void set_pid(pid_t new_pid) { pid = new_pid; }
 
   // The popen list lock must be held while calling the *_unlocked functions
   // below. popen holds it from before forking until the new stream is on the
   // list, so that the child sees a consistent list.
-  static void lock_popen_list() { popen_list_lock.lock(); }
-  static void unlock_popen_list() { popen_list_lock.unlock(); }
+  LIBC_INLINE static void lock_popen_list() { popen_list_lock.lock(); }
+  LIBC_INLINE static void unlock_popen_list() { popen_list_lock.unlock(); }
 
   // Adds |f| to the popen list.
   static void add_to_popen_list_unlocked(PopenFile *f);

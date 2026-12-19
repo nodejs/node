@@ -1704,6 +1704,93 @@ TEST_F(MacroAssemblerTest, DeoptExitSizeIsFixed) {
   }
 }
 
+namespace {
+
+// Exposes Assembler's protected trampoline-pool state, which the tests below
+// need in order to observe the pool deadline accounting.
+class TrampolinePoolMacroAssemblerForTest : public MacroAssembler {
+ public:
+  using MacroAssembler::MacroAssembler;
+  bool trampoline_was_emitted() const { return is_trampoline_emitted(); }
+};
+
+}  // namespace
+
+// Regression test for the trampoline-pool deadline accounting asymmetry
+// (crbug.com/586219099).
+TEST_F(MacroAssemblerTest, TrampolinePoolDeadlineDriftWithDdFirstLink) {
+  Isolate* isolate = i_isolate();
+  HandleScope scope(isolate);
+  TrampolinePoolMacroAssemblerForTest masm(
+      isolate, v8::internal::CodeObjectRequired{false});
+
+  constexpr int kIterations =
+      Assembler::kMaxBranchOffset / (3 * kInstrSize) + 1024;
+
+  Label outer;
+  __ Branch(&outer);
+
+  std::unique_ptr<Label[]> labels(new Label[kIterations]);
+  for (int i = 0; i < kIterations; ++i) {
+    __ dd(&labels[i]);
+    __ Branch(&labels[i]);
+    __ bind(&labels[i]);
+  }
+
+  // The generated code is now well beyond the 16-bit branch range ...
+  CHECK_GT(masm.pc_offset(), Assembler::kMaxBranchOffset);
+  // ... so an assembler with balanced accounting must already have emitted a
+  // trampoline pool for the still-unbound `outer`.
+  ASSERT_TRUE(masm.trampoline_was_emitted());
+
+  // The second link of `outer`, far outside the reach of its own first link.
+  // MacroAssembler::Branch() falls back to a long branch (an inverted short
+  // branch) when the pool has been emitted.
+  Label far_link;
+  __ bind(&far_link);
+  __ Branch(&outer, eq, a0, Operand(a0));
+  EXPECT_GT(masm.SizeOfCodeGeneratedSince(&far_link), 2 * kInstrSize);
+  __ bind(&outer);
+}
+
+// Regression test for the daddiu link decoding in Assembler::target_at().
+//
+// The generated function stores the address it materializes for `target` into
+// out[0] and out[1]; both must be the address of the label.
+TEST_F(MacroAssemblerTest, LoadAddressPCRelativeBackwardLinkChain) {
+  Isolate* isolate = i_isolate();
+  HandleScope scope(isolate);
+
+  auto buffer = AllocateAssemblerBuffer();
+  MacroAssembler masm(isolate, v8::internal::CodeObjectRequired{false},
+                      buffer->CreateView());
+
+  Label target;
+  // void f(Address* out);
+  __ LoadAddressPCRelative(a4, &target);
+  __ Sd(a4, MemOperand(a0, 0));
+  // The second load links the still unbound label again, this time from a
+  // position behind it.
+  __ LoadAddressPCRelative(a5, &target);
+  __ Sd(a5, MemOperand(a0, kSystemPointerSize));
+
+  __ bind(&target);
+  __ Ret();
+
+  CodeDesc desc;
+  masm.GetCode(isolate, &desc);
+  buffer->MakeExecutable();
+
+  const Address expected =
+      reinterpret_cast<Address>(buffer->start()) + target.pos();
+  Address out[2] = {kNullAddress, kNullAddress};
+  auto f = GeneratedCode<void, Address*>::FromBuffer(isolate, buffer->start());
+  f.Call(out);
+
+  CHECK_EQ(expected, out[0]);
+  CHECK_EQ(expected, out[1]);
+}
+
 #undef __
 
 }  // namespace internal

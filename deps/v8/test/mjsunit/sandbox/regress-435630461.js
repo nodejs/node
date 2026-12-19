@@ -7,9 +7,10 @@
 const kHeapObjectTag = 1;
 const kSandboxedPointerShift = 24n;
 const kMaxSafeBufferSizeForSandbox = 32 * 1024 * 1024 * 1024 - 1;
-const kMapOffset = 0;
-const kBackingStoreOffset = 36;
-const kExternalPointerOffset = 48;
+const kJSTypedArrayType = Sandbox.getInstanceTypeIdFor('JS_TYPED_ARRAY_TYPE');
+const kMapOffset = Sandbox.getFieldOffset(kJSTypedArrayType, 'map');
+const kExternalPointerOffset =
+    Sandbox.getFieldOffset(kJSTypedArrayType, 'external_pointer');
 const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 const getPtr = (obj) => Sandbox.getAddressOf(obj) + kHeapObjectTag;
 const getField = (obj, offset) => memory.getUint32(getPtr(obj) + offset - kHeapObjectTag, true);

@@ -20,6 +20,7 @@
 #include <cstring>
 #include <iterator>
 #include <string>
+#include <utility>
 
 #include "gtest/gtest.h"
 #include "absl/base/macros.h"
@@ -208,6 +209,18 @@ TEST(AsciiStrTo, Lower) {
   absl::AsciiStrToLower(&mutable_str);
   EXPECT_EQ("_`?@[{amnopqrstuvwxyz", mutable_str);
 
+  for (const auto& [input, expected] :
+       {std::pair<std::string, std::string>{"", ""},
+        {"ABCDEF", "abcdef"},
+        {"ABCDEFGHIJKLMNO", "abcdefghijklmno"},
+        {"ABCDEFGHIJKLMNOP", "abcdefghijklmnop"}}) {
+    std::string s = input;
+    absl::AsciiStrToLower(&s);
+    EXPECT_EQ(expected, s);
+  }
+  EXPECT_EQ("abcdefghijklmnopqrstuvwxyz1!a",
+            absl::AsciiStrToLower(std::string(long_str)));
+
   char mutable_buf[] = "Mutable";
   std::transform(mutable_buf, mutable_buf + strlen(mutable_buf),
                  mutable_buf, absl::ascii_tolower);
@@ -231,6 +244,22 @@ TEST(AsciiStrTo, Upper) {
   // An empty `string_view` specifically exercises the case where a null data
   // pointer is passed to internal functions.
   EXPECT_EQ("", absl::AsciiStrToUpper(absl::string_view()));
+
+  std::string mutable_str("_`?@[{amnopqrstuvwxyz");
+  absl::AsciiStrToUpper(&mutable_str);
+  EXPECT_EQ("_`?@[{AMNOPQRSTUVWXYZ", mutable_str);
+
+  for (const auto& [input, expected] :
+       {std::pair<std::string, std::string>{"", ""},
+        {"abcdef", "ABCDEF"},
+        {"abcdefghijklmno", "ABCDEFGHIJKLMNO"},
+        {"abcdefghijklmnop", "ABCDEFGHIJKLMNOP"}}) {
+    std::string s = input;
+    absl::AsciiStrToUpper(&s);
+    EXPECT_EQ(expected, s);
+  }
+  EXPECT_EQ("ABCDEFGHIJKLMNOPQRSTUVWXYZ1!A",
+            absl::AsciiStrToUpper(std::string(long_str)));
 
   char mutable_buf[] = "Mutable";
   std::transform(mutable_buf, mutable_buf + strlen(mutable_buf),
@@ -350,6 +379,8 @@ TEST(RemoveExtraAsciiWhitespace, InPlace) {
                           "'Eeeeep!  \n Newlines!\n",
                           "nospaces",
                           "",
+                          "   ",
+                          "\t  \n\f\r\v\n",
                           "\n\t a\t\n\nb \t\n"};
 
   const char* outputs[] = {
@@ -360,6 +391,8 @@ TEST(RemoveExtraAsciiWhitespace, InPlace) {
       "Whitespace in middle",
       "'Eeeeep! Newlines!",
       "nospaces",
+      "",
+      "",
       "",
       "a\nb",
   };

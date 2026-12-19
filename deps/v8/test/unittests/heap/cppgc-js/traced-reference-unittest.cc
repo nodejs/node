@@ -11,10 +11,13 @@
 #include "include/v8-traced-handle.h"
 #include "src/api/api-inl.h"
 #include "src/base/platform/platform.h"
+#include "src/execution/isolate-inl.h"
 #include "src/handles/global-handles.h"
+#include "src/handles/traced-handles.h"
 #include "src/heap/cppgc-internal/marker.h"
 #include "src/heap/cppgc-internal/visitor.h"
 #include "src/heap/cppgc-js/cpp-heap.h"
+#include "src/heap/cppgc-js/unified-heap-marking-state-inl.h"
 #include "src/heap/marking-state-inl.h"
 #include "test/unittests/heap/cppgc-js/unified-heap-utils.h"
 #include "test/unittests/heap/heap-utils.h"
@@ -488,15 +491,17 @@ namespace {
 class ConcurrentMarkerThread final : public v8::base::Thread {
  public:
   ConcurrentMarkerThread(
-      cppgc::Visitor& visitor,
+      Isolate* isolate, cppgc::Visitor& visitor,
       const std::vector<v8::TracedReference<v8::Object>>& refs,
       std::atomic<bool>& stop)
       : v8::base::Thread(Options("ConcurrentMarkerThread")),
+        isolate_(isolate),
         visitor_(visitor),
         refs_(refs),
         stop_(stop) {}
 
   void Run() override {
+    SetCurrentIsolateScope isolate_scope(isolate_);
     while (!stop_.load(std::memory_order_relaxed)) {
       for (const auto& ref : refs_) {
         visitor_.Trace(ref);
@@ -505,6 +510,7 @@ class ConcurrentMarkerThread final : public v8::base::Thread {
   }
 
  private:
+  Isolate* isolate_;
   cppgc::Visitor& visitor_;
   const std::vector<v8::TracedReference<v8::Object>>& refs_;
   std::atomic<bool>& stop_;
@@ -534,8 +540,8 @@ TEST_F(TracedReferenceUnifiedHeapTest, Regress40059554) {
   SimulateIncrementalMarking(false);
 
   std::atomic<bool> stop{false};
-  ConcurrentMarkerThread marker_thread(cpp_heap().AsBase().marker()->Visitor(),
-                                       refs, stop);
+  ConcurrentMarkerThread marker_thread(
+      i_isolate(), cpp_heap().AsBase().marker()->Visitor(), refs, stop);
   CHECK(marker_thread.Start());
 
   // Create new references while the concurrent marker is already active. This
@@ -552,6 +558,79 @@ TEST_F(TracedReferenceUnifiedHeapTest, Regress40059554) {
   for (auto& ref : refs) {
     ref.Reset();
   }
+}
+
+namespace {
+
+class TracedReferenceHolder final
+    : public cppgc::GarbageCollected<TracedReferenceHolder> {
+ public:
+  TracedReferenceHolder(v8::Isolate* isolate, v8::Local<v8::Object> object)
+      : ref_(isolate, object) {}
+
+  void Trace(cppgc::Visitor* visitor) const { visitor->Trace(ref_); }
+
+  const v8::TracedReference<v8::Object>& ref() const { return ref_; }
+
+ private:
+  v8::TracedReference<v8::Object> ref_;
+};
+
+class CollectingRootVisitor final : public RootVisitor {
+ public:
+  void VisitRootPointers(Root, const char*, FullObjectSlot start,
+                         FullObjectSlot end) override {
+    for (FullObjectSlot p = start; p < end; ++p) {
+      visited_.push_back(p.location());
+    }
+  }
+
+  bool Visited(const Address* location) const {
+    return std::find(visited_.begin(), visited_.end(), location) !=
+           visited_.end();
+  }
+
+ private:
+  std::vector<const Address*> visited_;
+};
+
+}  // namespace
+
+TEST_F(TracedReferenceUnifiedHeapTest, ResetDeadNodesClearsYoungFlags) {
+  if (v8_flags.single_generation) return;
+
+  ManualGCScope manual_gc_scope(i_isolate());
+
+  cppgc::Persistent<TracedReferenceHolder> holder;
+  {
+    v8::HandleScope scope(v8_isolate());
+    holder = cppgc::MakeGarbageCollected<TracedReferenceHolder>(
+        allocation_handle(), v8_isolate(), v8::Object::New(v8_isolate()));
+  }
+
+  Address* promoted_slot =
+      BasicTracedReferenceExtractor::GetObjectSlotForMarking(holder->ref());
+  ASSERT_NE(nullptr, promoted_slot);
+  const TracedNode* promoted_node = TracedNode::FromLocation(promoted_slot);
+  ASSERT_TRUE(promoted_node->is_in_young_list());
+
+  CollectGarbageWithoutEmbedderStack(cppgc::Heap::SweepingType::kAtomic);
+
+  EXPECT_FALSE(promoted_node->is_in_young_list());
+  EXPECT_FALSE(promoted_node->has_old_host());
+  EXPECT_FALSE(i_isolate()->traced_handles()->HasYoung());
+
+  // Allocating another young handle re-adds the shared block to `young_blocks_`
+  // (when block capacity > 1); the promoted node must not be visited as young.
+  v8::HandleScope scope(v8_isolate());
+  v8::TracedReference<v8::Object> young_ref(v8_isolate(),
+                                            v8::Object::New(v8_isolate()));
+  Address* young_slot =
+      BasicTracedReferenceExtractor::GetObjectSlotForMarking(young_ref);
+  CollectingRootVisitor visitor;
+  i_isolate()->traced_handles()->IterateYoungRoots(&visitor);
+  EXPECT_FALSE(visitor.Visited(promoted_slot));
+  EXPECT_TRUE(visitor.Visited(young_slot));
 }
 
 }  // namespace internal

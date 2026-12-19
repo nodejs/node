@@ -28,6 +28,7 @@
 #include <scoped_allocator>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -415,6 +416,13 @@ TEST(IteratorConstructorTest, FromBidirectionalIteratorRange) {
   EXPECT_THAT(fixed, testing::ElementsAreArray(kInput));
 }
 
+TEST(IteratorConstructorTest, FromForwardIteratorRange) {
+  int const kInput[] = {2, 3, 5, 7, 11, 13, 17};
+  std::forward_list<int> const items(std::begin(kInput), std::end(kInput));
+  absl::FixedArray<int> const fixed(items.begin(), items.end());
+  EXPECT_THAT(fixed, testing::ElementsAreArray(kInput));
+}
+
 TEST(IteratorConstructorTest, FromCpp20ForwardIteratorRange) {
   std::forward_list<int> const kUnzippedInput = {2, 3, 5, 7, 11, 13, 17};
   absl::base_internal::Cpp20ForwardZipIterator<
@@ -427,6 +435,12 @@ TEST(IteratorConstructorTest, FromCpp20ForwardIteratorRange) {
   std::forward_list<std::pair<int, int>> const items(begin, end);
   absl::FixedArray<std::pair<int, int>> const fixed(begin, end);
   EXPECT_THAT(fixed, testing::ElementsAreArray(items));
+}
+
+TEST(IteratorConstructorTest, RejectsInputIterators) {
+  EXPECT_FALSE((std::is_constructible_v<absl::FixedArray<int>,
+                                      std::istream_iterator<int>,
+                                      std::istream_iterator<int>>));
 }
 
 TEST(InitListConstructorTest, InitListConstruction) {

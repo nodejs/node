@@ -10,7 +10,7 @@
 #include "src/heap/combined-heap.h"
 #include "src/numbers/math-random.h"
 #include "src/objects/cpp-heap-object-wrapper-inl.h"
-#include "src/objects/embedder-data-array-inl.h"
+#include "src/objects/embedder-data-slot-inl.h"
 #include "src/objects/heap-object-field-inl.h"
 #include "src/objects/js-objects.h"
 #include "src/objects/objects-inl.h"
@@ -28,7 +28,8 @@ ContextSerializer::ContextSerializer(Isolate* isolate,
     : Serializer(isolate, flags),
       startup_serializer_(startup_serializer),
       serialize_embedder_fields_(callback),
-      can_be_rehashed_(true) {
+      can_be_rehashed_(true),
+      trusted_serializer_(isolate, this) {
   InitializeCodeAddressMap();
 }
 
@@ -64,23 +65,24 @@ void ContextSerializer::Serialize(Tagged<Context>* o,
 
   VisitRootPointer(Root::kStartupObjectCache, nullptr, FullObjectSlot(o));
   SerializeDeferredObjects();
+  trusted_serializer_.SerializeExports();
 
+  SnapshotByteSink embedder_data;
   // Add section for embedder-serialized embedder fields.
   if (!embedder_fields_sink_.data()->empty()) {
-    sink_.Put(kEmbedderFieldsData, "embedder fields data");
-    sink_.Append(embedder_fields_sink_);
-    sink_.Put(kSynchronize, "Finished with embedder fields data");
+    embedder_data.Put(kEmbedderFieldsData, "embedder fields data");
+    embedder_data.Append(embedder_fields_sink_);
+    embedder_data.Put(kSynchronize, "Finished with embedder fields data");
   }
 
   // Add section for embedder-serializer API wrappers.
   if (!api_wrapper_sink_.data()->empty()) {
-    sink_.Put(kApiWrapperFieldsData, "api wrapper fields data");
-    sink_.Append(api_wrapper_sink_);
-    sink_.Put(kSynchronize, "Finished with api wrapper fields data");
+    embedder_data.Put(kApiWrapperFieldsData, "api wrapper fields data");
+    embedder_data.Append(api_wrapper_sink_);
+    embedder_data.Put(kSynchronize, "Finished with api wrapper fields data");
   }
-
-  OptimizeBackReferences();
-  Pad();
+  trusted_serializer_.FinishSection(embedder_data);
+  FinishUntrustedSection();
 }
 
 v8::StartupData InternalFieldSerializeWrapper(
@@ -128,19 +130,13 @@ void ContextSerializer::SerializeObjectImpl(Handle<HeapObject> obj,
   {
     DisallowGarbageCollection no_gc;
     Tagged<HeapObject> raw = *obj;
+    if (SerializeTrustedExport(raw)) return;
     if (SerializeRoot(raw)) return;
     if (SerializeReadOnlyObjectReference(raw, &sink_)) return;
     if (SerializeBackReference(raw)) return;
   }
 
-  if (startup_serializer_->SerializeUsingSharedHeapObjectCache(&sink_, obj)) {
-    return;
-  }
-
-  if (ShouldBeInTheStartupObjectCache(*obj)) {
-    startup_serializer_->SerializeUsingStartupObjectCache(&sink_, obj);
-    return;
-  }
+  if (SerializeUsingObjectCache(&sink_, obj)) return;
 
   // Pointers from the context snapshot to the objects in the startup snapshot
   // should go through the root array or through the startup object cache.
@@ -191,18 +187,16 @@ void ContextSerializer::SerializeObjectImpl(Handle<HeapObject> obj,
         }
       }
     }
-  } else if (InstanceTypeChecker::IsEmbedderDataArray(instance_type) &&
+  } else if (InstanceTypeChecker::IsNativeContext(instance_type) &&
              !allow_active_isolate_for_testing()) {
-    DCHECK_EQ(*obj, context_->embedder_data());
-    Handle<EmbedderDataArray> embedder_data = Cast<EmbedderDataArray>(obj);
-    int embedder_fields_count = embedder_data->length();
-    if (embedder_data->length() > 0) {
-      DirectHandle<Context> context_handle(context_, isolate());
-      v8::Local<v8::Context> api_obj =
-          v8::Utils::ToLocal(Cast<NativeContext>(context_handle));
+    DCHECK_EQ(*obj, context_);
+    Handle<NativeContext> context = Cast<NativeContext>(obj);
+    int embedder_fields_count = V8_EMBEDDER_DATA_ARRAY_SIZE;
+    if (embedder_fields_count > 0) {
+      v8::Local<v8::Context> api_obj = v8::Utils::ToLocal(context);
       v8::SerializeContextDataCallback user_callback =
           serialize_embedder_fields_.context_callback;
-      SerializeObjectWithEmbedderFields(embedder_data, embedder_fields_count,
+      SerializeObjectWithEmbedderFields(context, embedder_fields_count,
                                         ContextDataSerializeWrapper,
                                         user_callback, api_obj);
       return;
@@ -228,6 +222,16 @@ bool ContextSerializer::ShouldBeInTheStartupObjectCache(Tagged<HeapObject> o) {
          IsScopeInfo(o) || IsAccessorInfo(o) || IsInterceptorInfo(o) ||
          IsTemplateInfo(o) || IsClassPositions(o) ||
          o->map() == ReadOnlyRoots(isolate()).fixed_cow_array_map();
+}
+
+bool ContextSerializer::SerializeUsingObjectCache(SnapshotByteSink* sink,
+                                                  Handle<HeapObject> obj) {
+  if (startup_serializer_->SerializeUsingSharedHeapObjectCache(sink, obj)) {
+    return true;
+  }
+  if (!ShouldBeInTheStartupObjectCache(*obj)) return false;
+  startup_serializer_->SerializeUsingStartupObjectCache(sink, obj);
+  return true;
 }
 
 namespace {
@@ -276,65 +280,50 @@ void ContextSerializer::SerializeObjectWithEmbedderFields(
 
   auto raw_obj = *data_holder;
 
-  std::vector<EmbedderDataSlot::RawData> original_embedder_values;
   std::vector<StartupData> serialized_data;
-  std::vector<bool> should_clear_slot;
+  serialized_data.reserve(embedder_fields_count);
 
-  // 1) Iterate embedder fields. Hold onto the original value of the fields.
-  //    Ignore references to heap objects since these are to be handled by the
-  //    serializer. For aligned pointers, call the serialize callback. Hold
-  //    onto the result.
+  // 1) Iterate embedder fields. Ignore references to heap objects since these
+  //    are to be handled by the serializer. For aligned pointers, call the
+  //    serialize callback and hold onto the result.
   for (int i = 0; i < embedder_fields_count; i++) {
     EmbedderDataSlot slot(raw_obj, i);
-    original_embedder_values.emplace_back(slot.load_raw(isolate(), no_gc));
     Tagged<Object> object = slot.load_tagged();
     if (IsHeapObject(object)) {
       DCHECK(IsValidHeapObject(isolate()->heap(), Cast<HeapObject>(object)));
       serialized_data.push_back({nullptr, 0});
-      should_clear_slot.push_back(false);
     } else {
       StartupData data =
           wrapper(i, object == Smi::zero(), user_callback, api_obj);
       serialized_data.push_back(data);
-      bool clear_slot =
-          !DataIsEmpty(data) || slot.MustClearDuringSerialization(no_gc);
-      should_clear_slot.push_back(clear_slot);
     }
   }
 
-  // 2) Prevent embedder fields that are not V8 objects from ending up in the
-  //    blob.  This is done separately to step 1 so as to not interleave with
-  //    embedder callbacks.
-  for (int i = 0; i < embedder_fields_count; i++) {
-    if (should_clear_slot[i]) {
-      EmbedderDataSlot(raw_obj, i).store_raw(isolate(), kNullAddress, no_gc);
-    }
-  }
-
-  // 3) Serialize the object. References from embedder fields to heap objects or
-  //    smis are serialized regularly.
+  // 2) Serialize the object. References from embedder fields to heap objects or
+  //    smis are serialized regularly, while CppHeapPointer slots (which hold
+  //    aligned pointers) are serialized as null by
+  //    ObjectSerializer::VisitCppHeapPointer, so no in-place clearing of
+  //    embedder slots is needed.
   {
     ObjectSerializer(this, data_holder, &sink_).Serialize(SlotType::kAnySlot);
     // Reload raw pointer.
     raw_obj = *data_holder;
   }
 
-  // 4) Obtain back reference for the serialized object.
+  // 3) Obtain back reference for the serialized object.
   const SerializerReference* reference =
       reference_map()->LookupReference(raw_obj);
   DCHECK_NOT_NULL(reference);
   DCHECK(reference->is_back_reference());
 
-  // 5) Write data returned by the embedder callbacks into a separate sink,
-  //    headed by the back reference. Restore the original embedder fields.
+  // 4) Write data returned by the embedder callbacks into a separate sink,
+  //    headed by the back reference.
   for (int i = 0; i < embedder_fields_count; i++) {
     StartupData data = serialized_data[i];
-    if (!should_clear_slot[i]) continue;
-    // Restore original values from cleared fields.
-    EmbedderDataSlot(raw_obj, i)
-        .store_raw(isolate(), original_embedder_values[i], no_gc);
     if (DataIsEmpty(data)) continue;
-    embedder_fields_sink_.Put(kNewObject, "embedder field holder");
+    embedder_fields_sink_.Put(
+        IsNativeContext(raw_obj) ? kContextDataHolder : kNewObject,
+        "embedder field holder");
     embedder_fields_sink_.PutUint30(reference->back_ref_index(),
                                     "BackRefIndex");
     embedder_fields_sink_.PutUint30(i, "embedder field index");
@@ -344,10 +333,10 @@ void ContextSerializer::SerializeObjectWithEmbedderFields(
     delete[] data.data;
   }
 
-  // 6) The content of the separate sink is appended eventually to the default
-  //    sink. The ensures that during deserialization, we call the deserializer
-  //    callback at the end, and can guarantee that the deserialized objects are
-  //    in a consistent state. See ContextSerializer::Serialize.
+  // 5) The content of the separate sink is appended eventually to the trusted
+  //    section, so that the deserializer calls the callbacks at the end, when
+  //    the deserialized objects are in a consistent state. See
+  //    ContextSerializer::Serialize.
 }
 
 void ContextSerializer::CheckRehashability(Tagged<HeapObject> obj) {

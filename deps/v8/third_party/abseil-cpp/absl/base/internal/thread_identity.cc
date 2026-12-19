@@ -59,18 +59,14 @@ void AllocateThreadIdentityKey(ThreadIdentityReclaimerFunction reclaimer) {
 // exist within a process (via dlopen() or similar), references to
 // thread_identity_ptr from each instance of the code will refer to
 // *different* instances of this ptr.
-// Apple platforms have the visibility attribute, but issue a compile warning
-// that protected visibility is unsupported.
-ABSL_CONST_INIT  // Must come before __attribute__((visibility("protected")))
-#if ABSL_HAVE_ATTRIBUTE(visibility) && !defined(__APPLE__)
-    __attribute__((visibility("protected")))
-#endif  // ABSL_HAVE_ATTRIBUTE(visibility) && !defined(__APPLE__)
+ABSL_INTERNAL_VISIBILITY_PROTECTED
+ABSL_CONST_INIT
 #if ABSL_PER_THREAD_TLS
-    // Prefer __thread to thread_local as benchmarks indicate it is a bit
-    // faster.
-    ABSL_PER_THREAD_TLS_KEYWORD ThreadIdentity* thread_identity_ptr = nullptr;
+// Prefer __thread to thread_local as benchmarks indicate it is a bit
+// faster.
+ABSL_PER_THREAD_TLS_KEYWORD ThreadIdentity* thread_identity_ptr = nullptr;
 #elif defined(ABSL_HAVE_THREAD_LOCAL)
-    thread_local ThreadIdentity* thread_identity_ptr = nullptr;
+thread_local ThreadIdentity* thread_identity_ptr = nullptr;
 #endif  // ABSL_PER_THREAD_TLS
 #endif  // TLS or CPP11
 
@@ -117,8 +113,18 @@ void SetCurrentThreadIdentity(ThreadIdentity* identity,
                       reinterpret_cast<void*>(identity));
   thread_identity_ptr = identity;
 #elif ABSL_THREAD_IDENTITY_MODE == ABSL_THREAD_IDENTITY_MODE_USE_CPP11
+  // `holder`'s destructor intentionally reclaims `identity` on thread exit.
+  // -Wexit-time-destructors was added for Chromium's interests, but this one
+  // doesn't affect the Chromium build, so we disable this warning.
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wexit-time-destructors"
+#endif
   thread_local std::unique_ptr<ThreadIdentity, ThreadIdentityReclaimerFunction>
       holder(identity, reclaimer);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
   thread_identity_ptr = identity;
 #else
 #error Unimplemented ABSL_THREAD_IDENTITY_MODE

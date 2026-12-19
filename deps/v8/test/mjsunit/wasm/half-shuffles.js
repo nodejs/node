@@ -341,3 +341,28 @@ const shuffle_8x8_tests = [
     });
   }
 })();
+
+(function SameInputDeinterleave8x8() {
+  const shuffles = [
+    [0, 4, 8, 12, 16, 20, 24, 28],
+    [0, 1, 8, 9, 16, 17, 24, 25],
+  ];
+  for (const shuffle of shuffles) {
+    const builder = new WasmModuleBuilder();
+    builder.addFunction('simd', kSig_i_v)
+        .addLocals(kWasmS128, 1)
+        .addBody([
+          ...wasmS128Const(val01),
+          kExprLocalTee, 0,
+          kExprLocalGet, 0,
+          kSimdPrefix, kExprI8x16Shuffle, ...shuffle, ...dummy,
+          ...SimdInstr(kExprI16x8SConvertI8x16Low),
+          ...wasmS128Const([...shuffle.map(index => index & 15), ...dummy]),
+          ...SimdInstr(kExprI16x8SConvertI8x16Low),
+          ...SimdInstr(kExprI16x8Eq),
+          ...SimdInstr(kExprI16x8AllTrue),
+        ])
+        .exportFunc();
+    assertEquals(1, builder.instantiate().exports.simd());
+  }
+})();

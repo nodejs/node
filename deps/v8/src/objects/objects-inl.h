@@ -96,7 +96,6 @@ DEF_CAST_TRAITS(DataHandler)
 DEF_CAST_TRAITS(DeoptimizationData)
 DEF_CAST_TRAITS(DescriptorArray)
 DEF_CAST_TRAITS(DictionaryTemplateInfo)
-DEF_CAST_TRAITS(EmbedderDataArray)
 DEF_CAST_TRAITS(EphemeronHashTable)
 DEF_CAST_TRAITS(FeedbackCell)
 DEF_CAST_TRAITS(FeedbackMetadata)
@@ -145,6 +144,8 @@ DEF_CAST_TRAITS(JSIteratorFlatMapHelper)
 DEF_CAST_TRAITS(JSIteratorConcatHelper)
 DEF_CAST_TRAITS(JSIteratorZipHelper)
 DEF_CAST_TRAITS(JSIteratorZipKeyedHelper)
+DEF_CAST_TRAITS(JSIteratorChunksHelper)
+DEF_CAST_TRAITS(JSIteratorWindowsHelper)
 DEF_CAST_TRAITS(JSMap)
 DEF_CAST_TRAITS(JSMapIterator)
 DEF_CAST_TRAITS(JSMessageObject)
@@ -175,7 +176,6 @@ DEF_CAST_TRAITS(JSWeakMap)
 DEF_CAST_TRAITS(JSWeakSet)
 DEF_CAST_TRAITS(JSWrappedFunction)
 DEF_CAST_TRAITS(LoadHandler)
-DEF_CAST_TRAITS(MegaDomHandler)
 DEF_CAST_TRAITS(Module)
 DEF_CAST_TRAITS(Microtask)
 DEF_CAST_TRAITS(NameDictionary)
@@ -207,7 +207,6 @@ DEF_CAST_TRAITS(StoreHandler)
 DEF_CAST_TRAITS(StringSet)
 DEF_CAST_TRAITS(RegisteredSymbolTable)
 DEF_CAST_TRAITS(Struct)
-DEF_CAST_TRAITS(SwissNameDictionary)
 DEF_CAST_TRAITS(SyntheticModule)
 DEF_CAST_TRAITS(TemplateInfo)
 DEF_CAST_TRAITS(TemplateInfoWithProperties)
@@ -416,6 +415,20 @@ T HeapObject::Acquire_ReadField(size_t offset) const
       reinterpret_cast<AtomicT*>(field_address(offset))));
 }
 
+template <class T>
+void HeapObject::Release_WriteField(size_t offset, T value)
+  requires((std::is_arithmetic_v<T> || std::is_enum_v<T>) &&
+           !std::is_floating_point_v<T>)
+{
+  // Pointer compression causes types larger than kTaggedSize to be
+  // unaligned. Atomic stores must be aligned.
+  DCHECK_IMPLIES(COMPRESS_POINTERS_BOOL, sizeof(T) <= kTaggedSize);
+  using AtomicT = typename base::AtomicTypeFromByteWidth<sizeof(T)>::type;
+  base::AsAtomicImpl<AtomicT>::Release_Store(
+      reinterpret_cast<AtomicT*>(field_address(offset)),
+      static_cast<AtomicT>(value));
+}
+
 constexpr bool FastInReadOnlySpaceOrSmallSmi(Tagged_t obj) {
 #if V8_STATIC_ROOTS_BOOL && CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
   // The following assert ensures that the page size check covers all our static
@@ -448,7 +461,8 @@ constexpr bool FastInReadOnlySpaceOrSmallSmi(Tagged<MaybeObject> obj) {
 bool OutsideSandboxOrInReadonlySpace(Tagged<HeapObject> obj) {
 #ifdef V8_ENABLE_SANDBOX
   return OutsideSandbox(obj.address()) ||
-         MemoryChunk::FromHeapObject(obj)->SandboxSafeInReadOnlySpace();
+         (MemoryChunk::FromHeapObject(obj)->SandboxSafeInReadOnlySpace() &&
+          IsCode(obj));
 #else
   return true;
 #endif
@@ -503,7 +517,7 @@ DEF_HEAP_OBJECT_PREDICATE(IsDeoptimizationData) {
   // a deoptimization data array.  Since this is used for asserts we can
   // check that the length is zero or else the fixed size plus a multiple of
   // the entry size.
-  uint32_t length = array->ulength().value();
+  uint32_t length = array->length().value();
   if (length == 0) return true;
 
   if (length < DeoptimizationData::kFirstDeoptEntryIndex) return false;
@@ -902,12 +916,14 @@ WriteBarrierModeScope HeapObject::GetWriteBarrierMode(
 // static
 AllocationAlignment HeapObject::RequiredAlignment(AllocationSpace space,
                                                   Tagged<Map> map) {
-  return RequiredAlignment(InSharedSpace{IsAnyWritableSharedSpace(space)}, map);
+  return RequiredAlignment(InSharedSpace{IsAnyWritableSharedSpace(space)},
+                           InTrustedSpace{IsAnyTrustedSpace(space)}, map);
 }
 
 // static
-AllocationAlignment HeapObject::RequiredAlignment(InSharedSpace in_shared_space,
-                                                  Tagged<Map> map) {
+AllocationAlignment HeapObject::RequiredAlignment(
+    InSharedSpace in_shared_space, InTrustedSpace in_trusted_space,
+    Tagged<Map> map) {
   // TODO(v8:4153): We should think about requiring double alignment
   // in general for ByteArray, since they are used as backing store for typed
   // arrays now.
@@ -935,6 +951,11 @@ AllocationAlignment HeapObject::RequiredAlignment(InSharedSpace in_shared_space,
         instance_type == WASM_CUSTOM_MAP_TYPE) {
       // The map of a shared wasm object needs to be in the shared space.
       DCHECK(HeapLayout::InWritableSharedSpace(map));
+      return kDoubleAligned;
+    }
+  }
+  if (in_trusted_space) [[unlikely]] {
+    if (map->instance_type() == WASM_TRUSTED_INSTANCE_DATA_TYPE) {
       return kDoubleAligned;
     }
   }

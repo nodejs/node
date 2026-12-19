@@ -155,24 +155,41 @@ group("absl_component_deps") {
 source_set("test_support") {
   testonly = true
 
-  # In component builds, depending on `absl/hash:hash_testing` (`source_set`)
-  # would statically link a duplicate copy of `absl/hash` (and
-  # `MixingHashState::kSeed`) into test binaries alongside `:absl`. Because
-  # `hash_testing` is header-only and its compiled Abseil deps are already in
-  # `:absl`, expose `hash_testing.h` directly and keep its internal headers in
-  # `sources` (private).
-
-  # When `absl/hash:hash_testing` deps change:
+  # Abseil testing utilities cannot be added to `absl_component_deps` / `:absl`
+  # because they are `testonly` and depend on `googletest` (which depends on
+  # `:absl_full` -> `:absl`).
+  #
+  # In component builds, depending directly on `absl_source_set` testing targets
+  # (e.g. `absl/hash:hash_testing`) would statically link duplicate copies of
+  # their compiled Abseil deps (such as `absl/hash` / `MixingHashState::kSeed`)
+  # into test binaries alongside `:absl`. Because their compiled Abseil deps are
+  # already in `:absl`, expose their public headers in `public`, keep their
+  # internal headers and any stateless `.cc` files in `sources` (private), and
+  # compile directly against `:absl`.
+  #
+  # When any of the wrapped testing targets' deps change:
   # - Public Abseil deps are synced into `:absl` automatically by
   #   `convert_bazel_to_gn.py`.
-  # - Internal headers not in `:absl` will be flagged by `gn check` and should
-  #   be updated in `sources` below.
+  # - Internal headers or stateless `.cc` files not in `:absl` should be updated
+  #   in `sources` below (missing headers are flagged by `gn check`).
   # - Non-testonly internal `.cc` deps should be added to `absl_component_deps`.
   if (is_component_build) {
-    public = [ "absl/hash/hash_testing.h" ]
+    public = [
+      "absl/hash/hash_testing.h",
+      "absl/status/status_matchers.h",
+    ]
     sources = [
       "absl/hash/internal/spy_hash_state.h",
       "absl/hash/internal/weakly_mixed_integer.h",
+      "absl/status/internal/status_matchers.cc",
+      "absl/status/internal/status_matchers.h",
+    ]
+    configs -= [ "//build/config/compiler:chromium_code" ]
+    configs += [
+      "//build/config/compiler:no_chromium_code",
+      "//build/config/compiler:prevent_unsafe_narrowing",
+      ":absl_default_cflags_cc",
+      ":absl_define_config",
     ]
     public_deps = [
       ":absl",
@@ -180,7 +197,10 @@ source_set("test_support") {
       "//third_party/googletest:gtest",
     ]
   } else {
-    public_deps = [ "//third_party/abseil-cpp/absl/hash:hash_testing" ]
+    public_deps = [
+      "//third_party/abseil-cpp/absl/hash:hash_testing",
+      "//third_party/abseil-cpp/absl/status:status_matchers",
+    ]
     deps = [ ":absl" ]
   }
 }
@@ -383,6 +403,7 @@ if (absl_build_tests) {
         "absl/functional:bind_front_test",
         "absl/functional:function_ref_test",
         "absl/functional:overload_test",
+        "absl/hash:canonical_hash_test",
         "absl/hash:city_test",
         "absl/hash:hash_instantiated_test",
         "absl/hash:hash_test",
@@ -431,6 +452,7 @@ if (absl_build_tests) {
         "absl/random:uniform_int_distribution_test",
         "absl/random:uniform_real_distribution_test",
         "absl/random:zipf_distribution_test",
+        "absl/random/internal:chacha_impl_test",
         "absl/random/internal:chi_square_test",
         "absl/random/internal:distribution_test_util_test",
         "absl/random/internal:entropy_pool_test",

@@ -149,38 +149,6 @@ class RunCallsToExternalReferencesTest : public TestWithIsolateAndZone {
   }
 
   template <typename Type, typename Iterable>
-  void TestExternalReference_BinOp(ExternalReference ref,
-                                   void (*wrapper)(Address), Iterable inputs) {
-    BufferedRawMachineAssemblerTester<int32_t> m(i_isolate(), zone());
-    constexpr size_t kBufferSize = 2 * sizeof(Type);
-    uint8_t buffer[kBufferSize] = {0};
-    Address buffer_addr = reinterpret_cast<Address>(buffer);
-
-    Node* function = m.ExternalConstant(ref);
-    m.CallCFunction(
-        function, MachineType::Int32(),
-        std::make_pair(MachineType::Pointer(), m.PointerConstant(buffer)));
-    m.Return(m.Int32Constant(4356));
-
-    for (Type input1 : inputs) {
-      for (Type input2 : inputs) {
-        WriteUnalignedValue<Type>(buffer_addr, input1);
-        WriteUnalignedValue<Type>(buffer_addr + sizeof(Type), input2);
-        CHECK_EQ(4356, m.Call());
-        Type output = ReadUnalignedValue<Type>(buffer_addr);
-
-        WriteUnalignedValue<Type>(buffer_addr, input1);
-        WriteUnalignedValue<Type>(buffer_addr + sizeof(Type), input2);
-        wrapper(buffer_addr);
-        Type expected_output = ReadUnalignedValue<Type>(buffer_addr);
-
-        if (isnan(expected_output) && isnan(output)) continue;
-        CHECK_EQ(expected_output, output);
-      }
-    }
-  }
-
-  template <typename Type, typename Iterable>
   void TestExternalReference_BinOpWithReturn(ExternalReference ref,
                                              int32_t (*wrapper)(Address),
                                              Iterable inputs) {
@@ -364,12 +332,6 @@ TEST_F(RunCallsToExternalReferencesTest, RunCallWord64Popcnt) {
   ExternalReference ref = ExternalReference::wasm_word64_popcnt();
   TestExternalReference_ConvertOpWithReturn<uint64_t, uint32_t>(
       ref, base::bits::CountPopulation, ValueHelper::int64_vector());
-}
-
-TEST_F(RunCallsToExternalReferencesTest, RunCallFloat64Pow) {
-  ExternalReference ref = ExternalReference::wasm_float64_pow();
-  TestExternalReference_BinOp<double>(ref, wasm::float64_pow_wrapper,
-                                      ValueHelper::float64_vector());
 }
 #endif  // V8_ENABLE_WEBASSEMBLY
 

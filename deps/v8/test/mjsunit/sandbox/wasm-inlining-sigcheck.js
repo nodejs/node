@@ -59,9 +59,9 @@ for (let i = 0; i < 10; i++) {
 
 // Prepare corruption utilities.
 const kHeapObjectTag = 1;
-const kMapOffset = 0;
 const kStructField0Offset = 8;  // 0:map, 4:hash
-const kWasmFuncRefType = Sandbox.getInstanceTypeIdFor('WASM_FUNC_REF_TYPE')
+const kWasmFuncRefType = Sandbox.getInstanceTypeIdFor('WASM_FUNC_REF_TYPE');
+const kMapOffset = Sandbox.getFieldOffset(kWasmFuncRefType, 'map');
 const kWasmFuncRefInternalOffset = Sandbox.getFieldOffset(kWasmFuncRefType, 'trusted_internal');
 
 let memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));

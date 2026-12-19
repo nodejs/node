@@ -612,7 +612,10 @@ class PrimitiveValueMirror final : public ValueMirrorBase {
       std::unique_ptr<RemoteObject>* result) const override {
     std::unique_ptr<protocol::Value> protocolValue;
     v8::Local<v8::Value> value = v8Value(v8::Isolate::GetCurrent());
-    toProtocolValue(context, value, &protocolValue);
+    // In `deep` mode the value is only reported in `deepSerializedValue`.
+    if (wrapOptions.mode != WrapMode::kDeep) {
+      toProtocolValue(context, value, &protocolValue);
+    }
     *result = RemoteObject::create()
                   .setType(m_type)
                   .setValue(std::move(protocolValue))
@@ -655,11 +658,11 @@ class PrimitiveValueMirror final : public ValueMirrorBase {
   Response buildDeepSerializedValue(
       v8::Local<v8::Context> context, int maxDepth,
       v8::Local<v8::Object> additionalParameters,
-      V8SerializationDuplicateTracker& duplicateTracker,
-      std::unique_ptr<protocol::DictionaryValue>* result) const override {
+      std::unique_ptr<protocol::Runtime::DeepSerializedValue>* result)
+      const override {
     return V8DeepSerializer::serializeV8Value(
         v8Value(v8::Isolate::GetCurrent()), context, maxDepth,
-        additionalParameters, duplicateTracker, result);
+        additionalParameters, result);
   }
 
  private:
@@ -683,6 +686,8 @@ class NumberMirror final : public ValueMirrorBase {
                   .setType(RemoteObject::TypeEnum::Number)
                   .setDescription(descriptionValue)
                   .build();
+    // In `deep` mode the value is only reported in `deepSerializedValue`.
+    if (wrapOptions.mode == WrapMode::kDeep) return Response::Success();
     if (unserializable) {
       (*result)->setUnserializableValue(descriptionValue);
     } else {
@@ -720,11 +725,11 @@ class NumberMirror final : public ValueMirrorBase {
   Response buildDeepSerializedValue(
       v8::Local<v8::Context> context, int maxDepth,
       v8::Local<v8::Object> additionalParameters,
-      V8SerializationDuplicateTracker& duplicateTracker,
-      std::unique_ptr<protocol::DictionaryValue>* result) const override {
+      std::unique_ptr<protocol::Runtime::DeepSerializedValue>* result)
+      const override {
     return V8DeepSerializer::serializeV8Value(
         v8Value(v8::Isolate::GetCurrent()), context, maxDepth,
-        additionalParameters, duplicateTracker, result);
+        additionalParameters, result);
   }
 };
 
@@ -741,9 +746,12 @@ class BigIntMirror final : public ValueMirrorBase {
     String16 description = descriptionForBigInt(context, value);
     *result = RemoteObject::create()
                   .setType(RemoteObject::TypeEnum::Bigint)
-                  .setUnserializableValue(description)
                   .setDescription(abbreviateString(description, kMiddle))
                   .build();
+    // In `deep` mode the value is only reported in `deepSerializedValue`.
+    if (wrapOptions.mode != WrapMode::kDeep) {
+      (*result)->setUnserializableValue(description);
+    }
     return Response::Success();
   }
 
@@ -780,11 +788,11 @@ class BigIntMirror final : public ValueMirrorBase {
   Response buildDeepSerializedValue(
       v8::Local<v8::Context> context, int maxDepth,
       v8::Local<v8::Object> additionalParameters,
-      V8SerializationDuplicateTracker& duplicateTracker,
-      std::unique_ptr<protocol::DictionaryValue>* result) const override {
+      std::unique_ptr<protocol::Runtime::DeepSerializedValue>* result)
+      const override {
     return V8DeepSerializer::serializeV8Value(
         v8Value(v8::Isolate::GetCurrent()), context, maxDepth,
-        additionalParameters, duplicateTracker, result);
+        additionalParameters, result);
   }
 };
 
@@ -839,11 +847,11 @@ class SymbolMirror final : public ValueMirrorBase {
   Response buildDeepSerializedValue(
       v8::Local<v8::Context> context, int maxDepth,
       v8::Local<v8::Object> additionalParameters,
-      V8SerializationDuplicateTracker& duplicateTracker,
-      std::unique_ptr<protocol::DictionaryValue>* result) const override {
+      std::unique_ptr<protocol::Runtime::DeepSerializedValue>* result)
+      const override {
     return V8DeepSerializer::serializeV8Value(
         v8Value(v8::Isolate::GetCurrent()), context, maxDepth,
-        additionalParameters, duplicateTracker, result);
+        additionalParameters, result);
   }
 };
 
@@ -889,21 +897,12 @@ class LocationMirror final : public ValueMirrorBase {
   Response buildDeepSerializedValue(
       v8::Local<v8::Context> context, int maxDepth,
       v8::Local<v8::Object> additionalParameters,
-      V8SerializationDuplicateTracker& duplicateTracker,
-      std::unique_ptr<protocol::DictionaryValue>* result) const override {
-    bool isKnown;
-    v8::Local<v8::Value> value = v8Value(v8::Isolate::GetCurrent());
-    *result = duplicateTracker.LinkExistingOrCreate(value, &isKnown);
-    // Fail serialization if duplicate tracker Map operations threw.
-    if (!*result) {
-      return Response::ServerError("exception during deep serialization");
-    }
-    if (isKnown) {
-      return Response::Success();
-    }
-
-    (*result)->setString(
-        "type", protocol::Runtime::DeepSerializedValue::TypeEnum::Object);
+      std::unique_ptr<protocol::Runtime::DeepSerializedValue>* result)
+      const override {
+    *result =
+        protocol::Runtime::DeepSerializedValue::create()
+            .setType(protocol::Runtime::DeepSerializedValue::TypeEnum::Object)
+            .build();
     return Response::Success();
   }
 
@@ -988,11 +987,11 @@ class FunctionMirror final : public ValueMirrorBase {
   Response buildDeepSerializedValue(
       v8::Local<v8::Context> context, int maxDepth,
       v8::Local<v8::Object> additionalParameters,
-      V8SerializationDuplicateTracker& duplicateTracker,
-      std::unique_ptr<protocol::DictionaryValue>* result) const override {
+      std::unique_ptr<protocol::Runtime::DeepSerializedValue>* result)
+      const override {
     return V8DeepSerializer::serializeV8Value(
         v8Value(v8::Isolate::GetCurrent()), context, maxDepth,
-        additionalParameters, duplicateTracker, result);
+        additionalParameters, result);
   }
 };
 
@@ -1013,11 +1012,18 @@ bool isArrayLike(v8::Local<v8::Context> context, v8::Local<v8::Object> object,
              .ToLocal(&lengthDescriptor)) {
       return false;
     }
+    // An accessor descriptor has no own "value". Only read "value" if it is an
+    // own property, otherwise the lookup would walk the prototype chain of the
+    // descriptor object and could invoke a user-defined getter on
+    // Object.prototype.
+    if (!lengthDescriptor->IsObject()) return false;
+    v8::Local<v8::Object> descriptorObject = lengthDescriptor.As<v8::Object>();
+    v8::Local<v8::String> valueKey = toV8String(isolate, "value");
+    if (!descriptorObject->HasOwnProperty(context, valueKey).FromMaybe(false)) {
+      return false;
+    }
     v8::Local<v8::Value> lengthValue;
-    if (!lengthDescriptor->IsObject() ||
-        !lengthDescriptor.As<v8::Object>()
-             ->Get(context, toV8String(isolate, "value"))
-             .ToLocal(&lengthValue) ||
+    if (!descriptorObject->Get(context, valueKey).ToLocal(&lengthValue) ||
         !lengthValue->IsUint32()) {
       return false;
     }
@@ -1301,11 +1307,11 @@ class ObjectMirror final : public ValueMirrorBase {
   Response buildDeepSerializedValue(
       v8::Local<v8::Context> context, int maxDepth,
       v8::Local<v8::Object> additionalParameters,
-      V8SerializationDuplicateTracker& duplicateTracker,
-      std::unique_ptr<protocol::DictionaryValue>* result) const override {
+      std::unique_ptr<protocol::Runtime::DeepSerializedValue>* result)
+      const override {
     return V8DeepSerializer::serializeV8Value(
         v8Value(v8::Isolate::GetCurrent()), context, maxDepth,
-        additionalParameters, duplicateTracker, result);
+        additionalParameters, result);
   }
 
  private:
@@ -1426,7 +1432,7 @@ void nativeGetterCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     v8::Isolate::DisallowJavascriptExecutionScope throwJs(
         isolate,
         v8::Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
-    v8::Local<v8::Array> data = info.DataV2().As<v8::Value>().As<v8::Array>();
+    v8::Local<v8::Array> data = info.Data().As<v8::Value>().As<v8::Array>();
     if (!data->Get(context, 0).ToLocal(&name)) return;
     if (!data->Get(context, 1).ToLocal(&object) || !object->IsObject()) return;
   }
@@ -1464,7 +1470,7 @@ void nativeSetterCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
     v8::Isolate::DisallowJavascriptExecutionScope throwJs(
         isolate,
         v8::Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
-    v8::Local<v8::Array> data = info.DataV2().As<v8::Value>().As<v8::Array>();
+    v8::Local<v8::Array> data = info.Data().As<v8::Value>().As<v8::Array>();
     if (!data->Get(context, 0).ToLocal(&name)) return;
     if (!data->Get(context, 1).ToLocal(&object) || !object->IsObject()) return;
   }

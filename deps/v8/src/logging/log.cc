@@ -31,6 +31,7 @@
 #include "src/heap/combined-heap.h"
 #include "src/heap/heap-inl.h"
 #include "src/heap/heap-layout-inl.h"
+#include "src/heap/safepoint.h"
 #include "src/init/bootstrapper.h"
 #include "src/interpreter/interpreter.h"
 #include "src/libsampler/sampler.h"
@@ -894,6 +895,11 @@ void JitLogger::LogRecordedBuffer(const wasm::WasmCode* code, const char* name,
   event.name.len = length;
   event.isolate = reinterpret_cast<v8::Isolate*>(isolate_);
 
+  // Keep the source info and its backing storage alive through the callback.
+  std::vector<v8::JitCodeEvent::line_info_t> mapping_info;
+  std::string filename;
+  JitCodeEvent::wasm_source_info_t wasm_source_info;
+
   if (!code->IsAnonymous()) {  // Skip for WasmCode::Kind::kWasmToJsWrapper.
     wasm::WasmModuleSourceMap* source_map =
         code->native_module()->GetWasmSourceMap();
@@ -901,10 +907,6 @@ void JitLogger::LogRecordedBuffer(const wasm::WasmCode* code, const char* name,
         code->native_module()->module()->functions[code->index()].code;
     uint32_t code_offset = code_ref.offset();
     uint32_t code_end_offset = code_ref.end_offset();
-
-    std::vector<v8::JitCodeEvent::line_info_t> mapping_info;
-    std::string filename;
-    std::unique_ptr<JitCodeEvent::wasm_source_info_t> wasm_source_info;
 
     if (source_map && source_map->IsValid() &&
         source_map->HasSource(code_offset, code_end_offset)) {
@@ -923,13 +925,11 @@ void JitLogger::LogRecordedBuffer(const wasm::WasmCode* code, const char* name,
         last_line_number = source_map->GetSourceLine(offset) + 1;
       }
 
-      wasm_source_info = std::make_unique<JitCodeEvent::wasm_source_info_t>();
-      wasm_source_info->filename = filename.c_str();
-      wasm_source_info->filename_size = filename.size();
-      wasm_source_info->line_number_table_size = mapping_info.size();
-      wasm_source_info->line_number_table = mapping_info.data();
-
-      event.wasm_source_info = wasm_source_info.get();
+      wasm_source_info = {.filename = filename.c_str(),
+                          .filename_size = filename.size(),
+                          .line_number_table = mapping_info.data(),
+                          .line_number_table_size = mapping_info.size()};
+      event.wasm_source_info = &wasm_source_info;
     }
   }
   code_event_handler_(&event);
@@ -1424,14 +1424,14 @@ void V8FileLogger::LogSourceCodeInformation(
   bool isBaseline = code->kind() == CodeKind::BASELINE;
   std::optional<baseline::BytecodeOffsetIterator> baseline_iterator;
   if (isBaseline) {
-    Handle<BytecodeArray> bytecodes(shared->GetBytecodeArray(isolate_),
+    Handle<BytecodeArray> bytecodes(code->GetCode()->GetBaselineBytecodeArray(),
                                     isolate_);
     Handle<TrustedByteArray> bytecode_offsets(
         code->GetCode()->bytecode_offset_table(), isolate_);
     baseline_iterator.emplace(bytecode_offsets, bytecodes);
   }
   Handle<TrustedByteArray> source_position_table(
-      code->SourcePositionTable(isolate_, *shared), isolate_);
+      code->SourcePositionTable(isolate_), isolate_);
   SourcePositionTableIterator iterator(source_position_table);
   for (; !iterator.done(); iterator.Advance()) {
     SourcePosition pos = iterator.source_position();
@@ -1818,15 +1818,19 @@ void V8FileLogger::CodeLinePosInfoRecordEvent(
 }
 
 #if V8_ENABLE_WEBASSEMBLY
-void V8FileLogger::WasmCodeLinePosInfoRecordEvent(
-    Address code_start, base::Vector<const uint8_t> source_position_table) {
+void V8FileLogger::WasmCodeLinePosInfoRecordEvent(const wasm::WasmCode* code) {
   JitLogger* gdb_jit_logger = nullptr;
 #ifdef ENABLE_GDB_JIT_INTERFACE
   gdb_jit_logger = gdb_jit_logger_.get();
 #endif
+  // Avoid (potentially lazily regenerating) source positions if no logger
+  // consumes them.
+  if (!jit_logger_ && !gdb_jit_logger) return;
+  base::Vector<const uint8_t> source_positions = code->source_positions();
+  if (source_positions.empty()) return;
   CodeLinePosInfoRecordEventHelper(
-      isolate_, jit_logger_.get(), gdb_jit_logger, code_start,
-      source_position_table, JitCodeEvent::WASM_CODE,
+      isolate_, jit_logger_.get(), gdb_jit_logger, code->instruction_start(),
+      source_positions, JitCodeEvent::WASM_CODE,
       SourcePositionTableIterator::kJavaScriptOnly);
 }
 #endif  // V8_ENABLE_WEBASSEMBLY
@@ -2184,29 +2188,23 @@ EnumerateCompiledFunctions(Heap* heap) {
     }
   };
 
-  // Iterate the heap to find JSFunctions and record their optimized code.
+  // Iterate the heap to find API functions, optimized JSFunctions, and exported
+  // Wasm functions. The heap walk can see SFIs whose trusted data cannot be
+  // read yet: not yet written (off-thread deserialization in progress) or
+  // unpublished (failed Wasm instantiation, crbug.com/385341243). So, for SFIs
+  // found directly by the walk, only untrusted fields (IsApiFunction) may be
+  // read. Script-backed functions are found via Script::Iterator below:
+  // off-thread Scripts only enter script_list() on finalization, once their
+  // SFIs are fully deserialized.
   for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
        obj = iterator.Next()) {
     if (IsSharedFunctionInfo(obj)) {
       Tagged<SharedFunctionInfo> sfi = Cast<SharedFunctionInfo>(obj);
-      // We have to skip over a special case here: Wasm functions created by
-      // instantiation attempts that failed to complete have inaccessible
-      // WasmFunctionData. They are also unreachable, but since we're walking
-      // the entire heap here, we may still find them if no GC has cleaned them
-      // up yet. See crbug.com/385341243 and the associated fix for context.
-      if (sfi->HasUnpublishedTrustedData(isolate)) continue;
-#if V8_ENABLE_WEBASSEMBLY
-      // Wasm functions don't store wrapper code on the SFI; exported Wasm
-      // functions are recorded via their JSFunction below.
-      if (sfi->HasWasmFunctionData(isolate)) continue;
-#endif  // V8_ENABLE_WEBASSEMBLY
-
-      if (sfi->is_compiled() && !sfi->HasBytecodeArray()) {
-        record(sfi, Cast<AbstractCode>(sfi->abstract_code(isolate)));
+      if (sfi->IsApiFunction()) {
+        record(sfi, Cast<AbstractCode>(isolate->builtins()->code(
+                        Builtin::kHandleApiCallOrConstruct)));
       }
     } else if (IsJSFunction(obj)) {
-      // Given that we no longer iterate over all optimized JSFunctions, we need
-      // to take care of this here.
       Tagged<JSFunction> function = Cast<JSFunction>(obj);
       Tagged<SharedFunctionInfo> sfi = function->shared();
       // TODO(jarin) This leaves out deoptimized code that might still be on the
@@ -2243,15 +2241,21 @@ EnumerateCompiledFunctions(Heap* heap) {
 #if defined(V8_ENABLE_ETW_STACK_WALKING)
 static std::vector<Handle<SharedFunctionInfo>> EnumerateInterpretedFunctions(
     Heap* heap) {
-  HeapObjectIterator iterator(heap);
-  DisallowGarbageCollection no_gc;
   std::vector<Handle<SharedFunctionInfo>> interpreted_funcs;
   Isolate* isolate = heap->isolate();
 
-  for (Tagged<HeapObject> obj = iterator.Next(); !obj.is_null();
-       obj = iterator.Next()) {
-    if (IsSharedFunctionInfo(obj)) {
-      Tagged<SharedFunctionInfo> sfi = Cast<SharedFunctionInfo>(obj);
+  // Walk script_list() rather than the heap, so that SFIs of Scripts that are
+  // still being deserialized off-thread are skipped. Like the heap walk, hold
+  // a safepoint so that no background thread changes SFIs under us.
+  SafepointScope safepoint(isolate, kGlobalSafepointForSharedSpaceIsolate);
+  Script::Iterator script_iterator(isolate);
+  for (Tagged<Script> script = script_iterator.Next(); !script.is_null();
+       script = script_iterator.Next()) {
+    if (!script->HasValidSource()) continue;
+
+    SharedFunctionInfo::ScriptIterator sfi_iterator(isolate, script);
+    for (Tagged<SharedFunctionInfo> sfi = sfi_iterator.Next(); !sfi.is_null();
+         sfi = sfi_iterator.Next()) {
       if (sfi->HasBytecodeArray()) {
         interpreted_funcs.push_back(handle(sfi, isolate));
       }
@@ -2614,7 +2618,7 @@ void ExistingCodeLogger::LogCodeObject(Tagged<AbstractCode> object) {
       tag = CodeTag::kRegExp;
       break;
     case CodeKind::BYTECODE_HANDLER:
-      description = isolate_->builtins()->name(abstract_code->builtin_id());
+      description = Builtins::name(abstract_code->builtin_id());
       tag = CodeTag::kBytecodeHandler;
       break;
     case CodeKind::BUILTIN:
@@ -2691,14 +2695,10 @@ void ExistingCodeLogger::LogCompiledFunctions(
   // GetScriptLineNumber call.
   for (auto& pair : compiled_funcs) {
     DirectHandle<SharedFunctionInfo> shared = pair.first;
-
-    // If the script is a Smi, then the SharedFunctionInfo is in
-    // the process of being deserialized.
-    Tagged<Object> script = shared->raw_script(kAcquireLoad);
-    if (IsSmi(script)) {
-      DCHECK_EQ(script, Smi::uninitialized_deserialization_value());
-      continue;
-    }
+    // EnumerateCompiledFunctions only returns API functions and SFIs reachable
+    // from a JSFunction or script_list(), none of which can still be mid
+    // off-thread deserialization (Smi script).
+    DCHECK(!IsSmi(shared->raw_script(kAcquireLoad)));
 
     if (ensure_source_positions_available) {
       SharedFunctionInfo::EnsureSourcePositionsAvailable(isolate_, shared);
@@ -2719,7 +2719,7 @@ void ExistingCodeLogger::LogCompiledFunctions(
     // objects are also in trusted space. Currently this breaks because we must
     // not compare objects in trusted space with ones inside the sandbox.
     static_assert(!kAllCodeObjectsLiveInTrustedSpace);
-    if (!TrustedHeapLayout::InTrustedSpace(*pair.second) &&
+    if (!TrustedHeapLayout::InTrustedSpace(isolate_, *pair.second) &&
         pair.second.is_identical_to(BUILTIN_CODE(isolate_, CompileLazy))) {
       continue;
     }

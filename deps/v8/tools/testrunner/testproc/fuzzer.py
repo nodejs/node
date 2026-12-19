@@ -25,7 +25,6 @@ EXTRA_FLAGS = [
     (0.5, '--js-staging'),
     (0.1, '--liftoff'),
     (0.1, '--maglev-future'),
-    (0.1, '--minor-ms'),
     (0.2, '--no-analyze-environment-liveness'),
     # TODO(machenbach): Enable when it doesn't collide with crashing on missing
     # simd features.
@@ -48,6 +47,7 @@ EXTRA_FLAGS = [
     (0.05, '--no-maglev'),
     (0.05, '--no-sparkplug'),
     (0.05, '--no-turbofan'),
+    (0.05, '--no-turbolev'),
     (0.1, '--no-wasm-tier-up'),
     (0.2, '--optimize-maglev-optimizes-to-turbofan'),
     (0.5, '--optimize-on-next-call-optimizes-to-maglev'),
@@ -64,7 +64,6 @@ EXTRA_FLAGS = [
     (0.5, '--stress-lazy-source-positions'),
     (0.1, '--stress-maglev'),
     (0.1, '--stress-wasm-code-gc'),
-    (0.7, '--turbolev'),
     (0.1, '--turbo-instruction-scheduling'),
     (0.1, '--turbo-stress-instruction-scheduling'),
     (0.2, '--turboshaft-verify-load-elimination'),

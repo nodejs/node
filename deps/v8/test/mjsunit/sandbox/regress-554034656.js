@@ -22,11 +22,10 @@ const elements = Sandbox.dereferenceTaggedPointerField(names, 'elements');
 const offsetOf = (object, field) => Sandbox.getFieldOffset(
     Sandbox.getInstanceTypeIdOf(object), field);
 
-// Derive otherwise-unexposed fields from neighboring supported API fields.
-const sfiFlags = offsetOf(sfi, 'formal_parameter_count') + 6;
-const scriptPosition = offsetOf(script, 'wasm_managed_native_module');
-const scriptSource = scriptPosition - 36;
-const wrappedArguments = scriptPosition - 4;
+const sfiFlags = offsetOf(sfi, 'flags');
+const scriptSource = offsetOf(script, 'source');
+const wrappedArguments =
+    offsetOf(script, 'eval_from_shared_or_wrapped_arguments');
 const oldFlags = Sandbox.readObjectField(sfi, sfiFlags, 32);
 const wrappedFlags = ((oldFlags & ~(7 << 7)) | (4 << 7)) >>> 0;
 const tagged = object => (Sandbox.getAddressOf(object) + 1) >>> 0;

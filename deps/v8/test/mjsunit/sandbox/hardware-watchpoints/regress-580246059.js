@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 // Flags: --memory-corruption-via-watchpoints --sandbox-testing --expose-gc
+// Flags: --shortcut-strings
 
 // Reject left-trimmed backing store filler objects passed directly.
 assertThrows(() => {

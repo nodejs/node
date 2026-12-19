@@ -367,7 +367,11 @@ void JSInliningHeuristic::Finalize() {
         IsSmallWithHeapNumberParam(candidate.own_size) &&
         total_ignored_bytecode_size_ < max_inlined_bytecode_size_small_total_) {
       Reduction const reduction = InlineCandidate(candidate, true);
-      if (reduction.Changed()) return;
+      if (reduction.Changed()) {
+        DCHECK(candidate.node->uses().empty());
+        candidate.node->Kill();
+        return;
+      }
     }
 
     // Make sure we have some extra budget left, so that any small functions
@@ -384,7 +388,11 @@ void JSInliningHeuristic::Finalize() {
     }
 
     Reduction const reduction = InlineCandidate(candidate, false);
-    if (reduction.Changed()) return;
+    if (reduction.Changed()) {
+      DCHECK(candidate.node->uses().empty());
+      candidate.node->Kill();
+      return;
+    }
   }
 }
 
@@ -774,8 +782,9 @@ void JSInliningHeuristic::CreateOrReuseDispatch(
     if (node->opcode() == IrOpcode::kJSConstruct) {
       // TODO(jgruber, v8:10675): This branch seems unreachable.
       JSConstructNode n(node);
-      if (inputs[n.TargetIndex()] == inputs[n.NewTargetIndex()]) {
-        inputs[n.NewTargetIndex()] = target;
+      if (inputs[JSConstructNode::TargetIndex()] ==
+          inputs[JSConstructNode::NewTargetIndex()]) {
+        inputs[JSConstructNode::NewTargetIndex()] = target;
       }
     }
     inputs[JSCallOrConstructNode::TargetIndex()] = target;
@@ -787,6 +796,11 @@ void JSInliningHeuristic::CreateOrReuseDispatch(
 
 Reduction JSInliningHeuristic::InlineCandidate(Candidate const& candidate,
                                                bool small_function) {
+  if (info_->HasReachedMaxInliningId()) {
+    info_->set_could_not_inline_all_candidates();
+    return NoChange();
+  }
+
   int num_calls = candidate.num_functions;
   Node* const node = candidate.node;
 

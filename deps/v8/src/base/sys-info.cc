@@ -18,10 +18,10 @@
 #include <sys/sysctl.h>
 #endif
 
+#include <iterator>
 #include <limits>
 
 #include "src/base/logging.h"
-#include "src/base/macros.h"
 #if V8_OS_WIN
 #include <windows.h>
 #endif
@@ -39,7 +39,7 @@ int SysInfo::NumberOfProcessors() {
   int mib[2] = {CTL_HW, HW_NCPU};
   int ncpu = 0;
   size_t len = sizeof(ncpu);
-  if (sysctl(mib, arraysize(mib), &ncpu, &len, nullptr, 0) != 0) {
+  if (sysctl(mib, std::size(mib), &ncpu, &len, nullptr, 0) != 0) {
     return 1;
   }
   return ncpu;
@@ -68,7 +68,7 @@ int64_t SysInfo::AmountOfPhysicalMemory() {
   int mib[2] = {CTL_HW, HW_MEMSIZE};
   int64_t memsize = 0;
   size_t len = sizeof(memsize);
-  if (sysctl(mib, arraysize(mib), &memsize, &len, nullptr, 0) != 0) {
+  if (sysctl(mib, std::size(mib), &memsize, &len, nullptr, 0) != 0) {
     return 0;
   }
   return memsize;

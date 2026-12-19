@@ -242,7 +242,8 @@ class DeoptimizationExit : public ZoneObject {
   explicit DeoptimizationExit(SourcePosition pos, BytecodeOffset bailout_id,
                               int translation_id, int pc_offset,
                               DeoptimizeKind kind, DeoptimizeReason reason,
-                              NodeId node_id)
+                              NodeId node_id,
+                              UnwindingInfoWriter::State unwinding_state)
       : deoptimization_id_(kNoDeoptIndex),
         pos_(pos),
         bailout_id_(bailout_id),
@@ -251,6 +252,7 @@ class DeoptimizationExit : public ZoneObject {
         kind_(kind),
         reason_(reason),
         node_id_(node_id),
+        unwinding_state_(unwinding_state),
         immediate_args_(nullptr),
         emitted_(false) {}
 
@@ -275,6 +277,10 @@ class DeoptimizationExit : public ZoneObject {
   DeoptimizeKind kind() const { return kind_; }
   DeoptimizeReason reason() const { return reason_; }
   NodeId node_id() const { return node_id_; }
+  // The unwinding state of the instruction that jumps or returns to the exit.
+  UnwindingInfoWriter::State unwinding_state() const {
+    return unwinding_state_;
+  }
   const ZoneVector<ImmediateOperand*>* immediate_args() const {
     return immediate_args_;
   }
@@ -299,6 +305,7 @@ class DeoptimizationExit : public ZoneObject {
   const DeoptimizeKind kind_;
   const DeoptimizeReason reason_;
   const NodeId node_id_;
+  V8_NO_UNIQUE_ADDRESS const UnwindingInfoWriter::State unwinding_state_;
   ZoneVector<ImmediateOperand*>* immediate_args_;
   bool emitted_;
 };
@@ -316,6 +323,10 @@ class OutOfLineCode : public ZoneObject {
   const Frame* frame() const { return frame_; }
   MacroAssembler* masm() { return masm_; }
   OutOfLineCode* next() const { return next_; }
+  // The unwinding state of the instruction that jumps to this code.
+  UnwindingInfoWriter::State unwinding_state() const {
+    return unwinding_state_;
+  }
 
  private:
   Label entry_;
@@ -323,6 +334,7 @@ class OutOfLineCode : public ZoneObject {
   const Frame* const frame_;
   MacroAssembler* const masm_;
   OutOfLineCode* const next_;
+  V8_NO_UNIQUE_ADDRESS const UnwindingInfoWriter::State unwinding_state_;
 };
 
 }  // namespace compiler

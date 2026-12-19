@@ -241,58 +241,122 @@ TEST_F(WasmSimdTest, AddPairwiseMulI8Dot) {
 }
 
 #ifdef V8_TARGET_ARCH_ARM64
-TEST_F(WasmSimdTest, AddExtMulPairwiseToI8x16DotProduct) {
+struct ExtMulPairwiseDotCase {
+  const char* name;
+  Simd128BinopOp::Kind low_mul;
+  Simd128BinopOp::Kind high_mul;
+  Simd128UnaryOp::Kind low_pairwise;
+  Simd128UnaryOp::Kind high_pairwise;
+  Simd128BinopOp::Kind expected;
+};
+
+class WasmExtMulPairwiseDotTest
+    : public WasmSimdTest,
+      public ::testing::WithParamInterface<ExtMulPairwiseDotCase> {
+ protected:
+  using BinopKind = Simd128BinopOp::Kind;
+};
+
+TEST_P(WasmExtMulPairwiseDotTest, AddExtMulPairwiseToI8x16DotProduct) {
+  const ExtMulPairwiseDotCase& param = GetParam();
   const RegisterRepresentation simd128 = RegisterRepresentation::Simd128();
   base::SmallVector<RegisterRepresentation, 2> reps = {simd128, simd128};
-  auto test = CreateFromGraph(base::VectorOf(reps), [](auto& Asm) {
+  auto test = CreateFromGraph(base::VectorOf(reps), [&param](auto& Asm) {
     V<Simd128> left = Asm.template GetParameter<Simd128>(0);
     V<Simd128> right = Asm.template GetParameter<Simd128>(1);
 
-    V<Simd128> ext_mul_low = __ Simd128Binop(
-        left, right, Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16S);
-    V<Simd128> ext_mul_high = __ Simd128Binop(
-        left, right, Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16S);
-    V<Simd128> pairwise_low = __ Simd128Unary(
-        ext_mul_low, Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S);
-    V<Simd128> pairwise_high = __ Simd128Unary(
-        ext_mul_high, Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S);
-
+    V<Simd128> ext_mul_low = __ Simd128Binop(left, right, param.low_mul);
+    V<Simd128> ext_mul_high = __ Simd128Binop(left, right, param.high_mul);
+    V<Simd128> pairwise_low = __ Simd128Unary(ext_mul_low, param.low_pairwise);
+    V<Simd128> pairwise_high =
+        __ Simd128Unary(ext_mul_high, param.high_pairwise);
     V<Simd128> add =
-        Asm.Capture(__ Simd128Binop(pairwise_low, pairwise_high,
-                                    Simd128BinopOp::Kind::kI32x4Add),
-                    "add");
-    __ Return(add);
+        __ Simd128Binop(pairwise_low, pairwise_high, BinopKind::kI32x4Add);
+    __ Return(Asm.Capture(add, "add"));
   });
 
   test.Run<InstructionSelectionNormalizationReducer>();
   test.Run<DeadCodeEliminationReducer>();
 
+  const auto* result = test.GetCapture("add").GetFirst<Simd128BinopOp>();
+  ASSERT_NE(result, nullptr);
+  BinopKind expected =
+      CpuFeatures::IsSupported(DOTPROD) ? param.expected : BinopKind::kI32x4Add;
+  ASSERT_EQ(expected, result->kind);
+  if (expected == BinopKind::kI32x4Add) {
+    EXPECT_EQ(2u, test.CountOp(Opcode::kSimd128Unary));
+    EXPECT_EQ(3u, test.CountOp(Opcode::kSimd128Binop));
+    EXPECT_EQ(0u, test.CountOp(Opcode::kSimd128Shuffle));
+    return;
+  }
+
   constexpr uint8_t expected_shuffle[kSimd128Size] = {
       0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15,
   };
-
-  const Simd128BinopOp* dot = test.GetCapture("add").GetFirst<Simd128BinopOp>();
-  EXPECT_TRUE(dot);
-  if (CpuFeatures::IsSupported(DOTPROD)) {
-    EXPECT_EQ(Simd128BinopOp::Kind::kI32x4DotI8x16S, dot->kind);
-    const Simd128ShuffleOp* shuffle_left =
-        test.graph().Get(dot->left()).TryCast<Simd128ShuffleOp>();
-    const Simd128ShuffleOp* shuffle_right =
-        test.graph().Get(dot->right()).TryCast<Simd128ShuffleOp>();
-    EXPECT_TRUE(shuffle_left);
-    EXPECT_TRUE(shuffle_right);
-    EXPECT_EQ(Simd128ShuffleOp::Kind::kI8x16, shuffle_left->kind);
-    EXPECT_EQ(Simd128ShuffleOp::Kind::kI8x16, shuffle_right->kind);
+  for (OpIndex input : result->inputs()) {
+    const auto* shuffle = test.graph().Get(input).TryCast<Simd128ShuffleOp>();
+    ASSERT_NE(shuffle, nullptr);
+    EXPECT_EQ(Simd128ShuffleOp::Kind::kI8x16, shuffle->kind);
     EXPECT_TRUE(std::equal(std::begin(expected_shuffle),
                            std::end(expected_shuffle),
-                           std::begin(shuffle_left->shuffle)));
-    EXPECT_TRUE(std::equal(std::begin(expected_shuffle),
-                           std::end(expected_shuffle),
-                           std::begin(shuffle_right->shuffle)));
-  } else {
-    EXPECT_EQ(Simd128BinopOp::Kind::kI32x4Add, dot->kind);
+                           std::begin(shuffle->shuffle)));
   }
 }
+
+INSTANTIATE_TEST_SUITE_P(
+    Signedness, WasmExtMulPairwiseDotTest,
+    ::testing::Values(
+        ExtMulPairwiseDotCase{"Signed",
+                              Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16S,
+                              Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16S,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S,
+                              Simd128BinopOp::Kind::kI32x4DotI8x16S},
+        ExtMulPairwiseDotCase{"Unsigned",
+                              Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16U,
+                              Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16U,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8U,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8U,
+                              Simd128BinopOp::Kind::kI32x4DotI8x16U},
+        ExtMulPairwiseDotCase{"SignedPairwiseOfUnsignedMul",
+                              Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16U,
+                              Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16U,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8U,
+                              Simd128BinopOp::Kind::kI32x4Add},
+        ExtMulPairwiseDotCase{"UnsignedPairwiseOfSignedMul",
+                              Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16S,
+                              Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16S,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8U,
+                              Simd128BinopOp::Kind::kI32x4Add},
+        ExtMulPairwiseDotCase{"BothSignedPairwiseOfUnsignedMul",
+                              Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16U,
+                              Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16U,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S,
+                              Simd128BinopOp::Kind::kI32x4Add},
+        ExtMulPairwiseDotCase{"BothUnsignedPairwiseOfSignedMul",
+                              Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16S,
+                              Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16S,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8U,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8U,
+                              Simd128BinopOp::Kind::kI32x4Add},
+        ExtMulPairwiseDotCase{"SignedLowUnsignedHigh",
+                              Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16S,
+                              Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16U,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8U,
+                              Simd128BinopOp::Kind::kI32x4Add},
+        ExtMulPairwiseDotCase{"UnsignedLowSignedHigh",
+                              Simd128BinopOp::Kind::kI16x8ExtMulLowI8x16U,
+                              Simd128BinopOp::Kind::kI16x8ExtMulHighI8x16S,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8U,
+                              Simd128UnaryOp::Kind::kI32x4ExtAddPairwiseI16x8S,
+                              Simd128BinopOp::Kind::kI32x4Add}),
+    [](const ::testing::TestParamInfo<ExtMulPairwiseDotCase>& info) {
+      return info.param.name;
+    });
 #endif  // V8_TARGET_ARCH_ARM64
 
 #ifdef V8_ENABLE_WASM_SIMD256_REVEC

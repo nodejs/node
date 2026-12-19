@@ -4,6 +4,7 @@
 
 #include "src/json/json-parser.h"
 
+#include <iterator>
 #include <optional>
 
 #include "hwy/highway.h"
@@ -19,6 +20,7 @@
 #include "src/debug/debug.h"
 #include "src/execution/frames-inl.h"
 #include "src/heap/factory.h"
+#include "src/json/json-common-inl.h"
 #include "src/numbers/conversions.h"
 #include "src/numbers/hash-seed-inl.h"
 #include "src/objects/elements-kind.h"
@@ -256,8 +258,8 @@ MaybeHandle<Object> JsonParseInternalizer::InternalizeJsonProperty(
       if (reviver_mode == kWithSource) {
         auto val_nodes_and_snapshots =
             Cast<FixedArray>(val_node.ToHandleChecked());
-        uint32_t snapshot_length =
-            val_nodes_and_snapshots->ulength().value() / 2;
+        const uint32_t snapshot_length =
+            val_nodes_and_snapshots->length().value() / 2;
         for (uint32_t i = 0; i < length; i++) {
           HandleScope inner_scope(isolate_);
           DirectHandle<Object> index = isolate_->factory()->NewNumber(i);
@@ -304,7 +306,7 @@ MaybeHandle<Object> JsonParseInternalizer::InternalizeJsonProperty(
       if (reviver_mode == kWithSource) {
         auto val_nodes_and_snapshots =
             Cast<ObjectTwoHashTable>(val_node.ToHandleChecked());
-        uint32_t contents_len = contents->ulength().value();
+        const uint32_t contents_len = contents->length().value();
         for (uint32_t i = 0; i < contents_len; i++) {
           HandleScope inner_scope(isolate_);
           Handle<String> key_name(Cast<String>(contents->get(i)), isolate_);
@@ -330,7 +332,7 @@ MaybeHandle<Object> JsonParseInternalizer::InternalizeJsonProperty(
       } else {
         DCHECK(reviver_mode == kWithoutSource ||
                reviver_mode == kWithoutContext);
-        uint32_t contents_len = contents->ulength().value();
+        const uint32_t contents_len = contents->length().value();
         for (uint32_t i = 0; i < contents_len; i++) {
           HandleScope inner_scope(isolate_);
           Handle<String> key_name(Cast<String>(contents->get(i)), isolate_);
@@ -377,7 +379,7 @@ bool JsonParseInternalizer::RecurseAndApply(Handle<JSReceiver> holder,
                                             Handle<String> name,
                                             Handle<Object> val_node,
                                             Handle<Object> snapshot) {
-  STACK_CHECK(isolate_, false);
+  STACK_CHECK_VALUE(isolate_, false);
   DCHECK(IsCallable(*reviver_));
   DirectHandle<Object> result;
   ASSIGN_RETURN_ON_EXCEPTION_VALUE(
@@ -463,8 +465,8 @@ bool JsonParser<Char>::IsSpecialString() {
   V("NaN")
   switch (length) {
 #define CASE(n)          \
-  case arraysize(n) - 1: \
-    return CompareCharsEqual(chars_ + offset, n, arraysize(n) - 1);
+  case std::size(n) - 1: \
+    return CompareCharsEqual(chars_ + offset, n, std::size(n) - 1);
     CASES(CASE)
     default:
       return false;
@@ -597,22 +599,25 @@ void JsonParser<Char>::ReportUnexpectedToken(
   }
 
   Handle<Script> script(factory->NewScript(original_source_));
-  DCHECK_IMPLIES(isolate_->NeedsSourcePositions(), script->has_line_ends());
+  DCHECK_IMPLIES(isolate_->NeedsSourcePositionsAndLineEnds(),
+                 script->has_line_ends());
   if (script_details_.has_value()) {
     const ScriptDetails& details = script_details_.value();
-    script->set_origin_options(details.origin_options);
-    {
-      DisallowGarbageCollection no_gc;
-      SetScriptFieldsFromDetails(isolate_, *script, details, &no_gc);
-    }
+    DisallowGarbageCollection no_gc;
+    SetScriptFieldsFromDetails(isolate_, *script, details, &no_gc);
   } else {
     DebuggableStackFrameIterator it(isolate_);
     if (!it.done() && it.is_javascript()) {
       FrameSummary summary = it.GetTopValidFrame();
-      script->set_eval_from_shared(summary.AsJavaScript().function()->shared());
-      if (IsScript(*summary.script())) {
-        script->set_origin_options(
-            Cast<Script>(*summary.script())->origin_options());
+      if (summary.IsJavaScript() && !isolate_->context().is_null() &&
+          summary.native_context()->HasSameSecurityTokenAs(
+              isolate_->context()->native_context())) {
+        script->set_eval_from_shared(
+            summary.AsJavaScript().function()->shared());
+        if (IsScript(*summary.script())) {
+          script->set_origin_options(
+              Cast<Script>(*summary.script())->origin_options());
+        }
       }
     }
   }
@@ -623,7 +628,7 @@ void JsonParser<Char>::ReportUnexpectedToken(
   MessageLocation location(script, pos, pos + 1);
   DirectHandle<Object> args[] = {arg, arg2, arg3};
   size_t num_args = 0;
-  while (num_args < arraysize(args) && !args[num_args].is_null()) {
+  while (num_args < std::size(args) && !args[num_args].is_null()) {
     ++num_args;
   }
   isolate()->ThrowAt(
@@ -860,101 +865,21 @@ Handle<JSObject> JsonParser<Char>::BuildJsonObject(const JsonContinuation& cont,
   int named_length = length - cont.elements;
   DCHECK_LE(0, named_length);
 
-  // Fast path for homogeneous object arrays:
-  // If ParseJsonObjectProperties<FastIterableState::kJsonFast> matched all
-  // property keys against the feedback map in exact sequence without any
-  // trailing properties (fast_keys_matched == true) and the object contains no
-  // indexed array elements (cont.elements == 0), we can bypass
-  // JSDataObjectBuilder entirely.
-  //
-  // Note:
-  // 1. If the original feedback map was deprecated, we must skip the fast path
-  //    because fast_keys_matched was verified against the old map and the
-  //    updated map may have a different descriptor layout or be a dictionary
-  //    map.
-  // 2. IsFastElementsKind(feedback->elements_kind()) is required because we
-  //    initialize object->set_elements(empty_fixed_array()). An empty fixed
-  //    array is a valid backing store for any fast elements kind when element
-  //    capacity is 0, but is invalid for dictionary elements maps.
-  if (cont.fast_keys_matched && cont.elements == 0 && !feedback.is_null() &&
-      !feedback_was_deprecated &&
-      IsFastElementsKind(feedback->elements_kind())) {
-    // fast_keys_matched guarantees exact descriptor count alignment.
-    DCHECK_EQ(length, feedback->NumberOfOwnDescriptors());
-    bool fast_path_valid = true;
-    DirectHandle<DescriptorArray> descriptors(feedback->instance_descriptors(),
-                                              isolate_);
-
-    // Verify that every parsed property value satisfies the representation and
-    // field type expected by the feedback map's descriptors.
-    uint32_t extra_heap_numbers_needed = 0;
-    for (int i = 0; i < length; i++) {
-      InternalIndex descriptor_index(i);
-      PropertyDetails details = descriptors->GetDetails(descriptor_index);
-      // Fast iterable keys (kJsonFast) are guaranteed to be in-object data
-      // fields.
-      DCHECK_EQ(details.kind(), PropertyKind::kData);
-      DCHECK_EQ(details.location(), PropertyLocation::kField);
-      Tagged<Object> value = *property_stack_[start + i].value;
-      Representation rep = details.representation();
-      if (!Object::FitsRepresentation(value, rep)) {
-        fast_path_valid = false;
-        break;
+  // Fast path for homogeneous object arrays: if all property keys matched the
+  // non-deprecated feedback map in exact descriptor sequence with no indexed
+  // elements, construct and initialize the JSObject directly.
+  DCHECK_IMPLIES(should_track_json_source, !cont.fast_keys_matched);
+  if constexpr (!should_track_json_source) {
+    if (cont.fast_keys_matched && cont.elements == 0 &&
+        !feedback_was_deprecated) {
+      Handle<JSObject> object;
+      if (JSDataObjectBuilder::TryBuildFastObject(
+              isolate_, feedback, length,
+              JSDataObjectBuilder::kHeapNumbersGuaranteedUniquelyOwned,
+              [&](int i) { return *property_stack_[start + i].value; })
+              .ToHandle(&object)) {
+        return object;
       }
-      if (rep.IsHeapObject() &&
-          !FieldType::NowContains(descriptors->GetFieldType(descriptor_index),
-                                  value)) {
-        fast_path_valid = false;
-        break;
-      }
-      if (rep.IsDouble()) {
-        if (IsSmi(value) || should_track_json_source) {
-          extra_heap_numbers_needed++;
-        }
-      }
-    }
-
-    if (fast_path_valid) {
-      // Create a folded mutable HeapNumber allocation area before allocating
-      // the object -- this ensures that there is no allocation between the
-      // object allocation and its initial fields being initialized, where the
-      // verifier would see invalid double field state.
-      FoldedMutableHeapNumberAllocation hn_allocation(
-          isolate_, extra_heap_numbers_needed);
-
-      Handle<JSObject> object = factory()->NewJSObjectFromMap(
-          feedback, AllocationType::kYoung,
-          DirectHandle<AllocationSite>::null(),
-          NewJSObjectType::kNoEmbedderFieldsAndNoApiWrapper);
-
-      DisallowGarbageCollection no_gc;
-      Tagged<JSObject> raw_object = *object;
-      ReadOnlyRoots roots(isolate_);
-
-      raw_object->set_elements(roots.empty_fixed_array());
-
-      FoldedMutableHeapNumberAllocator hn_allocator(isolate_, &hn_allocation,
-                                                    no_gc);
-      int current_property_offset = raw_object->GetInObjectPropertyOffset(0);
-      for (int i = 0; i < length; i++) {
-        Tagged<Object> value = *property_stack_[start + i].value;
-        PropertyDetails details = descriptors->GetDetails(InternalIndex(i));
-        if (details.representation().IsDouble()) {
-          if (IsSmi(value)) {
-            value =
-                hn_allocator.Allocate(Float64::FromMaybeNaN(Smi::ToInt(value)));
-          } else if constexpr (should_track_json_source) {
-            value = hn_allocator.Allocate(
-                Float64::FromMaybeNaN(Object::NumberValue(value)));
-          }
-        }
-        FieldIndex index = FieldIndex::ForInObjectOffset(
-            current_property_offset, FieldIndex::kTagged);
-        raw_object->RawFastInobjectPropertyAtPut(index, value,
-                                                 SKIP_WRITE_BARRIER);
-        current_property_offset += kTaggedSize;
-      }
-      return object;
     }
   }
 
@@ -1093,7 +1018,7 @@ bool JsonParser<Char>::ParseRawJson() {
 
 template <typename Char>
 V8_INLINE MaybeHandle<Object> JsonParser<Char>::ParseJsonValueRecursive(
-    Handle<Map> feedback) {
+    DirectHandle<Map> feedback) {
   GetNextNonWhitespaceToken();
   switch (peek()) {
     case JsonToken::NUMBER:
@@ -1189,12 +1114,15 @@ bool JsonParser<Char>::FastKeyMatch(const uint8_t* key_chars,
 }
 
 template <typename Char>
-bool JsonParser<Char>::ParseJsonPropertyValue(const JsonString& key) {
+bool JsonParser<Char>::ParseJsonPropertyValue(const JsonString& key,
+                                              DirectHandle<Map> feedback) {
   EXPECT_NEXT_RETURN_ON_ERROR(
       JsonToken::COLON,
       MessageTemplate::kJsonParseExpectedColonAfterPropertyName, false);
   Handle<Object> value;
-  if (V8_UNLIKELY(!ParseJsonValueRecursive().ToHandle(&value))) return false;
+  if (V8_UNLIKELY(!ParseJsonValueRecursive(feedback).ToHandle(&value))) {
+    return false;
+  }
   property_stack_.emplace_back(key, value);
   return true;
 }
@@ -1245,8 +1173,9 @@ MaybeHandle<Object> JsonParser<Char>::ParseGeneralJsonNumber(
 }
 
 template <typename Char>
-bool JsonParser<Char>::ParseFastJsonPropertyValue(LocalCursor<Char>& cursor,
-                                                  const JsonString& key) {
+bool JsonParser<Char>::ParseFastJsonPropertyValue(
+    LocalCursor<Char>& cursor, const JsonString& key,
+    DirectHandle<DescriptorArray> descriptors, InternalIndex descriptor_index) {
   if (V8_UNLIKELY(!ExpectNext<JsonToken::COLON>(
           cursor, MessageTemplate::kJsonParseExpectedColonAfterPropertyName))) {
     return false;
@@ -1323,7 +1252,11 @@ bool JsonParser<Char>::ParseFastJsonPropertyValue(LocalCursor<Char>& cursor,
     case '{': {
       auto suspend = cursor.Suspend();
       next_ = JsonToken::LBRACE;
-      if (V8_UNLIKELY(!ParseJsonObject({}).ToHandle(&value))) return false;
+      DirectHandle<Map> nested_feedback =
+          TryGetFieldTypeFeedback(descriptors, descriptor_index);
+      if (V8_UNLIKELY(!ParseJsonObject(nested_feedback).ToHandle(&value))) {
+        return false;
+      }
       break;
     }
     case '[': {
@@ -1341,36 +1274,55 @@ bool JsonParser<Char>::ParseFastJsonPropertyValue(LocalCursor<Char>& cursor,
   return true;
 }
 
-namespace {
-
-const uint8_t* GetFastKeyChars(
-    Isolate* isolate, Tagged<String> key, Tagged<Map> map,
-    const DisallowGarbageCollection& no_gc V8_LIFETIME_BOUND) {
-  DCHECK(InstanceTypeChecker::IsOneByteString(map));
-#if V8_STATIC_ROOTS_BOOL
-  ReadOnlyRoots roots(isolate);
-  if (map == roots.internalized_one_byte_string_map()) {
-    return Cast<SeqOneByteString>(key)->GetChars(no_gc);
-  } else {
-    DCHECK(map == roots.external_internalized_one_byte_string_map() ||
-           map == roots.uncached_external_internalized_one_byte_string_map());
-    return Cast<ExternalOneByteString>(key)->GetChars();
+template <typename Char>
+bool JsonParser<Char>::IsValidJsonFeedbackMap(
+    Tagged<Map> map, const DisallowGarbageCollection& no_gc) {
+  // No JS runs during parsing, and feedback comes only from objects just built
+  // by JSON.parse whose descriptors were generalized against their values. Any
+  // surviving Class feedback must therefore belong to a value JSON.parse itself
+  // constructed, so all invalid cases can be rejected in O(1).
+  int nof = map->NumberOfOwnDescriptors();
+  if (map->instance_type() != JS_OBJECT_TYPE || map->is_dictionary_map() ||
+      map->is_deprecated() || map->elements_kind() != HOLEY_ELEMENTS ||
+      nof <= 0 || map->GetInObjectProperties() != nof ||
+      map->UnusedPropertyFields() != 0 || map->IsDetached(isolate_)) {
+    return false;
   }
-#else
-  InstanceType instance_type = map->instance_type();
-  switch (instance_type) {
-    case INTERNALIZED_ONE_BYTE_STRING_TYPE:
-      return Cast<SeqOneByteString>(key)->GetChars(no_gc);
-    case EXTERNAL_INTERNALIZED_ONE_BYTE_STRING_TYPE:
-    case UNCACHED_EXTERNAL_INTERNALIZED_ONE_BYTE_STRING_TYPE:
-      return Cast<ExternalOneByteString>(key)->GetChars();
-    default:
-      UNREACHABLE();
+  DCHECK_LT(nof, JSObject::kMapCacheSize);
+  DCHECK(map->is_extensible());
+  DCHECK(!map->is_prototype_map());
+  DCHECK_EQ(Cast<WeakFixedArray>(isolate_->raw_native_context()->map_cache())
+                ->get(nof),
+            MakeWeak(map->FindRootMap()));
+  DCHECK_EQ(map->prototype(), object_constructor_->initial_map()->prototype());
+  DCHECK_EQ(map->bit_field(), object_constructor_->initial_map()->bit_field());
+  DCHECK_EQ(map->bit_field2(),
+            object_constructor_->initial_map()->bit_field2());
+#ifdef DEBUG
+  Tagged<DescriptorArray> descriptors = map->instance_descriptors();
+  for (int i = 0; i < nof; ++i) {
+    InternalIndex index(i);
+    DCHECK(IsInternalizedString(descriptors->GetKey(index)));
+    PropertyDetails details = descriptors->GetDetails(index);
+    DCHECK_EQ(details.kind(), PropertyKind::kData);
+    DCHECK_EQ(details.location(), PropertyLocation::kField);
+    DCHECK_EQ(details.attributes(), NONE);
+    DCHECK(details.is_in_object());
   }
 #endif
+  return true;
 }
 
-}  // namespace
+template <typename Char>
+DirectHandle<Map> JsonParser<Char>::TryGetFieldTypeFeedback(
+    DirectHandle<DescriptorArray> descriptors, InternalIndex descriptor_index) {
+  DisallowGarbageCollection no_gc;
+  Tagged<FieldType> field_type = descriptors->GetFieldType(descriptor_index);
+  if (!IsClass(field_type)) return {};
+  Tagged<Map> child_map = FieldType::AsClass(field_type);
+  if (!IsValidJsonFeedbackMap(child_map, no_gc)) return {};
+  return direct_handle(child_map, isolate_);
+}
 
 template <typename Char>
 bool JsonParser<Char>::ParseFastJsonObjectProperties(
@@ -1393,10 +1345,9 @@ bool JsonParser<Char>::ParseFastJsonObjectProperties(
       DisallowGarbageCollection no_gc;
       DCHECK_LT(idx, descriptors_end);
       Tagged<String> expected_key = Cast<String>(descriptors->GetKey(idx));
-      Tagged<Map> key_map = expected_key->map();
-      // Fast iterable keys are guaranteed to be 1-byte.
+      // Fast iterable keys are guaranteed to be direct 1-byte strings.
       const uint8_t* expected_chars =
-          GetFastKeyChars(isolate_, expected_key, key_map, no_gc);
+          json::GetOneByteKeyChars(expected_key, no_gc);
       key_length = expected_key->length();
       key_match = FastKeyMatch(expected_chars, key_length, cursor);
     }
@@ -1405,12 +1356,16 @@ bool JsonParser<Char>::ParseFastJsonObjectProperties(
       JsonString key(static_cast<uint32_t>(cursor - chars_), key_length,
                      /* needs_conversion = */ sizeof(Char) == 2,
                      /* internalize = */ true, /* has_escape = */ false);
+      InternalIndex prop_idx = idx;
       ++idx;
       cursor += key_length;
       // Consume the closing double quote.
       DCHECK_EQ(*cursor, '"');
       ++cursor;
-      if (V8_UNLIKELY(!ParseFastJsonPropertyValue(cursor, key))) return false;
+      if (V8_UNLIKELY(!ParseFastJsonPropertyValue(cursor, key, descriptors,
+                                                  prop_idx))) {
+        return false;
+      }
     } else {
       auto suspend = cursor.Suspend();
       JsonString key = ScanJsonPropertyKey(cont);
@@ -1500,10 +1455,14 @@ bool JsonParser<Char>::ParseUnknownJsonObjectProperties(
         // Two-byte keys are slow.
         is_slow = true;
       } else {
-        const uint8_t* expected_chars =
-            GetFastKeyChars(isolate_, expected_key, key_map, no_gc);
         const uint32_t key_length = expected_key->length();
+        const uint8_t* expected_chars =
+            json::GetOneByteKeyChars(expected_key, key_map, no_gc);
         key_match = FastKeyMatch(expected_chars, key_length, key);
+        // Any matched key came from `source_` (length <= String::kMaxLength)
+        // plus surrounding JSON syntax, so it cannot exceed
+        // `kMaxFastJsonKeyLength`.
+        DCHECK_IMPLIES(key_match, key_length <= json::kMaxFastJsonKeyLength);
       }
     }
 
@@ -1513,8 +1472,15 @@ bool JsonParser<Char>::ParseUnknownJsonObjectProperties(
       descriptors->set_fast_iterable(FastIterableState::kJsonSlow);
     }
 
+    DirectHandle<Map> nested_feedback;
+    if (V8_LIKELY(!is_slow && key_match)) {
+      nested_feedback = TryGetFieldTypeFeedback(descriptors, idx);
+    }
+
     // Finish parsing the property.
-    if (V8_UNLIKELY(!ParseJsonPropertyValue(key))) return false;
+    if (V8_UNLIKELY(!ParseJsonPropertyValue(key, nested_feedback))) {
+      return false;
+    }
 
     // If key is not fast iterable or doesn't match the feedback, we
     // continue on the slow-path.
@@ -1536,11 +1502,15 @@ bool JsonParser<Char>::ParseUnknownJsonObjectProperties(
     descriptors->set_fast_iterable_if(FastIterableState::kJsonFast,
                                       FastIterableState::kUnknown);
   }
+  if (V8_LIKELY(next_ == JsonToken::RBRACE && idx == descriptors_end)) {
+    cont->fast_keys_matched = true;
+  }
   return true;
 }
 
 template <typename Char>
-MaybeHandle<Object> JsonParser<Char>::ParseJsonObject(Handle<Map> feedback) {
+MaybeHandle<Object> JsonParser<Char>::ParseJsonObject(
+    DirectHandle<Map> feedback) {
   {
     StackLimitCheck check(isolate_);
     if (V8_UNLIKELY(check.HasOverflowed())) {

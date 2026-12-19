@@ -4,8 +4,11 @@
 
 #include <stdlib.h>
 
+#include <cstdint>
 #include <iostream>
+#include <memory>
 
+#include "src/base/bits.h"
 #include "src/base/utils/random-number-generator.h"
 #include "src/codegen/assembler-inl.h"
 #include "src/codegen/loong64/assembler-loong64-inl.h"
@@ -16,6 +19,7 @@
 #include "src/objects/objects-inl.h"
 #include "src/utils/ostreams.h"
 #include "test/common/assembler-tester.h"
+#include "test/unittests/assembler/write-barrier-test-helper.h"
 #include "test/unittests/test-utils.h"
 #include "testing/gtest-support.h"
 
@@ -90,6 +94,30 @@ TEST_F(MacroAssemblerTest, TestCheck) {
   f.Call(18);
   ASSERT_DEATH_IF_SUPPORTED(
       { f.Call(17); }, v8_flags.debug_code ? "abort: no reason" : "");
+}
+
+TEST_F(MacroAssemblerTest, PreCheckSkippedWriteBarrier) {
+  auto buffer = AllocateAssemblerBuffer();
+  MacroAssembler masm(isolate(), AssemblerOptions{}, CodeObjectRequired{false},
+                      buffer->CreateView());
+  Label ok, done;
+  __ Push(kRootRegister, ra);
+  __ Move(kRootRegister, a2);
+  __ PreCheckSkippedWriteBarrier(a0, a1, a3, &ok);
+  __ li(a0, 0);
+  __ Branch(&done);
+  __ bind(&ok);
+  __ li(a0, 1);
+  __ bind(&done);
+  __ Pop(kRootRegister, ra);
+  __ Ret();
+
+  CodeDesc desc;
+  masm.GetCode(isolate(), &desc);
+  buffer->MakeExecutable();
+  auto f = GeneratedCode<int, Address, Address, Address>::FromBuffer(
+      isolate(), buffer->start());
+  TestPreCheckSkippedWriteBarrier(isolate(), f);
 }
 
 // TODO(LOONG64): Refine these signatures per test case.
@@ -2845,6 +2873,66 @@ TEST_F(MacroAssemblerTest, Popcnt) {
   }
 }
 
+TEST_F(MacroAssemblerTest, VmoveConst) {
+  if (!CpuFeatures::IsSupported(LSX)) return;
+
+  Isolate* isolate = i_isolate();
+  HandleScope scope(isolate);
+
+  struct TestCase {
+    int64_t vals[2];
+    int expected_n_instr;
+  };
+
+  const TestCase tc[] = {
+      {{INT64_C(0), INT64_C(0)}, 1},
+      {{INT64_C(-1), INT64_C(-1)}, 1},
+      {{INT64_C(1), INT64_C(1)}, 1},
+      {{INT64_C(0x00ff00ff00ff00ff), INT64_C(0x00ff00ff00ff00ff)}, 1},
+      {{base::bit_cast<int64_t>(0.25), base::bit_cast<int64_t>(0.25)}, 1},
+      {{static_cast<int64_t>(base::bit_cast<uint32_t>(0.25f)),
+        static_cast<int64_t>(base::bit_cast<uint32_t>(0.25f))},
+       1},
+      {{INT64_C(0x0000001100000011), INT64_C(0x0000001100000011)}, 1},
+      {{INT64_C(0x0000110000001100), INT64_C(0x0000110000001100)}, 1},
+      {{INT64_C(0x0011000000110000), INT64_C(0x0011000000110000)}, 1},
+      {{INT64_C(0x1100000011000000), INT64_C(0x1100000011000000)}, 1},
+      {{INT64_C(0x000011ff000011ff), INT64_C(0x000011ff000011ff)}, 1},
+      {{INT64_C(0x0011ffff0011ffff), INT64_C(0x0011ffff0011ffff)}, 1},
+      {{(static_cast<int64_t>(base::bit_cast<uint32_t>(0.25f)) << 32) |
+            base::bit_cast<uint32_t>(0.25f),
+        (static_cast<int64_t>(base::bit_cast<uint32_t>(0.25f)) << 32) |
+            base::bit_cast<uint32_t>(0.25f)},
+       1},
+      {{INT64_C(0x0111011101110111), INT64_C(0x0111011101110111)}, 1},
+      {{INT64_C(0x1100110011001100), INT64_C(0x1100110011001100)}, 1},
+      {{INT64_C(0x0123456789abcdef), INT64_C(0x0123456789abcdef)}, 5},
+      {{INT64_C(0x0123456789abcdef), INT64_C(0x5555555555555555)}, 10},
+  };
+
+  for (const TestCase& c : tc) {
+    MacroAssembler masm(isolate, v8::internal::CodeObjectRequired{true});
+    CpuFeatureScope lsx_scope(&masm, LSX);
+
+    const int start = masm.pc_offset();
+    __ Vmove(vr0, c.vals);
+    CHECK_EQ((masm.pc_offset() - start) / kInstrSize, c.expected_n_instr);
+    __ vst(vr0, a0, 0);
+    __ jirl(zero_reg, ra, 0);
+
+    CodeDesc desc;
+    masm.GetCode(isolate, &desc);
+    Handle<Code> code =
+        Factory::CodeBuilder(isolate, desc, CodeKind::FOR_TESTING).Build();
+    auto f = GeneratedCode<F3>::FromCode(isolate, *code);
+
+    int64_t result[2] = {-1, -1};
+    f.Call(result, 0, 0, 0, 0);
+    CHECK_EQ(result[0], c.vals[0]);
+    CHECK_EQ(result[1], c.vals[1]);
+  }
+}
+
 TEST_F(MacroAssemblerTest, DeoptExitSizeIsFixed) {
   Isolate* isolate = i_isolate();
   HandleScope handles(isolate);
@@ -2863,6 +2951,93 @@ TEST_F(MacroAssemblerTest, DeoptExitSizeIsFixed) {
              kind == DeoptimizeKind::kLazy ? Deoptimizer::kLazyDeoptExitSize
                                            : Deoptimizer::kEagerDeoptExitSize);
   }
+}
+
+namespace {
+
+// Exposes Assembler's protected trampoline-pool state, which the tests below
+// need in order to observe the pool deadline accounting.
+class TrampolinePoolMacroAssemblerForTest : public MacroAssembler {
+ public:
+  using MacroAssembler::MacroAssembler;
+  bool trampoline_was_emitted() const { return is_trampoline_emitted(); }
+};
+
+}  // namespace
+
+// Regression test for the trampoline-pool deadline accounting asymmetry
+// (crbug.com/586219099).
+TEST_F(MacroAssemblerTest, TrampolinePoolDeadlineDriftWithDdFirstLink) {
+  Isolate* isolate = i_isolate();
+  HandleScope scope(isolate);
+  TrampolinePoolMacroAssemblerForTest masm(
+      isolate, v8::internal::CodeObjectRequired{false});
+
+  constexpr int kIterations =
+      Assembler::kMax16BranchOffset / (2 * kInstrSize) + 1024;
+
+  Label outer;
+  __ Branch(&outer);
+
+  std::unique_ptr<Label[]> labels(new Label[kIterations]);
+  for (int i = 0; i < kIterations; ++i) {
+    __ dd(&labels[i]);
+    __ Branch(&labels[i]);
+    __ bind(&labels[i]);
+  }
+
+  // The generated code is now well beyond the 16-bit branch range ...
+  CHECK_GT(masm.pc_offset(), Assembler::kMax16BranchOffset);
+  // ... so an assembler with balanced accounting must already have emitted a
+  // trampoline pool for the still-unbound `outer`.
+  ASSERT_TRUE(masm.trampoline_was_emitted());
+
+  // The second link of `outer`, far outside the reach of its own first link.
+  // MacroAssembler::Branch() falls back to a long branch (an inverted short
+  // branch over a 26-bit b) when the pool has been emitted.
+  Label far_link;
+  __ bind(&far_link);
+  __ Branch(&outer, eq, a0, Operand(a0));
+  EXPECT_GT(masm.SizeOfCodeGeneratedSince(&far_link), kInstrSize);
+  __ bind(&outer);
+}
+
+// Regression test for the pcaddi link decoding in Assembler::target_at().
+//
+// The generated function stores the address it materializes for `target` into
+// out[0] and out[1]; both must be the address of the label.
+TEST_F(MacroAssemblerTest, LoadLabelRelativeBackwardLinkChain) {
+  Isolate* isolate = i_isolate();
+  HandleScope scope(isolate);
+
+  auto buffer = AllocateAssemblerBuffer();
+  MacroAssembler masm(isolate, v8::internal::CodeObjectRequired{false},
+                      buffer->CreateView());
+
+  Label target;
+  // void f(Address* out);
+  __ LoadLabelRelative(a4, &target);
+  __ St_d(a4, MemOperand(a0, 0));
+  // The second load links the still unbound label again, this time from a
+  // position behind it.
+  __ LoadLabelRelative(a5, &target);
+  __ St_d(a5, MemOperand(a0, kSystemPointerSize));
+
+  __ bind(&target);
+  __ jirl(zero_reg, ra, 0);
+
+  CodeDesc desc;
+  masm.GetCode(isolate, &desc);
+  buffer->MakeExecutable();
+
+  const Address expected =
+      reinterpret_cast<Address>(buffer->start()) + target.pos();
+  Address out[2] = {kNullAddress, kNullAddress};
+  auto f = GeneratedCode<void, Address*>::FromBuffer(isolate, buffer->start());
+  f.Call(out);
+
+  CHECK_EQ(expected, out[0]);
+  CHECK_EQ(expected, out[1]);
 }
 
 #undef __

@@ -17,6 +17,7 @@
 #include "src/base/strong-alias.h"
 #include "src/base/threaded-list.h"
 #include "src/common/globals.h"
+#include "src/common/scoped-modification.h"
 #include "src/parsing/import-attributes.h"
 #include "src/parsing/parse-info.h"
 #include "src/parsing/parser-base.h"
@@ -208,6 +209,23 @@ class V8_EXPORT_PRIVATE Parser : public NON_EXPORTED_BASE(ParserBase<Parser>) {
   bool parse_lazily() const { return mode_ == PARSE_LAZILY; }
   enum Mode { PARSE_LAZILY, PARSE_EAGERLY };
 
+  // Restores lazy parsing mode for inner functions inside arrow function
+  // heads and bodies when compiling an outer arrow function eagerly.
+  class V8_NODISCARD LazyParsingScope : public ScopedModification<Mode> {
+   public:
+    explicit LazyParsingScope(Parser* parser)
+        : ScopedModification<Mode>(&parser->mode_, parser->allow_lazy_
+                                                       ? PARSE_LAZILY
+                                                       : PARSE_EAGERLY) {}
+  };
+
+  // No-op in Parser; PreParser uses this to record skippable arrow functions.
+  class V8_NODISCARD SkippableArrowFunctionScope {
+   public:
+    SkippableArrowFunctionScope(Parser*, DeclarationScope*, bool) {}
+    void Finish(int) {}
+  };
+
   // Runtime encoding of different completion modes.
   enum CompletionKind {
     kNormalCompletion,
@@ -233,6 +251,15 @@ class V8_EXPORT_PRIVATE Parser : public NON_EXPORTED_BASE(ParserBase<Parser>) {
   template <typename IsolateT>
   void PostProcessParseResult(IsolateT* isolate, ParseInfo* info,
                               FunctionLiteral* literal);
+
+  enum class SourceRangesResult { kSuccess, kStackOverflow };
+
+  // Runs the SourceRangeAstVisitor over {root} if {info} has a source range
+  // map (i.e. block coverage is enabled). Returns kStackOverflow and sets the
+  // parser's stack overflow state if the visitor ran out of stack.
+  V8_WARN_UNUSED_RESULT
+  SourceRangesResult MaybeProcessSourceRanges(ParseInfo* info,
+                                              FunctionLiteral* root);
 
   FunctionLiteral* DoParseFunction(Isolate* isolate, ParseInfo* info,
                                    int start_position, int end_position,
@@ -774,6 +801,15 @@ class V8_EXPORT_PRIVATE Parser : public NON_EXPORTED_BASE(ParserBase<Parser>) {
 
   V8_INLINE const AstRawString* GetIdentifier() const { return GetSymbol(); }
 
+  V8_INLINE const AstRawString* GetClassPropertyName() const {
+    return GetSymbol();
+  }
+
+  V8_INLINE const AstRawString* GetPropertyName(
+      const ParsePropertyInfo* prop_info) const {
+    return GetSymbol();
+  }
+
   V8_INLINE const AstRawString* GetNextSymbol() const {
     return scanner()->NextSymbol(ast_value_factory());
   }
@@ -825,9 +861,9 @@ class V8_EXPORT_PRIVATE Parser : public NON_EXPORTED_BASE(ParserBase<Parser>) {
     return expression_scope()->NewVariable(name, start_position);
   }
 
-  V8_INLINE void DeclareIdentifier(const AstRawString* name,
-                                   int start_position) {
-    expression_scope()->Declare(name, start_position);
+  V8_INLINE Variable* DeclareIdentifier(const AstRawString* name,
+                                        int start_position) {
+    return expression_scope()->Declare(name, start_position);
   }
 
   V8_INLINE Variable* DeclareCatchVariableName(Scope* scope,
@@ -883,8 +919,7 @@ class V8_EXPORT_PRIVATE Parser : public NON_EXPORTED_BASE(ParserBase<Parser>) {
       scope->DeclareParameter(
           is_simple ? parameter->name() : ast_value_factory()->empty_string(),
           is_simple ? VariableMode::kVar : VariableMode::kTemporary,
-          is_optional, parameter->is_rest(), ast_value_factory(),
-          parameter->position);
+          is_optional, parameter->is_rest(), parameter->position);
     }
   }
 

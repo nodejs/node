@@ -17,8 +17,6 @@
 
 #include <stddef.h>
 
-#include <cmath>
-#include <limits>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -32,7 +30,6 @@
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
-#include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
@@ -160,7 +157,7 @@ bool AbslParseFlag(absl::string_view text, std::string* dst, std::string*) {
 }
 
 // --------------------------------------------------------------------
-// AbslParseFlag for vector of strings.
+// AbslParseFlag for vector of strings and numeric types.
 
 bool AbslParseFlag(absl::string_view text, std::vector<std::string>* dst,
                    std::string*) {
@@ -172,6 +169,84 @@ bool AbslParseFlag(absl::string_view text, std::vector<std::string>* dst,
   }
   *dst = absl::StrSplit(text, ',', absl::AllowEmpty());
   return true;
+}
+
+namespace {
+
+template <typename T>
+bool ParseFlagVectorImpl(absl::string_view text, std::vector<T>* dst,
+                         std::string* err) {
+  dst->clear();
+  if (text.empty()) return true;
+  for (const absl::string_view element :
+       absl::StrSplit(text, ',', absl::AllowEmpty())) {
+    T value;
+    if (!absl::ParseFlag(element, &value, err)) return false;
+    dst->push_back(value);
+  }
+  return true;
+}
+
+template <typename T>
+std::string UnparseFlagVectorImpl(const std::vector<T>& val) {
+  return absl::StrJoin(val, ",", [](std::string* out, T v) {
+    absl::StrAppend(out, absl::UnparseFlag(v));
+  });
+}
+
+}  // namespace
+
+bool AbslParseFlag(absl::string_view text, std::vector<short>* dst,  // NOLINT
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
+}
+bool AbslParseFlag(absl::string_view text,
+                   std::vector<unsigned short>* dst,  // NOLINT
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
+}
+bool AbslParseFlag(absl::string_view text, std::vector<int>* dst,
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
+}
+bool AbslParseFlag(absl::string_view text, std::vector<unsigned int>* dst,
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
+}
+bool AbslParseFlag(absl::string_view text, std::vector<long>* dst,  // NOLINT
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
+}
+bool AbslParseFlag(absl::string_view text,
+                   std::vector<unsigned long>* dst,  // NOLINT
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
+}
+bool AbslParseFlag(absl::string_view text,
+                   std::vector<long long>* dst,  // NOLINT
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
+}
+bool AbslParseFlag(absl::string_view text,
+                   std::vector<unsigned long long>* dst,  // NOLINT
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
+}
+bool AbslParseFlag(absl::string_view text, std::vector<absl::int128>* dst,
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
+}
+bool AbslParseFlag(absl::string_view text, std::vector<absl::uint128>* dst,
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
+}
+bool AbslParseFlag(absl::string_view text, std::vector<float>* dst,
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
+}
+bool AbslParseFlag(absl::string_view text, std::vector<double>* dst,
+                   std::string* err) {
+  return ParseFlagVectorImpl(text, dst, err);
 }
 
 // --------------------------------------------------------------------
@@ -197,30 +272,48 @@ std::string Unparse(absl::uint128 v) {
   return ss.str();
 }
 
-template <typename T>
-std::string UnparseFloatingPointVal(T v) {
-  // digits10 is guaranteed to roundtrip correctly in string -> value -> string
-  // conversions, but may not be enough to represent all the values correctly.
-  std::string digit10_str =
-      absl::StrFormat("%.*g", std::numeric_limits<T>::digits10, v);
-  if (std::isnan(v) || std::isinf(v)) return digit10_str;
-
-  T roundtrip_val = 0;
-  std::string err;
-  if (absl::ParseFlag(digit10_str, &roundtrip_val, &err) &&
-      roundtrip_val == v) {
-    return digit10_str;
-  }
-
-  // max_digits10 is the number of base-10 digits that are necessary to uniquely
-  // represent all distinct values.
-  return absl::StrFormat("%.*g", std::numeric_limits<T>::max_digits10, v);
-}
-std::string Unparse(float v) { return UnparseFloatingPointVal(v); }
-std::string Unparse(double v) { return UnparseFloatingPointVal(v); }
+std::string Unparse(float v) { return absl::StrCat(absl::HighPrecision(v)); }
+std::string Unparse(double v) { return absl::StrCat(absl::HighPrecision(v)); }
 std::string AbslUnparseFlag(absl::string_view v) { return std::string(v); }
 std::string AbslUnparseFlag(const std::vector<std::string>& v) {
   return absl::StrJoin(v, ",");
+}
+std::string AbslUnparseFlag(const std::vector<short>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
+}
+std::string AbslUnparseFlag(const std::vector<unsigned short>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
+}
+std::string AbslUnparseFlag(const std::vector<int>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
+}
+std::string AbslUnparseFlag(const std::vector<unsigned int>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
+}
+std::string AbslUnparseFlag(const std::vector<long>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
+}
+std::string AbslUnparseFlag(const std::vector<unsigned long>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
+}
+std::string AbslUnparseFlag(const std::vector<long long>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
+}
+std::string AbslUnparseFlag(  // NOLINT
+    const std::vector<unsigned long long>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
+}
+std::string AbslUnparseFlag(const std::vector<absl::int128>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
+}
+std::string AbslUnparseFlag(const std::vector<absl::uint128>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
+}
+std::string AbslUnparseFlag(const std::vector<float>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
+}
+std::string AbslUnparseFlag(const std::vector<double>& v) {  // NOLINT
+  return UnparseFlagVectorImpl(v);
 }
 
 }  // namespace flags_internal

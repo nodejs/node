@@ -34,7 +34,7 @@ HandlerTable::HandlerTable(Tagged<BytecodeArray> bytecode_array)
 
 HandlerTable::HandlerTable(Tagged<TrustedByteArray> byte_array)
     : HandlerTable(reinterpret_cast<Address>(byte_array->begin()),
-                   byte_array->ulength().value(), kRangeBasedEncoding) {}
+                   byte_array->length().value(), kRangeBasedEncoding) {}
 
 HandlerTable::HandlerTable(Address handler_table, uint32_t handler_table_size,
                            EncodingMode encoding_mode)

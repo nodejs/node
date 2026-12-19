@@ -24,7 +24,7 @@ if _TOOLS not in sys.path:
 from metagen import clang_bootstrap, compile_flags, metagen  # noqa: E402
 
 
-class HarvestReached(Exception):
+class ParseReached(Exception):
   pass
 
 
@@ -55,7 +55,7 @@ class DriverModeTest(unittest.TestCase):
         gn.assert_not_called()
         database.assert_not_called()
 
-  def test_harvest_driver_flags(self):
+  def test_parse_flags(self):
     for source, mode, raw_flags in (
         ('gn', 'gcc', ['-isysroot', '/SDK', '-iframework', '/Frameworks']),
         ('gn', 'gcc', ['/absolute/path']),
@@ -99,13 +99,13 @@ class DriverModeTest(unittest.TestCase):
               }]))
           argv.append(f'--compile-commands={database}')
         desc = {'//:probe(//:target)': {'cflags': raw_flags}}
-        scan = mock.Mock(side_effect=HarvestReached)
-        cpp_hier = types.ModuleType('metagen.cpp_hier')
-        cpp_hier.scan_cpp = scan
+        parse_driver = mock.Mock(side_effect=ParseReached)
+        parse = types.ModuleType('metagen.parse')
+        parse.parse_driver = parse_driver
         layout_extract = types.ModuleType('metagen.layout_extract')
         with mock.patch.object(sys, 'argv', argv), \
              mock.patch.object(clang_bootstrap, 'bootstrap_from_python_env'), \
-             mock.patch.object(sys.modules['metagen'], 'cpp_hier', cpp_hier,
+             mock.patch.object(sys.modules['metagen'], 'parse', parse,
                                create=True), \
              mock.patch.object(sys.modules['metagen'], 'layout_extract',
                                layout_extract, create=True), \
@@ -113,11 +113,11 @@ class DriverModeTest(unittest.TestCase):
              mock.patch.object(compile_flags.subprocess, 'run', return_value=
                                subprocess.CompletedProcess(
                                    [], 0, json.dumps(desc))):
-          with self.assertRaises(HarvestReached):
+          with self.assertRaises(ParseReached):
             metagen.main()
-        scan.assert_called_once()
-        flags = scan.call_args.args[2]
-        self.assertEqual(scan.call_args.kwargs['parse_cwd'], str(root))
+        parse_driver.assert_called_once()
+        flags = parse_driver.call_args.args[2]
+        self.assertEqual(parse_driver.call_args.kwargs['parse_cwd'], str(root))
         self.assertEqual('--driver-mode=cl' in flags, mode == 'cl')
         if mode == 'cl':
           self.assertEqual(flags[0], '--driver-mode=cl')

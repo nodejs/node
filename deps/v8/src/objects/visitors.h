@@ -26,7 +26,6 @@ class Code;
   V(kDebug, "(Debugger)")                                      \
   V(kExtensions, "(Extensions)")                               \
   V(kEternalHandles, "(Eternal handles)")                      \
-  V(kExternalStringsTable, "(External strings)")               \
   V(kGlobalHandles, "(Global handles)")                        \
   V(kHandleScope, "(Handle scope)")                            \
   V(kIdentityMap, "(Identity map)")                            \

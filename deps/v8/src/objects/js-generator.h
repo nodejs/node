@@ -44,9 +44,7 @@ V8_OBJECT class JSGeneratorObject : public JSObject {
   inline void set_receiver(Tagged<JSAny> value,
                            WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
 
-  inline Tagged<Object> input_or_debug_pos() const;
-  inline void set_input_or_debug_pos(
-      Tagged<Object> value, WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
+  inline Tagged<JSAny> input() const;
 
   inline int resume_mode() const;
   inline void set_resume_mode(int value);
@@ -64,8 +62,13 @@ V8_OBJECT class JSGeneratorObject : public JSObject {
 
   // For suspended generators: the source position at which the generator
   // is suspended.
-  int source_position() const;
-  int code_offset() const;
+  int source_position(Isolate* isolate) const;
+  // For suspended generators: the bytecode offset of the ResumeGenerator
+  // bytecode corresponding to the current suspend point, derived from
+  // SwitchOnGeneratorState's jump table via continuation(). |bytecode| must be
+  // the uninstrumented original bytecode
+  // (SharedFunctionInfo::GetBytecodeArray), not DebugBytecodeArray.
+  int code_offset(Tagged<BytecodeArray> bytecode) const;
 
   // Dispatched behavior.
   DECL_PRINTER(JSGeneratorObject)
@@ -79,7 +82,7 @@ V8_OBJECT class JSGeneratorObject : public JSObject {
   TaggedMember<JSFunction> function_;
   TaggedMember<Context> context_;
   TaggedMember<JSAny> receiver_;
-  TaggedMember<Object> input_or_debug_pos_;
+  TaggedMember<JSAny> input_;
   TaggedMember<Smi> resume_mode_;
   TaggedMember<Smi> continuation_;
   TaggedMember<FixedArray> parameters_and_registers_;

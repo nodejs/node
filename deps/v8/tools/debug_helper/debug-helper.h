@@ -142,10 +142,31 @@ struct StackFrameResult {
 };
 
 // Copies byte_count bytes of memory from the given address in the debuggee to
-// the destination buffer.
+// the destination buffer. Return kOk only if all requested bytes were copied.
 typedef MemoryAccessResult (*MemoryAccessor)(uintptr_t address,
                                              void* destination,
                                              size_t byte_count);
+
+// Describes the discovered target storage, not the helper's build flags or the
+// name of a handle class. A DirectHandle can use indirect storage, for example.
+enum class HandleStorageKind {
+  kDirect,    // The storage value is a full-width tagged word.
+  kIndirect,  // The storage value is a pointer to a full-width tagged slot.
+};
+
+struct HandleValueResult {
+  MemoryAccessResult memory_access_result;
+  bool is_empty;
+
+  // Valid only when memory_access_result is kOk and is_empty is false. Tagging
+  // (including Smi, weak and cleared-reference bits) is preserved unchanged.
+  uintptr_t value;
+
+  // Address of the tagged word, not the wrapper or a pointer-to-slot member.
+  // Zero means unknown (for example, a direct value recovered from a register).
+  // Zero for empty handles and failed reads as well.
+  uintptr_t value_address;
+};
 
 // Additional data that can help GetObjectProperties to be more accurate. Any
 // fields you don't know can be set to zero and this library will do the best it
@@ -207,6 +228,11 @@ V8_DEBUG_HELPER_EXPORT void _v8_debug_helper_Free_StackFrameResult(
     v8::debug_helper::StackFrameResult* result);
 V8_DEBUG_HELPER_EXPORT const char* _v8_debug_helper_BitsetName(
     uint64_t payload);
+V8_DEBUG_HELPER_EXPORT v8::debug_helper::HandleValueResult
+_v8_debug_helper_GetHandleValue(
+    v8::debug_helper::HandleStorageKind storage_kind, uintptr_t storage_value,
+    v8::debug_helper::MemoryAccessor memory_accessor,
+    uintptr_t storage_address);
 }
 
 namespace v8 {
@@ -240,6 +266,26 @@ inline ObjectPropertiesResultPtr GetObjectProperties(
 // if the payload is not a bitset.
 inline const char* BitsetName(uint64_t payload) {
   return _v8_debug_helper_BitsetName(payload);
+}
+
+// Interpret symbol-discovered handle storage. The caller must first materialize
+// storage_value as a full pointer-width word, even in pointer-compressed
+// builds. storage_address is its known target address, or zero when it has no
+// backing memory. For indirect storage the result instead refers to the tagged
+// slot.
+//
+// Direct tagged-null (1) and a null indirect slot pointer are empty. A slot
+// containing Smi zero is not empty. At most one read is made, of a full-width
+// tagged slot; memory_accessor may be null for direct or empty indirect
+// storage. Callers needing richer native read errors should retain them in
+// their reader. This result owns no memory and requires no corresponding free
+// function.
+inline HandleValueResult GetHandleValue(HandleStorageKind storage_kind,
+                                        uintptr_t storage_value,
+                                        MemoryAccessor memory_accessor,
+                                        uintptr_t storage_address = 0) {
+  return _v8_debug_helper_GetHandleValue(storage_kind, storage_value,
+                                         memory_accessor, storage_address);
 }
 
 struct DebugHelperStackFrameResultDeleter {

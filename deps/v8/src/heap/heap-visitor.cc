@@ -4,6 +4,7 @@
 
 #include "src/heap/heap-visitor.h"
 
+#include "src/execution/isolate-utils-inl.h"
 #include "src/heap/heap-inl.h"
 #include "src/heap/heap-visitor-inl.h"
 #include "src/heap/mark-compact-inl.h"
@@ -14,6 +15,33 @@
 
 namespace v8 {
 namespace internal {
+
+void FatalVisitorFallthrough(Tagged<HeapObject> object, Tagged<Map> map,
+                             VisitorId visitor_id) {
+  // Add some debugging information before crashing.
+  Isolate* isolate;
+  if (GetIsolateFromHeapObject(object, &isolate)) {
+    isolate->PushParamsAndDie(
+        "unknown visitor id in heap object iteration",
+        reinterpret_cast<void*>(object.ptr()),
+        reinterpret_cast<void*>(map.ptr()),
+        reinterpret_cast<void*>(static_cast<intptr_t>(visitor_id)));
+  }
+  UNREACHABLE();
+}
+
+std::pair<Tagged<Map>, size_t> ReloadJSObjectMapAndSizeConcurrent(
+    Tagged<HeapObject> object, VisitorId visitor_id) {
+  while (true) {
+    Tagged<Map> map = object->map(kAcquireLoad);
+    DCHECK_EQ(map->visitor_id(), visitor_id);
+    if (std::optional<int> raw_size =
+            JSObject::TryReadSizeFromMapConcurrently(object, map)) [[likely]] {
+      DCHECK_NE(*raw_size, kVariableSizeSentinel);
+      return {map, static_cast<uint32_t>(*raw_size)};
+    }
+  }
+}
 
 template <class T>
 struct WeakListVisitor;

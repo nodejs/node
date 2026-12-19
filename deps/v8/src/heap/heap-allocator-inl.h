@@ -140,6 +140,7 @@ HeapAllocator::AllocateRaw(int size_in_bytes, AllocationOrigin origin,
         SafeHeapObjectSize(size_in_bytes);
     switch (type) {
       case AllocationType::kYoung:
+        CHECK(new_space_allocator_.has_value());
         allocation = new_space_allocator_->AllocateRaw(regular_size_in_bytes,
                                                        alignment, origin, hint);
         break;
@@ -147,8 +148,6 @@ HeapAllocator::AllocateRaw(int size_in_bytes, AllocationOrigin origin,
       case AllocationType::kOld:
         allocation = old_space_allocator_->AllocateRaw(regular_size_in_bytes,
                                                        alignment, origin, hint);
-        DCHECK_IMPLIES(v8_flags.sticky_mark_bits && !allocation.IsFailure(),
-                       heap_->marking_state()->IsMarked(allocation.ToObject()));
         break;
       case AllocationType::kCode: {
         DCHECK_EQ(alignment, AllocationAlignment::kTaggedAligned);

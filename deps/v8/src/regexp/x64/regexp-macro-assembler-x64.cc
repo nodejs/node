@@ -1665,7 +1665,7 @@ DirectHandle<HeapObject> RegExpMacroAssemblerX64::GetCode(
 
     // The stack guard call clobbered all registers. Reload the parameter
     // registers used below for the input position setup.
-    __ movq(kCArgRegs[1], Operand(rbp, kStartIndexOffset));
+    __ movl(kCArgRegs[1], Operand(rbp, kStartIndexOffset));
     __ movq(kCArgRegs[2], Operand(rbp, kInputStartOffset));
     __ movq(kCArgRegs[3], Operand(rbp, kInputEndOffset));
 
@@ -1687,7 +1687,7 @@ DirectHandle<HeapObject> RegExpMacroAssemblerX64::GetCode(
   // against the frame slot it was spilled to at entry and trap on mismatch.
   {
     Label live_ok, live_bad;
-    __ cmpq(kCArgRegs[1], Operand(rbp, kStartIndexOffset));
+    __ cmpl(kCArgRegs[1], Operand(rbp, kStartIndexOffset));
     __ j(not_equal, &live_bad, Label::kNear);
     __ cmpq(kCArgRegs[2], Operand(rbp, kInputStartOffset));
     __ j(not_equal, &live_bad, Label::kNear);
@@ -1698,7 +1698,7 @@ DirectHandle<HeapObject> RegExpMacroAssemblerX64::GetCode(
     __ bind(&live_ok);
   }
 #endif
-  __ movq(rax, kCArgRegs[1]);
+  __ movl(rax, kCArgRegs[1]);
   __ movq(rsi, kCArgRegs[3]);
   __ movq(rdi, kCArgRegs[2]);
   __ subq(rdi, rsi);
@@ -1781,7 +1781,7 @@ DirectHandle<HeapObject> RegExpMacroAssemblerX64::GetCode(
     __ bind(&success_label_);
     if (num_saved_registers_ > 0) {
       // copy captures to output
-      __ movq(rdx, Operand(rbp, kStartIndexOffset));
+      __ movl(rdx, Operand(rbp, kStartIndexOffset));
       __ movq(rbx, Operand(rbp, kRegisterOutputOffset));
       __ movq(rcx, Operand(rbp, kInputEndOffset));
       __ subq(rcx, Operand(rbp, kInputStartOffset));

@@ -21,29 +21,39 @@ class V8_NODISCARD MemReaderScope {
  public:
   explicit MemReaderScope(WRL::ComPtr<IDebugHostContext> sp_context)
       : sp_context_(sp_context) {
-    _ASSERTE(!context_);
-    context_ = sp_context_.Get();
+    _ASSERTE(!current_);
+    current_ = this;
   }
-  ~MemReaderScope() { context_ = nullptr; }
+  ~MemReaderScope() { current_ = nullptr; }
   d::MemoryAccessor GetReader() { return &MemReaderScope::Read; }
+  HRESULT read_status() const { return read_status_; }
+  bool incomplete_read() const { return incomplete_read_; }
 
  private:
   MemReaderScope(const MemReaderScope&) = delete;
   MemReaderScope& operator=(const MemReaderScope&) = delete;
   static d::MemoryAccessResult Read(uintptr_t address, void* destination,
                                     size_t byte_count) {
-    ULONG64 bytes_read;
+    ULONG64 bytes_read = 0;
     Location loc{address};
-    HRESULT hr = sp_debug_host_memory->ReadBytes(context_, loc, destination,
-                                                 byte_count, &bytes_read);
+    HRESULT hr = sp_debug_host_memory->ReadBytes(
+        current_->sp_context_.Get(), loc, destination, byte_count, &bytes_read);
+    current_->incomplete_read_ =
+        SUCCEEDED(hr) && (hr != S_OK || bytes_read != byte_count);
+    current_->read_status_ = current_->incomplete_read_
+                                 ? HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY)
+                                 : hr;
     // TODO determine when an address is valid but inaccessible
-    return SUCCEEDED(hr) ? d::MemoryAccessResult::kOk
-                         : d::MemoryAccessResult::kAddressNotValid;
+    return hr == S_OK && bytes_read == byte_count
+               ? d::MemoryAccessResult::kOk
+               : d::MemoryAccessResult::kAddressNotValid;
   }
   WRL::ComPtr<IDebugHostContext> sp_context_;
-  static IDebugHostContext* context_;
+  HRESULT read_status_ = S_OK;
+  bool incomplete_read_ = false;
+  static MemReaderScope* current_;
 };
-IDebugHostContext* MemReaderScope::context_;
+MemReaderScope* MemReaderScope::current_;
 
 StructField::StructField(std::u16string field_name, std::u16string type_name,
                          uint64_t offset, uint8_t num_bits, uint8_t shift_bits)
@@ -231,6 +241,19 @@ V8HeapObject GetHeapObject(WRL::ComPtr<IDebugHostContext> sp_context,
   }
 
   return obj;
+}
+
+HRESULT GetHandleValue(WRL::ComPtr<IDebugHostContext> context,
+                       d::HandleStorageKind storage_kind,
+                       uintptr_t storage_value, uintptr_t storage_address,
+                       d::HandleValueResult* result, bool* incomplete_read) {
+  MemReaderScope reader(context);
+  *result = d::GetHandleValue(storage_kind, storage_value, reader.GetReader(),
+                              storage_address);
+  // Keep the original HRESULT, including cancellation, instead of mapping the
+  // helper's coarser MemoryAccessResult back into a native error.
+  *incomplete_read = reader.incomplete_read();
+  return reader.read_status();
 }
 
 const char* BitsetName(uint64_t payload) { return d::BitsetName(payload); }

@@ -132,8 +132,8 @@ class V8_EXPORT_PRIVATE AccessBuilder final
   // Provides access to JSGeneratorObject::continuation() field.
   static FieldAccess ForJSGeneratorObjectContinuation();
 
-  // Provides access to JSGeneratorObject::input_or_debug_pos() field.
-  static FieldAccess ForJSGeneratorObjectInputOrDebugPos();
+  // Provides access to JSGeneratorObject::input() field.
+  static FieldAccess ForJSGeneratorObjectInput();
 
   // Provides access to JSGeneratorObject::parameters_and_registers() field.
   static FieldAccess ForJSGeneratorObjectParametersAndRegisters();

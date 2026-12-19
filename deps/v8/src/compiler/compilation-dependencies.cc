@@ -19,6 +19,7 @@
 #include "src/objects/js-function-inl.h"
 #include "src/objects/objects-inl.h"
 #include "src/objects/property-cell-inl.h"
+#include "src/sandbox/check.h"
 
 namespace v8 {
 namespace internal {
@@ -327,7 +328,7 @@ class ConstantInDictionaryPrototypeChainDependency final
         property_name_{property_name},
         constant_{constant},
         kind_{kind} {
-    DCHECK(V8_DICT_PROPERTY_CONST_TRACKING_BOOL);
+    DCHECK(V8_DICT_PROTOTYPES_BOOL);
   }
 
   // Checks that |constant_| is still the value of accessing |property_name_|
@@ -366,7 +367,7 @@ class ConstantInDictionaryPrototypeChainDependency final
     Tagged<HeapObject> prototype = receiver_map_.object()->prototype();
 
     enum class ValidationResult { kFoundCorrect, kFoundIncorrect, kNotFound };
-    auto try_load = [&](auto dictionary) -> ValidationResult {
+    auto try_load = [&](Tagged<NameDictionary> dictionary) -> ValidationResult {
       InternalIndex entry =
           dictionary->FindEntry(isolate, property_name_.object());
       if (entry.is_not_found()) {
@@ -416,10 +417,7 @@ class ConstantInDictionaryPrototypeChainDependency final
       // of dependency.
       CHECK(!object->HasFastProperties());
 
-      ValidationResult result =
-          V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL
-              ? try_load(object->property_dictionary_swiss())
-              : try_load(object->property_dictionary());
+      ValidationResult result = try_load(object->property_dictionary());
 
       if (result == ValidationResult::kFoundCorrect) {
         return handle(object, isolate);
@@ -1321,11 +1319,6 @@ bool CompilationDependencies::DependOnProtector(PropertyCellRef cell) {
   return true;
 }
 
-bool CompilationDependencies::DependOnMegaDOMProtector() {
-  return DependOnProtector(
-      MakeRef(broker_, broker_->isolate()->factory()->mega_dom_protector()));
-}
-
 bool CompilationDependencies::DependOnNoProfilingProtector() {
   // A shortcut in case profiling was already enabled but the interrupt
   // request to invalidate NoProfilingProtector wasn't processed yet.
@@ -1363,6 +1356,11 @@ bool CompilationDependencies::DependOnArrayIteratorProtector() {
 bool CompilationDependencies::DependOnArraySpeciesProtector() {
   return DependOnProtector(MakeRef(
       broker_, broker_->isolate()->factory()->array_species_protector()));
+}
+
+bool CompilationDependencies::DependOnRegExpSpeciesProtector() {
+  return DependOnProtector(MakeRef(
+      broker_, broker_->isolate()->factory()->regexp_species_protector()));
 }
 
 bool CompilationDependencies::DependOnNoElementsProtector() {
@@ -1448,6 +1446,9 @@ V8_INLINE void TraceInvalidCompilationDependency(
 }
 
 bool CompilationDependencies::Commit(Handle<Code> code) {
+  DCHECK_IMPLIES(
+      !broker_->is_context_slot_not_assigned_unreliable(),
+      !broker_->isolate()->is_context_slot_not_assigned_unreliable());
   if (!PrepareInstall()) return false;
 
   {
@@ -1643,6 +1644,48 @@ void CompilationDependencies::DependOnFieldRepresentation(
     Representation representation) {
   RecordDependency(zone_->New<FieldRepresentationDependency>(
       map, owner, descriptor, representation));
+}
+
+void CompilationDependencies::DependOnOutOfObjectFieldRepresentations(
+    MapRef map, int out_of_object_length,
+    base::FunctionRef<void(int, Representation)> callback) {
+  DCHECK(!map.is_dictionary_map());
+  DCHECK_GE(out_of_object_length, 0);
+  if (out_of_object_length == 0) return;
+
+  // Acquire-load NumberOfOwnDescriptors() before instance_descriptors() to pair
+  // with Map::SetInstanceDescriptors()'s reverse-order release stores
+  // (set_instance_descriptors then SetNumberOfOwnDescriptors). Only descriptors
+  // within NumberOfOwnDescriptors() are guaranteed to be published for
+  // concurrent background reads.
+  int number_of_own_descriptors = map.NumberOfOwnDescriptors();
+  DescriptorArrayRef descs = map.instance_descriptors(broker_);
+  DCHECK_LE(number_of_own_descriptors, descs.object()->number_of_descriptors());
+  int in_object_properties = map.GetInObjectProperties();
+  SBXCHECK_GE(in_object_properties, 0);
+
+  // All {in_object_properties} in-object fields (1 word each) precede the first
+  // out-of-object field, so the first out-of-object field is at index >=
+  // {in_object_properties} (strictly greater if non-field descriptors such as
+  // accessors precede the last in-object field).
+  InternalIndex descriptor(in_object_properties);
+  for (int i = 0; i < out_of_object_length; ++i, ++descriptor) {
+    PropertyDetails details = PropertyDetails::Empty();
+    while (true) {
+      SBXCHECK_LT(descriptor.as_int(), number_of_own_descriptors);
+      details = descs.GetPropertyDetails(descriptor);
+      if (details.location() == PropertyLocation::kField) {
+        if (!details.is_in_object()) break;
+        DCHECK_EQ(i, 0);
+      }
+      ++descriptor;
+    }
+    DCHECK_EQ(i, PropertyArray::OffsetInWordsToIndex(details.field_offset()));
+    Representation repr = details.representation();
+    MapRef field_owner_map = map.FindFieldOwner(broker_, descriptor);
+    DependOnFieldRepresentation(map, field_owner_map, descriptor, repr);
+    callback(i, repr);
+  }
 }
 
 #ifdef DEBUG

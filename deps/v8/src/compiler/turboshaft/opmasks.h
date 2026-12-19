@@ -233,6 +233,8 @@ using kWord64ShiftRightLogical =
     ShiftMask::For<ShiftOp::Kind::kShiftRightLogical,
                    WordRepresentation::Word64()>;
 using kShiftLeft = ShiftKindMask::For<ShiftOp::Kind::kShiftLeft>;
+using kShiftRightArithmeticShiftOutZeros =
+    ShiftKindMask::For<ShiftOp::Kind::kShiftRightArithmeticShiftOutZeros>;
 
 using WordBinopDeoptOnOverflowMask =
     MaskBuilder<WordBinopDeoptOnOverflowOp,

@@ -255,10 +255,7 @@ class CTypeInfo {
 
   enum class Flags : uint8_t {
     kNone = 0,
-    kAllowSharedBit = 1 << 0,   // Must be an ArrayBuffer or TypedArray
-    kEnforceRangeBit = 1 << 1,  // T must be integral
-    kClampBit = 1 << 2,         // T must be integral
-    kIsRestrictedBit = 1 << 3,  // T must be float or double
+    kClampBit = 1 << 2,  // T must be integral
   };
 
   explicit constexpr CTypeInfo(Type type, Flags flags = Flags::kNone)
@@ -446,20 +443,6 @@ class V8_EXPORT CFunction {
   };
 };
 
-namespace internal::compiler {
-namespace fast_api_call {
-class FastApiCallBuilder;
-}  // namespace fast_api_call
-namespace turboshaft {
-template <typename Next>
-class FastApiCallLoweringReducer;
-}  // namespace turboshaft
-}  // namespace internal::compiler
-
-namespace internal::wasm {
-class TurboshaftGraphBuildingInterface;
-}  // namespace internal::wasm
-
 /**
  * A struct which may be passed to a fast call callback, like so:
  * \code
@@ -478,20 +461,15 @@ struct FastApiCallbackOptions {
   v8::Isolate* isolate = nullptr;
 
   /**
-   * The `data` passed to the FunctionTemplate constructor as `v8::Data`.
-   */
-  V8_INLINE v8::Local<v8::Data> DataV2() const { return data_; }
-
- private:
-  friend class internal::compiler::fast_api_call::FastApiCallBuilder;
-  template <typename Next>
-  friend class internal::compiler::turboshaft::FastApiCallLoweringReducer;
-  friend class internal::wasm::TurboshaftGraphBuildingInterface;
-
-  /**
    * The `data` passed to the FunctionTemplate constructor, or `undefined`.
    */
-  v8::Local<v8::Data> data_;
+  v8::Local<v8::Data> data;
+
+  /**
+   * The `data` passed to the FunctionTemplate constructor as `v8::Data`.
+   */
+  V8_DEPRECATED("Use data instead")
+  V8_INLINE v8::Local<v8::Data> DataV2() const { return data; }
 };
 
 namespace internal {
@@ -632,17 +610,9 @@ class V8_EXPORT CTypeInfoBuilder {
     constexpr CTypeInfo::Type kType = internal::TypeInfoHelper<T>::Type();
 
     STATIC_ASSERT_IMPLIES(
-        uint8_t(kFlags) & uint8_t(CTypeInfo::Flags::kEnforceRangeBit),
-        CTypeInfo::IsIntegralType(kType),
-        "kEnforceRangeBit is only allowed for integral types.");
-    STATIC_ASSERT_IMPLIES(
         uint8_t(kFlags) & uint8_t(CTypeInfo::Flags::kClampBit),
         CTypeInfo::IsIntegralType(kType),
         "kClampBit is only allowed for integral types.");
-    STATIC_ASSERT_IMPLIES(
-        uint8_t(kFlags) & uint8_t(CTypeInfo::Flags::kIsRestrictedBit),
-        CTypeInfo::IsFloatingPointType(kType),
-        "kIsRestrictedBit is only allowed for floating point types.");
 
     // Return the same type with the merged flags.
     return CTypeInfo(internal::TypeInfoHelper<T>::Type(), kFlags);
@@ -774,32 +744,38 @@ static constexpr CTypeInfo kTypeInfoFloat64 =
  * returns true on success. `type_info` will be used for conversions.
  */
 template <CTypeInfo::Identifier type_info_id, typename T>
-bool V8_EXPORT V8_WARN_UNUSED_RESULT TryToCopyAndConvertArrayToCppBuffer(
-    Local<Array> src, T* dst, uint32_t max_length);
+V8_DEPRECATE_SOON("Use v8::Array::TryCopyElements instead.")
+bool V8_EXPORT V8_WARN_UNUSED_RESULT
+    TryToCopyAndConvertArrayToCppBuffer(Local<Array> src, T* dst,
+                                        uint32_t max_length);
 
 template <>
-bool V8_EXPORT V8_WARN_UNUSED_RESULT
-TryToCopyAndConvertArrayToCppBuffer<CTypeInfoBuilder<int32_t>::Build().GetId(),
-                                    int32_t>(Local<Array> src, int32_t* dst,
-                                             uint32_t max_length);
+V8_DEPRECATE_SOON("Use v8::Array::TryCopyElements instead.")
+bool V8_EXPORT V8_WARN_UNUSED_RESULT TryToCopyAndConvertArrayToCppBuffer<
+    CTypeInfoBuilder<int32_t>::Build().GetId(), int32_t>(Local<Array> src,
+                                                         int32_t* dst,
+                                                         uint32_t max_length);
 
 template <>
-bool V8_EXPORT V8_WARN_UNUSED_RESULT
-TryToCopyAndConvertArrayToCppBuffer<CTypeInfoBuilder<uint32_t>::Build().GetId(),
-                                    uint32_t>(Local<Array> src, uint32_t* dst,
-                                              uint32_t max_length);
+V8_DEPRECATE_SOON("Use v8::Array::TryCopyElements instead.")
+bool V8_EXPORT V8_WARN_UNUSED_RESULT TryToCopyAndConvertArrayToCppBuffer<
+    CTypeInfoBuilder<uint32_t>::Build().GetId(), uint32_t>(Local<Array> src,
+                                                           uint32_t* dst,
+                                                           uint32_t max_length);
 
 template <>
-bool V8_EXPORT V8_WARN_UNUSED_RESULT
-TryToCopyAndConvertArrayToCppBuffer<CTypeInfoBuilder<float>::Build().GetId(),
-                                    float>(Local<Array> src, float* dst,
-                                           uint32_t max_length);
+V8_DEPRECATE_SOON("Use v8::Array::TryCopyElements instead.")
+bool V8_EXPORT V8_WARN_UNUSED_RESULT TryToCopyAndConvertArrayToCppBuffer<
+    CTypeInfoBuilder<float>::Build().GetId(), float>(Local<Array> src,
+                                                     float* dst,
+                                                     uint32_t max_length);
 
 template <>
-bool V8_EXPORT V8_WARN_UNUSED_RESULT
-TryToCopyAndConvertArrayToCppBuffer<CTypeInfoBuilder<double>::Build().GetId(),
-                                    double>(Local<Array> src, double* dst,
-                                            uint32_t max_length);
+V8_DEPRECATE_SOON("Use v8::Array::TryCopyElements instead.")
+bool V8_EXPORT V8_WARN_UNUSED_RESULT TryToCopyAndConvertArrayToCppBuffer<
+    CTypeInfoBuilder<double>::Build().GetId(), double>(Local<Array> src,
+                                                       double* dst,
+                                                       uint32_t max_length);
 
 constexpr v8::ExternalPointerTypeTag kFastAPIPointerTag =
     V8_EXTERNAL_POINTER_TAG_COUNT - 1;

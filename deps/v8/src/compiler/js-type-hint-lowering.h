@@ -131,10 +131,10 @@ class JSTypeHintLowering {
                                              Node* control,
                                              FeedbackSlot slot) const;
 
-  // Potential reduction to ToNumber operations
+  // Potential reduction to ToNumber/ToNumeric operations
   LoweringResult ReduceToNumberOperation(Node* value, Node* effect,
                                          Node* control,
-                                         FeedbackSlot slot) const;
+                                         BinaryOperationHint hint) const;
 
   // Potential reduction of construct operations.
   LoweringResult ReduceConstructOperation(const Operator* op, Node* const* args,

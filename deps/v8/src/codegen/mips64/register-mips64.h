@@ -5,6 +5,8 @@
 #ifndef V8_CODEGEN_MIPS64_REGISTER_MIPS64_H_
 #define V8_CODEGEN_MIPS64_REGISTER_MIPS64_H_
 
+#include <iterator>
+
 #include "src/codegen/mips64/constants-mips64.h"
 #include "src/codegen/register-base.h"
 
@@ -292,7 +294,7 @@ DEFINE_REGISTER_NAMES(FPURegister, DOUBLE_REGISTERS)
 DEFINE_REGISTER_NAMES(MSARegister, SIMD128_REGISTERS)
 
 constexpr Register kCArgRegs[] = {a0, a1, a2, a3, a4, a5, a6, a7};
-constexpr int kRegisterPassedArguments = arraysize(kCArgRegs);
+constexpr int kRegisterPassedArguments = std::size(kCArgRegs);
 constexpr int kFPRegisterPassedArguments = 8;
 
 constexpr Register kReturnRegister0 = v0;

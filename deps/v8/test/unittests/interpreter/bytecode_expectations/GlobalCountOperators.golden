@@ -40,11 +40,11 @@ parameter count: 1
 bytecode array length: 15
 bytecodes: [
   /*   31 S> */ B(LdaGlobal), U8(0:"global"), FBV(0),
-                B(ToNumeric), FBV(2),
+                B(ToNumeric), EmbeddedFeedback(),
                 B(Star0),
                 B(Dec), EmbeddedFeedback(),
                 B(Star1),
-  /*   44 E> */ B(StaGlobal), U8(0:"global"), FBV(3),
+  /*   44 E> */ B(StaGlobal), U8(0:"global"), FBV(2),
                 B(Ldar), R(0),
   /*   47 S> */ B(Return),
 ]
@@ -88,11 +88,11 @@ parameter count: 1
 bytecode array length: 15
 bytecodes: [
   /*   32 S> */ B(LdaGlobal), U8(0:"unallocated"), FBV(0),
-                B(ToNumeric), FBV(2),
+                B(ToNumeric), EmbeddedFeedback(),
                 B(Star0),
                 B(Inc), EmbeddedFeedback(),
                 B(Star1),
-  /*   50 E> */ B(StaGlobal), U8(0:"unallocated"), FBV(3),
+  /*   50 E> */ B(StaGlobal), U8(0:"unallocated"), FBV(2),
                 B(Ldar), R(0),
   /*   53 S> */ B(Return),
 ]

@@ -113,9 +113,6 @@ VisitorId Map::GetVisitorId(Tagged<Map> map) {
     case FREE_SPACE_TYPE:
       return kVisitFreeSpace;
 
-    case EMBEDDER_DATA_ARRAY_TYPE:
-      return kVisitEmbedderDataArray;
-
     case NAME_TO_INDEX_HASH_TABLE_TYPE:
     case REGISTERED_SYMBOL_TABLE_TYPE:
     case HASH_TABLE_TYPE:
@@ -181,9 +178,6 @@ VisitorId Map::GetVisitorId(Tagged<Map> map) {
 
     case PROPERTY_CELL_TYPE:
       return kVisitPropertyCell;
-
-    case MEGA_DOM_HANDLER_TYPE:
-      return kVisitMegaDomHandler;
 
     case ON_HEAP_BASIC_BLOCK_PROFILER_DATA_TYPE:
       return kVisitOnHeapBasicBlockProfilerData;
@@ -284,9 +278,6 @@ VisitorId Map::GetVisitorId(Tagged<Map> map) {
     case SMALL_ORDERED_NAME_DICTIONARY_TYPE:
       return kVisitSmallOrderedNameDictionary;
 
-    case SWISS_NAME_DICTIONARY_TYPE:
-      return kVisitSwissNameDictionary;
-
     case SHARED_FUNCTION_INFO_TYPE:
       return kVisitSharedFunctionInfo;
 
@@ -299,9 +290,8 @@ VisitorId Map::GetVisitorId(Tagged<Map> map) {
     // Objects that may have embedder fields but otherwise are just a regular
     // JSObject.
     case JS_PROMISE_TYPE: {
-      const bool has_raw_data_fields =
-          COMPRESS_POINTERS_BOOL && JSObject::GetEmbedderFieldCount(map) > 0;
-      return has_raw_data_fields ? kVisitJSObject : kVisitJSObjectFast;
+      const bool has_embedder_fields = JSObject::GetEmbedderFieldCount(map) > 0;
+      return has_embedder_fields ? kVisitJSObject : kVisitJSObjectFast;
     }
 
     // Objects that are guaranteed to not have any embedder fields and just
@@ -326,6 +316,8 @@ VisitorId Map::GetVisitorId(Tagged<Map> map) {
     case JS_ITERATOR_CONCAT_HELPER_TYPE:
     case JS_ITERATOR_ZIP_HELPER_TYPE:
     case JS_ITERATOR_ZIP_KEYED_HELPER_TYPE:
+    case JS_ITERATOR_CHUNKS_HELPER_TYPE:
+    case JS_ITERATOR_WINDOWS_HELPER_TYPE:
     case JS_ITERATOR_PROTOTYPE_TYPE:
     case JS_MAP_ITERATOR_PROTOTYPE_TYPE:
     case JS_MAP_KEY_ITERATOR_TYPE:
@@ -1304,9 +1296,12 @@ bool Map::ShouldCheckForReadOnlyElementsInPrototypeChain(Isolate* isolate) {
 
     Tagged<JSObject> current = iter.GetCurrent<JSObject>();
     ElementsKind elements_kind = current->GetElementsKind();
-    // If this prototype has TypedArray elements kind, we won't look any further
-    // in the prototype chain, so we can return early.
-    if (IsTypedArrayElementsKind(elements_kind)) return false;
+    // TypedArray prototypes intercept integer-indexed stores and swallow
+    // out-of-bounds or detached-buffer writes instead of letting the receiver
+    // define an own element.
+    if (IsTypedArrayOrRabGsabTypedArrayElementsKind(elements_kind)) {
+      return true;
+    }
     if (IsFrozenElementsKind(elements_kind)) return true;
 
     if (IsDictionaryElementsKind(elements_kind) &&
@@ -1704,7 +1699,7 @@ Handle<Map> Map::CopyReplaceDescriptors(
     const InitMapCb& InitMap, MaybeDirectHandle<Name> maybe_name,
     const char* reason, TransitionKindFlag transition_kind) {
 #ifdef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
-  DCHECK(descriptors->VerifyLookupTable());
+  SLOW_DCHECK(descriptors->VerifyLookupTable());
 #else
   DCHECK(descriptors->IsSortedNoDuplicates());
 #endif  // V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
@@ -2227,7 +2222,9 @@ DirectHandle<Map> Map::TransitionToAccessorProperty(
   DirectHandle<AccessorPair> pair;
   Tagged<DescriptorArray> old_descriptors = map->instance_descriptors();
   if (descriptor.is_found()) {
-    if (descriptor != map->LastAdded()) {
+    Tagged<Map> parent;
+    if (descriptor != map->LastAdded() || !map->TryGetBackPointer(&parent) ||
+        parent->NumberOfOwnDescriptors() == map->NumberOfOwnDescriptors()) {
       return Map::Normalize(isolate, map, mode, "AccessorsOverwritingNonLast");
     }
     PropertyDetails old_details = old_descriptors->GetDetails(descriptor);

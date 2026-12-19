@@ -34,7 +34,7 @@ transitioning macro RegExpReplaceCallableNoExplicitCaptures(
       case (elSmi: Smi): {
         // The slice's match start and end is either encoded as one or two
         // smis. A positive smi indicates a single smi encoding (see
-        // ReplacementStringBuilder::AddSubjectSlice()).
+        // StringBuilderAddSubjectSlice()).
         if (elSmi > 0) {
           // For single smi encoding, see
           // StringBuilderSubstringLength::encode() and

@@ -8,20 +8,27 @@ const {session, contextGroup, Protocol} =
     InspectorTest.start('Regression test for crbug.com/570547314.');
 
 const builder = new WasmModuleBuilder();
+const imp_idx = builder.addImport('env', 'notify', kSig_v_v);
 const func_a = builder.addFunction('a', kSig_i_i)
-    .addBody([
-      kExprLocalGet, 0,
-      kExprI32Const, 1,
-      kExprI32Add,  // Breakpoint 1 (offset 5)
-      kExprI32Const, 2,
-      kExprI32Add,  // Breakpoint 2 (offset 8)
-    ])
-    .exportFunc();
+                   .addBody([
+                     kExprLocalGet,
+                     0,
+                     kExprI32Const,
+                     1,
+                     kExprI32Add,  // Breakpoint 1 (offset 5)
+                     kExprI32Const,
+                     2,
+                     kExprI32Add,  // Breakpoint 2 (offset 8)
+                     kExprCallFunction,
+                     imp_idx,
+                   ])
+                   .exportFunc();
 const func_b = builder.addFunction('b', kSig_v_v)
-    .addBody([
-      kExprNop,  // Breakpoint 3 (offset 1)
-    ])
-    .exportFunc();
+                   .addBody([
+                     kExprCallFunction,
+                     imp_idx,
+                   ])
+                   .exportFunc();
 
 const module_bytes = builder.toArray();
 
@@ -29,7 +36,13 @@ InspectorTest.runAsyncTestSuite([
   async function test() {
     await Protocol.Runtime.enable();
     await Protocol.Debugger.enable();
-    WasmInspectorTest.instantiate(module_bytes);
+    await Protocol.Runtime.evaluate({
+      expression: `
+        globalThis.notify = function() {};
+      `,
+    });
+    WasmInspectorTest.instantiate(
+        module_bytes, 'instance', '{env: {notify: () => globalThis.notify()}}');
     const [, {params: wasm_script}] =
         await Protocol.Debugger.onceScriptParsed(2);
     const scriptId = wasm_script.scriptId;
@@ -38,6 +51,13 @@ InspectorTest.runAsyncTestSuite([
     // top of the stack.
     await Protocol.Runtime.evaluate({
       expression: `
+        globalThis.notified = false;
+        globalThis.notify = function() {
+          if (globalThis.notified) return;
+          globalThis.notified = true;
+          console.log('in notify');
+          inspector.runNestedMessageLoop();
+        };
         globalThis.onBreakA1 = function() {
           instance.exports.b();
           return false;
@@ -65,20 +85,26 @@ InspectorTest.runAsyncTestSuite([
     const evalA = Protocol.Runtime.evaluate({
       expression: 'instance.exports.a(10)',
     });
-    await Protocol.Debugger.oncePaused();
+    await Protocol.Runtime.onceConsoleAPICalled();
 
     await Protocol.Debugger.removeBreakpoint({breakpointId: bp_a1});
     await Protocol.Debugger.removeBreakpoint({breakpointId: bp_b});
-    await Protocol.Debugger.resume();
+    await Protocol.Runtime.runIfWaitingForDebugger();
     const {result: {result: res1}} = await evalA;
     InspectorTest.log(`Test 1 result: ${res1.value}`);
 
-    // Test 2: Two recursive activations of `a` paused at different breakpoints
-    // when both breakpoints are removed.
+    // Test 2: Two recursive activations of `a` while breakpoints are removed.
     await Protocol.Runtime.evaluate({
       expression: `
         globalThis.depth = 0;
         globalThis.innerResult = 0;
+        globalThis.notify = function() {
+          if (globalThis.depth === 1) {
+            globalThis.depth++;
+            console.log('in inner a');
+            inspector.runNestedMessageLoop();
+          }
+        };
         globalThis.onBreakFirst = function() {
           if (globalThis.depth === 0) {
             globalThis.depth++;
@@ -109,11 +135,11 @@ InspectorTest.runAsyncTestSuite([
     const evalOuterA = Protocol.Runtime.evaluate({
       expression: 'instance.exports.a(10)',
     });
-    await Protocol.Debugger.oncePaused();
+    await Protocol.Runtime.onceConsoleAPICalled();
 
     await Protocol.Debugger.removeBreakpoint({breakpointId: bp_a_first});
     await Protocol.Debugger.removeBreakpoint({breakpointId: bp_a_second});
-    await Protocol.Debugger.resume();
+    await Protocol.Runtime.runIfWaitingForDebugger();
     const {result: {result: resOuter}} = await evalOuterA;
     const {result: {result: resInner}} = await Protocol.Runtime.evaluate({
       expression: 'globalThis.innerResult',

@@ -345,7 +345,7 @@ void StringStream::PrintFixedArray(Tagged<FixedArray> array, uint32_t limit) {
 }
 
 void StringStream::PrintByteArray(Tagged<ByteArray> byte_array) {
-  uint32_t limit = byte_array->ulength().value();
+  const uint32_t limit = byte_array->length().value();
   for (uint32_t i = 0; i < 10 && i < limit; i++) {
     uint8_t b = byte_array->get(i);
     Add("             %d: %3d 0x%02x", i, b, b);
@@ -386,7 +386,7 @@ void StringStream::PrintMentionedObjectCache(Isolate* isolate) {
         Tagged<JSArray> array = Cast<JSArray>(printee);
         if (array->HasObjectElements()) {
           uint32_t limit =
-              Cast<FixedArray>(array->elements())->ulength().value();
+              Cast<FixedArray>(array->elements())->length().value();
           uint32_t length = static_cast<uint32_t>(
               Object::NumberValue(Cast<JSArray>(array)->length()));
           if (length < limit) limit = length;
@@ -396,7 +396,7 @@ void StringStream::PrintMentionedObjectCache(Isolate* isolate) {
     } else if (IsByteArray(printee)) {
       PrintByteArray(Cast<ByteArray>(printee));
     } else if (IsFixedArray(printee)) {
-      uint32_t limit = Cast<FixedArray>(printee)->ulength().value();
+      const uint32_t limit = Cast<FixedArray>(printee)->length().value();
       PrintFixedArray(Cast<FixedArray>(printee), limit);
     }
   }
@@ -424,8 +424,12 @@ void StringStream::PrintPrototype(Isolate* isolate, Tagged<JSFunction> fun,
 #ifdef V8_ENABLE_TDZ_HOLE
   DCHECK(!IsTheHole(receiver));
 #endif
+  // Receiver can be `tdz_hole` in derived/builtin constructors before `super`,
+  // or `arguments_marker` when printing the stack during deopt materialization
+  // of an escape-analyzed receiver.
   if (IsNullOrUndefined(receiver) || IsTdzHole(receiver) ||
-      IsJSProxy(receiver) || IsWasmObject(receiver)) {
+      IsArgumentsMarker(receiver) || IsJSProxy(receiver) ||
+      IsWasmObject(receiver)) {
     print_name = true;
   } else if (!isolate->context().is_null()) {
     if (!IsJSObject(receiver)) {

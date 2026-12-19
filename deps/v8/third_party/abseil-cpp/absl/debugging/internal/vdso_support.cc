@@ -35,8 +35,11 @@
 #endif
 #include <unistd.h>
 
-#if !defined(__UCLIBC__) && defined(__GLIBC__) && \
-    (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 16))
+#if !defined(__UCLIBC__) &&                                            \
+    ((defined(__GLIBC__) &&                                            \
+      (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 16))) || \
+     (defined(__ANDROID__) && defined(__ANDROID_API__) &&              \
+      __ANDROID_API__ >= 18))
 #define ABSL_HAVE_GETAUXVAL
 #endif
 
@@ -181,6 +184,7 @@ long VDSOSupport::GetCPUViaSyscall(unsigned *cpu,  // NOLINT(runtime/int)
 }
 
 // Use fast __vdso_getcpu if available.
+ABSL_ATTRIBUTE_NO_SANITIZE_CFI
 long VDSOSupport::InitAndGetCPU(unsigned *cpu,  // NOLINT(runtime/int)
                                 void *x, void *y) {
   Init();
@@ -194,8 +198,8 @@ long VDSOSupport::InitAndGetCPU(unsigned *cpu,  // NOLINT(runtime/int)
 // GoogleOnceInit() and ::operator new.
 // The destination in VDSO is unknown to CFI and VDSO does not set MSAN
 // shadow for the return value.
-ABSL_ATTRIBUTE_NO_SANITIZE_CFI
 ABSL_ATTRIBUTE_NO_SANITIZE_MEMORY
+ABSL_ATTRIBUTE_NO_SANITIZE_CFI
 int GetCPU() {
   unsigned cpu;
   long ret_code =  // NOLINT(runtime/int)

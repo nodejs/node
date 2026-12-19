@@ -7,8 +7,13 @@
 #include <unistd.h>
 
 #include <mutex>
+#include <span>
+#include <string>
+#include <vector>
 
+#include "absl/container/flat_hash_set.h"
 #include "experimental/redline/base/log.h"
+#include "experimental/redline/fast/parser.h"
 #include "include/libplatform/libplatform.h"
 #include "include/v8-context.h"
 #include "include/v8-exception.h"
@@ -18,6 +23,7 @@
 #include "include/v8-message.h"
 #include "include/v8-primitive.h"
 #include "include/v8-script.h"
+#include "include/v8-wasm.h"
 
 namespace redline {
 
@@ -63,6 +69,11 @@ bool InitializeV8(const std::string& flags, std::string* error) {
                  exe.c_str());
   }
   v8::V8::InitializeExternalStartupData(exe.c_str());
+  // Allow mixed Wasm EH proposals and staged Wasm/JS features during
+  // in-process decoding and generation. Apply before `flags` so callers
+  // can override them.
+  v8::V8::SetFlagsFromString(
+      "--wasm-allow-mixed-eh-for-testing --wasm-staging --js-staging");
   if (!flags.empty()) {
     v8::V8::SetFlagsFromString(flags.c_str());
   }
@@ -113,15 +124,19 @@ SyntaxChecker::~SyntaxChecker() {
   impl_->isolate->Dispose();
 }
 
-bool SyntaxChecker::Accepts(std::string_view source, std::string* message) {
-  v8::Isolate* isolate = impl_->isolate;
+namespace {
+
+bool CompileSingle(v8::Isolate* isolate,
+                   const v8::Global<v8::Context>& global_context,
+                   uint64_t* checks, std::string_view source, bool is_module,
+                   bool utf8_only, std::string* message) {
   v8::Isolate::Scope isolate_scope(isolate);
   // Keep the heap compact: everything from previous checks is garbage.
-  if (++impl_->checks % 4096 == 0) {
+  if (++(*checks) % 4096 == 0) {
     isolate->LowMemoryNotification();
   }
   v8::HandleScope handle_scope(isolate);
-  v8::Local<v8::Context> context = impl_->context.Get(isolate);
+  v8::Local<v8::Context> context = global_context.Get(isolate);
   v8::Context::Scope context_scope(context);
   v8::TryCatch try_catch(isolate);
   try_catch.SetVerbose(false);
@@ -136,19 +151,35 @@ bool SyntaxChecker::Accepts(std::string_view source, std::string* message) {
     }
     return false;
   }
-  v8::ScriptOrigin origin(
-      v8::String::NewFromUtf8Literal(isolate, "redline-syntax-check.js"));
-  v8::ScriptCompiler::Source compiler_source(text, origin);
-  v8::Local<v8::UnboundScript> script;
+  if (utf8_only) {
+    return true;
+  }
   // Lazy compilation, like d8: inner functions are pre-parsed, which reports
   // every early error, and nothing but the top-level bytecode is generated.
   // (Eager compilation retained the bytecode of every function of every
   // checked program until the next GC; with one isolate per worker that
   // exhausted the pointer-compression cage on big inputs.)
-  if (v8::ScriptCompiler::CompileUnboundScript(
-          isolate, &compiler_source, v8::ScriptCompiler::kNoCompileOptions)
-          .ToLocal(&script)) {
-    return true;
+  if (is_module) {
+    v8::ScriptOrigin origin(
+        v8::String::NewFromUtf8Literal(isolate, "redline-syntax-check.mjs"), 0,
+        0, false, -1, v8::Local<v8::Value>(), false, false, true);
+    v8::ScriptCompiler::Source compiler_source(text, origin);
+    v8::Local<v8::Module> module;
+    if (v8::ScriptCompiler::CompileModule(isolate, &compiler_source,
+                                          v8::ScriptCompiler::kNoCompileOptions)
+            .ToLocal(&module)) {
+      return true;
+    }
+  } else {
+    v8::ScriptOrigin origin(
+        v8::String::NewFromUtf8Literal(isolate, "redline-syntax-check.js"));
+    v8::ScriptCompiler::Source compiler_source(text, origin);
+    v8::Local<v8::UnboundScript> script;
+    if (v8::ScriptCompiler::CompileUnboundScript(
+            isolate, &compiler_source, v8::ScriptCompiler::kNoCompileOptions)
+            .ToLocal(&script)) {
+      return true;
+    }
   }
   if (message) {
     std::string text_message = "SyntaxError";
@@ -163,6 +194,97 @@ bool SyntaxChecker::Accepts(std::string_view source, std::string* message) {
       }
     }
     *message = text_message;
+  }
+  return false;
+}
+
+}  // namespace
+
+bool SyntaxChecker::Accepts(std::string_view source, std::string* message) {
+  if (fast::StartsWithBundleMarker(source)) {
+    std::vector<fast::RawBundlePart> parts;
+    if (!fast::SplitBundleSource(source, &parts) || parts.empty()) {
+      if (message) {
+        *message = "Invalid bundle syntax";
+      }
+      return false;
+    }
+    absl::flat_hash_set<std::string> seen_names;
+    for (const fast::RawBundlePart& part : parts) {
+      if (!part.name.empty() && !seen_names.insert(part.name).second) {
+        if (message) {
+          *message = "Duplicate bundle module: " + part.name;
+        }
+        return false;
+      }
+      bool ok = false;
+      switch (part.kind) {
+        case fast::BundlePartKind::kScript:
+          ok = CompileSingle(impl_->isolate, impl_->context, &impl_->checks,
+                             part.content, /*is_module=*/false,
+                             /*utf8_only=*/false, message);
+          break;
+        case fast::BundlePartKind::kModule:
+        case fast::BundlePartKind::kEntrypoint:
+          ok = CompileSingle(impl_->isolate, impl_->context, &impl_->checks,
+                             part.content, /*is_module=*/true,
+                             /*utf8_only=*/false, message);
+          break;
+        case fast::BundlePartKind::kRawModule:
+          ok = CompileSingle(impl_->isolate, impl_->context, &impl_->checks,
+                             part.content, /*is_module=*/false,
+                             /*utf8_only=*/true, message);
+          break;
+      }
+      if (!ok) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return CompileSingle(impl_->isolate, impl_->context, &impl_->checks, source,
+                       /*is_module=*/false, /*utf8_only=*/false, message);
+}
+
+bool SyntaxChecker::AcceptsModule(std::string_view source,
+                                  std::string* message) {
+  return CompileSingle(impl_->isolate, impl_->context, &impl_->checks, source,
+                       /*is_module=*/true, /*utf8_only=*/false, message);
+}
+
+bool SyntaxChecker::ValidateWasm(const uint8_t* data, size_t size,
+                                 std::string* message,
+                                 bool js_string_builtins) {
+  v8::Isolate* isolate = impl_->isolate;
+  v8::Isolate::Scope isolate_scope(isolate);
+  if (++impl_->checks % 4096 == 0) {
+    isolate->LowMemoryNotification();
+  }
+  v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> context = impl_->context.Get(isolate);
+  v8::Context::Scope context_scope(context);
+  v8::TryCatch try_catch(isolate);
+  try_catch.SetVerbose(false);
+
+  v8::Local<v8::WasmModuleObject> module;
+  v8::MaybeLocal<v8::WasmModuleObject> compiled;
+  if (js_string_builtins) {
+    v8::WasmModuleObject::CompileOptions opts;
+    opts.builtins = v8::WasmModuleObject::CompileOptions::Builtins::kJsString;
+    opts.imported_string_constants_module = "s";
+    compiled = v8::WasmModuleObject::Compile(
+        isolate, std::span<const uint8_t>(data, size), opts);
+  } else {
+    compiled = v8::WasmModuleObject::Compile(
+        isolate, std::span<const uint8_t>(data, size));
+  }
+  if (compiled.ToLocal(&module)) {
+    return true;
+  }
+  if (message != nullptr) {
+    *message = try_catch.HasCaught()
+                   ? ToStdString(isolate, try_catch.Exception())
+                   : "WebAssembly compile error";
   }
   return false;
 }

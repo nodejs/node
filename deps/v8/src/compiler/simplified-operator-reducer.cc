@@ -80,9 +80,7 @@ Reduction SimplifiedOperatorReducer::Reduce(Node* node) {
     case IrOpcode::kChangeTaggedToBit: {
       HeapObjectMatcher m(node->InputAt(0));
       if (m.HasResolvedValue()) {
-        std::optional<bool> maybe_result =
-            m.Ref(broker()).TryGetBooleanValue(broker());
-        if (maybe_result.has_value()) return ReplaceInt32(*maybe_result);
+        return ReplaceInt32(m.Is(factory()->true_value()));
       }
       if (m.IsChangeBitToTagged()) return Replace(m.InputAt(0));
       break;
@@ -100,7 +98,11 @@ Reduction SimplifiedOperatorReducer::Reduce(Node* node) {
     case IrOpcode::kChangeInt32ToTagged: {
       Int32Matcher m(node->InputAt(0));
       if (m.HasResolvedValue()) return ReplaceNumber(m.ResolvedValue());
-      if (m.IsChangeTaggedSignedToInt32()) {
+      // ChangeInt31ToTaggedSigned and ChangeInt32ToTagged have no control
+      // input, so folding a branch-pinned untag back to its unguarded input
+      // would drop the Smi-check control dependency.
+      if (m.IsChangeTaggedSignedToInt32() &&
+          NodeProperties::GetControlInput(m.node()) == graph()->start()) {
         return Replace(m.InputAt(0));
       }
       break;
@@ -130,7 +132,10 @@ Reduction SimplifiedOperatorReducer::Reduce(Node* node) {
       }
       // TODO(385155404): Consider handling ChangeFloat64OrUndefinedToTagged
       // here.
-      if (m.IsChangeFloat64ToTagged() || m.IsChangeFloat64ToTaggedPointer()) {
+      // ChangeFloat64ToInt32 has no control input, so it cannot replace
+      // ChangeTaggedSignedToInt32 in place without dropping its control edge.
+      if ((m.IsChangeFloat64ToTagged() || m.IsChangeFloat64ToTaggedPointer()) &&
+          node->opcode() == IrOpcode::kChangeTaggedToInt32) {
         return Change(node, machine()->ChangeFloat64ToInt32(), m.InputAt(0));
       }
       if (m.IsChangeInt31ToTaggedSigned() || m.IsChangeInt32ToTagged()) {

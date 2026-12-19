@@ -5,6 +5,8 @@
 #ifndef V8_CODEGEN_ARM_REGISTER_ARM_H_
 #define V8_CODEGEN_ARM_REGISTER_ARM_H_
 
+#include <iterator>
+
 #include "src/codegen/register-base.h"
 
 namespace v8 {
@@ -93,7 +95,7 @@ constexpr Register no_reg = Register::no_reg();
 
 // ARM calling convention
 constexpr Register kCArgRegs[] = {r0, r1, r2, r3};
-static const int kRegisterPassedArguments = arraysize(kCArgRegs);
+static const int kRegisterPassedArguments = std::size(kCArgRegs);
 // The hardfloat calling convention passes double arguments in registers d0-d7.
 static const int kDoubleRegisterPassedArguments = 8;
 

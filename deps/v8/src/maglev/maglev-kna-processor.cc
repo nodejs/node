@@ -28,9 +28,10 @@ ProcessResult RecomputeKnownNodeAspectsProcessor::OnContradiction() {
           current_node()->opcode() == Opcode::kAssumeMap ||
           current_node()->opcode() == Opcode::kLoadTaggedField ||
           current_node()->opcode() == Opcode::kStoreMap ||
+          current_node()->opcode() == Opcode::kTransitionElementsKind ||
           current_node()->opcode() == Opcode::kReturnedValue ||
           current_node()->opcode() == Opcode::kIdentity);
-    result = reducer_.BuildAbort(AbortReason::kUnreachable);
+    return AbortAndTruncate();
   }
   CHECK(result.IsDoneWithAbort());
   return ProcessResult::kTruncateBlock;
@@ -96,7 +97,7 @@ NodeType AssumedOrStaticInputType(NodeT* node, NodeType default_type) {
         /* type for them, we are already in dead code.*/                       \
         CHECK(node->opcode() == Opcode::kChangeInt32ToFloat64 ||               \
               node->opcode() == Opcode::kChangeInt32ToHoleyFloat64);           \
-        result = reducer_.BuildAbort(AbortReason::kUnreachable);               \
+        return AbortAndTruncate();                                             \
       }                                                                        \
       CHECK(result.IsDoneWithAbort());                                         \
       return ProcessResult::kTruncateBlock;                                    \
@@ -125,22 +126,22 @@ ProcessResult RecomputeKnownNodeAspectsProcessor::ProcessNode(
   return ProcessResult::kContinue;
 }
 
-ProcessResult RecomputeKnownNodeAspectsProcessor::ProcessNode(
-    UnsafeNumberOrOddballToFloat64* node) {
-  NodeInfo* info = GetOrCreateInfoFor(node->input_node(0));
-  if (!info->alternative().float64() &&
-      NodeTypeIs(info->type(), NodeType::kNumber)) {
-    info->alternative().set_float64(node);
-  }
-  return ProcessResult::kContinue;
-}
-
-ProcessResult RecomputeKnownNodeAspectsProcessor::ProcessNode(
-    UnsafeHoleyFloat64ToFloat64* node) {
-  NodeInfo* info = GetOrCreateInfoFor(node->input_node(0));
-  if (!info->alternative().float64() &&
-      NodeTypeIs(info->type(), NodeType::kNumber)) {
-    info->alternative().set_float64(node);
+ProcessResult
+RecomputeKnownNodeAspectsProcessor::RecordFloat64AlternativeIfNumber(
+    ValueNode* node) {
+  ValueNode* input = node->input_node(0);
+  switch (known_node_aspects().CheckType(broker(), input, NodeType::kNumber)) {
+    case CheckTypeResult::kEmpty:
+      return AbortAndTruncate();
+    case CheckTypeResult::kTrue: {
+      NodeInfo* info = GetOrCreateInfoFor(input);
+      if (!info->alternative().float64()) {
+        info->alternative().set_float64(node);
+      }
+      break;
+    }
+    case CheckTypeResult::kFalse:
+      break;
   }
   return ProcessResult::kContinue;
 }

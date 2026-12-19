@@ -297,6 +297,18 @@ bool CodeAssembler::IsWord64CtzSupported() const {
   return raw_assembler()->machine()->Word64Ctz().IsSupported();
 }
 
+bool CodeAssembler::IsWord32SelectSupported() const {
+  return raw_assembler()->machine()->Word32Select().IsSupported();
+}
+
+bool CodeAssembler::IsWord64SelectSupported() const {
+  return raw_assembler()->machine()->Word64Select().IsSupported();
+}
+
+bool CodeAssembler::IsWordSelectSupported() const {
+  return Is64() ? IsWord64SelectSupported() : IsWord32SelectSupported();
+}
+
 TNode<Int32T> CodeAssembler::UniqueInt32Constant(int32_t value) {
   return UncheckedCast<Int32T>(jsgraph()->UniqueInt32Constant(value));
 }
@@ -807,6 +819,36 @@ TNode<Word32T> CodeAssembler::Word32Sar(TNode<Word32T> value, int shift) {
   return (shift != 0) ? Word32Sar(value, Int32Constant(shift)) : value;
 }
 
+TNode<Word32T> CodeAssembler::Word32Select(TNode<BoolT> condition,
+                                           TNode<Word32T> true_value,
+                                           TNode<Word32T> false_value) {
+  DCHECK(IsWord32SelectSupported());
+  return UncheckedCast<Word32T>(
+      raw_assembler()->Word32Select(condition, true_value, false_value));
+}
+
+TNode<Word64T> CodeAssembler::Word64Select(TNode<BoolT> condition,
+                                           TNode<Word64T> true_value,
+                                           TNode<Word64T> false_value) {
+  DCHECK(IsWord64SelectSupported());
+  return UncheckedCast<Word64T>(
+      raw_assembler()->Word64Select(condition, true_value, false_value));
+}
+
+TNode<WordT> CodeAssembler::WordSelect(TNode<BoolT> condition,
+                                       TNode<WordT> true_value,
+                                       TNode<WordT> false_value) {
+  if (Is64()) {
+    return ReinterpretCast<WordT>(
+        Word64Select(condition, ReinterpretCast<Word64T>(true_value),
+                     ReinterpretCast<Word64T>(false_value)));
+  } else {
+    return ReinterpretCast<WordT>(
+        Word32Select(condition, ReinterpretCast<Word32T>(true_value),
+                     ReinterpretCast<Word32T>(false_value)));
+  }
+}
+
 #define CODE_ASSEMBLER_COMPARE(Name, ArgT, VarT, ToConstant, op)          \
   TNode<BoolT> CodeAssembler::Name(TNode<ArgT> left, TNode<ArgT> right) { \
     VarT lhs, rhs;                                                        \
@@ -945,6 +987,10 @@ Node* CodeAssembler::LoadFromObject(MachineType type, TNode<Object> object,
 Node* CodeAssembler::LoadProtectedPointerFromObject(TNode<Object> object,
                                                     TNode<IntPtrT> offset) {
   return raw_assembler()->LoadProtectedPointerFromObject(object, offset);
+}
+
+TNode<Uint32T> CodeAssembler::LoadMapBitField3(TNode<Map> map) {
+  return UncheckedCast<Uint32T>(raw_assembler()->LoadMapBitField3(map));
 }
 
 #ifdef V8_MAP_PACKING
@@ -1578,7 +1624,7 @@ void CodeAssembler::TailCallJSCode(TNode<Code> code, TNode<Context> context,
                                    TNode<JSDispatchHandleT> dispatch_handle) {
   JSTrampolineDescriptor descriptor;
   auto call_descriptor = Linkage::GetStubCallDescriptor(
-      zone(), descriptor, descriptor.GetStackParameterCount(),
+      zone(), descriptor, JSTrampolineDescriptor::GetStackParameterCount(),
       CallDescriptor::kFixedTargetRegister, Operator::kNoProperties,
       StubCallMode::kCallCodeObject);
 

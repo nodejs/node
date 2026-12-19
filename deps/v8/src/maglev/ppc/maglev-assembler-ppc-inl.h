@@ -216,9 +216,9 @@ inline void MaglevAssembler::BindBlock(BasicBlock* block) {
 // Returns the condition code for the no overflow flag.
 inline Condition MaglevAssembler::TrySmiTagInt32(Register dst, Register src) {
   if (SmiValuesAre31Bits()) {
-      add(dst, src, src, SetOE);
-      MoveToCrFromXer(cr0);
-      return nooverflow32;
+    add(dst, src, src, SetOE);
+    MoveToCrFromXer(cr0);
+    return nooverflow32;
   } else {
     SmiTag(dst, src);
   }
@@ -249,12 +249,13 @@ inline void MaglevAssembler::SmiAddConstant(Register dst, Register src,
 
   Move(scratch, Smi::FromInt(value));
   if (SmiValuesAre31Bits()) {
-      add(dst, src, scratch, SetOE);
-      MoveToCrFromXer(cr0);
-      JumpIf(overflow32, fail);
+    add(dst, src, scratch, SetOE);
+    MoveToCrFromXer(cr0);
+    JumpIf(overflow32, fail);
   } else {
-    AddS64(dst, src, scratch, SetOE, SetRC);
-    JumpIf(kOverflow, fail, distance);
+    AddS64(dst, src, scratch, SetOE);
+    MoveToCrFromXer(cr0);
+    JumpIf(overflow64, fail, distance);
   }
 }
 
@@ -271,12 +272,13 @@ inline void MaglevAssembler::SmiSubConstant(Register dst, Register src,
 
   Move(scratch, Smi::FromInt(value));
   if (SmiValuesAre31Bits()) {
-      sub(dst, src, scratch, SetOE);
-      MoveToCrFromXer(cr0);
-      JumpIf(overflow32, fail);
+    sub(dst, src, scratch, SetOE);
+    MoveToCrFromXer(cr0);
+    JumpIf(overflow32, fail);
   } else {
-    SubS64(dst, src, scratch, SetOE, SetRC);
-    JumpIf(kOverflow, fail, distance);
+    SubS64(dst, src, scratch, SetOE);
+    MoveToCrFromXer(cr0);
+    JumpIf(overflow64, fail, distance);
   }
 }
 
@@ -761,6 +763,16 @@ inline void MaglevAssembler::StoreInt32(MemOperand dst, Register src) {
   StoreU32(src, dst);
 }
 
+inline void MaglevAssembler::LoadFloat16(DoubleRegister dst, MemOperand src) {
+  UNREACHABLE();
+}
+inline uint8_t MaglevAssembler::StoreFloat16GeneralTemporaryCount() {
+  return 0;
+}
+inline uint8_t MaglevAssembler::StoreFloat16DoubleTemporaryCount() { return 0; }
+inline void MaglevAssembler::StoreFloat16(MemOperand dst, DoubleRegister src) {
+  UNREACHABLE();
+}
 inline void MaglevAssembler::LoadFloat32(DoubleRegister dst, MemOperand src) {
   MacroAssembler::LoadF32(dst, src);
 }
@@ -778,6 +790,24 @@ inline void MaglevAssembler::StoreFloat64(MemOperand dst, DoubleRegister src) {
   MacroAssembler::StoreF64(src, dst);
 }
 
+inline void MaglevAssembler::LoadUnalignedFloat16(DoubleRegister dst,
+                                                  Register base,
+                                                  Register index) {
+  UNREACHABLE();
+}
+inline void MaglevAssembler::LoadUnalignedFloat16AndReverseByteOrder(
+    DoubleRegister dst, Register base, Register index) {
+  UNREACHABLE();
+}
+inline void MaglevAssembler::StoreUnalignedFloat16(Register base,
+                                                   Register index,
+                                                   DoubleRegister src) {
+  UNREACHABLE();
+}
+inline void MaglevAssembler::ReverseByteOrderAndStoreUnalignedFloat16(
+    Register base, Register index, DoubleRegister src) {
+  UNREACHABLE();
+}
 inline void MaglevAssembler::LoadUnalignedFloat32(DoubleRegister dst,
                                                   Register base,
                                                   Register index) {
@@ -859,6 +889,10 @@ inline void MaglevAssembler::ToUint8Clamped(Register result,
   fcmpu(value, value);
   // Set to 0 if NaN.
   bunordered(min);
+  // Set to 0 if value <= 0.
+  MacroAssembler::LoadDoubleLiteral(scratch, base::Double(0.0));
+  fcmpu(value, scratch);
+  JumpIf(le, min);
   MacroAssembler::LoadDoubleLiteral(scratch, base::Double(255.0));
   fcmpu(value, scratch);
   JumpIf(ge, max);
@@ -1067,12 +1101,14 @@ inline void MaglevAssembler::Jump(Label* target, Label::Distance) {
   // Any eager deopts should go through JumpIf to enable us to support the
   // `--deopt-every-n-times` stress mode. See EmitEagerDeoptStress.
   DCHECK(!IsDeoptLabel(target));
-  b(target);
+  MacroAssembler::b(target);
+  set_reachable(false);
 }
 
 inline void MaglevAssembler::JumpToDeopt(Label* target) {
   DCHECK(IsDeoptLabel(target));
-  b(target);
+  MacroAssembler::b(target);
+  set_reachable(false);
 }
 
 inline void MaglevAssembler::EmitEagerDeoptStress(Label* target) {
@@ -1112,7 +1148,7 @@ inline void MaglevAssembler::JumpIfNotSmi(Register src, Label* on_smi,
 void MaglevAssembler::JumpIfByte(Condition cc, Register value, int32_t byte,
                                  Label* target, Label::Distance) {
   MaglevAssembler::TemporaryRegisterScope temps(this);
-  Register scratch = r0;
+  Register scratch = temps.AcquireScratch();
   mov(scratch, Operand(byte));
   extsb(scratch, scratch);
   if (is_signed(cc)) {
@@ -1394,7 +1430,7 @@ inline void MaglevAssembler::CompareByteAndJumpIf(MemOperand left, int8_t right,
                                                   Label* target,
                                                   Label::Distance distance) {
   MaglevAssembler::TemporaryRegisterScope temps(this);
-  Register scratch2 = r0;
+  Register scratch2 = temps.AcquireScratch();
   LoadS8(scratch, left);
   mov(scratch2, Operand(right));
   extsb(scratch2, scratch2);
@@ -1423,7 +1459,7 @@ inline void MaglevAssembler::CompareTaggedAndJumpIf(Register reg,
                                                     Label* target,
                                                     Label::Distance distance) {
   MaglevAssembler::TemporaryRegisterScope temps(this);
-  Register scratch = r0;
+  Register scratch = temps.AcquireScratch();
   MacroAssembler::Move(scratch, obj,
                        COMPRESS_POINTERS_BOOL
                            ? RelocInfo::COMPRESSED_EMBEDDED_OBJECT
@@ -1462,8 +1498,10 @@ inline void MaglevAssembler::CompareDoubleAndJumpIfZeroOrNaN(
 
 inline void MaglevAssembler::TestInt32AndJumpIfAnySet(
     Register value, int32_t mask, Label* target, Label::Distance distance) {
-  mov(r0, Operand(mask));
-  AndU32(r0, value, r0, SetRC);
+  MaglevAssembler::TemporaryRegisterScope temps(this);
+  Register scratch = temps.AcquireScratch();
+  mov(scratch, Operand(mask));
+  AndU32(scratch, value, scratch, SetRC);
   bne(target);
 }
 
@@ -1471,9 +1509,10 @@ inline void MaglevAssembler::TestInt32AndJumpIfAnySet(
     MemOperand operand, int32_t mask, Label* target, Label::Distance distance) {
   MaglevAssembler::TemporaryRegisterScope temps(this);
   Register scratch = temps.AcquireScratch();
+  Register value = temps.AcquireScratch();
   mov(scratch, Operand(mask));
-  LoadU32(r0, operand);
-  AndU32(r0, scratch, r0, SetRC);
+  LoadU32(value, operand);
+  AndU32(value, scratch, value, SetRC);
   bne(target);
 }
 
@@ -1481,10 +1520,11 @@ inline void MaglevAssembler::TestUint8AndJumpIfAnySet(
     MemOperand operand, uint8_t mask, Label* target, Label::Distance distance) {
   MaglevAssembler::TemporaryRegisterScope temps(this);
   Register scratch = temps.AcquireScratch();
+  Register value = temps.AcquireScratch();
 
   mov(scratch, Operand(mask));
-  LoadU32(r0, operand);
-  AndU32(r0, scratch, r0, SetRC);
+  LoadU32(value, operand);
+  AndU32(value, scratch, value, SetRC);
   bne(target);
 }
 
@@ -1492,9 +1532,10 @@ inline void MaglevAssembler::TestInt32AndJumpIfAllClear(
     Register value, int32_t mask, Label* target, Label::Distance distance) {
   MaglevAssembler::TemporaryRegisterScope temps(this);
   Register scratch = temps.AcquireScratch();
+  Register result = temps.AcquireScratch();
 
   mov(scratch, Operand(mask));
-  AndU32(r0, value, scratch, SetRC);
+  AndU32(result, value, scratch, SetRC);
   beq(target);
 }
 
@@ -1502,11 +1543,12 @@ inline void MaglevAssembler::TestInt32AndJumpIfAllClear(
     MemOperand operand, int32_t mask, Label* target, Label::Distance distance) {
   MaglevAssembler::TemporaryRegisterScope temps(this);
   Register scratch = temps.AcquireScratch();
+  Register value = temps.AcquireScratch();
 
   mov(scratch, Operand(mask));
 
-  LoadU32(r0, operand);
-  AndU32(r0, scratch, r0, SetRC);
+  LoadU32(value, operand);
+  AndU32(value, scratch, value, SetRC);
   beq(target);
 }
 
@@ -1514,11 +1556,12 @@ inline void MaglevAssembler::TestUint8AndJumpIfAllClear(
     MemOperand operand, uint8_t mask, Label* target, Label::Distance distance) {
   MaglevAssembler::TemporaryRegisterScope temps(this);
   Register scratch = temps.AcquireScratch();
+  Register value = temps.AcquireScratch();
 
   mov(scratch, Operand(mask));
 
-  LoadU32(r0, operand);
-  AndU32(r0, scratch, r0, SetRC);
+  LoadU32(value, operand);
+  AndU32(value, scratch, value, SetRC);
   beq(target);
 }
 
@@ -1573,10 +1616,12 @@ inline void MaglevAssembler::Pop(Register dst) { pop(dst); }
 
 inline void MaglevAssembler::AssertStackSizeCorrect() {
   if (v8_flags.slow_debug_code) {
-    AddS64(r0, sp,
+    TemporaryRegisterScope temps(this);
+    Register scratch = temps.AcquireScratch();
+    AddS64(scratch, sp,
            Operand(code_gen_state()->stack_slots() * kSystemPointerSize +
                    StandardFrameConstants::kFixedFrameSizeFromFp));
-    CmpU64(r0, fp);
+    CmpU64(scratch, fp);
     Assert(eq, AbortReason::kStackAccessBelowStackPointer);
   }
 }
@@ -1588,11 +1633,19 @@ inline Condition MaglevAssembler::FunctionEntryStackCheck(
   LoadStackLimit(interrupt_stack_limit, StackLimitKind::kInterruptStackLimit);
 
   Register stack_cmp_reg = sp;
-  if (stack_check_offset > kStackLimitSlackForDeoptimizationInBytes) {
-    stack_cmp_reg = r0;
-    AddS64(stack_cmp_reg, sp, Operand(-stack_check_offset));
+  Label underflow;
+  const bool has_offset =
+      stack_check_offset > kStackLimitSlackForDeoptimizationInBytes;
+  if (has_offset) {
+    stack_cmp_reg = temps.AcquireScratch();
+    CmpU64(sp, Operand(stack_check_offset));
+    blt(&underflow);
+    SubS64(stack_cmp_reg, sp, Operand(stack_check_offset));
   }
   CmpU64(stack_cmp_reg, interrupt_stack_limit);
+  if (has_offset) {
+    bind(&underflow);
+  }
   return ge;
 }
 

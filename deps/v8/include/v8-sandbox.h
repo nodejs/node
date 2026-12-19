@@ -189,7 +189,13 @@ V8_INLINE static T* ReadCppHeapPointerField(v8::Isolate* isolate,
   // Avoid DCE of the entry logic using volatile.
   volatile Address safe_entry;
   if (actual_tag >= first_tag && actual_tag <= last_tag) [[likely]] {
-    safe_entry = entry >> kCppHeapPointerPayloadShift;
+    entry >>= kCppHeapPointerPayloadShift;
+#ifdef V8_COMPRESS_CPPHEAP_POINTERS
+    if (entry != 0) [[likely]] {
+      entry += Internals::GetCppHeapCageBase(isolate);
+    }
+#endif  // V8_COMPRESS_CPPHEAP_POINTERS
+    safe_entry = entry;
   } else {
     // If the type check failed, we simply return nullptr here. That way:
     //  1. The null handle always results in nullptr being returned here, which

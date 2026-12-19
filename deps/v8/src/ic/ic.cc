@@ -37,7 +37,6 @@
 #include "src/objects/js-array-buffer-inl.h"
 #include "src/objects/js-array-inl.h"
 #include "src/objects/js-proxy-inl.h"
-#include "src/objects/megadom-handler.h"
 #include "src/objects/object-conversions-inl.h"
 #include "src/objects/property-descriptor.h"
 #include "src/objects/prototype.h"
@@ -76,8 +75,6 @@ char IC::TransitionMarkFromState(IC::State state) {
       return 'H';
     case MEGAMORPHIC:
       return 'N';
-    case MEGADOM:
-      return 'D';
     case GENERIC:
       return 'G';
   }
@@ -131,7 +128,7 @@ void IC::TraceIC(const char* type, DirectHandle<Object> name) {
   if (V8_LIKELY(!TracingFlags::is_ic_stats_enabled())) return;
   State new_state =
       (state() == NO_FEEDBACK) ? NO_FEEDBACK : nexus()->ic_state();
-  TraceIC(type, name, state(), new_state);
+  TraceIC(type, name, state_, new_state);
 }
 
 void IC::TraceIC(const char* type, DirectHandle<Object> name, State old_state,
@@ -212,7 +209,6 @@ IC::IC(Isolate* isolate, Handle<FeedbackVector> vector, FeedbackSlot slot,
       nexus_(isolate, vector, slot) {
   DCHECK_IMPLIES(!vector.is_null(), kind_ == nexus_.kind());
   state_ = (vector.is_null()) ? NO_FEEDBACK : nexus_.ic_state();
-  old_state_ = state_;
   caller_frame_type_ = caller_frame_type;
 }
 
@@ -253,9 +249,10 @@ static void LookupForRead(LookupIterator* it, bool is_has_property) {
           return;
         }
         JSModuleNamespace::MaybeCountMissingDefaultWithStarExport(it);
-        // Once a deferred module is evaluated, we will fallback to perform IC
-        // as an ordinary module namespace. This way it can be either ACCESSOR
-        // or NOT_FOUND state.
+        // Once a deferred module and its whole strongly connected component
+        // are evaluated successfully, we will fallback to perform IC as an
+        // ordinary module namespace. This way it can be either ACCESSOR or
+        // NOT_FOUND state. That state is final, so the handlers stay valid.
         continue;
       }
       case LookupIterator::ACCESSOR:
@@ -662,65 +659,6 @@ bool IC::UpdateHomomorphicIC(const MaybeObjectDirectHandle& new_handler,
   return true;
 }
 
-bool IC::UpdateMegaDOMIC(const MaybeObjectDirectHandle& handler,
-                         DirectHandle<Name> name) {
-  if (!v8_flags.mega_dom_ic) return false;
-
-  // TODO(gsathya): Enable fuzzing once this feature is more stable.
-  if (v8_flags.fuzzing) return false;
-
-  // TODO(gsathya): Support KeyedLoadIC, StoreIC and KeyedStoreIC.
-  if (!IsLoadIC()) return false;
-
-  // Check if DOM protector cell is valid.
-  if (!Protectors::IsMegaDOMIntact(isolate())) return false;
-
-  // Check if current lookup object is an API object
-  DirectHandle<Map> map = lookup_start_object_map();
-  if (!InstanceTypeChecker::IsJSApiObject(map->instance_type())) return false;
-
-  Handle<Object> accessor_obj;
-  // TODO(gsathya): Check if there are overloads possible for this accessor and
-  // transition only if it isn't possible.
-  if (!accessor().ToHandle(&accessor_obj)) return false;
-
-  // TODO(gsathya): This is also created in IC::ComputeHandler, find a way to
-  // reuse it here.
-  CallOptimization call_optimization(isolate(), accessor_obj);
-
-  // Check if accessor is an API function
-  if (!call_optimization.is_simple_api_call()) return false;
-
-  // Check if accessor requires access checks
-  if (call_optimization.accept_any_receiver()) return false;
-
-  // Check if accessor requires signature checks
-  if (!call_optimization.requires_signature_check()) return false;
-
-  // Check if the receiver is the holder
-  CallOptimization::HolderLookup holder_lookup;
-  call_optimization.LookupHolderOfExpectedType(isolate(), map, &holder_lookup);
-  if (holder_lookup != CallOptimization::kHolderIsReceiver) return false;
-
-  DirectHandle<NativeContext> accessor_context =
-      GetAccessorContext(call_optimization, *map, isolate());
-
-  DirectHandle<FunctionTemplateInfo> fti;
-  if (IsJSFunction(*accessor_obj)) {
-    fti = direct_handle(
-        Cast<JSFunction>(*accessor_obj)->shared()->api_func_data(), isolate());
-  } else {
-    fti = Cast<FunctionTemplateInfo>(accessor_obj);
-  }
-
-  DirectHandle<MegaDomHandler> new_handler =
-      isolate()->factory()->NewMegaDomHandler(
-          MaybeObjectDirectHandle::Weak(fti),
-          MaybeObjectDirectHandle::Weak(accessor_context));
-  nexus()->ConfigureMegaDOM(MaybeObjectDirectHandle(new_handler));
-  return true;
-}
-
 bool IC::UpdateOneMapManyNamesIC(DirectHandle<Name> new_name) {
 #if V8_ENABLE_WEBASSEMBLY
   if (state() != MONOMORPHIC) return false;
@@ -1046,7 +984,6 @@ void IC::SetCache(DirectHandle<Name> name, const MaybeObjectHandle& handler) {
         }
         break;
       }
-      if (UpdateMegaDOMIC(handler, name)) break;
       [[fallthrough]];
     case HOMOMORPHIC:
       if (UpdateHomomorphicIC(handler, name)) {
@@ -1058,8 +995,6 @@ void IC::SetCache(DirectHandle<Name> name, const MaybeObjectHandle& handler) {
       if (!is_keyed() || state() == RECOMPUTE_HANDLER) {
         CopyICToMegamorphicCache(name);
       }
-      [[fallthrough]];
-    case MEGADOM:
       ConfigureVectorState(MEGAMORPHIC, name);
       [[fallthrough]];
     case MEGAMORPHIC:
@@ -1093,15 +1028,18 @@ void LoadIC::UpdateCaches(LookupIterator* lookup) {
     // handle this case.
     handler = MaybeObjectHandle(LoadHandler::LoadSlow(isolate()));
   } else if (lookup->state() == LookupIterator::MODULE_NAMESPACE) {
-    // We only hit this state for a non-evaluated deferred module state and we
-    // keep trying to cache later. Once this deferred module gets evaluated
-    // (likely this call), the access for this namespace object can be NOT_FOUND
-    // or ACCESSOR, which will allow them to be cached as ordinary module
-    // namespace access.
+    // We only hit this state for a deferred module whose strongly connected
+    // component is not evaluated successfully (yet), and we keep trying to
+    // cache later. Once it is (likely by this call), the access for this
+    // namespace object can be NOT_FOUND or ACCESSOR, which will allow them to
+    // be cached as ordinary module namespace access. A handler must not be
+    // cached before, even if the module itself is already kEvaluated: the
+    // access has to throw while its cycle root is still evaluating
+    // asynchronously, and forever if the root failed.
 #ifdef DEBUG
     DirectHandle<JSModuleNamespace> ns = lookup->GetHolder<JSModuleNamespace>();
     DCHECK(IsJSDeferredModuleNamespace(*ns));
-    DCHECK_NE(ns->module()->status(), Module::kEvaluated);
+    DCHECK(!ns->module()->IsSCCEvaluatedSuccessfully());
 #endif
     return;
   } else {
@@ -1143,11 +1081,10 @@ void LoadIC::UpdateCaches(LookupIterator* lookup) {
 }
 
 StubCache* IC::stub_cache() {
-  // Each IC kind needs its own stub cache: a has-handler and a load-handler
-  // for the same (map, name) pair are not interchangeable.
-  if (IsAnyHas()) {
-    return isolate()->has_stub_cache();
-  } else if (IsAnyLoad()) {
+  // HasICs and each of the store own ICs require its own stub cache.
+  // Until we create them, don't allow accessing the load/store stub caches.
+  DCHECK(!IsAnyHas());
+  if (IsAnyLoad()) {
     return isolate()->load_stub_cache();
   } else if (IsAnyDefineOwn()) {
     return isolate()->define_own_stub_cache();
@@ -1157,17 +1094,103 @@ StubCache* IC::stub_cache() {
   }
 }
 
+namespace {
+
+enum class InlineStubCacheResult {
+  kInlined,
+  kSkipInvalidated,
+  kFallbackToHandler,
+};
+
+InlineStubCacheResult TrySetInlineLoadStubCache(Isolate* isolate,
+                                                Tagged<Name> name,
+                                                Tagged<Map> map,
+                                                Tagged<MaybeObject> handler) {
+  // Only inline strong LoadHandlers representing prototype-chain loads
+  // (kNonExistent or kConstantFromPrototype) whose value is a non-young
+  // main-cage HeapObject (never a Smi, so hot Smi handlers in StubCache can
+  // dispatch on TaggedIsSmi(value) without loading validity_cell).
+  Tagged<HeapObject> handler_obj;
+  if (!handler.GetHeapObjectIfStrong(&handler_obj) ||
+      !IsLoadHandler(handler_obj)) {
+    return InlineStubCacheResult::kFallbackToHandler;
+  }
+  Tagged<LoadHandler> load_handler = Cast<LoadHandler>(handler_obj);
+
+  Tagged<Object> maybe_cell = load_handler->validity_cell();
+  if (!IsCell(maybe_cell)) return InlineStubCacheResult::kFallbackToHandler;
+  Tagged<Cell> validity_cell = Cast<Cell>(maybe_cell);
+  if (validity_cell->maybe_value() == Map::kPrototypeChainInvalid) {
+    // Skip installing already-invalidated handlers (e.g. from
+    // CopyICToMegamorphicCache) so they don't evict live entries.
+    return InlineStubCacheResult::kSkipInvalidated;
+  }
+  if (HeapLayout::InYoungGeneration(validity_cell)) {
+    return InlineStubCacheResult::kFallbackToHandler;
+  }
+
+  Tagged<Object> maybe_smi_handler = load_handler->smi_handler();
+  if (!IsSmi(maybe_smi_handler)) {
+    return InlineStubCacheResult::kFallbackToHandler;
+  }
+  int smi_value = Cast<Smi>(maybe_smi_handler).value();
+  if (LoadHandler::DoAccessCheckOnLookupStartObjectBits::decode(smi_value) ||
+      LoadHandler::LookupOnLookupStartObjectBits::decode(smi_value) ||
+      map->is_dictionary_map() || map->is_access_check_needed() ||
+      map->has_named_interceptor() || IsPrimitiveMap(map)) {
+    return InlineStubCacheResult::kFallbackToHandler;
+  }
+
+  LoadHandler::Kind kind = LoadHandler::KindBits::decode(smi_value);
+  Tagged<HeapObject> inline_value;
+  if (kind == LoadHandler::Kind::kNonExistent) {
+    inline_value = ReadOnlyRoots(isolate).undefined_value();
+  } else if (kind == LoadHandler::Kind::kConstantFromPrototype) {
+    if (!load_handler->data1().GetHeapObjectIfWeak(&inline_value) ||
+        HeapLayout::InYoungGeneration(inline_value)) {
+      return InlineStubCacheResult::kFallbackToHandler;
+    }
+    DCHECK(!IsSharedFunctionInfo(inline_value));
+  } else {
+    return InlineStubCacheResult::kFallbackToHandler;
+  }
+
+#ifdef V8_COMPRESS_POINTERS
+  if (!Tagged<MaybeObject>(validity_cell).IsInMainCageBase() ||
+      !Tagged<MaybeObject>(inline_value).IsInMainCageBase()) {
+    return InlineStubCacheResult::kFallbackToHandler;
+  }
+#endif  // V8_COMPRESS_POINTERS
+
+  isolate->load_stub_cache()->Set(name, map, inline_value, validity_cell);
+  return InlineStubCacheResult::kInlined;
+}
+
+}  // namespace
+
 void IC::UpdateMegamorphicCache(DirectHandle<Map> map, DirectHandle<Name> name,
                                 const MaybeObjectDirectHandle& handler) {
-  if (!IsAnyHas() && LoadHandler::IsFastProxyHandler(*handler)) {
-    // Special case for FastProxy: if we are seeing the same map again,
-    // this means the inner loadIC or the inner callIC missed. We downgrade
-    // to a normal slow proxy handler and not directly to MEGAMORPHIC.
-    stub_cache()->Set(
-        *name, *map,
-        *MaybeObjectDirectHandle(LoadHandler::LoadProxy(isolate())));
-  } else {
-    stub_cache()->Set(*name, *map, *handler);
+  if (!IsAnyHas()) {
+    DCHECK(!IsLoadGlobalIC());
+    if (LoadHandler::IsFastProxyHandler(*handler)) {
+      // Special case for FastProxy: if we are seeing the same map again,
+      // this means the inner loadIC or the inner callIC missed. We downgrade
+      // to a normal slow proxy handler and not directly to MEGAMORPHIC.
+      stub_cache()->Set(
+          *name, *map,
+          *MaybeObjectDirectHandle(LoadHandler::LoadProxy(isolate())));
+    } else if (IsAnyLoad()) {
+      switch (TrySetInlineLoadStubCache(isolate(), *name, *map, *handler)) {
+        case InlineStubCacheResult::kInlined:
+        case InlineStubCacheResult::kSkipInvalidated:
+          return;
+        case InlineStubCacheResult::kFallbackToHandler:
+          stub_cache()->Set(*name, *map, *handler);
+          return;
+      }
+    } else {
+      stub_cache()->Set(*name, *map, *handler);
+    }
   }
 }
 
@@ -1201,6 +1224,18 @@ MaybeObjectHandle LoadIC::ComputeHandler(LookupIterator* lookup) {
       TRACE_HANDLER_STATS(isolate(), LoadIC_FunctionPrototypeStub);
       return MaybeObjectHandle(
           BUILTIN_CODE(isolate(), LoadIC_FunctionPrototype));
+    }
+
+    // Use specialized code for getting the name of functions.
+    if (IsJSFunction(*lookup_start_object) &&
+        *lookup->name() == roots.name_string() &&
+        lookup->state() == LookupIterator::ACCESSOR &&
+        lookup_start_object.is_identical_to(lookup->GetHolder<JSReceiver>()) &&
+        Cast<JSFunction>(*lookup_start_object)->HasFastProperties() &&
+        *lookup->GetAccessors() ==
+            *isolate()->factory()->function_name_accessor()) {
+      TRACE_HANDLER_STATS(isolate(), LoadIC_FunctionNameStub);
+      return MaybeObjectHandle(BUILTIN_CODE(isolate(), LoadIC_FunctionName));
     }
   }
 
@@ -1430,10 +1465,8 @@ MaybeObjectHandle LoadIC::ComputeHandler(LookupIterator* lookup) {
         TRACE_HANDLER_STATS(isolate(), LoadIC_LoadFieldFromPrototypeDH);
       }
       if (lookup->constness() == PropertyConstness::kConst &&
-          !holder_is_lookup_start_object) {
-        DCHECK_IMPLIES(!V8_DICT_PROPERTY_CONST_TRACKING_BOOL,
-                       !lookup->is_dictionary_holder());
-
+          !holder_is_lookup_start_object &&
+          (V8_DICT_PROTOTYPES_BOOL || !lookup->is_dictionary_holder())) {
         DirectHandle<Object> value = lookup->GetDataValue();
 
         if (IsThinString(*value)) {
@@ -1700,7 +1733,7 @@ bool IsOutOfBoundsAccess(DirectHandle<Object> receiver, size_t index) {
   } else if (IsJSTypedArray(*receiver)) {
     length = Cast<JSTypedArray>(*receiver)->GetLength();
   } else if (IsJSObject(*receiver)) {
-    length = Cast<JSObject>(*receiver)->elements()->ulength().value();
+    length = Cast<JSObject>(*receiver)->elements()->length().value();
   } else if (IsString(*receiver)) {
     length = Cast<String>(*receiver)->length();
   } else {
@@ -2260,8 +2293,17 @@ Maybe<bool> DefineOwnDataProperty(LookupIterator* it,
                                         it->GetName(), &new_desc, should_throw);
     }
     case LookupIterator::WASM_OBJECT:
+#if V8_ENABLE_WEBASSEMBLY
+      if (v8_flags.wasm_custom_descriptors) {
+        RETURN_FAILURE(
+            it->isolate(), GetShouldThrow(it->isolate(), should_throw),
+            NewTypeError(MessageTemplate::kDefineDisallowed, it->GetName()));
+      }
       RETURN_FAILURE(it->isolate(), kThrowOnError,
                      NewTypeError(MessageTemplate::kWasmObjectsAreOpaque));
+#else
+      UNREACHABLE();
+#endif  // V8_ENABLE_WEBASSEMBLY
     // When lazy feedback is disabled, the original state could be different
     // while the object is already prepared for TRANSITION.
     case LookupIterator::TRANSITION: {
@@ -2998,7 +3040,7 @@ Handle<Object> KeyedStoreIC::StoreElementHandler(
 void KeyedStoreIC::StoreElementPolymorphicHandlers(
     MapsAndHandlers* receiver_maps_and_handlers,
     KeyedAccessStoreMode store_mode) {
-  DirectHandleVector<Map> receiver_maps(isolate());
+  MapHandles receiver_maps(isolate());
   receiver_maps.reserve(receiver_maps_and_handlers->size());
   for (DirectHandle<Map> map : receiver_maps_and_handlers->maps()) {
     receiver_maps.push_back(map);
@@ -4438,10 +4480,15 @@ RUNTIME_FUNCTION(Runtime_StoreCallbackProperty) {
 
 namespace {
 
-bool MaybeCanCloneObjectForObjectAssign(DirectHandle<JSReceiver> source,
-                                        DirectHandle<Map> source_map,
-                                        DirectHandle<JSReceiver> target,
-                                        Isolate* isolate) {
+enum class ObjectAssignCloneResult {
+  kCanClone,
+  kCannotClone,
+  kException,
+};
+
+V8_WARN_UNUSED_RESULT ObjectAssignCloneResult CanCloneObjectForObjectAssign(
+    DirectHandle<JSReceiver> source, DirectHandle<Map> source_map,
+    DirectHandle<JSReceiver> target, Isolate* isolate) {
   FastCloneObjectMode clone_mode =
       GetCloneModeForMap(source_map, false, isolate);
   switch (clone_mode) {
@@ -4449,7 +4496,7 @@ bool MaybeCanCloneObjectForObjectAssign(DirectHandle<JSReceiver> source,
     case FastCloneObjectMode::kDifferentMap:
       break;
     case FastCloneObjectMode::kNotSupported:
-      return false;
+      return ObjectAssignCloneResult::kCannotClone;
     case FastCloneObjectMode::kEmptyObject:
     case FastCloneObjectMode::kMaybeSupported:
       // Cannot happen since we should only be called with JSObjects.
@@ -4459,11 +4506,12 @@ bool MaybeCanCloneObjectForObjectAssign(DirectHandle<JSReceiver> source,
   // We need to be sure that there are no setters or other nastiness installed
   // on the Object.prototype which clash with the properties we intende to copy.
   DirectHandle<FixedArray> keys;
-  auto res =
+  ASSIGN_RETURN_ON_EXCEPTION_VALUE(
+      isolate, keys,
       KeyAccumulator::GetKeys(isolate, source, KeyCollectionMode::kOwnOnly,
-                              ONLY_ENUMERABLE, GetKeysConversion::kKeepNumbers);
-  CHECK(res.ToHandle(&keys));
-  uint32_t keys_len = keys->ulength().value();
+                              ONLY_ENUMERABLE, GetKeysConversion::kKeepNumbers),
+      ObjectAssignCloneResult::kException);
+  const uint32_t keys_len = keys->length().value();
   for (uint32_t i = 0; i < keys_len; ++i) {
     Handle<Object> next_key(keys->get(i), isolate);
     PropertyKey key(isolate, next_key);
@@ -4473,7 +4521,7 @@ bool MaybeCanCloneObjectForObjectAssign(DirectHandle<JSReceiver> source,
         continue;
       case LookupIterator::DATA:
         if (it.property_attributes() & PropertyAttributes::READ_ONLY) {
-          return false;
+          return ObjectAssignCloneResult::kCannotClone;
         }
         continue;
 
@@ -4485,13 +4533,13 @@ bool MaybeCanCloneObjectForObjectAssign(DirectHandle<JSReceiver> source,
       case LookupIterator::WASM_OBJECT:
       case LookupIterator::TYPED_ARRAY_INDEX_NOT_FOUND:
       case LookupIterator::ACCESSOR:
-        return false;
+        return ObjectAssignCloneResult::kCannotClone;
       case LookupIterator::STRING_LOOKUP_START_OBJECT:
         UNREACHABLE();
     }
     UNREACHABLE();
   }
-  return true;
+  return ObjectAssignCloneResult::kCanClone;
 }
 
 }  // namespace
@@ -4553,29 +4601,35 @@ RUNTIME_FUNCTION(Runtime_ObjectAssignTryFastcase) {
     return roots.undefined_value();
   }
 
-  if (MaybeCanCloneObjectForObjectAssign(source, source_map, target, isolate)) {
-    CHECK(target->map()->OnlyHasSimpleProperties());
-    Maybe<bool> res = JSReceiver::SetOrCopyDataProperties(
-        isolate, target, source, PropertiesEnumerationMode::kEnumerationOrder);
-    DCHECK(res.FromJust());
-    USE(res);
-    Handle<Map> clone_target_map = handle(target->map(), isolate);
-    if (clone_target_map->IsInobjectSlackTrackingInProgress()) {
-      return roots.true_value();
-    }
-    if (CanFastCloneObjectToObjectLiteral(source_map, clone_target_map,
-                                          target_map, false, isolate)) {
-      CHECK(target->map()->OnlyHasSimpleProperties());
-      UpdateCache(clone_target_map);
-    } else {
+  switch (CanCloneObjectForObjectAssign(source, source_map, target, isolate)) {
+    case ObjectAssignCloneResult::kException:
+      return roots.exception();
+    case ObjectAssignCloneResult::kCannotClone:
       UpdateCacheNotClonable();
-    }
-    // We already did the copying here. Thus, returning true to cause the
-    // CSA builtin to skip assigning anything.
+      return roots.undefined_value();
+    case ObjectAssignCloneResult::kCanClone:
+      break;
+  }
+
+  CHECK(target->map()->OnlyHasSimpleProperties());
+  Maybe<bool> res = JSReceiver::SetOrCopyDataProperties(
+      isolate, target, source, PropertiesEnumerationMode::kEnumerationOrder);
+  if (res.IsNothing()) return roots.exception();
+  DCHECK(res.FromJust());
+  Handle<Map> clone_target_map = handle(target->map(), isolate);
+  if (clone_target_map->IsInobjectSlackTrackingInProgress()) {
     return roots.true_value();
   }
-  UpdateCacheNotClonable();
-  return roots.undefined_value();
+  if (CanFastCloneObjectToObjectLiteral(source_map, clone_target_map,
+                                        target_map, false, isolate)) {
+    CHECK(target->map()->OnlyHasSimpleProperties());
+    UpdateCache(clone_target_map);
+  } else {
+    UpdateCacheNotClonable();
+  }
+  // We already did the copying here. Thus, returning true to cause the
+  // CSA builtin to skip assigning anything.
+  return roots.true_value();
 }
 
 /**

@@ -8,13 +8,74 @@ load("//lib/gclient.star", "gclient_vars_properties")
 load("//lib/lib.star", "BARRIER", "CQ", "add_barrier_properties", "bq_exports", "branch_descriptors", "fix_args", "resolve_parent_triggering", "skip_builder")
 load("//lib/siso.star", "SISO")
 
-def default_location_filters():
+# Paths that no CQ builder compiles or tests. The presubmit builders still
+# check them.
+NO_BUILD_PATHS = [
+    "agents/.+",
+    "docs/.+",
+    "experimental/[^/]+",
+    "experimental/(dataflow|merge_concurrency_model_checker|regmole)/.+",
+    "experimental/d8/[^/]+",
+    "experimental/d8/speedometer-harness/.+",
+    "tools/(bigsleep|dev|jj|profiling|release|turbolizer)/.+",
+    "tools/debug_helper/plugins/.+",
+    # Sources of the gcmole plugin. Bots use the prebuilt plugin pinned in
+    # tools/gcmole/gcmole-tools.tar.gz.sha1.
+    "tools/gcmole/(Makefile|README|bootstrap\\.sh|gcmole\\.cc|package\\.sh)",
+]
+
+# Redline is compiled only by the basic Linux64 builders that set the GN arg
+# v8_build_redline (see infra/mb/mb_config.pyl) and (for
+# experimental/redline/d8/) by the Redline d8 CI builders (v8_redline=true),
+# but not tested. Only a single compile-only CQ builder verifies changes
+# touching only Redline.
+REDLINE_PATHS = ["experimental/redline/.+"]
+
+# Paths under experimental/redline/ that are not compiled into d8 (everything
+# except experimental/redline/d8/). RE2 has no negative lookahead, so match
+# top-level files and all sibling directories of d8/ explicitly.
+REDLINE_NON_D8_PATHS = [
+    "experimental/redline/[^/]+",
+    "experimental/redline/[^d/][^/]*/.+",
+    "experimental/redline/d/.+",
+    "experimental/redline/d[^8/][^/]*/.+",
+    "experimental/redline/d8[^/]+/.+",
+]
+
+# The experimental mock DOM is compiled into d8 on the official x64/arm64
+# builders, V8 Linux64 - debug builder, and v8_linux64_compile_{rel,dbg}
+# (v8_enable_experimental_mock_dom in infra/mb/mb_config.pyl), but not tested
+# on CQ. Only those compile-only builders verify changes touching only the mock
+# DOM.
+MOCK_DOM_PATHS = ["experimental/d8/mock-dom/.+"]
+
+def _exclude(path_regexps):
     return [
-        cq.location_filter(
-            path_regexp = "{}/.+".format(lucicfg.main_package().repo_path),
-            exclude = True,
-        ),
+        cq.location_filter(path_regexp = p, exclude = True)
+        for p in path_regexps
     ]
+
+def _infra_paths():
+    return ["{}/.+".format(lucicfg.main_package().repo_path)]
+
+def redline_excluded_paths():
+    """Paths skipped by the Redline CI poller."""
+    return (
+        _infra_paths() +
+        NO_BUILD_PATHS +
+        MOCK_DOM_PATHS +
+        REDLINE_NON_D8_PATHS
+    )
+
+def default_excluded_paths():
+    """Paths skipped by default CQ builders and by the filtered CI poller."""
+    return _infra_paths() + NO_BUILD_PATHS + REDLINE_PATHS + MOCK_DOM_PATHS
+
+def infra_location_filters():
+    return _exclude(_infra_paths())
+
+def default_location_filters():
+    return _exclude(default_excluded_paths())
 
 def with_cancel(cq_properties):
     if not cq_properties:
@@ -88,6 +149,10 @@ def v8_builder(defaults = None, **kwargs):
     defaults = defaults or bucket_defaults[bucket_name]
     barrier = kwargs.pop("barrier", BARRIER.NONE)
     parent_builder = kwargs.pop("parent_builder", None)
+
+    # The parent builder defaults to the same bucket, but can be overridden
+    # (e.g. for ci.experimental testers triggered by ci builders).
+    parent_bucket = kwargs.pop("parent_bucket", bucket_name)
     if barrier.closes_tree:
         notifies = kwargs.pop("notifies", [])
         if parent_builder:
@@ -97,7 +162,7 @@ def v8_builder(defaults = None, **kwargs):
         notifies.append("infra-failure")
         kwargs["notifies"] = notifies
     if parent_builder:
-        resolve_parent_triggering(kwargs, bucket_name, parent_builder)
+        resolve_parent_triggering(kwargs, parent_bucket, parent_builder)
     kwargs["repo"] = "https://chromium.googlesource.com/v8/v8"
     add_barrier_properties(barrier, kwargs)
     v8_basic_builder(defaults, **kwargs)
@@ -119,9 +184,28 @@ def v8_builder(defaults = None, **kwargs):
         )
     return kwargs["name"]
 
-def multibranch_builder(**kwargs):
+def multibranch_builder(release_branches = False, unfiltered_trigger = False, **kwargs):
+    """Defines a builder on main and optionally twins on release branches.
+
+    Args:
+      release_branches: Opt-in switch for also creating twin builders in the
+        release-branch buckets (and consoles). Off by default.
+      unfiltered_trigger: On main, trigger on every commit instead of skipping
+        commits that only touch paths exempted from default CQ builders.
+        Release branches only have a single poller, so this has no effect
+        there.
+      **kwargs: Arguments passed through to the builder definition. The
+        optional first_branch_version restricts the release-branch twins to
+        branches of at least that version and requires release_branches.
+
+    Returns:
+      A list of "<bucket>/<name>" strings for all created builders.
+    """
     added_builders = []
     barrier = kwargs.pop("barrier", BARRIER.TREE_CLOSER)
+    first_branch_version = kwargs.pop("first_branch_version", None)
+    if first_branch_version and not release_branches:
+        fail("Builder '%s' sets first_branch_version without release_branches = True" % kwargs["name"])
     for branch in branch_descriptors:
         args = dict(kwargs)
         parent_builder = args.pop("parent_builder", None)
@@ -129,14 +213,22 @@ def multibranch_builder(**kwargs):
             args["triggered_by_gitiles"] = False
             resolve_parent_triggering(args, branch.bucket, parent_builder)
         triggered_by_gitiles = args.pop("triggered_by_gitiles", True)
-        first_branch_version = args.pop("first_branch_version", None)
         if triggered_by_gitiles:
-            args.setdefault("triggered_by", []).append(branch.poller_name)
+            poller = branch.poller_name if unfiltered_trigger else branch.filtered_poller_name
+            args["triggered_by"] = args.get("triggered_by", []) + [poller]
             args["use_siso"] = args.get("use_siso", SISO.CHROMIUM_TRUSTED)
         args["priority"] = branch.priority
 
         if branch.bucket == "ci":
             if barrier.closes_tree:
+                # Note: This intentionally alters a passed-in notifies list
+                # in place. As args is only a shallow copy of kwargs, the
+                # tree closer added here for main is also inherited by the
+                # release-branch twins created in later iterations. This
+                # way failures on release branches close the tree as well,
+                # which is the only signal we get from those builders.
+                # Builders that don't pass notifies get a fresh list here,
+                # hence their release-branch twins don't close the tree.
                 notifies = args.pop("notifies", [])
                 if parent_builder:
                     notifies.append("v8 tree closer")
@@ -145,6 +237,8 @@ def multibranch_builder(**kwargs):
                 args["notifies"] = notifies
         else:
             args["disable_resultdb_exports"] = True
+            if not release_branches:
+                continue
             if skip_builder(branch.bucket, first_branch_version):
                 continue
 
@@ -205,7 +299,8 @@ def presubmit_builder(
         cq_branch_properties = CQ.NONE,
         cq_chromium_branch_properties = CQ.NONE,
         timeout = 8 * 60,
-        console = None):
+        console = None,
+        dimensions = None):
     try_builder(
         name = name,
         bucket = bucket,
@@ -214,7 +309,7 @@ def presubmit_builder(
         cq_chromium_branch_properties = cq_chromium_branch_properties,
         add_default_filters = False,
         executable = "recipe:run_presubmit",
-        dimensions = {
+        dimensions = dimensions or {
             "os": "Ubuntu-22.04",
             "cpu": "x86-64",
             "host_class": "default",

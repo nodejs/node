@@ -19,27 +19,6 @@
 #ifndef ABSL_HASH_INTERNAL_HASH_H_
 #define ABSL_HASH_INTERNAL_HASH_H_
 
-// We include config.h here to make sure that ABSL_INTERNAL_CPLUSPLUS_LANG is
-// defined.
-#include "absl/base/config.h"
-
-// GCC15 warns that <ciso646> is deprecated in C++17 and suggests using
-// <version> instead, even though <version> is not available in C++17 mode prior
-// to GCC9.
-#if __has_include(<version>)
-#define ABSL_INTERNAL_VERSION_HEADER_AVAILABLE 1
-#endif
-
-// For feature testing and determining which headers can be included.
-#if ABSL_INTERNAL_CPLUSPLUS_LANG >= 202002L || \
-    defined(ABSL_INTERNAL_VERSION_HEADER_AVAILABLE)
-#include <version>
-#else
-#include <ciso646>
-#endif
-
-#undef ABSL_INTERNAL_VERSION_HEADER_AVAILABLE
-
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -67,15 +46,16 @@
 #include <utility>
 #include <variant>
 #include <vector>
+#include <version>
 
 #include "absl/base/attributes.h"
+#include "absl/base/config.h"
 #include "absl/base/internal/endian.h"
 #include "absl/base/internal/unaligned_access.h"
 #include "absl/base/optimization.h"
 #include "absl/base/options.h"
 #include "absl/base/port.h"
 #include "absl/container/fixed_array.h"
-#include "absl/hash/internal/city.h"
 #include "absl/hash/internal/weakly_mixed_integer.h"
 #include "absl/meta/type_traits.h"
 #include "absl/numeric/bits.h"
@@ -84,11 +64,6 @@
 #include "absl/types/optional.h"
 #include "absl/types/variant.h"
 #include "absl/utility/utility.h"
-
-#ifdef __APPLE__
-#include <Availability.h>
-#include <TargetConditionals.h>
-#endif
 
 #if defined(__cpp_lib_filesystem) && __cpp_lib_filesystem >= 201703L && \
     !defined(__XTENSA__)
@@ -99,23 +74,17 @@
 // headers if ABSL_OPTION_INLINE_HW_ACCEL_STRATEGY != 0
 #if ABSL_OPTION_INLINE_HW_ACCEL_STRATEGY != 0
 
-// 32-bit builds with SSE 4.2 do not have _mm_crc32_u64, so the
-// __x86_64__ condition is necessary.
-#if defined(__SSE4_2__) && defined(__x86_64__)
+// 32-bit builds with SSE 4.2 / AVX do not have _mm_crc32_u64, so 64-bit is
+// required. MSVC AVX (/arch:AVX) implies SSE 4.2.
+#if (defined(__SSE4_2__) && defined(__x86_64__)) ||                  \
+    (defined(_MSC_VER) && !defined(__clang__) && defined(__AVX__) && \
+     defined(_M_X64))
 
-#include <x86intrin.h>
-#define ABSL_HASH_INTERNAL_HAS_CRC32
-#define ABSL_HASH_INTERNAL_CRC32_U64 _mm_crc32_u64
-#define ABSL_HASH_INTERNAL_CRC32_U32 _mm_crc32_u32
-#define ABSL_HASH_INTERNAL_CRC32_U8 _mm_crc32_u8
-
-// 32-bit builds with AVX do not have _mm_crc32_u64, so the _M_X64 condition is
-// necessary.
-#elif defined(_MSC_VER) && !defined(__clang__) && defined(__AVX__) && \
-    defined(_M_X64)
-
-// MSVC AVX (/arch:AVX) implies SSE 4.2.
+#if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
+#else
+#include <x86intrin.h>
+#endif
 #define ABSL_HASH_INTERNAL_HAS_CRC32
 #define ABSL_HASH_INTERNAL_CRC32_U64 _mm_crc32_u64
 #define ABSL_HASH_INTERNAL_CRC32_U32 _mm_crc32_u32
@@ -293,7 +262,8 @@ class HashStateBase {
   //   state = H::combine(std::move(state), value2);
   //   state = H::combine(std::move(state), value3);
   template <typename T, typename... Ts>
-  static H combine(H state, const T& value, const Ts&... values);
+  ABSL_ATTRIBUTE_ALWAYS_INLINE inline static H combine(H state, const T& value,
+                                                       const Ts&... values);
   static H combine(H state) { return state; }
 
   // Combines a contiguous array of `size` elements into a hash state, returning
@@ -316,28 +286,11 @@ class HashStateBase {
 
   template <typename T>
   using is_hashable = absl::hash_internal::is_hashable<T>;
-
- private:
-  // Common implementation of the iteration step of a "combiner", as described
-  // above.
-  template <typename I>
-  struct CombineUnorderedCallback {
-    I begin;
-    I end;
-
-    template <typename InnerH, typename ElementStateConsumer>
-    void operator()(InnerH inner_state, ElementStateConsumer cb) {
-      for (; begin != end; ++begin) {
-        inner_state = H::combine(std::move(inner_state), *begin);
-        cb(inner_state);
-      }
-    }
-  };
 };
 
 // `is_uniquely_represented` is like `std::has_unique_object_representations`,
 // but with a few differences for legacy reasons that predate cl/989071457, such
-// as disallowing pointers or Booleans.
+// as disallowing Booleans.
 //
 // A type is "uniquely represented" if two equal values of that type are
 // guaranteed to have the same bytes in their underlying storage. In other
@@ -369,10 +322,15 @@ class HashStateBase {
 // to support certain SFINAE techniques when defining specializations.
 template <typename T, typename Enable = void>
 struct is_uniquely_represented
-    : std::conditional_t<(std::is_integral_v<T> && !std::is_same_v<bool, T>) ||
-                             std::is_enum_v<T>,
-                         std::has_unique_object_representations<T>,
-                         std::false_type> {};
+    : std::conditional_t<
+          (std::is_integral_v<T> && !std::is_same_v<bool, T>) ||
+              std::is_enum_v<T> || std::is_pointer_v<T>,
+          // Use `void*` for pointers because Clang's
+          // `has_unique_object_representations` returns false for Objective-C
+          // object pointers.
+          std::has_unique_object_representations<
+              std::conditional_t<std::is_pointer_v<T>, void*, T>>,
+          std::false_type> {};
 
 #ifdef ABSL_HAVE_INTRINSIC_INT128
 // Specialize the trait for GNU extension types.
@@ -383,7 +341,7 @@ struct is_uniquely_represented<unsigned __int128> : std::true_type {};
 #endif  // ABSL_HAVE_INTRINSIC_INT128
 
 template <typename T>
-using FitsIn64Bits =
+using FitsIn64BitsPowerOf2 =
     std::bool_constant<sizeof(T) <= sizeof(uint64_t) &&
                        // Check that sizeof(T) is a power of 2, since unaligned
                        // operations require it.
@@ -407,33 +365,25 @@ struct HashWithSeed {
 
 // Convenience function that combines `hash_state` with the byte representation
 // of `value`.
-template <typename H, typename T,
-          std::enable_if_t<FitsIn64Bits<T>::value, int> = 0>
+template <typename H, typename T>
 H hash_bytes(H hash_state, const T& value) {
   const unsigned char* start = reinterpret_cast<const unsigned char*>(&value);
-  uint64_t v;
-  if constexpr (sizeof(T) == 1) {
-    v = *start;
-  } else if constexpr (sizeof(T) == 2) {
-    v = absl::base_internal::UnalignedLoad16(start);
-  } else if constexpr (sizeof(T) == 4) {
-    v = absl::base_internal::UnalignedLoad32(start);
+  if constexpr (FitsIn64BitsPowerOf2<T>::value) {
+    uint64_t v;
+    if constexpr (sizeof(T) == 1) {
+      v = *start;
+    } else if constexpr (sizeof(T) == 2) {
+      v = absl::base_internal::UnalignedLoad16(start);
+    } else if constexpr (sizeof(T) == 4) {
+      v = absl::base_internal::UnalignedLoad32(start);
+    } else {
+      static_assert(sizeof(T) == 8);
+      v = absl::base_internal::UnalignedLoad64(start);
+    }
+    return CombineRaw()(std::move(hash_state), v);
   } else {
-    static_assert(sizeof(T) == 8);
-    v = absl::base_internal::UnalignedLoad64(start);
+    return H::combine_contiguous(std::move(hash_state), start, sizeof(value));
   }
-  return CombineRaw()(std::move(hash_state), v);
-}
-template <typename H, typename T,
-          std::enable_if_t<!FitsIn64Bits<T>::value, int> = 0>
-H hash_bytes(H hash_state, const T& value) {
-  const unsigned char* start = reinterpret_cast<const unsigned char*>(&value);
-  return H::combine_contiguous(std::move(hash_state), start, sizeof(value));
-}
-
-template <typename H>
-H hash_weakly_mixed_integer(H hash_state, WeaklyMixedInteger value) {
-  return H::combine_weakly_mixed_integer(std::move(hash_state), value);
 }
 
 // -----------------------------------------------------------------------------
@@ -450,25 +400,14 @@ H hash_weakly_mixed_integer(H hash_state, WeaklyMixedInteger value) {
 // We use SFINAE to ensure that this overload only accepts bool, not types that
 // are convertible to bool.
 template <typename H, typename B>
-std::enable_if_t<std::is_same_v<B, bool>, H> AbslHashValue(H hash_state,
-                                                           B value) {
+ABSL_ATTRIBUTE_ALWAYS_INLINE inline std::enable_if_t<std::is_same_v<B, bool>, H>
+AbslHashValue(H hash_state, B value) {
   // We use ~size_t{} instead of 1 so that all bits are different between
   // true/false instead of only 1.
   return H::combine(std::move(hash_state),
                     static_cast<size_t>(value ? ~size_t{} : 0));
 }
 
-// AbslHashValue() for hashing enum values
-template <typename H, typename Enum>
-std::enable_if_t<std::is_enum_v<Enum>, H> AbslHashValue(H hash_state, Enum e) {
-  // In practice, we could almost certainly just invoke hash_bytes directly,
-  // but it's possible that a sanitizer might one day want to
-  // store data in the unused bits of an enum. To avoid that risk, we
-  // convert to the underlying type before hashing. Hopefully this will get
-  // optimized away; if not, we can reopen discussion with c-toolchain-team.
-  return H::combine(std::move(hash_state),
-                    static_cast<std::underlying_type_t<Enum>>(e));
-}
 // AbslHashValue() for hashing floating-point values
 template <typename H, typename Float>
 std::enable_if_t<std::is_same_v<Float, float> || std::is_same_v<Float, double>,
@@ -526,16 +465,10 @@ H AbslHashValue(H hash_state, T (&)[N]) {
   return hash_state;
 }
 
-// AbslHashValue() for hashing pointers
+// This overload prevents `char*` from matching the `absl::string_view`
+// overload.
 template <typename H, typename T>
-std::enable_if_t<std::is_pointer_v<T>, H> AbslHashValue(H hash_state, T ptr) {
-  auto v = reinterpret_cast<uintptr_t>(ptr);
-  // Due to alignment, pointers tend to have low bits as zero, and the next few
-  // bits follow a pattern since they are also multiples of some base value.
-  // The PointerAlignment test verifies that our mixing is good enough to handle
-  // these cases.
-  return H::combine(std::move(hash_state), v);
-}
+void AbslHashValue(H hash_state, const T* ptr);
 
 // AbslHashValue() for hashing nullptr_t
 template <typename H>
@@ -546,32 +479,31 @@ H AbslHashValue(H hash_state, std::nullptr_t) {
 // AbslHashValue() for hashing pointers-to-member
 template <typename H, typename T, typename C>
 H AbslHashValue(H hash_state, T C::*ptr) {
-  auto salient_ptm_size = [](std::size_t n) -> std::size_t {
+  auto salient_size = [&]() -> size_t {
+    constexpr size_t n = sizeof(ptr);
 #if defined(_MSC_VER)
     // Pointers-to-member-function on MSVC consist of one pointer plus 0, 1, 2,
     // or 3 ints. In 64-bit mode, they are 8-byte aligned and thus can contain
-    // padding (namely when they have 1 or 3 ints). The value below is a lower
-    // bound on the number of salient, non-padding bytes that we use for
-    // hashing.
+    // padding (namely when they have 1 or 3 ints; with 2 ints, size 16 has no
+    // padding, which we pessimize). In 32-bit mode (alignof == alignof(int)),
+    // there is no padding.
     if constexpr (alignof(T C::*) == alignof(int)) {
-      // No padding when all subobjects have the same size as the total
-      // alignment. This happens in 32-bit mode.
       return n;
-    } else {
-      // Padding for 1 int (size 16) or 3 ints (size 24).
-      // With 2 ints, the size is 16 with no padding, which we pessimize.
-      return n == 24 ? 20 : n == 16 ? 12 : n;
+    } else if constexpr (n == 24) {
+      return 20;
+    } else if constexpr (n == 16) {
+      return 12;
     }
 #else
-  // On other platforms, we assume that pointers-to-members do not have
-  // padding.
+    // On other platforms, we assume that pointers-to-members do not have
+    // padding.
     static_assert(std::has_unique_object_representations_v<T C::*>);
-    return n;
 #endif
+    return n;
   };
   return H::combine_contiguous(std::move(hash_state),
                                reinterpret_cast<unsigned char*>(&ptr),
-                               salient_ptm_size(sizeof ptr));
+                               salient_size());
 }
 
 // -----------------------------------------------------------------------------
@@ -648,14 +580,17 @@ H AbslHashValue(H hash_state, absl::string_view str) {
   return H::combine_contiguous(std::move(hash_state), str.data(), str.size());
 }
 
+template <typename Char>
+inline constexpr bool kIsSupportedStringChar =
+#ifdef __cpp_char8_t
+    std::is_same_v<Char, char8_t> ||
+#endif
+    std::is_same_v<Char, wchar_t> || std::is_same_v<Char, char16_t> ||
+    std::is_same_v<Char, char32_t>;
+
 // Support std::wstring, std::u8string, std::u16string and std::u32string.
 template <typename Char, typename Alloc, typename H,
-          typename = std::enable_if_t<std::is_same_v<Char, wchar_t> ||
-#ifdef __cpp_char8_t
-                                      std::is_same_v<Char, char8_t> ||
-#endif
-                                      std::is_same_v<Char, char16_t> ||
-                                      std::is_same_v<Char, char32_t>>>
+          typename = std::enable_if_t<kIsSupportedStringChar<Char>>>
 H AbslHashValue(
     H hash_state,
     const std::basic_string<Char, std::char_traits<Char>, Alloc>& str) {
@@ -665,12 +600,7 @@ H AbslHashValue(
 // Support std::wstring_view, std::u8string_view, std::u16string_view and
 // std::u32string_view.
 template <typename Char, typename H,
-          typename = std::enable_if_t<std::is_same_v<Char, wchar_t> ||
-#ifdef __cpp_char8_t
-                                      std::is_same_v<Char, char8_t> ||
-#endif
-                                      std::is_same_v<Char, char16_t> ||
-                                      std::is_same_v<Char, char32_t>>>
+          typename = std::enable_if_t<kIsSupportedStringChar<Char>>>
 H AbslHashValue(H hash_state, std::basic_string_view<Char> str) {
   return H::combine_contiguous(std::move(hash_state), str.data(), str.size());
 }
@@ -728,16 +658,60 @@ std::enable_if_t<is_hashable<T>::value, H> AbslHashValue(
                                array.size());
 }
 
+template <typename H, typename Container>
+H hash_ordered_container(H hash_state, const Container& c) {
+  for (const auto& t : c) {
+    hash_state = H::combine(std::move(hash_state), t);
+  }
+  return H::combine(std::move(hash_state), WeaklyMixedInteger{c.size()});
+}
+
+// Packs `size` bits from `bits` 64 at a time into little-endian uint64_t words
+// using a fixed 64-step inner loop so compilers can unroll bit shifts cleanly
+// without depending on private standard library internals, then mixes in `size`
+// (`WeaklyMixedInteger` for dynamic `size_t`, `size_t` for `bitset<N>`).
+template <typename H, typename BitContainer, typename Size>
+H hash_bits(H hash_state, const BitContainer& bits, Size size) {
+  typename H::AbslInternalPiecewiseCombiner combiner;
+  size_t i = 0;
+  while (i + 64 <= size) {
+    uint64_t word = 0;
+    for (size_t j = 0; j < 64; ++j) {
+      word |= static_cast<uint64_t>(bits[i + j]) << j;
+    }
+    word = absl::little_endian::FromHost64(word);
+    hash_state = combiner.add_buffer(
+        std::move(hash_state), reinterpret_cast<const unsigned char*>(&word),
+        sizeof(word));
+    i += 64;
+  }
+  if (i < size) {
+    uint64_t word = 0;
+    const size_t rem = size - i;
+    for (size_t j = 0; j < rem; ++j) {
+      word |= static_cast<uint64_t>(bits[i + j]) << j;
+    }
+    word = absl::little_endian::FromHost64(word);
+    hash_state = combiner.add_buffer(
+        std::move(hash_state), reinterpret_cast<const unsigned char*>(&word),
+        (rem + 7) / 8);
+  }
+  if constexpr (std::is_same_v<Size, size_t>) {
+    return H::combine(combiner.finalize(std::move(hash_state)),
+                      WeaklyMixedInteger{size});
+  } else {
+    return H::combine(combiner.finalize(std::move(hash_state)),
+                      size_t{size});
+  }
+}
+
 // AbslHashValue for hashing std::deque
 template <typename H, typename T, typename Allocator>
 std::enable_if_t<is_hashable<T>::value, H> AbslHashValue(
     H hash_state, const std::deque<T, Allocator>& deque) {
   // TODO(gromer): investigate a more efficient implementation taking
   // advantage of the chunk structure.
-  for (const auto& t : deque) {
-    hash_state = H::combine(std::move(hash_state), t);
-  }
-  return H::combine(std::move(hash_state), WeaklyMixedInteger{deque.size()});
+  return hash_internal::hash_ordered_container(std::move(hash_state), deque);
 }
 
 // AbslHashValue for hashing std::forward_list
@@ -756,74 +730,20 @@ std::enable_if_t<is_hashable<T>::value, H> AbslHashValue(
 template <typename H, typename T, typename Allocator>
 std::enable_if_t<is_hashable<T>::value, H> AbslHashValue(
     H hash_state, const std::list<T, Allocator>& list) {
-  for (const auto& t : list) {
-    hash_state = H::combine(std::move(hash_state), t);
-  }
-  return H::combine(std::move(hash_state), WeaklyMixedInteger{list.size()});
+  return hash_internal::hash_ordered_container(std::move(hash_state), list);
 }
 
 // AbslHashValue for hashing std::vector
-//
-// Do not use this for vector<bool> on platforms that have a working
-// implementation of std::hash. It does not have a .data(), and a fallback for
-// std::hash<> is most likely faster.
 template <typename H, typename T, typename Allocator>
-std::enable_if_t<is_hashable<T>::value && !std::is_same_v<T, bool>, H>
-AbslHashValue(H hash_state, const std::vector<T, Allocator>& vector) {
-  return H::combine_contiguous(std::move(hash_state), vector.data(),
-                               vector.size());
-}
-
-// AbslHashValue special cases for hashing std::vector<bool>
-//
-// To achieve high performance without depending on private standard library
-// internals, we pack bits 64 at a time into uint64_t words using a fixed
-// 64-step inner loop that allows compilers to unroll bit shifts cleanly.
-//
-// This is slower than std::hash<std::vector<bool>> which can access private
-// storage directly, but more than fast enough for the very rare case of hashing
-// std::vector<bool>. In the event that higher performance is needed, a custom
-// key type is likely faster than building std::vector<bool> and hashing it,
-// otherwise users can just use std::hash as the hasher.
-template <typename H, typename T, typename Allocator>
-std::enable_if_t<is_hashable<T>::value && std::is_same_v<T, bool>, H>
-AbslHashValue(H hash_state, const std::vector<T, Allocator>& vector) {
-  typename H::AbslInternalPiecewiseCombiner combiner;
-  const size_t size = vector.size();
-  size_t i = 0;
-  // Pack full 64-bit words. Fixed inner loop count enables compiler unrolling.
-  while (i + 64 <= size) {
-    uint64_t word = 0;
-    for (size_t j = 0; j < 64; ++j) {
-      word |= static_cast<uint64_t>(vector[i + j]) << j;
-    }
-    if constexpr (absl::endian::native == absl::endian::big) {
-      word = absl::byteswap(word);
-    }
-    hash_state = combiner.add_buffer(
-        std::move(hash_state), reinterpret_cast<const unsigned char*>(&word),
-        sizeof(word));
-    i += 64;
+std::enable_if_t<is_hashable<T>::value, H> AbslHashValue(
+    H hash_state, const std::vector<T, Allocator>& vector) {
+  if constexpr (std::is_same_v<T, bool>) {
+    return hash_internal::hash_bits(std::move(hash_state), vector,
+                                    vector.size());
+  } else {
+    return H::combine_contiguous(std::move(hash_state), vector.data(),
+                                 vector.size());
   }
-  // Pack remaining bits (< 64) into the final word.
-  if (i < size) {
-    uint64_t word = 0;
-    const size_t rem = size - i;
-    for (size_t j = 0; j < rem; ++j) {
-      word |= static_cast<uint64_t>(vector[i + j]) << j;
-    }
-    if constexpr (absl::endian::native == absl::endian::big) {
-      word = absl::byteswap(word);
-    }
-    hash_state = combiner.add_buffer(
-        std::move(hash_state), reinterpret_cast<const unsigned char*>(&word),
-        (rem + 7) / 8);
-  }
-  // Mix in vector.size() to distinguish vectors with trailing false/zero bits
-  // (e.g. {true} vs {true, false}) that would otherwise produce identical bit
-  // buffers.
-  return H::combine(combiner.finalize(std::move(hash_state)),
-                    WeaklyMixedInteger{size});
 }
 
 // -----------------------------------------------------------------------------
@@ -835,10 +755,7 @@ template <typename H, typename Key, typename T, typename Compare,
           typename Allocator>
 std::enable_if_t<is_hashable<Key>::value && is_hashable<T>::value, H>
 AbslHashValue(H hash_state, const std::map<Key, T, Compare, Allocator>& map) {
-  for (const auto& t : map) {
-    hash_state = H::combine(std::move(hash_state), t);
-  }
-  return H::combine(std::move(hash_state), WeaklyMixedInteger{map.size()});
+  return hash_internal::hash_ordered_container(std::move(hash_state), map);
 }
 
 // AbslHashValue for hashing std::multimap
@@ -847,44 +764,40 @@ template <typename H, typename Key, typename T, typename Compare,
 std::enable_if_t<is_hashable<Key>::value && is_hashable<T>::value, H>
 AbslHashValue(H hash_state,
               const std::multimap<Key, T, Compare, Allocator>& map) {
-  for (const auto& t : map) {
-    hash_state = H::combine(std::move(hash_state), t);
-  }
-  return H::combine(std::move(hash_state), WeaklyMixedInteger{map.size()});
+  return hash_internal::hash_ordered_container(std::move(hash_state), map);
 }
 
 // AbslHashValue for hashing std::set
 template <typename H, typename Key, typename Compare, typename Allocator>
 std::enable_if_t<is_hashable<Key>::value, H> AbslHashValue(
     H hash_state, const std::set<Key, Compare, Allocator>& set) {
-  for (const auto& t : set) {
-    hash_state = H::combine(std::move(hash_state), t);
-  }
-  return H::combine(std::move(hash_state), WeaklyMixedInteger{set.size()});
+  return hash_internal::hash_ordered_container(std::move(hash_state), set);
 }
 
 // AbslHashValue for hashing std::multiset
 template <typename H, typename Key, typename Compare, typename Allocator>
 std::enable_if_t<is_hashable<Key>::value, H> AbslHashValue(
     H hash_state, const std::multiset<Key, Compare, Allocator>& set) {
-  for (const auto& t : set) {
-    hash_state = H::combine(std::move(hash_state), t);
-  }
-  return H::combine(std::move(hash_state), WeaklyMixedInteger{set.size()});
+  return hash_internal::hash_ordered_container(std::move(hash_state), set);
 }
 
 // -----------------------------------------------------------------------------
 // AbslHashValue for Unordered Associative Containers
 // -----------------------------------------------------------------------------
 
+template <typename H, typename Container>
+H hash_unordered_container(H hash_state, const Container& s) {
+  return H::combine(
+      H::combine_unordered(std::move(hash_state), s.begin(), s.end()),
+      WeaklyMixedInteger{s.size()});
+}
+
 // AbslHashValue for hashing std::unordered_set
 template <typename H, typename Key, typename Hash, typename KeyEqual,
           typename Alloc>
 std::enable_if_t<is_hashable<Key>::value, H> AbslHashValue(
     H hash_state, const std::unordered_set<Key, Hash, KeyEqual, Alloc>& s) {
-  return H::combine(
-      H::combine_unordered(std::move(hash_state), s.begin(), s.end()),
-      WeaklyMixedInteger{s.size()});
+  return hash_internal::hash_unordered_container(std::move(hash_state), s);
 }
 
 // AbslHashValue for hashing std::unordered_multiset
@@ -893,31 +806,25 @@ template <typename H, typename Key, typename Hash, typename KeyEqual,
 std::enable_if_t<is_hashable<Key>::value, H> AbslHashValue(
     H hash_state,
     const std::unordered_multiset<Key, Hash, KeyEqual, Alloc>& s) {
-  return H::combine(
-      H::combine_unordered(std::move(hash_state), s.begin(), s.end()),
-      WeaklyMixedInteger{s.size()});
+  return hash_internal::hash_unordered_container(std::move(hash_state), s);
 }
 
-// AbslHashValue for hashing std::unordered_set
+// AbslHashValue for hashing std::unordered_map
 template <typename H, typename Key, typename T, typename Hash,
           typename KeyEqual, typename Alloc>
 std::enable_if_t<is_hashable<Key>::value && is_hashable<T>::value, H>
 AbslHashValue(H hash_state,
               const std::unordered_map<Key, T, Hash, KeyEqual, Alloc>& s) {
-  return H::combine(
-      H::combine_unordered(std::move(hash_state), s.begin(), s.end()),
-      WeaklyMixedInteger{s.size()});
+  return hash_internal::hash_unordered_container(std::move(hash_state), s);
 }
 
-// AbslHashValue for hashing std::unordered_multiset
+// AbslHashValue for hashing std::unordered_multimap
 template <typename H, typename Key, typename T, typename Hash,
           typename KeyEqual, typename Alloc>
 std::enable_if_t<is_hashable<Key>::value && is_hashable<T>::value, H>
 AbslHashValue(H hash_state,
               const std::unordered_multimap<Key, T, Hash, KeyEqual, Alloc>& s) {
-  return H::combine(
-      H::combine_unordered(std::move(hash_state), s.begin(), s.end()),
-      WeaklyMixedInteger{s.size()});
+  return hash_internal::hash_unordered_container(std::move(hash_state), s);
 }
 
 // -----------------------------------------------------------------------------
@@ -939,6 +846,9 @@ std::enable_if_t<is_hashable<T>::value, H> AbslHashValue(
   return H::combine(std::move(hash_state), opt.has_value());
 }
 
+// Defined outside AbslHashValue instead of using a generic lambda so that
+// VariantVisitor<H>::operator()<T> is shared across all std::variant
+// instantiations containing T rather than duplicated per variant type.
 template <typename H>
 struct VariantVisitor {
   H&& hash_state;
@@ -963,71 +873,13 @@ std::enable_if_t<std::conjunction_v<is_hashable<T>...>, H> AbslHashValue(
 // -----------------------------------------------------------------------------
 
 // AbslHashValue for hashing std::bitset
-//
-// To achieve high performance without depending on private standard library
-// internals, we pack bits 64 at a time into uint64_t words using a fixed
-// 64-step inner loop that allows compilers to unroll bit shifts cleanly.
-//
-// This is slower than std::hash<std::bitset> which can access private storage
-// directly, but more than fast enough for the very rare case of hashing
-// std::bitset. In the event that higher-performance is needed, users can just
-// use std::hash as the hasher.
 template <typename H, size_t N>
 H AbslHashValue(H hash_state, const std::bitset<N>& set) {
-  typename H::AbslInternalPiecewiseCombiner combiner;
-  size_t i = 0;
-  // Pack full 64-bit words. Fixed inner loop count enables compiler unrolling.
-  while (i + 64 <= N) {
-    uint64_t word = 0;
-    for (size_t j = 0; j < 64; ++j) {
-      word |= static_cast<uint64_t>(set[i + j]) << j;
-    }
-    if constexpr (absl::endian::native == absl::endian::big) {
-      word = absl::byteswap(word);
-    }
-    hash_state = combiner.add_buffer(
-        std::move(hash_state), reinterpret_cast<const unsigned char*>(&word),
-        sizeof(word));
-    i += 64;
-  }
-  // Pack remaining bits (< 64) into the final word.
-  if (i < N) {
-    uint64_t word = 0;
-    const size_t rem = N - i;
-    for (size_t j = 0; j < rem; ++j) {
-      word |= static_cast<uint64_t>(set[i + j]) << j;
-    }
-    if constexpr (absl::endian::native == absl::endian::big) {
-      word = absl::byteswap(word);
-    }
-    hash_state = combiner.add_buffer(
-        std::move(hash_state), reinterpret_cast<const unsigned char*>(&word),
-        (rem + 7) / 8);
-  }
-  return H::combine(combiner.finalize(std::move(hash_state)), N);
+  return hash_internal::hash_bits(std::move(hash_state), set,
+                                  std::integral_constant<size_t, N>{});
 }
 
 // -----------------------------------------------------------------------------
-
-// Mixes all values in the range [data, data+size) into the hash state.
-// This overload accepts only uniquely-represented types, and hashes them by
-// hashing the entire range of bytes.
-template <typename H, typename T>
-std::enable_if_t<is_uniquely_represented<T>::value, H> hash_range_or_bytes(
-    H hash_state, const T* data, size_t size) {
-  const auto* bytes = reinterpret_cast<const unsigned char*>(data);
-  return H::combine_contiguous(std::move(hash_state), bytes, sizeof(T) * size);
-}
-
-template <typename H, typename T>
-std::enable_if_t<!is_uniquely_represented<T>::value, H> hash_range_or_bytes(
-    H hash_state, const T* data, size_t size) {
-  for (const auto end = data + size; data < end; ++data) {
-    hash_state = H::combine(std::move(hash_state), *data);
-  }
-  return H::combine(std::move(hash_state),
-                    hash_internal::WeaklyMixedInteger{size});
-}
 
 inline constexpr uint64_t kMul = uint64_t{0x79d5f9e0de1e8cf5};
 
@@ -1070,14 +922,6 @@ inline uint64_t Read8(const unsigned char* p) {
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
-
-// Reads 9 to 16 bytes from p.
-// The first 8 bytes are in .first, and the rest of the bytes are in .second
-// along with duplicated bytes from .first if len<16.
-inline std::pair<uint64_t, uint64_t> Read9To16(const unsigned char* p,
-                                               size_t len) {
-  return {Read8(p), Read8(p + len - 8)};
-}
 
 // Reads 4 to 8 bytes from p.
 // Bytes are permuted and some input bytes may be duplicated in output.
@@ -1161,6 +1005,17 @@ ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t CombineRawImpl(uint64_t state,
 }
 #endif  // ABSL_HASH_INTERNAL_HAS_CRC32
 
+// Non-linear raw combiner used by StandaloneMixingHashState so standalone
+// hashing is independent of the CRC32 table hash and resists multi-level
+// sharding, salt-first, and XOR correlations. The inner Mix ensures small
+// trailing values (such as integer salts 0 vs 1) avalanche across all 64 bits
+// instead of changing only low bits plus at most a single carry into the high
+// half.
+ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t CombineRawStandaloneImpl(
+    uint64_t state, uint64_t value) {
+  return Mix(state ^ Mix(value, kMul), kMul);
+}
+
 // Slow dispatch path for calls to CombineContiguousImpl with a size argument
 // larger than inlined size. Has the same effect as calling
 // CombineContiguousImpl() repeatedly with the chunk stride size.
@@ -1168,10 +1023,11 @@ ABSL_ATTRIBUTE_PURE_FUNCTION uint64_t
 CombineLargeContiguousImplOn32BitLengthGt8(uint64_t state,
                                            const unsigned char* first,
                                            size_t len);
-ABSL_ATTRIBUTE_PURE_FUNCTION uint64_t
-CombineLargeContiguousImplOn64BitLengthGt32(uint64_t state,
-                                            const unsigned char* first,
-                                            size_t len);
+ABSL_INTERNAL_PRESERVE_MOST ABSL_ATTRIBUTE_PURE_FUNCTION ABSL_ATTRIBUTE_NOINLINE
+    uint64_t
+    CombineLargeContiguousImplOn64BitLengthGt32(uint64_t state,
+                                                const unsigned char* first,
+                                                size_t len);
 
 ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t CombineSmallContiguousImpl(
     uint64_t state, const unsigned char* first, size_t len) {
@@ -1197,8 +1053,7 @@ ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t CombineContiguousImpl9to16(
   // 2^64 values for each side that achieve this, and only when the size is
   // exactly 16 -- for smaller sizes there is an overlapping byte that makes
   // this impossible unless the seed is *also* incredibly unlucky.
-  auto p = Read9To16(first, len);
-  return Mix(state ^ p.first, kMul ^ p.second);
+  return Mix(state ^ Read8(first), kMul ^ Read8(first + len - 8));
 }
 
 ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t CombineContiguousImpl17to32(
@@ -1218,11 +1073,14 @@ ABSL_ATTRIBUTE_ALWAYS_INLINE inline uint64_t CombineContiguousImpl17to32(
 
 // Implementation of the base case for combine_contiguous where we actually
 // mix the bytes into the state.
-// Dispatch to different implementations of combine_contiguous depending
-// on the value of `sizeof(size_t)`.
-inline uint64_t CombineContiguousImpl(
-    uint64_t state, const unsigned char* first, size_t len,
-    std::integral_constant<int, 4> /* sizeof_size_t */) {
+template <int kSizeofSizeT = sizeof(size_t)>
+inline uint64_t CombineContiguousImpl(uint64_t state,
+                                      const unsigned char* first, size_t len);
+
+template <>
+inline uint64_t CombineContiguousImpl<4>(uint64_t state,
+                                         const unsigned char* first,
+                                         size_t len) {
   // For large values we use CityHash, for small ones we use custom low latency
   // hash.
   if (len <= 8) {
@@ -1232,10 +1090,11 @@ inline uint64_t CombineContiguousImpl(
   return CombineLargeContiguousImplOn32BitLengthGt8(state, first, len);
 }
 
+template <>
+inline uint64_t CombineContiguousImpl<8>(uint64_t state,
+                                         const unsigned char* first,
+                                         size_t len) {
 #ifdef ABSL_HASH_INTERNAL_HAS_CRC32
-inline uint64_t CombineContiguousImpl(
-    uint64_t state, const unsigned char* first, size_t len,
-    std::integral_constant<int, 8> /* sizeof_size_t */) {
   if (ABSL_PREDICT_FALSE(len > 32)) {
     return CombineLargeContiguousImplOn64BitLengthGt32(state, first, len);
   }
@@ -1280,39 +1139,33 @@ inline uint64_t CombineContiguousImpl(
       crcs = {ABSL_HASH_INTERNAL_CRC32_U64(crcs.first, Read8(first + len - 16)),
               ABSL_HASH_INTERNAL_CRC32_U64(crcs.second, Read8(first + 8))};
     }
-  } else {
-    if (len >= 4) {
-      // We use CRC for 4 bytes to benefit from the fused instruction and better
-      // hash quality.
-      // Using `xor` or `add` may reduce latency for this case, but would
-      // require more registers, more instructions and will have worse hash
-      // quality.
-      crcs = {ABSL_HASH_INTERNAL_CRC32_U32(static_cast<uint32_t>(crcs.first),
-                                           Read4(first)),
-              ABSL_HASH_INTERNAL_CRC32_U32(static_cast<uint32_t>(crcs.second),
-                                           Read4(first + len - 4))};
-    } else if (len >= 1) {
-      // We mix three bytes all into different output registers.
-      // This way, we do not need shifting of these bytes (so they don't overlap
-      // with each other).
-      crcs = {ABSL_HASH_INTERNAL_CRC32_U8(static_cast<uint32_t>(crcs.first),
-                                          first[0]),
-              ABSL_HASH_INTERNAL_CRC32_U8(static_cast<uint32_t>(crcs.second),
-                                          first[len - 1])};
-      // Middle byte is mixed weaker. It is a new byte only for len == 3.
-      // Mixing is independent from CRC operations so it is scheduled ASAP.
-      mul += first[len / 2];
-    }
+  } else if (len >= 4) {
+    // We use CRC for 4 bytes to benefit from the fused instruction and better
+    // hash quality.
+    // Using `xor` or `add` may reduce latency for this case, but would
+    // require more registers, more instructions and will have worse hash
+    // quality.
+    crcs = {ABSL_HASH_INTERNAL_CRC32_U32(static_cast<uint32_t>(crcs.first),
+                                         Read4(first)),
+            ABSL_HASH_INTERNAL_CRC32_U32(static_cast<uint32_t>(crcs.second),
+                                         Read4(first + len - 4))};
+  } else if (len >= 1) {
+    // We mix three bytes all into different output registers.
+    // This way, we do not need shifting of these bytes (so they don't overlap
+    // with each other).
+    crcs = {ABSL_HASH_INTERNAL_CRC32_U8(static_cast<uint32_t>(crcs.first),
+                                        first[0]),
+            ABSL_HASH_INTERNAL_CRC32_U8(static_cast<uint32_t>(crcs.second),
+                                        first[len - 1])};
+    // Middle byte is mixed weaker. It is a new byte only for len == 3.
+    // Mixing is independent from CRC operations so it is scheduled ASAP.
+    mul += first[len / 2];
   }
   // `mul` is mixed into both sides of `Mix` to guarantee non-zero values for
   // both multiplicands. Using Mix instead of just multiplication here improves
   // hash quality, especially for short strings.
   return Mix(mul - crcs.first, crcs.second - mul);
-}
 #else
-inline uint64_t CombineContiguousImpl(
-    uint64_t state, const unsigned char* first, size_t len,
-    std::integral_constant<int, 8> /* sizeof_size_t */) {
   // For large values we use LowLevelHash or CityHash depending on the platform,
   // for small ones we use custom low latency hash.
   if (len <= 8) {
@@ -1331,8 +1184,8 @@ inline uint64_t CombineContiguousImpl(
   // CombineContiguousImpl twice with PiecewiseChunkSize() must be equivalent
   // to calling CombineLargeContiguousImpl once with 2 * PiecewiseChunkSize().
   return CombineLargeContiguousImplOn64BitLengthGt32(state, first, len);
-}
 #endif  // ABSL_HASH_INTERNAL_HAS_CRC32
+}
 
 #if defined(ABSL_INTERNAL_LEGACY_HASH_NAMESPACE)
 #define ABSL_HASH_INTERNAL_SUPPORT_LEGACY_HASH_ 1
@@ -1340,33 +1193,17 @@ inline uint64_t CombineContiguousImpl(
 #define ABSL_HASH_INTERNAL_SUPPORT_LEGACY_HASH_ 0
 #endif
 
-template <typename T, typename... Args>
-using InvokeResultOrVoid =
-    typename std::conditional_t<std::is_invocable_v<T, Args...>,
-                                std::invoke_result<T, Args...>,
-                                std::enable_if<true>>::type;
-
 template <typename State, typename T, typename = void>
-struct AbslHashValueResultOrVoid {
-  using type = void;
-};
+struct HasAbslHashValue : std::false_type {};
 
 template <typename State, typename T>
-struct AbslHashValueResultOrVoid<
-    State, T,
-    std::void_t<decltype(AbslHashValue(std::declval<State>(),
-                                       std::declval<T&>()))>> {
-  using type =
-      decltype(AbslHashValue(std::declval<State>(), std::declval<T&>()));
-};
+struct HasAbslHashValue<State, T,
+                        std::void_t<decltype(AbslHashValue(
+                            std::declval<State>(), std::declval<T&>()))>>
+    : std::is_same<State, decltype(AbslHashValue(std::declval<State>(),
+                                                 std::declval<T&>()))> {};
 
-// Type trait to select the appropriate hash implementation to use.
-// HashSelect::type<T> will give the proper hash implementation, to be invoked
-// as:
-//   HashSelect::type<T>::Invoke(state, value)
-// Also, HashSelect::type<T>::value is a boolean equal to `true` if there is a
-// valid `Invoke` function. Types that are not hashable will have a ::value of
-// `false`.
+// Selects and invokes the appropriate hash implementation for `T`.
 struct HashSelect {
  private:
   struct State : HashStateBase<State> {
@@ -1378,135 +1215,166 @@ struct HashSelect {
                                               WeaklyMixedInteger value);
   };
 
-  struct WeaklyMixedIntegerProbe {
-    template <typename H>
-    static H Invoke(H state, WeaklyMixedInteger value) {
-      return hash_internal::hash_weakly_mixed_integer(std::move(state), value);
-    }
-  };
-
-  struct UniquelyRepresentedProbe {
-    template <typename H, typename T>
-    static H Invoke(H state, const T& value) {
-      return hash_internal::hash_bytes(std::move(state), value);
-    }
-  };
-
-  template <typename T>
-  struct HashValueProbe {
-    // The std::conditional_t<false, H, T> test is to enable SFINAE by making T
-    // be a dependent type.
-    template <typename H>
-    static H Invoke(H state, type_traits_internal::AddConstRefIfExpensiveToCopy<
-                                 std::conditional_t<false, H, T>>
-                                 value) {
-      return AbslHashValue(std::move(state), value);
-    }
-  };
-
-  struct LegacyHashProbe {
-#if ABSL_HASH_INTERNAL_SUPPORT_LEGACY_HASH_
-    template <typename H, typename T>
-    static H Invoke(H state, const T& value) {
-      return hash_internal::hash_bytes(
-          std::move(state),
-          ABSL_INTERNAL_LEGACY_HASH_NAMESPACE::hash<T>{}(value));
-    }
-#endif  // ABSL_HASH_INTERNAL_SUPPORT_LEGACY_HASH_
-  };
-
-  struct StdHashProbe {
-    template <typename H, typename T>
-    static H Invoke(H state, const T& value) {
-      return hash_internal::hash_bytes(std::move(state), std::hash<T>{}(value));
-    }
-  };
+  template <typename T, typename H>
+  ABSL_ATTRIBUTE_ALWAYS_INLINE static H InvokeAbslHashValue(
+      H state, type_traits_internal::AddConstRefIfExpensiveToCopy<T> value) {
+    return AbslHashValue(std::move(state), value);
+  }
 
  public:
   template <typename T>
-  static auto Apply() {
-    if constexpr (std::is_same_v<T, WeaklyMixedInteger>) {
-      return WeaklyMixedIntegerProbe();
-    } else if constexpr (is_uniquely_represented<T>::value) {
-      return UniquelyRepresentedProbe();
-    } else if constexpr (std::is_same_v<State,
-                                        typename AbslHashValueResultOrVoid<
-                                            State, const T&>::type>) {
-      return HashValueProbe<T>();
+  static constexpr bool IsHashable() {
+    if constexpr (std::is_same_v<T, WeaklyMixedInteger> ||
+                  is_uniquely_represented<T>::value) {
+      return true;
+    } else if constexpr (HasAbslHashValue<State, const T&>::value) {
+      return true;
 #if ABSL_HASH_INTERNAL_SUPPORT_LEGACY_HASH_
-    } else if constexpr (std::is_convertible_v<
-                             InvokeResultOrVoid<
-                                 ABSL_INTERNAL_LEGACY_HASH_NAMESPACE::hash<T>,
-                                 const T&>,
-                             size_t>) {
-      return LegacyHashProbe();
+    } else if constexpr (std::is_invocable_r_v<
+                             size_t,
+                             ABSL_INTERNAL_LEGACY_HASH_NAMESPACE::hash<T>,
+                             const T&>) {
+      return true;
 #endif
-    } else if constexpr (type_traits_internal::IsHashable<T>::value) {
-      return StdHashProbe();
+    } else {
+      return type_traits_internal::IsHashable<T>::value;
+    }
+  }
+
+  template <typename H, typename T>
+  ABSL_ATTRIBUTE_ALWAYS_INLINE static H Invoke(H state, const T& value) {
+    if constexpr (std::is_same_v<T, WeaklyMixedInteger>) {
+      return H::combine_weakly_mixed_integer(std::move(state), value);
+    } else if constexpr (is_uniquely_represented<T>::value) {
+      if constexpr (std::is_pointer_v<T>) {
+        static_assert(
+            !HasAbslHashValue<
+                State, std::remove_const_t<std::remove_pointer_t<T>>*>::value,
+            "Pointer types cannot have custom AbslHashValue overloads. "
+            "All pointers are hashed by address; wrap the pointer in a struct "
+            "or use a custom hash functor to hash the pointee.");
+      }
+      return hash_internal::hash_bytes(std::move(state), value);
+    } else if constexpr (HasAbslHashValue<State, const T&>::value) {
+      return InvokeAbslHashValue<T>(std::move(state), value);
+#if ABSL_HASH_INTERNAL_SUPPORT_LEGACY_HASH_
+    } else if constexpr (std::is_invocable_r_v<
+                             size_t,
+                             ABSL_INTERNAL_LEGACY_HASH_NAMESPACE::hash<T>,
+                             const T&>) {
+      return hash_internal::hash_bytes(
+          std::move(state),
+          ABSL_INTERNAL_LEGACY_HASH_NAMESPACE::hash<T>{}(value));
+#endif
+    } else {
+      static_assert(type_traits_internal::IsHashable<T>::value);
+      return hash_internal::hash_bytes(std::move(state), std::hash<T>{}(value));
     }
   }
 };
 
 template <typename T>
 struct is_hashable
-    : std::is_class<decltype(HashSelect::Apply<absl::remove_cvref_t<T>>())> {};
+    : std::bool_constant<HashSelect::IsHashable<absl::remove_cvref_t<T>>()> {};
 
-class ABSL_DLL MixingHashState : public HashStateBase<MixingHashState> {
+template <typename Derived, bool kStandalone>
+class MixingHashStateBase : public HashStateBase<Derived> {
+ public:
+  // Fundamental base case for hash recursion: mixes the given range of bytes
+  // into the hash state.
+  static Derived combine_contiguous(Derived hash_state,
+                                    const unsigned char* first, size_t size) {
+    return Derived(CombineContiguousImpl(hash_state.state_, first, size));
+  }
+  using MixingHashStateBase::HashStateBase::combine_contiguous;
+
+ protected:
+  friend class HashStateBase<Derived>;
+  friend struct HashSelect;
+  // Allow the HashState type-erasure implementation to invoke
+  // RunCombineUnordered() directly.
+  friend class absl::HashState;
+  friend struct CombineRaw;
+
+  ABSL_ATTRIBUTE_ALWAYS_INLINE static uint64_t CombineRawState(uint64_t state,
+                                                               uint64_t value) {
+    if constexpr (kStandalone) {
+      return CombineRawStandaloneImpl(state, value);
+    } else {
+      return CombineRawImpl(state, value);
+    }
+  }
+
+  // Combines a raw value from e.g. integrals/floats/pointers/etc. This allows
+  // us to be consistent with IntegralFastPath when combining raw types, but
+  // optimize Read1To3 and Read4To8 differently for the string case.
+  static Derived combine_raw(Derived hash_state, uint64_t value) {
+    return Derived(CombineRawState(hash_state.state_, value));
+  }
+
+  static Derived combine_weakly_mixed_integer(Derived hash_state,
+                                              WeaklyMixedInteger value) {
+    if constexpr (kStandalone) {
+      // Mix container lengths non-linearly so standalone hashes of containers
+      // (e.g. HashOf(set{x})) do not differ from element hashes (HashOf(x)) by
+      // a constant additive offset.
+      return Derived(CombineRawStandaloneImpl(hash_state.state_, value.value));
+    } else {
+      // Some transformation for the value is needed to make an empty
+      // string/container change the mixing hash state.
+      // We use constant smaller than 8 bits to make compiler use
+      // `add` with an immediate operand with 1 byte value.
+      return Derived{hash_state.state_ + (0x57 + value.value)};
+    }
+  }
+
   template <typename T>
-  using IntegralFastPath =
-      std::conjunction<std::is_integral<T>, is_uniquely_represented<T>,
-                       FitsIn64Bits<T>>;
+  static size_t HashWithSeedImpl(const T& value, size_t seed) {
+    // For performance reasons in non-opt mode, specialize this for integral
+    // uniquely-represented types (which excludes bool) that fit in 64 bits.
+    if constexpr (std::is_integral_v<T> && is_uniquely_represented<T>::value &&
+                  FitsIn64BitsPowerOf2<T>::value) {
+      return static_cast<size_t>(
+          CombineRawState(seed, static_cast<std::make_unsigned_t<T>>(value)));
+    } else {
+      return static_cast<size_t>(Derived::combine(Derived{seed}, value).state_);
+    }
+  }
 
+  template <typename CombinerT>
+  static Derived RunCombineUnordered(Derived state, CombinerT combiner) {
+    uint64_t unordered_state = 0;
+    combiner(Derived{}, [&](Derived& inner_state) {
+      // Add the hash state of the element to the running total, but mix the
+      // carry bit back into the low bit.  This in intended to avoid losing
+      // entropy to overflow, especially when unordered_multisets contain
+      // multiple copies of the same value.
+      auto element_state = inner_state.state_;
+      unordered_state += element_state;
+      if (unordered_state < element_state) {
+        ++unordered_state;
+      }
+      inner_state = Derived{};
+    });
+    return Derived::combine(std::move(state), unordered_state);
+  }
+};
+
+class ABSL_DLL MixingHashState
+    : public MixingHashStateBase<MixingHashState, /*kStandalone=*/false> {
  public:
   // Move only
   MixingHashState(MixingHashState&&) = default;
   MixingHashState& operator=(MixingHashState&&) = default;
 
-  // Fundamental base case for hash recursion: mixes the given range of bytes
-  // into the hash state.
-  static MixingHashState combine_contiguous(MixingHashState hash_state,
-                                            const unsigned char* first,
-                                            size_t size) {
-    return MixingHashState(
-        CombineContiguousImpl(hash_state.state_, first, size,
-                              std::integral_constant<int, sizeof(size_t)>{}));
-  }
-  using MixingHashState::HashStateBase::combine_contiguous;
-
   template <typename T>
-  static size_t hash(const T& value) {
-    return hash_with_seed(value, Seed());
-  }
-
-  // For performance reasons in non-opt mode, we specialize this for
-  // integral types.
-  // Otherwise we would be instantiating and calling dozens of functions for
-  // something that is just one multiplication and a couple xor's.
-  // The result should be the same as running the whole algorithm, but faster.
-  template <typename T, std::enable_if_t<IntegralFastPath<T>::value, int> = 0>
-  static size_t hash_with_seed(T value, size_t seed) {
-    return static_cast<size_t>(CombineRawImpl(
-        seed,
-        static_cast<typename std::conditional_t<
-            std::is_signed_v<T>, std::make_unsigned<T>,
-            // Special case for `bool`, which `make_unsigned` does not support.
-            type_identity<T>>::type>(value)));
-  }
-
-  template <typename T, std::enable_if_t<!IntegralFastPath<T>::value, int> = 0>
   static size_t hash_with_seed(const T& value, size_t seed) {
-    return static_cast<size_t>(combine(MixingHashState{seed}, value).state_);
+    return HashWithSeedImpl(value, seed);
   }
 
  private:
-  friend class MixingHashState::HashStateBase;
-  template <typename H>
-  friend H absl::hash_internal::hash_weakly_mixed_integer(H,
-                                                          WeaklyMixedInteger);
-  // Allow the HashState type-erasure implementation to invoke
-  // RunCombinedUnordered() directly.
-  friend class absl::HashState;
-  friend struct CombineRaw;
+  friend class MixingHashStateBase<MixingHashState, false>;
+  friend class StandaloneMixingHashState;
 
   // For use in Seed().
   static const void* const kSeed;
@@ -1523,42 +1391,6 @@ class ABSL_DLL MixingHashState : public HashStateBase<MixingHashState> {
 
   explicit MixingHashState(uint64_t state) : state_(state) {}
 
-  // Combines a raw value from e.g. integrals/floats/pointers/etc. This allows
-  // us to be consistent with IntegralFastPath when combining raw types, but
-  // optimize Read1To3 and Read4To8 differently for the string case.
-  static MixingHashState combine_raw(MixingHashState hash_state,
-                                     uint64_t value) {
-    return MixingHashState(CombineRawImpl(hash_state.state_, value));
-  }
-
-  static MixingHashState combine_weakly_mixed_integer(
-      MixingHashState hash_state, WeaklyMixedInteger value) {
-    // Some transformation for the value is needed to make an empty
-    // string/container change the mixing hash state.
-    // We use constant smaller than 8 bits to make compiler use
-    // `add` with an immediate operand with 1 byte value.
-    return MixingHashState{hash_state.state_ + (0x57 + value.value)};
-  }
-
-  template <typename CombinerT>
-  static MixingHashState RunCombineUnordered(MixingHashState state,
-                                             CombinerT combiner) {
-    uint64_t unordered_state = 0;
-    combiner(MixingHashState{}, [&](MixingHashState& inner_state) {
-      // Add the hash state of the element to the running total, but mix the
-      // carry bit back into the low bit.  This in intended to avoid losing
-      // entropy to overflow, especially when unordered_multisets contain
-      // multiple copies of the same value.
-      auto element_state = inner_state.state_;
-      unordered_state += element_state;
-      if (unordered_state < element_state) {
-        ++unordered_state;
-      }
-      inner_state = MixingHashState{};
-    });
-    return MixingHashState::combine(std::move(state), unordered_state);
-  }
-
   // A non-deterministic seed.
   //
   // The current purpose of this seed is to generate non-deterministic results
@@ -1574,16 +1406,34 @@ class ABSL_DLL MixingHashState : public HashStateBase<MixingHashState> {
   // On other platforms this is still going to be non-deterministic but most
   // probably per-build and not per-process.
   ABSL_ATTRIBUTE_ALWAYS_INLINE static size_t Seed() {
-#if (!defined(__clang__) || __clang_major__ > 11) && \
-    (!defined(__apple_build_version__) ||            \
-     __apple_build_version__ >= 19558921)  // Xcode 12
     return static_cast<size_t>(reinterpret_cast<uintptr_t>(&kSeed));
-#else
-    // Workaround the absence of
-    // https://github.com/llvm/llvm-project/commit/bc15bf66dcca76cc06fe71fca35b74dc4d521021.
-    return static_cast<size_t>(reinterpret_cast<uintptr_t>(kSeed));
-#endif
   }
+
+  uint64_t state_;
+};
+
+// Hash state used by standalone absl::Hash and absl::HashOf calls outside
+// SwissTable. Leaves MixingHashState::hash_with_seed untouched for table
+// lookups while giving standalone hashing non-linear per-step mixing and
+// independence from table hashes.
+class StandaloneMixingHashState
+    : public MixingHashStateBase<StandaloneMixingHashState,
+                                 /*kStandalone=*/true> {
+ public:
+  StandaloneMixingHashState(StandaloneMixingHashState&&) = default;
+  StandaloneMixingHashState& operator=(StandaloneMixingHashState&&) = default;
+
+  template <typename T>
+  static size_t hash(const T& value) {
+    return HashWithSeedImpl(value, MixingHashState::Seed());
+  }
+
+ private:
+  friend class MixingHashStateBase<StandaloneMixingHashState, true>;
+
+  StandaloneMixingHashState() : state_(MixingHashState::Seed()) {}
+  StandaloneMixingHashState(const StandaloneMixingHashState&) = default;
+  explicit StandaloneMixingHashState(uint64_t state) : state_(state) {}
 
   uint64_t state_;
 };
@@ -1603,8 +1453,10 @@ struct PoisonedHash : private AggregateBarrier {
 
 template <typename T>
 struct HashImpl {
+  using KeyType = T;
+
   size_t operator()(const T& value) const {
-    return MixingHashState::hash(value);
+    return StandaloneMixingHashState::hash(value);
   }
 
  protected:
@@ -1619,45 +1471,36 @@ template <typename T>
 struct Hash
     : std::conditional_t<is_hashable<T>::value, HashImpl<T>, PoisonedHash> {};
 
-template <typename T, typename... Ts>
-inline constexpr bool pack_contains_v = (std::is_same_v<T, Ts> || ...);
-
-template <size_t>
-struct EmptyDuplicatedHash {
-  void operator()() const = delete;
-  size_t hash_with_seed() const = delete;
+template <typename... Ts>
+struct TypeSet {
+  template <typename U, bool = (std::is_same_v<U, Ts> || ...)>
+  struct Insert {
+    using type = TypeSet<U, Ts...>;
+  };
+  template <typename U>
+  struct Insert<U, true> {
+    using type = TypeSet;
+  };
+  template <template <typename...> class C>
+  using apply = C<Ts...>;
 };
 
 template <typename... Ts>
-class TransparentHashImpl;
-
-template <typename T>
-class TransparentHashImpl<T> : private Hash<T> {
- public:
-  using Hash<T>::operator();
-  using Hash<T>::hash_with_seed;
-};
-
+struct MakeTypeSet : TypeSet<> {};
 template <typename T, typename... Ts>
-using TransparentHashImplSingle =
-    std::conditional_t<pack_contains_v<T, Ts...>,
-                       EmptyDuplicatedHash<sizeof...(Ts)>, Hash<T>>;
+struct MakeTypeSet<T, Ts...> : MakeTypeSet<Ts...>::template Insert<T>::type {};
 
-template <typename T, typename... Ts>
-class TransparentHashImpl<T, Ts...>
-    : private TransparentHashImpl<Ts...>,
-      private TransparentHashImplSingle<T, Ts...> {
- public:
-  using TransparentHashImpl<Ts...>::operator();
-  using TransparentHashImplSingle<T, Ts...>::operator();
-  using TransparentHashImpl<Ts...>::hash_with_seed;
-  using TransparentHashImplSingle<T, Ts...>::hash_with_seed;
+template <typename... Ts>
+struct TransparentHashImpl : private HashImpl<Ts>... {
+  using HashImpl<Ts>::operator()...;
+  using HashImpl<Ts>::hash_with_seed...;
 };
 
 template <typename... Ts>
-using TransparentHashBase =
-    std::conditional_t<(... && is_hashable<Ts>::value),
-                       TransparentHashImpl<Ts...>, PoisonedHash>;
+using TransparentHashBase = std::conditional_t<
+    (sizeof...(Ts) > 0 && (is_hashable<Ts>::value && ...)),
+    typename MakeTypeSet<Ts...>::template apply<TransparentHashImpl>,
+    PoisonedHash>;
 
 template <typename... Ts>
 class TransparentHash : private TransparentHashBase<Ts...> {
@@ -1674,22 +1517,34 @@ class TransparentHash : private TransparentHashBase<Ts...> {
 template <typename H>
 template <typename T, typename... Ts>
 H HashStateBase<H>::combine(H state, const T& value, const Ts&... values) {
-  return H::combine(decltype(hash_internal::HashSelect::Apply<T>())::Invoke(
-                        std::move(state), value),
-                    values...);
+  return H::combine(HashSelect::Invoke(std::move(state), value), values...);
 }
 
 template <typename H>
 template <typename T>
 H HashStateBase<H>::combine_contiguous(H state, const T* data, size_t size) {
-  return hash_internal::hash_range_or_bytes(std::move(state), data, size);
+  if constexpr (is_uniquely_represented<T>::value) {
+    return H::combine_contiguous(std::move(state),
+                                 reinterpret_cast<const unsigned char*>(data),
+                                 sizeof(T) * size);
+  } else {
+    for (const auto end = data + size; data < end; ++data) {
+      state = H::combine(std::move(state), *data);
+    }
+    return H::combine(std::move(state), WeaklyMixedInteger{size});
+  }
 }
 
 template <typename H>
 template <typename I>
 H HashStateBase<H>::combine_unordered(H state, I begin, I end) {
-  return H::RunCombineUnordered(std::move(state),
-                                CombineUnorderedCallback<I>{begin, end});
+  return H::RunCombineUnordered(
+      std::move(state), [begin, end](auto inner_state, auto cb) mutable {
+        for (; begin != end; ++begin) {
+          inner_state = H::combine(std::move(inner_state), *begin);
+          cb(inner_state);
+        }
+      });
 }
 
 template <typename H>

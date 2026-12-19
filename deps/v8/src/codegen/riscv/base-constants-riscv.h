@@ -701,6 +701,8 @@ const Instr kIllegalInstr = 0;  // All other bits are 0s (i.e., ecall)
 const Instr rtCallRedirInstr = SYSTEM;  // All other bits are 0s (i.e., ecall)
 // An EBreak instruction, used for debugging and semi-hosting
 const Instr kBreakInstr = SYSTEM | 1 << kImm12Shift;  // ebreak
+// The Zihintpause hint, which is encoded as "fence w, 0"
+const Instr kPauseInstr = MISC_MEM | PSW << kPredOrderShift;
 
 constexpr uint8_t kInstrSize = 4;
 constexpr uint8_t kShortInstrSize = 2;
@@ -832,6 +834,44 @@ class InstructionBase {
   // Get the encoding type of the instruction.
   Type InstructionType() const;
 
+  // Get the encoding type of a 32-bit instruction from its major opcode.
+  static constexpr Type BaseOpcodeType(Instr bits) {
+    switch (bits & kBaseOpcodeMask) {
+      case LOAD:
+      case LOAD_FP:
+      case MISC_MEM:
+      case OP_IMM:
+      case OP_IMM_32:
+      case JALR:
+      case SYSTEM:
+        return kIType;
+      case AUIPC:
+      case LUI:
+        return kUType;
+      case STORE:
+      case STORE_FP:
+        return kSType;
+      case AMO:
+      case OP:
+      case OP_32:
+      case OP_FP:
+        return kRType;
+      case MADD:
+      case MSUB:
+      case NMSUB:
+      case NMADD:
+        return kR4Type;
+      case BRANCH:
+        return kBType;
+      case JAL:
+        return kJType;
+      case OP_V:
+        return kVType;
+      default:
+        return kUnsupported;
+    }
+  }
+
  protected:
   InstructionBase() {}
 };
@@ -913,13 +953,25 @@ class InstructionGetters : public T {
 
   inline int RvcRs1Value() const { return this->RvcRdValue(); }
 
-  int RvcRdValue() const;
+  inline int RvcRdValue() const {
+    DCHECK(this->IsShortInstruction());
+    return this->Bits(kRvcRdShift + kRvcRdBits - 1, kRvcRdShift);
+  }
 
-  int RvcRs2Value() const;
+  inline int RvcRs2Value() const {
+    DCHECK(this->IsShortInstruction());
+    return this->Bits(kRvcRs2Shift + kRvcRs2Bits - 1, kRvcRs2Shift);
+  }
 
-  int RvcRs1sValue() const;
+  inline int RvcRs1sValue() const {
+    DCHECK(this->IsShortInstruction());
+    return 0b1000 + this->Bits(kRvcRs1sShift + kRvcRs1sBits - 1, kRvcRs1sShift);
+  }
 
-  int RvcRs2sValue() const;
+  inline int RvcRs2sValue() const {
+    DCHECK(this->IsShortInstruction());
+    return 0b1000 + this->Bits(kRvcRs2sShift + kRvcRs2sBits - 1, kRvcRs2sShift);
+  }
 
   int Funct7Value() const;
 
@@ -937,15 +989,30 @@ class InstructionGetters : public T {
     return this->Bits(kFunct5Shift + kFunct5Bits - 1, kFunct5Shift);
   }
 
-  int RvcFunct6Value() const;
+  inline int RvcFunct6Value() const {
+    DCHECK(this->IsShortInstruction());
+    return this->Bits(kRvcFunct6Shift + kRvcFunct6Bits - 1, kRvcFunct6Shift);
+  }
 
-  int RvcFunct4Value() const;
+  inline int RvcFunct4Value() const {
+    DCHECK(this->IsShortInstruction());
+    return this->Bits(kRvcFunct4Shift + kRvcFunct4Bits - 1, kRvcFunct4Shift);
+  }
 
-  int RvcFunct3Value() const;
+  inline int RvcFunct3Value() const {
+    DCHECK(this->IsShortInstruction());
+    return this->Bits(kRvcFunct3Shift + kRvcFunct3Bits - 1, kRvcFunct3Shift);
+  }
 
-  int RvcFunct2Value() const;
+  inline int RvcFunct2Value() const {
+    DCHECK(this->IsShortInstruction());
+    return this->Bits(kRvcFunct2Shift + kRvcFunct2Bits - 1, kRvcFunct2Shift);
+  }
 
-  int RvcFunct2BValue() const;
+  inline int RvcFunct2BValue() const {
+    DCHECK(this->IsShortInstruction());
+    return this->Bits(kRvcFunct2BShift + kRvcFunct2Bits - 1, kRvcFunct2BShift);
+  }
 
   inline int CsrValue() const {
     DCHECK(this->InstructionType() == InstructionBase::kIType &&

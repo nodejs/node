@@ -4,8 +4,11 @@
 
 #include "src/compiler/heap-refs.h"
 
+#include <limits>
 #include <optional>
+#include <type_traits>
 
+#include "include/v8-fast-api-calls.h"
 #include "src/base/logging.h"
 #include "src/base/sanitizer/tsan.h"
 #include "src/common/globals.h"
@@ -16,13 +19,14 @@
 #include "src/objects/instance-type-inl.h"
 #include "src/objects/js-proxy-inl.h"
 #include "src/objects/object-conversions-inl.h"
+#include "src/objects/objects-inl.h"
 #include "src/sandbox/bounded-size-inl.h"
+#include "src/sandbox/check.h"
 
 #ifdef ENABLE_SLOW_DCHECKS
 #include <algorithm>
 #endif
 
-#include "src/api/api-inl.h"
 #include "src/codegen/pending-optimization-table.h"
 #include "src/common/assert-scope.h"
 #include "src/compiler/compilation-dependencies.h"
@@ -40,6 +44,7 @@
 #include "src/objects/property-cell.h"
 #include "src/objects/struct-inl.h"
 #include "src/objects/template-objects-inl.h"
+#include "src/utils/utils.h"
 
 namespace v8 {
 namespace internal {
@@ -65,9 +70,10 @@ namespace compiler {
 //   carries no information other than the handle.
 //
 // kNeverSerializedHeapObject: The underlying V8 object is a (potentially
-//   mutable) HeapObject and the data is an instance of ObjectData. Its handle
-//   must be persistent so that the GC can update it at a safepoint. Via this
-//   handle, the object can be accessed concurrently to the main thread.
+//   mutable) HeapObject and the data is an instance of ObjectData that caches
+//   its InstanceType at creation time. Its handle must be persistent so that
+//   the GC can update it at a safepoint. Via this handle, the object can be
+//   accessed concurrently to the main thread.
 //
 // kUnserializedReadOnlyHeapObject: The underlying V8 object is a read-only
 //   HeapObject and the data is an instance of ObjectData. For
@@ -89,21 +95,36 @@ bool Is64() { return kSystemPointerSize == 8; }
 
 class ObjectData : public ZoneObject {
  public:
-  // This constructor is called from CREATE_DATA macro and exists just for
-  // signature compatibility with HeapObjectData's constructor. We create
-  // ObjectData for Smis and never serialized/unserialized HeapObjects.
-  ObjectData(JSHeapBroker* broker, ObjectData** storage,
-             InstanceType /* not used */, IndirectHandle<Object> object,
-             ObjectDataKind kind)
-      : ObjectData(broker, storage, object, kind) {}
+  // Sentinel for kinds that don't cache an InstanceType (kSmi,
+  // kUnserializedHeapObject, kUnserializedReadOnlyHeapObject).
+  static constexpr InstanceType kInvalidInstanceType =
+      static_cast<InstanceType>(
+          std::numeric_limits<std::underlying_type_t<InstanceType>>::max());
+  static_assert(LAST_TYPE < kInvalidInstanceType);
 
+  // This constructor is called from CREATE_DATA macro and by HeapObjectData's
+  // constructors (kBackgroundSerializedHeapObject and
+  // kNeverSerializedHeapObject). For never-serialized HeapObjects we still
+  // cache {instance_type} so Is*() and GetHeapObjectType() don't re-read
+  // mutable in-sandbox maps.
   ObjectData(JSHeapBroker* broker, ObjectData** storage,
-             IndirectHandle<Object> object, ObjectDataKind kind)
+             InstanceType instance_type, IndirectHandle<Object> object,
+             ObjectDataKind kind)
+      : ObjectData(broker, storage, object, kind, instance_type) {}
+
+  // Used directly for kinds that do not cache an InstanceType: kSmi,
+  // kUnserializedHeapObject (kDisabled broker mode), and
+  // kUnserializedReadOnlyHeapObject (immutable read-only space, including
+  // WasmNull whose map is inaccessible).
+  ObjectData(JSHeapBroker* broker, ObjectData** storage,
+             IndirectHandle<Object> object, ObjectDataKind kind,
+             InstanceType instance_type = kInvalidInstanceType)
       :
 #ifdef DEBUG
         broker_(broker),
 #endif  // DEBUG
         object_(object),
+        data_instance_type_(instance_type),
         kind_(kind) {
     // This assignment ensures we don't end up inserting the same object
     // in an endless recursion.
@@ -150,6 +171,36 @@ class ObjectData : public ZoneObject {
            kind_ == kNeverSerializedHeapObject ||
            kind_ == kUnserializedReadOnlyHeapObject;
   }
+  InstanceType data_instance_type() const {
+    DCHECK(kind_ == kBackgroundSerializedHeapObject ||
+           kind_ == kNeverSerializedHeapObject);
+    return data_instance_type_;
+  }
+  InstanceType GetNeverSerializedInstanceType() const {
+    DCHECK_EQ(kind_, kNeverSerializedHeapObject);
+    if (InstanceTypeChecker::IsString(data_instance_type_) &&
+        !InstanceTypeChecker::IsInternalizedString(data_instance_type_)) {
+      // A non-internalized String may be internalized in-place concurrently
+      // (e.g. before appearing as a DescriptorArray key). Latch the one-way
+      // promotion monotonically so IsInternalizedString() and
+      // GetHeapObjectType() remain consistent.
+      // The other two in-place InstanceType transitions in V8 don't need
+      // handling here:
+      // - JS_TYPED_ARRAY_TYPE -> JS_DETACHED_TYPED_ARRAY_TYPE is background-
+      //   serialized via HeapObjectData (handled in DEFINE_IS below).
+      // - UNINITIALIZED_HEAP_NUMBER_TYPE -> HEAP_NUMBER_TYPE only occurs in
+      //   JSObject::WriteToField on live instances, never on boilerplate
+      //   objects (the only source of UninitializedHeapNumberRef via
+      //   RawInobjectPropertyAt).
+      // See also HeapObjectRef::map().
+      InstanceType current_type =
+          Cast<HeapObject>(*object_)->map(kAcquireLoad)->instance_type();
+      if (InstanceTypeChecker::IsInternalizedString(current_type)) {
+        data_instance_type_ = current_type;
+      }
+    }
+    return data_instance_type_;
+  }
   bool IsNull() const { return i::IsNull(*object_); }
 
 #ifdef DEBUG
@@ -161,6 +212,17 @@ class ObjectData : public ZoneObject {
   JSHeapBroker* const broker_;  // For DCHECKs.
 #endif                          // DEBUG
   IndirectHandle<Object> const object_;
+  // Cached instance type for kBackgroundSerializedHeapObject and
+  // kNeverSerializedHeapObject (unused for other kinds). This defines
+  // HeapObjectData's subclass type and is used by ObjectData::IsBlah()
+  // predicates so concurrent map mutations cannot reclassify an ObjectData.
+  // Mutable only for the one-way non-internalized -> internalized String
+  // promotion in GetNeverSerializedInstanceType() (each broker is accessed by
+  // one thread at a time).
+  // For background-serialized objects this works since we don't expect
+  // objects to drastically change their instance types - e.g.
+  // JS_TYPED_ARRAY_TYPE -> JS_DETACHED_TYPED_ARRAY_TYPE.
+  mutable InstanceType data_instance_type_;
   ObjectDataKind const kind_;
   // Put primitive fields last to avoid wasting space in subclasses adding
   // more primitive data fields.
@@ -176,22 +238,24 @@ class HeapObjectData : public ObjectData {
                  MapRef map, ObjectDataKind kind);
 
   std::optional<bool> TryGetBooleanValue(JSHeapBroker* broker) const;
-  InstanceType data_instance_type() const { return data_instance_type_; }
   ObjectData* map() const { return map_; }
   InstanceType GetMapInstanceType() const;
 
  private:
   std::optional<bool> TryGetBooleanValueImpl(JSHeapBroker* broker) const;
 
-  // This instance type defines HeapObjectData's subclass type and used by
-  // ObjectData::IsBlah() predicates. This works since usually we don't expect
-  // objects to drastically change their instance types - i.e. JSArray objects
-  // should always match IsJSArray(object) predicate even if V8 decides to
-  // change the object's instance type "a little bit". Example of an instance
-  // type change is JS_TYPED_ARRAY_TYPE -> JS_DETACHED_TYPED_ARRAY_TYPE.
-  InstanceType const data_instance_type_;
   ObjectData* map_;
 };
+
+// Keep data_instance_type_ packed in the padding next to kind_ so it does not
+// grow ObjectData or HeapObjectData.
+#ifdef DEBUG
+static_assert(sizeof(ObjectData) == 3 * kSystemPointerSize);
+static_assert(sizeof(HeapObjectData) == 4 * kSystemPointerSize);
+#else
+static_assert(sizeof(ObjectData) == 2 * kSystemPointerSize);
+static_assert(sizeof(HeapObjectData) == 3 * kSystemPointerSize);
+#endif
 
 class PropertyCellData : public HeapObjectData {
  public:
@@ -223,7 +287,7 @@ namespace {
 ZoneVector<CFunctionInfoWithDetails> GetCFunctionsWithSignatures(
     Tagged<FixedArray> function_overloads, Isolate* isolate, Zone* zone) {
   DisallowGarbageCollection no_gc;
-  const uint32_t len = function_overloads->ulength().value();
+  const uint32_t len = function_overloads->length().value();
   ZoneVector<CFunctionInfoWithDetails> c_functions_with_signatures(len, zone);
   for (uint32_t i = 0; i < len; i++) {
     const CFunction* c_function = reinterpret_cast<const CFunction*>(
@@ -387,6 +451,9 @@ std::optional<Tagged<Object>> GetOwnFastConstantDataPropertyFromHeap(
         return {};
       }
     }
+    // {constant} needs to pass the gc predicate before we can introspect on it.
+    if (broker->ObjectMayBeUninitialized(constant.value())) return {};
+
     // We might read the uninitialized sentinel, if we race with the main
     // thread adding a new property to the object (having set the map, but not
     // yet initialised the property value). Since this is a tight race, it won't
@@ -399,9 +466,6 @@ std::optional<Tagged<Object>> GetOwnFastConstantDataPropertyFromHeap(
       TRACE_BROKER_MISSING(broker, "Read uninitialized property.");
       return {};
     }
-
-    // {constant} needs to pass the gc predicate before we can introspect on it.
-    if (broker->ObjectMayBeUninitialized(constant.value())) return {};
 
     // Ensure that {constant} matches the {representation} we expect for the
     // field.
@@ -630,18 +694,21 @@ class BigIntData : public HeapObjectData {
              ObjectDataKind kind)
       : HeapObjectData(broker, storage, instance_type, object, kind),
         as_uint64_(object->AsUint64(nullptr)),
-        as_int64_(object->AsInt64(&lossless_)) {}
+        as_int64_(object->AsInt64(&lossless_)),
+        to_boolean_(object->ToBoolean()) {}
 
   uint64_t AsUint64() const { return as_uint64_; }
   int64_t AsInt64(bool* lossless) const {
     *lossless = lossless_;
     return as_int64_;
   }
+  bool ToBoolean() const { return to_boolean_; }
 
  private:
   const uint64_t as_uint64_;
   const int64_t as_int64_;
   bool lossless_;
+  const bool to_boolean_;
 };
 
 struct PropertyDescriptor {
@@ -904,9 +971,7 @@ HeapObjectData::HeapObjectData(JSHeapBroker* broker, ObjectData** storage,
                                InstanceType instance_type,
                                IndirectHandle<HeapObject> object,
                                ObjectDataKind kind)
-    : ObjectData(broker, storage, object, kind),
-      data_instance_type_(instance_type),
-      map_(nullptr) {
+    : ObjectData(broker, storage, instance_type, object, kind), map_(nullptr) {
   // At this point, this object may already be in the RefsMap. GetOrCreateData
   // will lookup objects in there. If (e.g. due to in-sandbox corruption) the
   // object graph is such that we end up retrieving ourselves from the RefsMap
@@ -921,8 +986,7 @@ HeapObjectData::HeapObjectData(JSHeapBroker* broker, ObjectData** storage,
                                InstanceType instance_type,
                                IndirectHandle<HeapObject> object, MapRef map,
                                ObjectDataKind kind)
-    : ObjectData(broker, storage, object, kind),
-      data_instance_type_(instance_type),
+    : ObjectData(broker, storage, instance_type, object, kind),
       map_(map.data()) {
   CHECK_IMPLIES(broker->mode() == JSHeapBroker::kSerialized,
                 kind == kBackgroundSerializedHeapObject);
@@ -957,7 +1021,9 @@ std::optional<bool> HeapObjectData::TryGetBooleanValueImpl(
   } else if (InstanceTypeChecker::IsHeapNumber(t)) {
     return {};
   } else if (InstanceTypeChecker::IsBigInt(t)) {
-    return {};
+    SBXCHECK(InstanceTypeChecker::IsBigInt(data_instance_type()));
+    CHECK_EQ(kind(), kBackgroundSerializedHeapObject);
+    return static_cast<const BigIntData*>(this)->ToBoolean();
   }
   return true;
 }
@@ -976,7 +1042,7 @@ InstanceType HeapObjectData::GetMapInstanceType() const {
     // itself as a map) by customizing ObjectData::AsMap() implementation
     // for the meta map case and reading instance type from this MapData
     // object.
-    SBXCHECK(InstanceTypeChecker::IsMap(data_instance_type_));
+    SBXCHECK(InstanceTypeChecker::IsMap(data_instance_type()));
     CHECK_EQ(kind(), kBackgroundSerializedHeapObject);
     return static_cast<const MapData*>(this)->instance_type();
   }
@@ -1046,6 +1112,11 @@ MapData::MapData(JSHeapBroker* broker, ObjectData** storage,
   bit_field3_ = object->relaxed_bit_field3();
   is_abandoned_prototype_map_ = object->is_abandoned_prototype_map();
   if (InstanceTypeChecker::IsJSObject(instance_type_)) {
+    int const header_size = JSObject::GetHeaderSize(instance_type_);
+    int const inobject_start_offset =
+        inobject_properties_start_or_constructor_function_index_ * kTaggedSize;
+    SBXCHECK_LE(header_size, inobject_start_offset);
+    SBXCHECK_LE(inobject_start_offset, instance_size_);
     unused_property_fields_ = object->UnusedPropertyFields();
     in_object_properties_ =
         (instance_size_ >> kTaggedSizeLog2) -
@@ -1076,6 +1147,14 @@ class FixedArrayData : public FixedArrayBaseData {
                  InstanceType instance_type, IndirectHandle<FixedArray> object,
                  ObjectDataKind kind)
       : FixedArrayBaseData(broker, storage, instance_type, object, kind) {}
+};
+
+class NameDictionaryData : public FixedArrayData {
+ public:
+  NameDictionaryData(JSHeapBroker* broker, ObjectData** storage,
+                     InstanceType instance_type,
+                     IndirectHandle<NameDictionary> object, ObjectDataKind kind)
+      : FixedArrayData(broker, storage, instance_type, object, kind) {}
 };
 
 // Only used in JSNativeContextSpecialization.
@@ -1114,6 +1193,13 @@ class JSGlobalProxyData : public JSObjectData {
 
 #define DEFINE_IS(Name)                                                   \
   bool ObjectData::Is##Name() const {                                     \
+    if (kind_ == kNeverSerializedHeapObject) {                            \
+      if constexpr (std::is_same_v<Name, InternalizedString>) {           \
+        return InstanceTypeChecker::IsInternalizedString(                 \
+            GetNeverSerializedInstanceType());                            \
+      }                                                                   \
+      return InstanceTypeChecker::Is##Name(data_instance_type_);          \
+    }                                                                     \
     if (should_access_heap()) {                                           \
       return i::Is##Name(*object());                                      \
     }                                                                     \
@@ -1140,11 +1226,16 @@ class JSGlobalProxyData : public JSObjectData {
 HEAP_BROKER_OBJECT_LIST(DEFINE_IS)
 #undef DEFINE_IS
 
-#define DEFINE_AS(Name)                              \
-  Name##Data* ObjectData::As##Name() {               \
-    CHECK(Is##Name());                               \
-    CHECK(kind_ == kBackgroundSerializedHeapObject); \
-    return static_cast<Name##Data*>(this);           \
+#define DEFINE_AS(Name)                                                  \
+  Name##Data* ObjectData::As##Name() {                                   \
+    CHECK_EQ(kind_, kBackgroundSerializedHeapObject);                    \
+    auto* ho_data = static_cast<HeapObjectData*>(this);                  \
+    /* Guard against partially-constructed HeapObjectData during */      \
+    /* corrupted recursive serialization (see crbug.com/379985068). */   \
+    CHECK_NOT_NULL(ho_data->map());                                      \
+    CHECK(InstanceTypeChecker::Is##Name(ho_data->data_instance_type())); \
+    DCHECK(Is##Name());                                                  \
+    return static_cast<Name##Data*>(this);                               \
   }
 HEAP_BROKER_BACKGROUND_SERIALIZED_OBJECT_LIST(DEFINE_AS)
 #undef DEFINE_AS
@@ -1170,6 +1261,13 @@ OptionalObjectRef ContextRef::get(JSHeapBroker* broker, int index) const {
   CHECK_LE(0, index);
   // Length is immutable after initialization.
   if (index >= object()->length(kRelaxedLoad)) return {};
+  // Embedder data slots in NativeContext are not tagged Object slots and must
+  // not be read through Context::get (e.g. from dead code with a mismatched
+  // constant context).
+  if (IsNativeContext() && index >= Context::FIRST_EMBEDDER_DATA_INDEX &&
+      index <= Context::LAST_EMBEDDER_DATA_INDEX) {
+    return {};
+  }
   return TryMakeRef(broker, object()->get(index, kRelaxedLoad));
 }
 
@@ -1244,7 +1342,7 @@ ObjectData* JSHeapBroker::TryGetOrCreateData(IndirectHandle<Object> object,
   }
 
   ObjectData* object_data;
-  InstanceType instance_type = heap_object->map()->instance_type();
+  InstanceType instance_type = heap_object->map(kAcquireLoad)->instance_type();
 
 #define CREATE_DATA(Name)                                                \
   if (i::InstanceTypeChecker::Is##Name(instance_type)) {                 \
@@ -1316,9 +1414,9 @@ int ObjectRef::AsSmi() const {
   return Cast<Smi>(*object()).value();
 }
 
-#define DEF_TESTER(Type, ...)                        \
-  bool MapRef::Is##Type##Map() const {               \
-    return InstanceTypeChecker::Is##Type(*object()); \
+#define DEF_TESTER(Type, ...)                              \
+  bool MapRef::Is##Type##Map() const {                     \
+    return InstanceTypeChecker::Is##Type(instance_type()); \
   }
 INSTANCE_TYPE_CHECKERS(DEF_TESTER)
 #undef DEF_TESTER
@@ -1425,11 +1523,15 @@ bool MapRef::PrototypesElementsDoNotHaveAccessorsOrThrow(
     //   Object.prototype[1] = "x";
     //   Object.freeze(Object.prototype);
     //   ([])[1] = "y"; <-- throws in strict mode, nop in sloppy mode
-    if (!prototype_map.IsJSObjectMap() || !prototype_map.is_stable() ||
+    if (IsCustomElementsReceiverInstanceType(prototype_map.instance_type()) ||
+        !prototype_map.is_stable() ||
         !IsFastOrNonextensibleOrSealedElementsKind(
             prototype_map.elements_kind())) {
       return false;
     }
+    DCHECK(prototype_map.IsJSObjectMap());
+    DCHECK(!prototype_map.is_access_check_needed());
+    DCHECK(!prototype_map.has_indexed_interceptor());
     prototype_maps->push_back(prototype_map);
     prototype_map = prototype_map.prototype(broker).map(broker);
   }
@@ -1504,7 +1606,7 @@ HeapObjectRef FeedbackVectorRef::GetClosureFeedbackCellArrayRef(
 
 OptionalObjectRef JSObjectRef::raw_properties_or_hash(
     JSHeapBroker* broker) const {
-  return TryMakeRef(broker, object()->raw_properties_or_hash());
+  return TryMakeRef(broker, object()->raw_properties_or_hash(kRelaxedLoad));
 }
 
 OptionalObjectRef JSObjectRef::RawInobjectPropertyAt(JSHeapBroker* broker,
@@ -1675,7 +1777,7 @@ StringRef StringRef::UnpackIfThin(JSHeapBroker* broker) {
 }
 
 uint32_t ArrayBoilerplateDescriptionRef::constants_elements_length() const {
-  return object()->constant_elements()->ulength().value();
+  return object()->constant_elements()->length().value();
 }
 
 OptionalObjectRef FixedArrayRef::TryGet(JSHeapBroker* broker,
@@ -1691,6 +1793,88 @@ OptionalObjectRef FixedArrayRef::TryGet(JSHeapBroker* broker,
     }
   }
   return TryMakeRef(broker, value);
+}
+
+bool NameDictionaryRef::IsInBounds(InternalIndex index) const {
+  return index.is_found() && index.raw_value() < NameDictionary::kMaxCapacity &&
+         static_cast<uint32_t>(NameDictionary::EntryToIndex(index) +
+                               NameDictionary::kEntrySize) <= length();
+}
+
+OptionalNameRef NameDictionaryRef::TryGetPropertyKey(
+    JSHeapBroker* broker, InternalIndex index) const {
+  if (!IsInBounds(index)) return {};
+  OptionalObjectRef raw = TryGet(broker, KeyIndexAt(index));
+  if (!raw.has_value() || !raw->IsName()) return {};
+  NameRef key = raw->AsName();
+  if (!key.IsUniqueName()) return {};
+  return key;
+}
+
+std::optional<PropertyDetails> NameDictionaryRef::TryGetPropertyDetails(
+    InternalIndex index) const {
+  if (!IsInBounds(index)) return {};
+  uint32_t details_index = DetailsIndexAt(index);
+  DisallowGarbageCollection no_gc;
+  Tagged<NameDictionary> dict = *object();
+  Tagged<Object> raw = dict->get(details_index, kAcquireLoad);
+  if (details_index >= dict->length(kAcquireLoad).value()) {
+    return {};
+  }
+  if (!i::IsSmi(raw)) return {};
+  return PropertyDetails(Cast<Smi>(raw));
+}
+
+OptionalObjectRef NameDictionaryRef::TryGetValue(JSHeapBroker* broker,
+                                                 InternalIndex index) const {
+  if (!IsInBounds(index)) return {};
+  return TryGet(broker, ValueIndexAt(index));
+}
+
+OptionalObjectRef NameDictionaryRef::TryGetConstantDataProperty(
+    JSHeapBroker* broker, NameRef expected_key, InternalIndex index) const {
+  DCHECK(v8_flags.dict_property_const_folding);
+  if constexpr (!V8_DICT_PROPERTY_CONST_TRACKING_BOOL) {
+    return {};
+  }
+  OptionalNameRef key = TryGetPropertyKey(broker, index);
+  if (!key.has_value() || !key->equals(expected_key)) return {};
+
+  std::optional<PropertyDetails> details = TryGetPropertyDetails(index);
+  if (!details.has_value() || details->kind() != PropertyKind::kData ||
+      details->constness() != PropertyConstness::kConst) {
+    return {};
+  }
+
+  OptionalObjectRef val = TryGetValue(broker, index);
+  if (!val.has_value()) return {};
+  bool is_valid_js_value = false;
+  if (val->IsSmi()) {
+    is_valid_js_value = true;
+  } else if (val->IsHeapObject()) {
+    HeapObjectRef heap_val = val->AsHeapObject();
+    if (heap_val.IsJSReceiver()) {
+      is_valid_js_value = true;
+    } else if (heap_val.map(broker).IsPrimitiveMap()) {
+      // Primitives cover String, Symbol, BigInt, HeapNumber, and Oddball
+      // (undefined, null, true, false). Holes, UninitializedHeapNumber, and
+      // AccessorPair/AccessorInfo have instance types above
+      // LAST_PRIMITIVE_HEAP_OBJECT_TYPE and are excluded.
+      // Only constant-fold internalized strings: BuildCheckValueByReference
+      // and SetKnownValue require internalized strings because a
+      // non-internalized string can transition to a ThinString while the
+      // dictionary entry stays kConst.
+      is_valid_js_value =
+          !heap_val.IsString() || heap_val.IsInternalizedString();
+    }
+  }
+  if (!is_valid_js_value) return {};
+
+  // {key}, {details}, and {val} are read concurrently as separate slots without
+  // a main-thread dependency; callers emit runtime guards on the dictionary,
+  // key, and value (and only valid JS values are returned, so a reconfigured
+  // AccessorPair / AccessorInfo or deleted Hole can never match).
+  return val;
 }
 
 Float64 FixedDoubleArrayRef::GetFromImmutableFixedDoubleArray(int i) const {
@@ -1714,7 +1898,7 @@ Address BytecodeArrayRef::handler_table_address() const {
 }
 
 uint32_t BytecodeArrayRef::handler_table_size() const {
-  return object()->handler_table()->ulength().value();
+  return object()->handler_table()->length().value();
 }
 
 #define IF_ACCESS_FROM_HEAP_C(name)  \
@@ -1791,7 +1975,29 @@ BytecodeArrayRef::incoming_new_target_or_generator_register() const {
   return object()->incoming_new_target_or_generator_register();
 }
 
-BIMODAL_ACCESSOR(HeapObject, Map, map)
+MapRef HeapObjectRef::map(JSHeapBroker* broker) const {
+  if (data_->kind() == kNeverSerializedHeapObject) {
+    MapRef map_ref =
+        MakeRefAssumeMemoryFence(broker, object()->map(kAcquireLoad));
+    InstanceType cached = data_->data_instance_type();
+    // Validate the live map against the cached InstanceType, allowing only
+    // the legitimate in-place InstanceType transitions for never-serialized
+    // types: String subtype transitions (MakeThin, externalization, in-place
+    // internalization) and UninitializedHeapNumber -> HeapNumber
+    // (JSObject::WriteToField). Other map changes on never-serialized types
+    // (e.g. FeedbackCell closure counts) keep the same InstanceType, and
+    // JS_TYPED_ARRAY_TYPE -> JS_DETACHED_TYPED_ARRAY_TYPE is background-
+    // serialized. See also ObjectData::GetNeverSerializedInstanceType() and
+    // DEFINE_IS above.
+    CHECK(map_ref.instance_type() == cached ||
+          (InstanceTypeChecker::IsString(cached) && map_ref.IsStringMap()) ||
+          (cached == UNINITIALIZED_HEAP_NUMBER_TYPE &&
+           map_ref.IsHeapNumberMap()));
+    return map_ref;
+  }
+  IF_ACCESS_FROM_HEAP(Map, map);
+  return MapRef(ObjectRef::data()->AsHeapObject()->map());
+}
 
 HEAP_ACCESSOR_C(HeapNumber, double, value)
 
@@ -1849,7 +2055,7 @@ HEAP_ACCESSOR_B(Map, bit_field, is_undetectable, Map::Bits1::IsUndetectableBit)
 BIMODAL_ACCESSOR_C(Map, int, instance_size)
 HEAP_ACCESSOR_C(Map, FieldStorageLocation, NextFreeFieldStorageLocation)
 BIMODAL_ACCESSOR_C(Map, int, UnusedPropertyFields)
-HEAP_ACCESSOR_C(Map, InstanceType, instance_type)
+BIMODAL_ACCESSOR_C(Map, InstanceType, instance_type)
 BIMODAL_ACCESSOR_C(Map, bool, is_abandoned_prototype_map)
 
 int ObjectBoilerplateDescriptionRef::boilerplate_properties_count() const {
@@ -2095,7 +2301,7 @@ ElementsKind JSTypedArrayRef::elements_kind(JSHeapBroker* broker) const {
 HeapObjectRef JSTypedArrayRef::buffer(JSHeapBroker* broker) const {
   CHECK(!is_on_heap());
   // Immutable after initialization.
-  return MakeRef<HeapObject>(broker, object()->buffer());
+  return MakeRefAssumeMemoryFence<HeapObject>(broker, object()->buffer());
 }
 
 void* JSTypedArrayRef::data_ptr() const {
@@ -2227,7 +2433,21 @@ bool ObjectRef::IsNull() const { return i::IsNull(*object()); }
 
 bool ObjectRef::IsUndefined() const { return i::IsUndefined(*object()); }
 
-bool ObjectRef::IsAnyHole() const { return i::IsAnyHole(*object()); }
+bool ObjectRef::IsAnyHole() const {
+  // All holes live in read-only space, so only kUnserializedReadOnlyHeapObject
+  // (or kUnserializedHeapObject when the broker is kDisabled) can be a hole.
+  // Guard on kind() so !V8_STATIC_ROOTS_BOOL builds don't read a mutable map.
+  if (data_->kind() != kUnserializedReadOnlyHeapObject &&
+      data_->kind() != kUnserializedHeapObject) {
+#if V8_STATIC_ROOTS_BOOL
+    // With static roots, IsAnyHole only compares compressed addresses against
+    // the read-only hole range without reading the object's map.
+    CHECK(!i::IsAnyHole(*object()));
+#endif
+    return false;
+  }
+  return i::IsAnyHole(*object());
+}
 
 bool ObjectRef::IsTheHole() const { return i::IsTheHole(*object()); }
 
@@ -2242,7 +2462,7 @@ bool ObjectRef::IsHashTableHole() const {
 }
 
 HoleType ObjectRef::HoleType() const {
-  if (!i::IsAnyHole(*object())) return HoleType::kNone;
+  if (!IsAnyHole()) return HoleType::kNone;
 #define IF_HOLE_THEN_RETURN(Name, name, Root) \
   if (i::Is##Name(*object())) {               \
     return HoleType::k##Name;                 \
@@ -2261,15 +2481,42 @@ bool ObjectRef::IsUndefinedContextCell() const {
 }
 
 std::optional<bool> ObjectRef::TryGetBooleanValue(JSHeapBroker* broker) const {
+  if (data_->kind() == kNeverSerializedHeapObject) {
+    // Raw data_instance_type() suffices here (no need for
+    // GetNeverSerializedInstanceType()): in-place String internalization
+    // preserves IsString(), and truthiness only depends on length().
+    InstanceType t = data_->data_instance_type();
+    if (InstanceTypeChecker::IsString(t)) {
+      return UncheckedCast<String>(*object())->length(kAcquireLoad) != 0;
+    }
+    if (InstanceTypeChecker::IsHeapNumber(t)) {
+      return DoubleToBoolean(UncheckedCast<HeapNumber>(*object())->value());
+    }
+    if (InstanceTypeChecker::IsUninitializedHeapNumber(t)) {
+      return std::nullopt;
+    }
+    // All other falsy heap objects are either oddballs/holes (in read-only
+    // space, so kUnserializedReadOnlyHeapObject) or BigInt / undetectable
+    // JSReceivers (kBackgroundSerializedHeapObject).
+    return true;
+  }
   if (data_->should_access_heap()) {
-    return Object::BooleanValue(*object(), broker->isolate());
+    Tagged<Object> o = *object();
+#if V8_ENABLE_WEBASSEMBLY
+    // Check WasmNull before predicates that dereference the map word.
+    if (i::IsWasmNull(o)) return std::nullopt;
+#endif
+    if (i::IsAnyHole(o) || i::IsUninitializedHeapNumber(o)) {
+      return std::nullopt;
+    }
+    return Object::BooleanValue(o, broker->isolate());
   }
   if (IsSmi()) return AsSmi() != 0;
   return data()->AsHeapObject()->TryGetBooleanValue(broker);
 }
 
 Maybe<double> ObjectRef::OddballToNumber(JSHeapBroker* broker) const {
-  OddballType type = AsHeapObject().map(broker).oddball_type(broker);
+  OddballType type = AsHeapObject().GetHeapObjectType(broker).oddball_type();
 
   switch (type) {
     case OddballType::kBoolean: {
@@ -2421,6 +2668,27 @@ OptionalObjectRef JSObjectRef::GetOwnDictionaryProperty(
   return result;
 }
 
+OptionalNameDictionaryRef JSObjectRef::property_dictionary_concurrent(
+    JSHeapBroker* broker) const {
+  if (IsJSGlobalObject()) return {};
+  OptionalObjectRef props =
+      TryMakeRef(broker, object()->raw_properties_or_hash(kRelaxedLoad));
+  if (!props.has_value() || !props->IsNameDictionary()) return {};
+  return props->AsNameDictionary();
+}
+
+std::optional<JSObjectRef::ConstantDictionaryProperty>
+JSObjectRef::GetOwnConstantDictionaryPropertyAndDict(
+    JSHeapBroker* broker, NameRef name, InternalIndex index) const {
+  CHECK(index.is_found());
+  OptionalNameDictionaryRef dict = property_dictionary_concurrent(broker);
+  if (!dict.has_value()) return {};
+  OptionalObjectRef value =
+      dict->TryGetConstantDataProperty(broker, name, index);
+  if (!value.has_value()) return {};
+  return ConstantDictionaryProperty{*dict, *value};
+}
+
 ObjectRef JSArrayRef::GetBoilerplateLength(JSHeapBroker* broker) const {
   // Safe to read concurrently because:
   // - boilerplates are immutable after initialization.
@@ -2472,6 +2740,39 @@ OptionalObjectRef JSArrayRef::GetOwnCowElement(JSHeapBroker* broker,
   return TryMakeRef(broker, result.value());
 }
 
+Module::Status ModuleRef::status() const {
+  // A relaxed load is enough: the status only moves forward, so a stale value
+  // only makes the compiler more conservative. Callers check the state they
+  // depend on (e.g. export cells for TDZ holes) themselves.
+  return object()->status(kRelaxedLoad);
+}
+
+bool ModuleRef::IsSCCEvaluatedSuccessfully() const {
+  // This reads the module's and its cycle root's status concurrently to the
+  // main thread. That is fine: the state is final, and a stale read only makes
+  // the compiler more conservative.
+  return object()->IsSCCEvaluatedSuccessfully();
+}
+
+OptionalCellRef ModuleRef::LookupExportCell(JSHeapBroker* broker,
+                                            NameRef name) const {
+  // Until the module's first namespace is created, the main thread may still
+  // add the star exports to the table (possibly replacing it). Once the
+  // exports are finalized, the table no longer changes and the acquire load in
+  // ExportsFinalized orders the plain read below after the last write to it.
+  if (!object()->ExportsFinalized(kAcquireLoad)) return {};
+  // Property names reaching the compiler are internalized, so their hash is
+  // already computed.
+  DCHECK(name.IsUniqueName());
+  Tagged<Object> entry =
+      object()->exports()->Lookup(name.object(), name.object()->hash());
+  // Once exports are finalized (and status == kEvaluated), FinishInstantiate
+  // has already replaced every SourceTextModuleInfoEntry in exports() with a
+  // Cell, so entry can only be the_hole or a Cell.
+  if (i::IsTheHole(entry)) return {};
+  return TryMakeRef(broker, Cast<Cell>(entry));
+}
+
 OptionalCellRef SourceTextModuleRef::GetCell(JSHeapBroker* broker,
                                              int cell_index) const {
   return TryMakeRef(broker, object()->GetCell(cell_index));
@@ -2515,6 +2816,17 @@ OddballType GetOddballType(Isolate* isolate, Tagged<Map> map) {
 }  // namespace
 
 HeapObjectType HeapObjectRef::GetHeapObjectType(JSHeapBroker* broker) const {
+  if (data_->kind() == kNeverSerializedHeapObject) {
+    InstanceType instance_type = data_->GetNeverSerializedInstanceType();
+    DCHECK_NE(instance_type, ODDBALL_TYPE);
+    DCHECK_NE(instance_type, HOLE_TYPE);
+    DCHECK(!InstanceTypeChecker::IsJSReceiver(instance_type));
+    // Oddballs and holes live in read-only space, and all JSReceiver subtypes
+    // (the only types whose elements_kind or callable/undetectable flags are
+    // consulted) are kBackgroundSerializedHeapObject.
+    return HeapObjectType(instance_type, NO_ELEMENTS, HeapObjectType::Flags(0),
+                          OddballType::kNone, HoleType::kNone);
+  }
   if (data_->should_access_heap()) {
     Tagged<Map> map = Cast<HeapObject>(object())->map();
     HeapObjectType::Flags flags(0);
@@ -2544,7 +2856,7 @@ OptionalFixedArrayBaseRef JSObjectRef::elements(JSHeapBroker* broker,
 
 uint32_t FixedArrayBaseRef::length() const {
   if (data_->should_access_heap()) {
-    return object()->ulength().value();
+    return object()->length().value();
   }
   return data()->AsFixedArrayBase()->length();
 }
@@ -2733,6 +3045,40 @@ int SharedFunctionInfoRef::
 int SharedFunctionInfoRef::
     internal_formal_parameter_count_without_receiver_deprecated() const {
   return object()->internal_formal_parameter_count_without_receiver();
+}
+
+OptionalModuleRef MapRef::GetNamespaceModule(JSHeapBroker* broker) const {
+  InstanceType type = instance_type();
+  if (type != JS_MODULE_NAMESPACE_TYPE &&
+      type != JS_DEFERRED_MODULE_NAMESPACE_TYPE) {
+    return {};
+  }
+  // On non-prototype maps the prototype_info field aliases the transitions.
+  if (!is_prototype_map()) return {};
+  Tagged<Object> maybe_proto_info = object()->prototype_info(kAcquireLoad);
+  Tagged<PrototypeInfo> proto_info;
+  // Private fields can still be added to a namespace (see
+  // --js-nonextensible-applies-to-private). When the namespace migrates to a
+  // new map because of that, the PrototypeInfo moves along and the old map's
+  // field is reset to Smi::zero().
+  // TODO(caiolima): Once --js-nonextensible-applies-to-private ships, we might
+  // be able to assume that namespace maps never migrate. If so, replace the
+  // bailout below with a CHECK.
+  if (!TryCast<PrototypeInfo>(maybe_proto_info, &proto_info)) return {};
+  // JSModuleNamespace creation stores the back pointer in the PrototypeInfo
+  // before the namespace is returned, and it is never cleared afterwards.
+  // However, once the namespace migrated away from this map, a stale map can
+  // later get a fresh PrototypeInfo (e.g. via
+  // Map::GetOrCreatePrototypeChainValidityCell), whose module_namespace is
+  // undefined.
+  Tagged<JSModuleNamespace> module_namespace;
+  if (!TryCast<JSModuleNamespace>(proto_info->module_namespace(kAcquireLoad),
+                                  &module_namespace)) {
+    return {};
+  }
+  // A namespace's module is set at creation, before the namespace is
+  // published, and never changes afterwards.
+  return TryMakeRef(broker, module_namespace->module());
 }
 
 OptionalMapRef JSObjectRef::GetObjectCreateMap(JSHeapBroker* broker) const {

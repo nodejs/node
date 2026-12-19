@@ -117,8 +117,7 @@ namespace {
 
 template <typename Dictionary>
 Handle<Name> KeyToName(Isolate* isolate, Handle<Object> key) {
-  static_assert((std::is_same_v<Dictionary, SwissNameDictionary> ||
-                 std::is_same_v<Dictionary, NameDictionary>));
+  static_assert(std::is_same_v<Dictionary, NameDictionary>);
   DCHECK(IsName(*key));
   return Cast<Name>(key);
 }
@@ -401,30 +400,17 @@ bool AddDescriptorsByTemplate(
   return true;
 }
 
-// TODO(v8:7569): This is a workaround for the Handle vs MaybeHandle difference
-// in the return types of the different Add functions:
-// OrderedNameDictionary::Add returns MaybeHandle, NameDictionary::Add returns
-// Handle.
-template <typename T>
-DirectHandle<T> ToHandle(Handle<T> h) {
-  return h;
-}
-template <typename T>
-DirectHandle<T> ToHandle(MaybeHandle<T> h) {
-  return h.ToHandleChecked();
-}
-
-template <typename Dictionary>
 bool AddDescriptorsByTemplate(
     Isolate* isolate, DirectHandle<Map> map,
-    DirectHandle<Dictionary> properties_dictionary_template,
+    DirectHandle<NameDictionary> properties_dictionary_template,
     DirectHandle<NumberDictionary> elements_dictionary_template,
     DirectHandle<FixedArray> computed_properties,
     DirectHandle<JSObject> receiver, RuntimeArguments& args) {
-  uint32_t computed_properties_length = computed_properties->ulength().value();
+  const uint32_t computed_properties_length =
+      computed_properties->length().value();
 
   // Shallow-copy properties template.
-  Handle<Dictionary> properties_dictionary =
+  Handle<NameDictionary> properties_dictionary =
       ShallowCopyDictionaryTemplate(isolate, properties_dictionary_template);
   Handle<NumberDictionary> elements_dictionary =
       ShallowCopyDictionaryTemplate(isolate, elements_dictionary_template);
@@ -454,21 +440,18 @@ bool AddDescriptorsByTemplate(
       ClassBoilerplate::AddToPropertiesTemplate(
           isolate, properties_dictionary, name, key_index, value_kind, value);
       if (name->IsInteresting(isolate)) {
-        // TODO(pthier): Add flags to swiss dictionaries.
-        if constexpr (!V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-          properties_dictionary->set_may_have_interesting_properties(true);
-        }
+        properties_dictionary->set_may_have_interesting_properties(true);
       }
     }
   }
 
   // Replace all indices with proper methods.
-  if (!SubstituteValues<Dictionary>(isolate, properties_dictionary, args)) {
+  if (!SubstituteValues<NameDictionary>(isolate, properties_dictionary, args)) {
     return false;
   }
 
   UpdateProtectors(isolate, receiver,
-                   DirectHandle<Dictionary>(properties_dictionary));
+                   DirectHandle<NameDictionary>(properties_dictionary));
 
   if (elements_dictionary->NumberOfElements() > 0) {
     if (!SubstituteValues<NumberDictionary>(isolate, elements_dictionary,
@@ -510,7 +493,9 @@ bool InitClassPrototype(Isolate* isolate,
   Map::SetPrototype(isolate, map, prototype_parent);
   isolate->UpdateProtectorsOnSetPrototype(prototype, prototype_parent);
   constructor->set_prototype_or_initial_map(*prototype, kReleaseStore);
-  map->SetConstructor(*constructor);
+  // Leave the prototype map's constructor as Object (matching
+  // JSObject::OptimizeAsPrototype and Factory::NewFunctionPrototype).
+  DCHECK_EQ(map->GetConstructor(), *isolate->object_function());
   DirectHandle<FixedArray> computed_properties(
       class_boilerplate->instance_computed_properties(), isolate);
   DirectHandle<NumberDictionary> elements_dictionary_template(
@@ -535,8 +520,8 @@ bool InitClassPrototype(Isolate* isolate,
     map->set_may_have_interesting_properties(true);
     map->set_construction_counter(Map::kNoSlackTracking);
 
-    DirectHandle<PropertyDictionary> properties_dictionary_template =
-        Cast<PropertyDictionary>(properties_template);
+    DirectHandle<NameDictionary> properties_dictionary_template =
+        Cast<NameDictionary>(properties_template);
     return AddDescriptorsByTemplate(
         isolate, map, properties_dictionary_template,
         elements_dictionary_template, computed_properties, prototype, args);
@@ -582,20 +567,11 @@ bool InitClassConstructor(Isolate* isolate,
     map->set_may_have_interesting_properties(true);
     map->set_construction_counter(Map::kNoSlackTracking);
 
-    if constexpr (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
-      DirectHandle<SwissNameDictionary> properties_dictionary_template =
-          Cast<SwissNameDictionary>(properties_template);
-
-      return AddDescriptorsByTemplate(
-          isolate, map, properties_dictionary_template,
-          elements_dictionary_template, computed_properties, constructor, args);
-    } else {
-      DirectHandle<NameDictionary> properties_dictionary_template =
-          Cast<NameDictionary>(properties_template);
-      return AddDescriptorsByTemplate(
-          isolate, map, properties_dictionary_template,
-          elements_dictionary_template, computed_properties, constructor, args);
-    }
+    DirectHandle<NameDictionary> properties_dictionary_template =
+        Cast<NameDictionary>(properties_template);
+    return AddDescriptorsByTemplate(
+        isolate, map, properties_dictionary_template,
+        elements_dictionary_template, computed_properties, constructor, args);
   }
 }
 

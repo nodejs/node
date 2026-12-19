@@ -38,8 +38,7 @@ TEST_F(SimulatorArm64Test, MemoryReadWriteTBI) {
   uintptr_t addr = reinterpret_cast<uintptr_t>(&data);
   uintptr_t tagged_addr = addr | (static_cast<uintptr_t>(0xaa) << 56);
 
-  auto decoder = new Decoder<DispatchingDecoderVisitor>();
-  SimulatorForTest simulator(decoder, i_isolate());
+  SimulatorForTest simulator(i_isolate());
 
   v8_flags.sim_arm64_tbi.Set(true);
 
@@ -54,8 +53,7 @@ TEST_F(SimulatorArm64Test, ProbeMemoryTBI) {
   uintptr_t addr = reinterpret_cast<uintptr_t>(&data);
   uintptr_t tagged_addr = addr | (static_cast<uintptr_t>(0xaa) << 56);
 
-  auto decoder = new Decoder<DispatchingDecoderVisitor>();
-  SimulatorForTest simulator(decoder, i_isolate());
+  SimulatorForTest simulator(i_isolate());
 
   v8_flags.sim_arm64_tbi.Set(true);
 

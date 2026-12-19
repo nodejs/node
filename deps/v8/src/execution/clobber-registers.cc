@@ -32,7 +32,10 @@ namespace internal {
 
 #endif
 
-#else  // !V8_CC_MSVC
+// In simulator builds the host registers are not the simulated ones, and the
+// simulator calls runtime functions from C++, which relies on callee-saved
+// registers being preserved.
+#elif !defined(USE_SIMULATOR)
 
 #if (V8_HOST_ARCH_X64 && V8_TARGET_ARCH_X64) || \
     (V8_HOST_ARCH_IA32 && V8_TARGET_ARCH_IA32)

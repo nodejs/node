@@ -89,6 +89,7 @@ V8Debugger::V8Debugger(v8::Isolate* isolate, V8InspectorImpl* inspector)
       m_pauseOnExceptionsState(v8::debug::NoBreakOnException) {}
 
 V8Debugger::~V8Debugger() {
+  v8::debug::SetAsyncEventDelegate(m_isolate, nullptr);
   m_isolate->RemoveCallCompletedCallback(
       &V8Debugger::terminateExecutionCompletedCallback);
   if (v8::MicrotaskQueue* microtask_queue =
@@ -1204,7 +1205,6 @@ void V8Debugger::asyncParentFor(int stackTraceId,
     }
   }
   DCHECK_IMPLIES(!externalParent->IsInvalid(), !*asyncParent);
-  DCHECK_IMPLIES(*asyncParent, externalParent->IsInvalid());
 }
 
 std::shared_ptr<AsyncStackTrace> V8Debugger::stackTraceFor(

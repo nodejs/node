@@ -5,6 +5,7 @@
 #include "src/objects/string-table.h"
 
 #include <atomic>
+#include <new>
 #include <span>
 
 #include "src/base/atomicops.h"
@@ -13,6 +14,7 @@
 #include "src/common/globals.h"
 #include "src/common/ptr-compr-inl.h"
 #include "src/execution/isolate-utils-inl.h"
+#include "src/flags/flags.h"
 #include "src/handles/maybe-handles-inl.h"
 #include "src/heap/factory-inl.h"
 #include "src/heap/heap-layout-inl.h"
@@ -89,8 +91,11 @@ class StringTable::Data {
   static std::unique_ptr<Data> New(int capacity);
   static std::unique_ptr<Data> Resize(PtrComprCageBase cage_base,
                                       std::unique_ptr<Data> data, int capacity);
+  static std::unique_ptr<Data> TryResize(PtrComprCageBase cage_base, Data* data,
+                                         int capacity);
 
   void* operator new(size_t size, int capacity);
+  void* operator new(size_t size, int capacity, const std::nothrow_t&) noexcept;
   void* operator new(size_t size) = delete;
   void operator delete(void* description);
 
@@ -132,6 +137,15 @@ void* StringTable::Data::operator new(size_t size, int capacity) {
       capacity);
 }
 
+void* StringTable::Data::operator new(size_t size, int capacity,
+                                      const std::nothrow_t&) noexcept {
+  // Make sure the size given is the size of the Data structure.
+  DCHECK_EQ(size, sizeof(StringTable::Data));
+  return OffHeapStringHashSet::TryAllocate<Data,
+                                           offsetof(Data, table_.elements_)>(
+      capacity);
+}
+
 void StringTable::Data::operator delete(void* table) {
   OffHeapStringHashSet::Free(table);
 }
@@ -153,6 +167,15 @@ std::unique_ptr<StringTable::Data> StringTable::Data::Resize(
   std::unique_ptr<Data> new_data(new (capacity) Data(capacity));
   data->table_.RehashInto(cage_base, &new_data->table_);
   new_data->previous_data_ = std::move(data);
+  return new_data;
+}
+
+std::unique_ptr<StringTable::Data> StringTable::Data::TryResize(
+    PtrComprCageBase cage_base, Data* data, int capacity) {
+  std::unique_ptr<Data> new_data(new (capacity, std::nothrow) Data(capacity));
+  if (!new_data) return nullptr;
+  data->table_.RehashInto(cage_base, &new_data->table_);
+  new_data->previous_data_.reset(data);
   return new_data;
 }
 
@@ -251,22 +274,12 @@ class InternalizedStringKey final : public StringTableKey {
                                    !shape.IsUncachedExternal() &&
                                    !isolate->is_executing_api_interrupt();
     if (can_move_resource && shape.IsExternalOneByte()) {
-      // Shared external strings are always in-place internalizable.
-      // If this assumption is invalidated in the future, make sure that we
-      // fully initialize (copy contents) for shared external strings, as the
-      // original string is not transitioned to a ThinString (setting the
-      // resource) immediately.
       DCHECK(!shape.IsShared());
       internalized_string_ =
           isolate->factory()->InternalizeExternalString<ExternalOneByteString>(
               string_);
     } else if (can_move_resource && shape.IsExternalTwoByte() &&
                !known_one_byte_content) {
-      // Shared external strings are always in-place internalizable.
-      // If this assumption is invalidated in the future, make sure that we
-      // fully initialize (copy contents) for shared external strings, as the
-      // original string is not transitioned to a ThinString (setting the
-      // resource) immediately.
       // External two-byte strings whose content fits in one byte fall through
       // to NewInternalizedStringImpl below, which allocates a SeqOneByteString.
       // The original external resource stays alive on the source string until
@@ -353,48 +366,15 @@ void SetInternalizedReference(Isolate* isolate, Tagged<String> string,
   DCHECK(!IsThinString(string));
   DCHECK(!IsInternalizedString(string));
   DCHECK(IsInternalizedString(internalized));
-  DCHECK(!internalized->HasInternalizedForwardingIndex(kAcquireLoad));
-  if (string->IsShared() || v8_flags.always_use_string_forwarding_table) {
-    if (!v8_flags.shared_string_table) {
-      // Shared Strings without a shared string table can't transition
-      // to a ThinString. We do nothing here.
-      return;
-    }
-    uint32_t field = string->raw_hash_field(kAcquireLoad);
-    // Don't use the forwarding table for strings that have an integer index.
-    // Using the hash field for the integer index is more beneficial than
-    // using it to store the forwarding index to the internalized string.
-    if (Name::IsIntegerIndex(field)) return;
-    // Check one last time if we already have an internalized forwarding index
-    // to prevent too many copies of the string in the forwarding table.
-    if (Name::IsInternalizedForwardingIndex(field)) return;
-
-    // If we already have an entry for an external resource in the table, update
-    // the entry instead of creating a new one. There is no guarantee that we
-    // will always update existing records instead of creating new ones, but
-    // races should be rare.
-    if (Name::IsForwardingIndex(field)) {
-      const int forwarding_index =
-          Name::ForwardingIndexValueBits::decode(field);
-      isolate->string_forwarding_table()->UpdateForwardString(forwarding_index,
-                                                              internalized);
-      // Update the forwarding index type to include internalized.
-      field = Name::IsInternalizedForwardingIndexBit::update(field, true);
-      string->set_raw_hash_field(field, kReleaseStore);
-    } else {
-      const int forwarding_index =
-          isolate->string_forwarding_table()->AddForwardString(string,
-                                                               internalized);
-      string->set_raw_hash_field(
-          String::CreateInternalizedForwardingIndex(forwarding_index),
-          kReleaseStore);
-    }
-  } else if (!isolate->is_executing_api_interrupt()) {
+  if (string->IsShared()) {
+    // Shared Strings can't transition to a ThinString. We do nothing here.
+    return;
+  }
+  if (!isolate->is_executing_api_interrupt()) {
     // Skip transitioning strings to ThinStrings during API interrupts. MakeThin
     // shrinks SeqStrings in-place and releases ExternalString resources, which
     // would invalidate cached StringPrepareForGetCodeUnit pointers in compiled
     // Wasm loops.
-    DCHECK(!string->HasForwardingIndex(kAcquireLoad));
     string->MakeThin(isolate, internalized);
   }
 }
@@ -428,41 +408,25 @@ DirectHandle<InternalizedString> StringTable::LookupString(
   //
   // For lookup misses, the internalized string map is the same map in RO space
   // regardless of which thread is doing the lookup.
-  //
-  // For lookup hits, we use the StringForwardingTable for shared strings to
-  // delay the transition into a ThinString to the next stop-the-world GC.
   DirectHandle<InternalizedString> result;
   DirectHandle<String> flat_string =
       String::Flatten(isolate, indirect_handle(string, isolate));
   if (!TryCast<InternalizedString>(flat_string, &result)) {
-    uint32_t raw_hash_field = flat_string->raw_hash_field(kAcquireLoad);
-
-    if (String::IsInternalizedForwardingIndex(raw_hash_field)) {
-      const int index =
-          String::ForwardingIndexValueBits::decode(raw_hash_field);
-      result = direct_handle(
-          isolate->string_forwarding_table()->GetForwardString(isolate, index),
-          isolate);
-    } else {
-      // Capture whether the hasher's IsOnly8Bit pass observed all-one-byte
-      // content, so the table key can ask for a canonicalized one-byte
-      // internalized copy without a second scan. If the hash was already
-      // computed or EnsureRawHash did not scan the content, the encoding stays
-      // kUnknown and PrepareForInsertion will inspect the string on a miss.
-      InternalizedStringKey::Encoding encoding =
-          InternalizedStringKey::Encoding::kUnknown;
-      if (!Name::IsHashFieldComputed(raw_hash_field)) {
-        std::optional<bool> one_byte_content;
-        raw_hash_field = flat_string->EnsureRawHash(&one_byte_content);
-        if (one_byte_content.has_value()) {
-          encoding = *one_byte_content
-                         ? InternalizedStringKey::Encoding::kOneByte
-                         : InternalizedStringKey::Encoding::kTwoByte;
-        }
-      }
-      InternalizedStringKey key(flat_string, raw_hash_field, encoding);
-      result = LookupKey(isolate, &key);
+    // Capture whether the hasher's IsOnly8Bit pass observed all-one-byte
+    // content, so the table key can ask for a canonicalized one-byte
+    // internalized copy without a second scan. If the hash was already
+    // computed or EnsureRawHash did not scan the content, the encoding stays
+    // kUnknown and PrepareForInsertion will inspect the string on a miss.
+    std::optional<bool> one_byte_content;
+    uint32_t raw_hash_field = flat_string->EnsureRawHash(&one_byte_content);
+    InternalizedStringKey::Encoding encoding =
+        InternalizedStringKey::Encoding::kUnknown;
+    if (one_byte_content.has_value()) {
+      encoding = *one_byte_content ? InternalizedStringKey::Encoding::kOneByte
+                                   : InternalizedStringKey::Encoding::kTwoByte;
     }
+    InternalizedStringKey key(flat_string, raw_hash_field, encoding);
+    result = LookupKey(isolate, &key);
   }
 
   if (*string != *result && !IsThinString(*string)) {
@@ -477,12 +441,7 @@ bool StringTable::HasString(Isolate* isolate, DirectHandle<String> string) {
       String::Flatten(isolate, indirect_handle(string, isolate));
   if (TryCast<InternalizedString>(flat_string, &result)) return true;
 
-  uint32_t raw_hash_field = flat_string->raw_hash_field(kAcquireLoad);
-  if (String::IsInternalizedForwardingIndex(raw_hash_field)) return true;
-
-  if (!Name::IsHashFieldComputed(raw_hash_field)) {
-    raw_hash_field = flat_string->EnsureRawHash();
-  }
+  uint32_t raw_hash_field = flat_string->EnsureRawHash();
   InternalizedStringKey key(flat_string, raw_hash_field);
   return TryLookupKey(isolate, &key).has_value();
 }
@@ -719,22 +678,6 @@ Address StringTable::Data::TryStringToIndexOrLookupExisting(
   DisallowGarbageCollection no_gc;
 
   uint32_t length = string->length();
-  // The source hash is usable if it is not from a sliced string.
-  // For sliced strings we need to recalculate the hash from the given offset
-  // with the correct length.
-  const bool is_source_hash_usable = start == 0 && length == source->length();
-
-  // First check if the string constains a forwarding index.
-  uint32_t raw_hash_field = source->raw_hash_field(kAcquireLoad);
-  if (Name::IsInternalizedForwardingIndex(raw_hash_field) &&
-      is_source_hash_usable) {
-    const int index = Name::ForwardingIndexValueBits::decode(raw_hash_field);
-    Tagged<String> internalized =
-        isolate->string_forwarding_table()->GetForwardString(isolate, index);
-    return internalized.ptr();
-  }
-
-  const HashSeed seed = HashSeed(isolate);
 
   CharBuffer<Char> buffer;
   const Char* chars;
@@ -754,7 +697,14 @@ Address StringTable::Data::TryStringToIndexOrLookupExisting(
     chars = source->GetDirectStringChars<Char>(no_gc, access_guard) + start;
   }
 
-  if (!Name::IsHashFieldComputed(raw_hash_field) || !is_source_hash_usable) {
+  const HashSeed seed = HashSeed(isolate);
+
+  // The source hash is usable if it is not from a sliced string.
+  // For sliced strings we need to recalculate the hash from the given offset
+  // with the correct length.
+  const bool is_source_hash_usable = start == 0 && length == source->length();
+  uint32_t raw_hash_field = source->raw_hash_field();
+  if (!is_source_hash_usable || !Name::IsHashFieldComputed(raw_hash_field)) {
     raw_hash_field =
         StringHasher::HashSequentialString<Char>(chars, length, seed);
   }
@@ -819,9 +769,9 @@ Address StringTable::TryStringToIndexOrLookupExisting(Isolate* isolate,
   // Valid array indices are >= 0, so they cannot be mixed up with any of
   // the result sentinels, which are negative.
   static_assert(
-      !String::ArrayIndexValueBits::is_valid(ResultSentinel::kUnsupported));
+      !Name::Hash::ArrayIndexValueBits::is_valid(ResultSentinel::kUnsupported));
   static_assert(
-      !String::ArrayIndexValueBits::is_valid(ResultSentinel::kNotFound));
+      !Name::Hash::ArrayIndexValueBits::is_valid(ResultSentinel::kNotFound));
 
   size_t start = 0;
   Tagged<String> source = string;
@@ -925,7 +875,24 @@ void StringTable::NotifyElementsRemoved(int count) {
   // are paused, so the load can be relaxed.
   isolate_->heap()->safepoint()->AssertActive();
   DCHECK_NE(isolate_->heap()->gc_state(), Heap::NOT_IN_GC);
-  data_.load(std::memory_order_relaxed)->table().ElementsRemoved(count);
+  Data* data = data_.load(std::memory_order_relaxed);
+  data->table().ElementsRemoved(count);
+  if (!v8_flags.shrink_string_table) return;
+
+  base::MutexGuard table_write_guard(&write_mutex_);
+  int new_capacity;
+  if (data->table().ShouldShrink(isolate_->heap()->ShouldReduceMemory(),
+                                 &new_capacity)) {
+    if (std::unique_ptr<Data> new_data =
+            Data::TryResize(PtrComprCageBase(isolate_), data, new_capacity)) {
+      data = new_data.release();
+      data_.store(data, std::memory_order_release);
+      // All threads that can read the string table are paused at the GC
+      // safepoint, so the old backing store can be freed immediately rather
+      // than retaining it until the next Mark-Compact GC.
+      data->DropPreviousData();
+    }
+  }
 }
 
 }  // namespace internal

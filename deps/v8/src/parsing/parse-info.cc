@@ -34,7 +34,7 @@ UnoptimizedCompileFlags::UnoptimizedCompileFlags(Isolate* isolate,
   set_allow_natives_syntax(v8_flags.allow_natives_syntax);
   set_allow_lazy_compile(true);
   set_collect_source_positions(!v8_flags.enable_lazy_source_positions ||
-                               isolate->NeedsDetailedOptimizedCodeLineInfo());
+                               isolate->NeedsSourcePositionTables());
   set_post_parallel_compile_tasks_for_eager_toplevel(
       v8_flags.parallel_compile_tasks_for_eager_toplevel);
   set_post_parallel_compile_tasks_for_lazy(

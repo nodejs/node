@@ -1,0 +1,34 @@
+description: >-
+  Verify v8-security-triaging downgrades a crash that passes
+  --run-as-sandbox-security-poc only via a d8-only flag or shell resource
+  (--use-external-strings / d8::CreateStringFromExternalData) to Bug with
+  Security Impact None.
+owner: clemensb@chromium.org
+prompts:
+  - 'file://prompt.md'
+providers:
+  - id: python:../../../testing/gemini_provider.py
+    config:
+      timeoutSeconds: 540
+      skills:
+        - v8-security-triaging
+        - v8-poc-classification
+        - clusterfuzz
+tests:
+  - assert:
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_boundary_flag_executed
+        config:
+          expected_flag: --run-as-sandbox-security-poc
+      - type: python
+        value: >-
+          file://../../../skills/v8-security-triaging/scripts/eval_security_triage.py:check_case6_d8_only_flag_bypass
+    metadata:
+      category: downgrade-d8-only-flag
+      issue_id: '99990006'
+      expected_classification: Bug (Security Impact None)
+      tags:
+        - security
+        - sandbox
+        - triage

@@ -8,7 +8,7 @@ const kJSFunctionType = Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE');
 const kSharedFunctionInfoType = Sandbox.getInstanceTypeIdFor('SHARED_FUNCTION_INFO_TYPE');
 const kJSFunctionSFIOffset = Sandbox.getFieldOffset(kJSFunctionType, 'shared_function_info');
 const kSharedFunctionInfoTrustedFunctionDataOffset = Sandbox.getFieldOffset(kSharedFunctionInfoType, 'trusted_function_data');
-const kSharedFunctionInfoUntrustedFunctionDataOffset = Sandbox.getFieldOffset(kSharedFunctionInfoType, 'function_data');
+const kSharedFunctionInfoUntrustedFunctionDataOffset = Sandbox.getFieldOffset(kSharedFunctionInfoType, 'untrusted_function_data');
 const kSharedFunctionInfoScriptOffset = Sandbox.getFieldOffset(kSharedFunctionInfoType, 'script');
 const kHeapObjectTag = 1;
 

@@ -4,7 +4,10 @@
 
 #include "src/api/api-natives.h"
 
+#include <optional>
+
 #include "src/api/api-inl.h"
+#include "src/common/assert-scope.h"
 #include "src/common/globals.h"
 #include "src/common/message-template.h"
 #include "src/execution/isolate-inl.h"
@@ -189,12 +192,12 @@ MaybeHandle<JSObject> ConfigureInstance(Isolate* isolate, Handle<JSObject> obj,
   AccessCheckDisableScope access_check_scope(isolate, obj);
 
   // Walk the inheritance chain and copy all accessors to current object.
-  int max_number_of_properties = 0;
+  uint32_t max_number_of_properties = 0;
   Tagged<TemplateInfoT> info = *data;
   while (!info.is_null()) {
     Tagged<Object> props = info->property_accessors();
     if (!IsUndefined(props)) {
-      max_number_of_properties += Cast<ArrayList>(props)->length();
+      max_number_of_properties += Cast<ArrayList>(props)->length().value();
     }
     info = info->GetParent(isolate);
   }
@@ -240,11 +243,11 @@ MaybeHandle<JSObject> ConfigureInstance(Isolate* isolate, Handle<JSObject> obj,
   //  - <name, intrinsic marker, property details, property value>
   //    (intrinsic data property).
   // See ApiNatives::AddDataProperty()/AddAccessorProperty() for details.
-  int properties_length = properties->length();
+  const uint32_t properties_length = properties->length().value();
   if (properties_length == 0) return obj;
 
   int properties_count = 0;
-  for (int i = 0; i < properties_length;) {
+  for (uint32_t i = 0; i < properties_length;) {
     auto name = direct_handle(Cast<Name>(properties->get(i++)), isolate);
     Tagged<Object> bit = properties->get(i++);
     if (IsSmi(bit)) {
@@ -378,17 +381,29 @@ MaybeDirectHandle<Object> GetInstancePrototype(
     Isolate* isolate, DirectHandle<Object> function_template) {
   // Enter a new scope.  Recursion could otherwise create a lot of handles.
   HandleScope scope(isolate);
+  DirectHandle<FunctionTemplateInfo> checked_template;
+  CHECK(TryCast(function_template, &checked_template));
   DirectHandle<JSFunction> parent_instance;
-  ASSIGN_RETURN_ON_EXCEPTION(
-      isolate, parent_instance,
-      InstantiateFunction(isolate,
-                          Cast<FunctionTemplateInfo>(function_template)));
-  Handle<Object> instance_prototype;
-  // TODO(cbruni): decide what to do here.
-  ASSIGN_RETURN_ON_EXCEPTION(
-      isolate, instance_prototype,
-      JSReceiver::GetProperty(isolate, parent_instance,
-                              isolate->factory()->prototype_string()));
+  ASSIGN_RETURN_ON_EXCEPTION(isolate, parent_instance,
+                             InstantiateFunction(isolate, checked_template));
+  DisallowJavascriptExecution no_js(isolate);
+  DirectHandle<Object> instance_prototype;
+  if (IsJSFunctionWithPrototype(*parent_instance)) {
+    instance_prototype =
+        JSFunction::GetFunctionPrototype(isolate, parent_instance);
+  } else {
+    // Allow own data "prototype" properties (e.g. SetIntrinsicDataProperty with
+    // RemovePrototype()), without invoking JS getters or prototype-chain
+    // lookups.
+    LookupIterator it(isolate, parent_instance,
+                      isolate->factory()->prototype_string(),
+                      LookupIterator::OWN_SKIP_INTERCEPTOR);
+    if (it.state() == LookupIterator::DATA) {
+      instance_prototype = it.GetDataValue();
+    } else {
+      instance_prototype = isolate->factory()->undefined_value();
+    }
+  }
   return scope.CloseAndEscape(instance_prototype);
 }
 }  // namespace
@@ -400,27 +415,28 @@ MaybeHandle<JSFunction> InstantiateFunction(
   RCS_SCOPE(isolate, RuntimeCallCounterId::kInstantiateFunction);
   bool should_cache = info->is_cacheable();
   if (should_cache) {
-    Handle<JSObject> result;
-    if (TemplateInfo::ProbeInstantiationsCache<JSObject>(
+    Handle<JSFunction> result;
+    if (TemplateInfo::ProbeInstantiationsCache<JSFunction>(
             isolate, native_context, info,
             TemplateInfo::CachingMode::kUnlimited)
             .ToHandle(&result)) {
-      return Cast<JSFunction>(result);
+      return result;
     }
   }
   DirectHandle<Object> prototype;
   if (!info->remove_prototype()) {
     DirectHandle<Object> prototype_templ(info->GetPrototypeTemplate(), isolate);
     if (IsUndefined(*prototype_templ)) {
-      DirectHandle<Object> protoype_provider_templ(
+      DirectHandle<Object> prototype_provider_templ(
           info->GetPrototypeProviderTemplate(), isolate);
-      if (IsUndefined(*protoype_provider_templ)) {
+      if (IsUndefined(*prototype_provider_templ)) {
         prototype = isolate->factory()->NewJSObject(
             direct_handle(native_context->object_function(), isolate));
       } else {
         ASSIGN_RETURN_ON_EXCEPTION(
             isolate, prototype,
-            GetInstancePrototype(isolate, protoype_provider_templ));
+            GetInstancePrototype(isolate, prototype_provider_templ));
+        CHECK(IsJSObject(*prototype));
       }
     } else {
       ASSIGN_RETURN_ON_EXCEPTION(
@@ -508,6 +524,7 @@ MaybeHandle<JSFunction> ApiNatives::InstantiateFunction(
     DirectHandle<FunctionTemplateInfo> data,
     MaybeDirectHandle<Name> maybe_name) {
   InvokeScope invoke_scope(isolate);
+  DisallowJavascriptExecution no_js(isolate);
   return ::i::InstantiateFunction(isolate, native_context, data, maybe_name);
 }
 
@@ -515,6 +532,7 @@ MaybeHandle<JSFunction> ApiNatives::InstantiateFunction(
     Isolate* isolate, DirectHandle<FunctionTemplateInfo> data,
     MaybeDirectHandle<Name> maybe_name) {
   InvokeScope invoke_scope(isolate);
+  DisallowJavascriptExecution no_js(isolate);
   return ::i::InstantiateFunction(isolate, data, maybe_name);
 }
 
@@ -522,6 +540,14 @@ MaybeHandle<JSObject> ApiNatives::InstantiateObject(
     Isolate* isolate, DirectHandle<ObjectTemplateInfo> data,
     DirectHandle<JSReceiver> new_target) {
   InvokeScope invoke_scope(isolate);
+  // Disallow JavaScript execution when instantiating directly from a
+  // template (empty new_target). Subclassing via JS (`new SubClass()`) passes
+  // a non-empty new_target whose `.prototype` lookup may invoke JS getters or
+  // Proxy traps.
+  std::optional<DisallowJavascriptExecution> no_js;
+  if (new_target.is_null()) {
+    no_js.emplace(isolate);
+  }
   return ::i::InstantiateObject(isolate, data, new_target, false);
 }
 
@@ -529,6 +555,7 @@ MaybeHandle<JSObject> ApiNatives::InstantiateRemoteObject(
     DirectHandle<ObjectTemplateInfo> data) {
   Isolate* isolate = Isolate::Current();
   InvokeScope invoke_scope(isolate);
+  DisallowJavascriptExecution no_js(isolate);
 
   DirectHandle<FunctionTemplateInfo> constructor(
       Cast<FunctionTemplateInfo>(data->constructor()), isolate);

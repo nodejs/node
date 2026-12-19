@@ -90,8 +90,8 @@ class ABSL_ATTRIBUTE_WARN_UNUSED FixedArray {
 
   using AllocatorTraits = std::allocator_traits<A>;
   template <typename Iterator>
-  using EnableIfInputIterator =
-      std::enable_if_t<base_internal::IsAtLeastInputIterator<Iterator>::value>;
+  using EnableIfForwardIterator = std::enable_if_t<
+      base_internal::IsAtLeastForwardIterator<Iterator>::value>;
   static constexpr bool NoexceptCopyable() {
     return std::is_nothrow_copy_constructible_v<StorageElement> &&
            absl::allocator_is_nothrow<allocator_type>::value;
@@ -164,8 +164,11 @@ class ABSL_ATTRIBUTE_WARN_UNUSED FixedArray {
 
   // Creates an array initialized with the elements from the input
   // range. The array's size will always be `std::distance(first, last)`.
-  // REQUIRES: Iterator must be a input_iterator or better.
-  template <typename Iterator, EnableIfInputIterator<Iterator>* = nullptr>
+  // REQUIRES: Iterator must be a forward_iterator or better (the range is
+  // traversed twice: once to determine the size and once to copy elements).
+  // Users with single-pass input iterators should use a resizable container
+  // such as std::vector or absl::InlinedVector instead.
+  template <typename Iterator, EnableIfForwardIterator<Iterator>* = nullptr>
   FixedArray(Iterator first, Iterator last,
              const allocator_type& a = allocator_type())
       : storage_(std::distance(first, last), a) {

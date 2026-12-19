@@ -75,3 +75,34 @@ mul_observed(1000, 2000);
 %OptimizeFunctionOnNextCall(mul_observed);
 assertEquals(-Infinity, mul_observed(-268435455, 0));
 assertEquals(Infinity, mul_observed(268435455, 0));
+
+// Identity bitwise ops keep Int32MultiplyWithOverflow truncatable when the
+// product fits in the safe-integer range.
+(function testIdentityBitwiseOps() {
+  const fns = [
+    function mul_or0(x, y) { return ((x & 0x3ffff) * (y & 0x3ffff)) | 0; },
+    function mul_xor0(x, y) { return ((x & 0x3ffff) * (y & 0x3ffff)) ^ 0; },
+    function mul_shl0(x, y) { return ((x & 0x3ffff) * (y & 0x3ffff)) << 0; },
+    function mul_shr0(x, y) { return ((x & 0x3ffff) * (y & 0x3ffff)) >> 0; },
+    function mul_andm1(x, y) { return ((x & 0x3ffff) * (y & 0x3ffff)) & -1; },
+  ];
+  const expected = (0x3ffff * 0x3ffff) | 0;
+  for (const fn of fns) {
+    %PrepareFunctionForOptimization(fn);
+    fn(3, 5);
+    fn(100, 200);
+    %OptimizeFunctionOnNextCall(fn);
+    assertEquals(expected, fn(0x3ffff, 0x3ffff));
+    assertOptimized(fn);
+  }
+
+  function mul_or0_beyond_safe_int(x, y) {
+    return ((x & 0x0fffffff) * (y & 0x0fffffff)) | 0;
+  }
+  %PrepareFunctionForOptimization(mul_or0_beyond_safe_int);
+  mul_or0_beyond_safe_int(1234, 5678);
+  mul_or0_beyond_safe_int(4321, 8765);
+  %OptimizeFunctionOnNextCall(mul_or0_beyond_safe_int);
+  assertEquals((0x0fffffff * 0x0fffffff) | 0,
+               mul_or0_beyond_safe_int(0x0fffffff, 0x0fffffff));
+})();

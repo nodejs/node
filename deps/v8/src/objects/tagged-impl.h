@@ -51,8 +51,8 @@ class V8_GSL_POINTER TaggedImpl {
   explicit operator bool() const = delete;
 
   // Don't use this operator for comparing with stale or invalid pointers
-  // because CheckObjectComparisonAllowed() might crash when trying to access
-  // the object's page header. Use SafeEquals() instead.
+  // because CheckObjectComparisonAllowed() might fail when checking pointer
+  // compression cage membership. Use SafeEquals() instead.
   template <HeapObjectReferenceType kOtherRefType, typename U>
   constexpr bool operator==(TaggedImpl<kOtherRefType, U> other) const {
     static_assert(std::is_same_v<U, Address> || std::is_same_v<U, Tagged_t>,
@@ -67,8 +67,8 @@ class V8_GSL_POINTER TaggedImpl {
   }
 
   // Don't use this operator for comparing with stale or invalid pointers
-  // because CheckObjectComparisonAllowed() might crash when trying to access
-  // the object's page header. Use SafeEquals() instead.
+  // because CheckObjectComparisonAllowed() might fail when checking pointer
+  // compression cage membership. Use SafeEquals() instead.
   template <HeapObjectReferenceType kOtherRefType, typename U>
   constexpr bool operator!=(TaggedImpl<kOtherRefType, U> other) const {
     static_assert(std::is_same_v<U, Address> || std::is_same_v<U, Tagged_t>,

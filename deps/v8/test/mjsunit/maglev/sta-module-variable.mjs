@@ -17,4 +17,3 @@ assertEquals(4, foo(1));
 assertEquals(5, foo(1));
 assertEquals(6, foo(1));
 assertMaglevved(foo);
-

@@ -6,7 +6,9 @@
 
 import os
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import change_targets  # pylint: disable=wrong-import-position
@@ -167,6 +169,49 @@ class EdgeMapTest(unittest.TestCase):
     self.assertEqual(
         edge_map.normalize('../../third_party/x.h'), 'third_party/x.h')
     self.assertEqual(edge_map.normalize('gen/a.cc'), 'gen/a.cc')
+
+  def test_main_leaves_the_temporary_file_of_another_run(self):
+    # A second run for the same d8 can be in its write at the same time.
+    with tempfile.TemporaryDirectory() as tmp:
+      out = os.path.join(tmp, 'edges.jsonl.gz')
+      other = out + '.abcd1234.tmp'
+      old_name = out + '.tmp'
+      for path in (other, old_name):
+        with open(path, 'w') as f:
+          f.write('other run')
+      frames = [['F', 'src/a.cc', 1]]
+      with mock.patch.object(
+          edge_map, 'dump_pc_table', return_value=('id1', [16, 32])), \
+          mock.patch.object(
+              edge_map, 'symbolize',
+              side_effect=lambda symbolizer, d8, chunk: [frames] * len(chunk)):
+        self.assertEqual(
+            edge_map.main(['--d8=' + os.path.join(tmp, 'd8'), '--out=' + out]),
+            0)
+      for path in (other, old_name):
+        with open(path) as f:
+          self.assertEqual(f.read(), 'other run')
+      self.assertEqual(edge_map.read_header(out)['edges'], 2)
+      self.assertEqual(len(os.listdir(tmp)), 3)
+      # The map has the mode of a file that open() makes.
+      plain = os.path.join(tmp, 'plain')
+      with open(plain, 'w'):
+        pass
+      self.assertEqual(os.stat(out).st_mode, os.stat(plain).st_mode)
+
+  def test_main_removes_its_temporary_file_after_a_failure(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      out = os.path.join(tmp, 'edges.jsonl.gz')
+      # json.dumps() cannot write these frames, thus the write fails.
+      frames = [object()]
+      with mock.patch.object(
+          edge_map, 'dump_pc_table', return_value=('id1', [16, 32])), \
+          mock.patch.object(
+              edge_map, 'symbolize',
+              side_effect=lambda symbolizer, d8, chunk: [frames] * len(chunk)), \
+          self.assertRaises(TypeError):
+        edge_map.main(['--d8=' + os.path.join(tmp, 'd8'), '--out=' + out])
+      self.assertEqual(os.listdir(tmp), [])
 
 
 if __name__ == '__main__':

@@ -24,14 +24,22 @@ void BaselineCompiler::Prologue() {
   ASM_CODE_COMMENT(&masm_);
   DCHECK_EQ(kJSFunctionRegister, kJavaScriptCallTargetRegister);
   int max_frame_size = bytecode_->max_frame_size();
-  CallBuiltin<Builtin::kBaselineOutOfLinePrologue>(
-      kContextRegister, kJSFunctionRegister, kJavaScriptCallArgCountRegister,
-      max_frame_size, kJavaScriptCallNewTargetRegister, bytecode_);
+  {
+    // BaselineOutOfLinePrologue is called before this code has a frame
+    // (rsp % 16 == 8), and builds the frame for it. Its deopt continuation
+    // (BaselineOutOfLinePrologueDeopt) is entered by the deoptimizer, not
+    // through a call, so it needs no exemption.
+    MacroAssembler::NoSpAlignmentCheckScope no_sp_alignment_check(&masm_);
+    CallBuiltin<Builtin::kBaselineOutOfLinePrologue>(
+        kContextRegister, kJSFunctionRegister, kJavaScriptCallArgCountRegister,
+        max_frame_size, kJavaScriptCallNewTargetRegister, bytecode_);
+  }
 #ifdef V8_ENABLE_CET_SHADOW_STACK
   __ MaybeEmitPlaceHolderForDeopt();
 #endif  // V8_ENABLE_CET_SHADOW_STACK
 
   PrologueFillFrame();
+  __ masm()->AssertSpAlignedForCall();
 }
 
 void BaselineCompiler::PrologueFillFrame() {
@@ -53,22 +61,22 @@ void BaselineCompiler::PrologueFillFrame() {
   if (has_new_target) {
     DCHECK_LE(new_target_index, register_count);
     for (int i = 0; i < new_target_index; i++) {
-      __ Push(kInterpreterAccumulatorRegister);
+      __ PushUnpadded(kInterpreterAccumulatorRegister);
     }
     // Push new_target_or_generator.
-    __ Push(kJavaScriptCallNewTargetRegister);
+    __ PushUnpadded(kJavaScriptCallNewTargetRegister);
     register_count -= new_target_index + 1;
   }
   if (register_count < 2 * kLoopUnrollSize) {
     // If the frame is small enough, just unroll the frame fill completely.
     for (int i = 0; i < register_count; ++i) {
-      __ Push(kInterpreterAccumulatorRegister);
+      __ PushUnpadded(kInterpreterAccumulatorRegister);
     }
   } else {
     // Extract the first few registers to round to the unroll size.
     int first_registers = register_count % kLoopUnrollSize;
     for (int i = 0; i < first_registers; ++i) {
-      __ Push(kInterpreterAccumulatorRegister);
+      __ PushUnpadded(kInterpreterAccumulatorRegister);
     }
     BaselineAssembler::ScratchRegisterScope scope(&basm_);
     Register scratch = scope.AcquireScratch();
@@ -79,21 +87,21 @@ void BaselineCompiler::PrologueFillFrame() {
     Label loop;
     __ Bind(&loop);
     for (int i = 0; i < kLoopUnrollSize; ++i) {
-      __ Push(kInterpreterAccumulatorRegister);
+      __ PushUnpadded(kInterpreterAccumulatorRegister);
     }
     __ masm()->decl(scratch);
     __ masm()->j(greater, &loop);
   }
   if (V8_X64_16BYTE_STACK_ALIGNMENT_BOOL &&
       (bytecode_->register_count() & 1) != 0) {
-    __ Push(kInterpreterAccumulatorRegister);
+    __ PushUnpadded(kInterpreterAccumulatorRegister);
   }
 }
 
 void BaselineCompiler::VerifyFrameSize() {
   ASM_CODE_COMMENT(&masm_);
   __ Move(kScratchRegister, rsp);
-  __ masm() -> addq(
+  __ masm()->addq(
       kScratchRegister,
       Immediate(RoundUp(
           InterpreterFrameConstants::kFixedFrameSizeFromFp +

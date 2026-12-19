@@ -32,6 +32,16 @@ BUILTIN(ErrorCaptureStackTrace) {
   isolate->CountUsage(v8::Isolate::kErrorCaptureStackTrace);
 
   if (!IsJSObject(*object_obj)) {
+#if V8_ENABLE_WEBASSEMBLY
+    if (v8_flags.wasm_custom_descriptors && IsWasmObject(*object_obj)) {
+      // Under --wasm-custom-descriptors, Wasm objects behave like sealed empty
+      // JS objects (matching ErrorUtils::CaptureStackTrace's !IsExtensible
+      // check).
+      THROW_NEW_ERROR_RETURN_FAILURE(
+          isolate, NewTypeError(MessageTemplate::kDefineDisallowed,
+                                isolate->factory()->stack_string()));
+    }
+#endif  // V8_ENABLE_WEBASSEMBLY
     THROW_NEW_ERROR_RETURN_FAILURE(
         isolate, NewTypeError(MessageTemplate::kInvalidArgument));
   }

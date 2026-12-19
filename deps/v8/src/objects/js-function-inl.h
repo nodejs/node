@@ -127,6 +127,7 @@ void JSFunction::UpdateOptimizedCode(Isolate* isolate, Tagged<Code> code,
                                      WriteBarrierMode mode) {
   DisallowGarbageCollection no_gc;
   DCHECK(code->is_optimized_code());
+  DCHECK(!code->marked_for_deoptimization());
   if (code->is_context_specialized()) {
     // We can only set context-specialized code for single-closure cells.
     if (raw_feedback_cell()->map() !=
@@ -304,6 +305,22 @@ bool JSFunction::IsTurbofanRequested(Isolate* isolate) const {
   BUILTIN_LIST_BASE_TIERING_TURBOFAN(CASE)
 #undef CASE
   return {};
+}
+
+// static
+bool JSFunction::IsOptimizationRequested(Isolate* isolate,
+                                         JSDispatchHandle handle) {
+  JSDispatchTable& jdt = isolate->js_dispatch_table();
+  Address entrypoint = jdt.GetEntrypoint(handle);
+  const EmbeddedData& embedded_data = EmbeddedData::FromBlob(isolate);
+#define CASE(name, ...)                                                   \
+  if (entrypoint == embedded_data.InstructionStartOf(Builtin::k##name)) { \
+    return true;                                                          \
+  }
+  BUILTIN_LIST_BASE_TIERING_MAGLEV(CASE)
+  BUILTIN_LIST_BASE_TIERING_TURBOFAN(CASE)
+#undef CASE
+  return false;
 }
 
 bool JSFunction::IsOptimizationRequested(Isolate* isolate) const {
@@ -573,18 +590,20 @@ bool JSFunction::NeedsResetDueToFlushedBytecode(Isolate* isolate) {
   // The function is only used sequentially. Concurrent cases need to take care
   // of loading the fields themselves.
   Tagged<SharedFunctionInfo> sfi = Cast<SharedFunctionInfo>(shared());
-  Tagged<Code> code = TrustedCast<Code>(raw_code(isolate));
-  return NeedsResetDueToFlushedBytecode(isolate, sfi, code);
+  JSDispatchHandle handle = dispatch_handle();
+  Tagged<Code> code = isolate->js_dispatch_table().GetCode(handle);
+  return NeedsResetDueToFlushedBytecode(isolate, sfi, code, handle);
 }
 
-bool JSFunction::NeedsResetDueToFlushedBytecode(Isolate* isolate,
-                                                Tagged<SharedFunctionInfo> sfi,
-                                                Tagged<Code> code) {
+// static
+bool JSFunction::NeedsResetDueToFlushedBytecode(
+    Isolate* isolate, Tagged<SharedFunctionInfo> sfi, Tagged<Code> code,
+    JSDispatchHandle dispatch_handle) {
   return !sfi->is_compiled() &&
          (code->builtin_id() != Builtin::kCompileLazy ||
           // With leaptiering we can have CompileLazy as the code object but
           // still an optimization trampoline installed.
-          IsOptimizationRequested(isolate));
+          IsOptimizationRequested(isolate, dispatch_handle));
 }
 
 bool JSFunction::NeedsResetDueToFlushedBaselineCode(IsolateForSandbox isolate) {

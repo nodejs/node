@@ -29,33 +29,25 @@ TF_BUILTIN(ToBigInt, CodeStubAssembler) {
   Return(ToBigInt(context, input));
 }
 
-TF_BUILTIN(ToNumber_Baseline, CodeStubAssembler) {
-  auto input = Parameter<Object>(Descriptor::kArgument);
-  auto slot = UncheckedParameter<UintPtrT>(Descriptor::kSlot);
-  auto context = [this] { return LoadContextFromBaseline(); };
-
-  TVARIABLE(Smi, var_type_feedback);
-  TNode<Number> result = CAST(ToNumberOrNumeric(
-      context, input, &var_type_feedback, Object::Conversion::kToNumber));
-
-  auto feedback_vector = LoadFeedbackVectorFromBaseline();
-  UpdateFeedback(var_type_feedback.value(), feedback_vector, slot);
-  Return(result);
-}
-
-TF_BUILTIN(ToNumeric_Baseline, CodeStubAssembler) {
-  auto input = Parameter<Object>(Descriptor::kArgument);
-  auto slot = UncheckedParameter<UintPtrT>(Descriptor::kSlot);
-  auto context = [this] { return LoadContextFromBaseline(); };
-
-  TVARIABLE(Smi, var_type_feedback);
-  TNode<Numeric> result = ToNumberOrNumeric(context, input, &var_type_feedback,
-                                            Object::Conversion::kToNumeric);
-
-  auto feedback_vector = LoadFeedbackVectorFromBaseline();
-  UpdateFeedback(var_type_feedback.value(), feedback_vector, slot);
-  Return(result);
-}
+#define DEF_TO_NUMBER_OR_NUMERIC_BASELINE(Name)                           \
+  TF_BUILTIN(Name##_Baseline, CodeStubAssembler) {                        \
+    auto input = Parameter<Object>(Descriptor::kValue);                   \
+    auto feedback_offset =                                                \
+        UncheckedParameter<IntPtrT>(Descriptor::kFeedbackOffset);         \
+    auto context = [this] { return LoadContextFromBaseline(); };          \
+                                                                          \
+    TVARIABLE(Smi, var_type_feedback);                                    \
+    TNode<Numeric> result = ToNumberOrNumeric(                            \
+        context, input, &var_type_feedback, Object::Conversion::k##Name); \
+                                                                          \
+    UpdateEmbeddedFeedback<BinaryOperationFeedback>(                      \
+        var_type_feedback.value(), LoadBytecodeArrayFromBaseline(),       \
+        feedback_offset);                                                 \
+    Return(result);                                                       \
+  }
+DEF_TO_NUMBER_OR_NUMERIC_BASELINE(ToNumber)
+DEF_TO_NUMBER_OR_NUMERIC_BASELINE(ToNumeric)
+#undef DEF_TO_NUMBER_OR_NUMERIC_BASELINE
 
 TF_BUILTIN(PlainPrimitiveToNumber, CodeStubAssembler) {
   auto input = Parameter<Object>(Descriptor::kArgument);

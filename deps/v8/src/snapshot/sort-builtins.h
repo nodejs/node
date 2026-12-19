@@ -10,6 +10,7 @@
 
 #include "src/builtins/builtins.h"
 #include "src/diagnostics/basic-block-profiler.h"
+#include "testing/gtest/include/gtest/gtest_prod.h"  // nogncheck
 
 // The inputs were the builtin size, call graph and basic block execution count.
 // There are 3 steps in this sorting algorithm:
@@ -70,7 +71,7 @@ using BuiltinSize = std::vector<uint32_t>;
 // The key is the builtin id, the value is the cluster which it was comprised.
 using BuiltinClusterMap = std::unordered_map<Builtin, Cluster*>;
 
-class BuiltinsSorter {
+class V8_EXPORT_PRIVATE BuiltinsSorter {
   const int32_t kMinEdgeProbabilityThreshold = 10;
   const uint32_t kMaxClusterSize = 1 * MB;
   const uint32_t kMaxDensityDecreaseThreshold = 8;
@@ -88,7 +89,8 @@ class BuiltinsSorter {
   };
 
  public:
-  BuiltinsSorter();
+  explicit BuiltinsSorter(
+      BuiltinsCallGraph* call_graph = BuiltinsCallGraph::Get());
   ~BuiltinsSorter();
   std::vector<Builtin> SortBuiltins(const char* profiling_file,
                                     const std::vector<uint32_t>& builtin_size);
@@ -106,6 +108,12 @@ class BuiltinsSorter {
   void ProcessBuiltinDensityLineInfo(
       std::istringstream& line_stream,
       std::unordered_map<std::string, Builtin>& name2id);
+  // ASM builtins have no basic block counters. Their density is the summed
+  // count of the blocks that call them, which is a lower bound since only
+  // calls from profiled builtins are seen.
+  void AddAsmBuiltinsToCallGraph();
+
+  BuiltinsCallGraph* const call_graph_profile_;
 
   std::vector<Cluster*> clusters_;
 
@@ -115,14 +123,22 @@ class BuiltinsSorter {
 
   BuiltinDensityMap builtin_density_map_;
 
+  // For each ASM callee, the summed normalized count of the calling blocks
+  // per caller.
+  std::unordered_map<Builtin, std::unordered_map<Builtin, uint64_t>>
+      asm_callers_;
+
   BuiltinSize builtin_size_;
 
   BuiltinClusterMap builtin_cluster_map_;
 
   friend class Cluster;
+  FRIEND_TEST(BuiltinsSorterTest, FindBestPredecessorOf);
+  FRIEND_TEST(BuiltinsSorterTest, MergeBestPredecessorsCycle);
+  FRIEND_TEST(BuiltinsSorterTest, AsmBuiltins);
 };
 
-class Cluster {
+class V8_EXPORT_PRIVATE Cluster {
  public:
   Cluster(uint32_t density, uint32_t size, Builtin target,
           BuiltinsSorter* sorter);
@@ -138,6 +154,8 @@ class Cluster {
   BuiltinsSorter* sorter_;
 
   friend class BuiltinsSorter;
+  FRIEND_TEST(BuiltinsSorterTest, MergeBestPredecessorsCycle);
+  FRIEND_TEST(BuiltinsSorterTest, AsmBuiltins);
 };
 
 }  // namespace internal

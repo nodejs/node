@@ -24,6 +24,9 @@ class EntryFrameConstants : public AllStatic {
 
   // Stack offsets for arguments passed to JSEntry.
   static constexpr int kArgvOffset = 20 * kSystemPointerSize;
+
+  // Stack offset for the 6th argument (arg3) passed to JSBuiltinEntry.
+  static constexpr int kBuiltinArg3Offset = kArgvOffset;
 };
 
 class WasmLiftoffSetupFrameConstants : public TypedFrameConstants {
@@ -44,7 +47,7 @@ class WasmLiftoffSetupFrameConstants : public TypedFrameConstants {
 
   // SP-relative.
   static constexpr int kWasmInstanceDataOffset = 2 * kSystemPointerSize;
-  static constexpr int kDeclaredFunctionIndexOffset = 1 * kSystemPointerSize;
+  static constexpr int kDefinedFunctionIndexOffset = 1 * kSystemPointerSize;
   static constexpr int kNativeModuleOffset = 0;
 };
 

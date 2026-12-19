@@ -8,8 +8,10 @@
 #include <optional>
 
 #include "src/base/logging.h"
+#include "src/base/string-format.h"
 #include "src/base/synchronization-point-support.h"
 #include "src/codegen/optimized-compilation-info.h"
+#include "src/compiler/backend/code-generator.h"
 #include "src/compiler/backend/register-allocator-verifier.h"
 #include "src/compiler/basic-block-call-graph-profiler.h"
 #include "src/compiler/pipeline-statistics.h"
@@ -35,6 +37,7 @@
 #include "src/compiler/turboshaft/turbolev-graph-builder.h"
 #include "src/compiler/turboshaft/type-assertions-phase.h"
 #include "src/compiler/turboshaft/typed-optimizations-phase.h"
+#include "src/diagnostics/code-tracer.h"
 
 #if V8_ENABLE_WEBASSEMBLY
 #include "src/compiler/turboshaft/wasm-gc-optimize-phase.h"
@@ -135,7 +138,9 @@ class V8_EXPORT_PRIVATE Pipeline {
       static_assert(std::is_same_v<result_t, std::optional<BailoutReason>>);
       auto result = phase.Run(data_, temp_zone, std::forward<Args>(args)...);
       if constexpr (produces_printable_graph<Phase>::value) {
-        PrintGraph(Phase::phase_name());
+        if (!result.has_value()) {
+          PrintGraph(Phase::phase_name());
+        }
       }
       return data_->info()->was_cancelled() ? BailoutReason::kCancelled
                                             : result;
@@ -535,7 +540,6 @@ class V8_EXPORT_PRIVATE Pipeline {
       return maybe_code;
     }
 
-    data_->info()->SetCode(code);
     PrintCode(data_->isolate(), code, data_->info());
 
     // Functions with many inline candidates are sensitive to correct call
@@ -557,10 +561,7 @@ class V8_EXPORT_PRIVATE Pipeline {
 #ifdef ENABLE_DISASSEMBLER
       std::stringstream disassembly_stream;
       code->Disassemble(nullptr, disassembly_stream, data_->isolate());
-      std::string disassembly_string(disassembly_stream.str());
-      for (const auto& c : disassembly_string) {
-        json_of << AsEscapedUC16ForJSON(c);
-      }
+      json_of << base::JSONEscaped(disassembly_stream.str());
 #endif  // ENABLE_DISASSEMBLER
       json_of << "\"}\n],\n";
       json_of << "\"nodePositions\":";

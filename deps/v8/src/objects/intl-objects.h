@@ -182,11 +182,8 @@ class Intl {
       DirectHandle<Object> locales_in, DirectHandle<Object> options_in);
 
   // https://tc39.es/ecma402/#sec-canonicalizelocalelist
-  // {only_return_one_result} is an optimization for callers that only
-  // care about the first result.
   static Maybe<std::vector<std::string>> CanonicalizeLocaleList(
-      Isolate* isolate, DirectHandle<Object> locales,
-      bool only_return_one_result = false);
+      Isolate* isolate, DirectHandle<Object> locales);
 
   // ecma-402 https://tc39.es/ecma262/#sec-intl.getcanonicallocales
   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSArray> GetCanonicalLocales(
@@ -385,8 +382,11 @@ class Intl {
     std::map<std::string, std::string> extensions;
   };
 
+  using AvailableLocalesGetter = const std::set<std::string>& (*)();
+
+  // Calls `get_available_locales` only if needed; building the set is slow.
   static Maybe<ResolvedLocale> ResolveLocale(
-      Isolate* isolate, const std::set<std::string>& available_locales,
+      Isolate* isolate, AvailableLocalesGetter get_available_locales,
       const std::vector<std::string>& requested_locales, MatcherOption options,
       const std::set<std::string>& relevant_extension_keys);
 
@@ -467,6 +467,8 @@ class Intl {
       const std::function<bool(const char*)>& removes, bool sort);
 
   static bool RemoveCollation(const char* collation);
+
+  static bool IsLegacyIslamicCalendar(const char* calendar);
 
   static std::set<std::string> SanctionedSimpleUnits();
 

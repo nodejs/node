@@ -224,11 +224,7 @@ class BasePage {
     return IsWritableSharedSpaceField::decode(flags_);
   }
 
-  bool is_black_allocated() const {
-    const bool black_allocated = IsBlackAllocated::decode(flags_);
-    DCHECK_IMPLIES(black_allocated, v8_flags.black_allocated_pages);
-    return black_allocated;
-  }
+  bool is_black_allocated() const { return IsBlackAllocated::decode(flags_); }
 
  protected:
 #ifdef THREAD_SANITIZER
@@ -369,7 +365,8 @@ class BasePage {
   friend class debug_helper_internal::ReadStringVisitor;
   // For AreaStartOffset(), FlagsOffset().
   friend class CodeStubAssembler;
-  friend class MacroAssembler;
+  // For FlagsOffset(), IsReadOnlyPageField.
+  friend class WriteBarrierCodeStubAssembler;
 };
 
 }  // namespace internal

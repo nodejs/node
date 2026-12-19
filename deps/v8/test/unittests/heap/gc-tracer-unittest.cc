@@ -6,16 +6,21 @@
 
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <vector>
 
+#include "include/v8-metrics.h"
 #include "src/base/platform/platform.h"
 #include "src/common/globals.h"
 #include "src/execution/isolate.h"
 #include "src/flags/flags.h"
+#include "src/heap/array-buffer-sweeper.h"
 #include "src/heap/cppgc-internal/object-allocator.h"
 #include "src/heap/cppgc-internal/stats-collector.h"
 #include "src/heap/cppgc-js/cpp-heap.h"
 #include "src/heap/gc-tracer-inl.h"
+#include "test/unittests/heap/heap-utils.h"
 #include "test/unittests/test-utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -44,7 +49,7 @@ void StartTracing(GCTracer* tracer, GarbageCollector collector,
                   StartTracingMode mode,
                   std::optional<base::TimeTicks> time = {}) {
   DCHECK_IMPLIES(mode != StartTracingMode::kAtomic,
-                 !Heap::IsYoungGenerationCollector(collector));
+                 collector != GarbageCollector::SCAVENGER);
   // Start the cycle for incremental marking.
   if (mode == StartTracingMode::kIncremental ||
       mode == StartTracingMode::kIncrementalStart) {
@@ -77,11 +82,10 @@ void StopTracing(Heap* heap, GarbageCollector collector,
   tracer->StopObservablePause(collector, time.value_or(base::TimeTicks::Now()));
   switch (collector) {
     case GarbageCollector::SCAVENGER:
-    case GarbageCollector::MINOR_MARK_SWEEPER:
       tracer->NotifyYoungSweepingCompletedAndStopCycleIfFinished();
       break;
     case GarbageCollector::MARK_COMPACTOR: {
-      CppHeap* cpp_heap = CppHeap::From(heap->cpp_heap());
+      CppHeap* cpp_heap = heap->cpp_heap();
       cpp_heap->object_allocator().ResetLinearAllocationBuffers();
       cppgc::internal::StatsCollector* stats_collector =
           cpp_heap->stats_collector();
@@ -425,22 +429,6 @@ TEST_F(GCTracerTest, BackgroundScavengerScope) {
           .scopes[GCTracer::Scope::SCAVENGER_BACKGROUND_SCAVENGE_PARALLEL]);
 }
 
-TEST_F(GCTracerTest, BackgroundMinorMSScope) {
-  if (v8_flags.stress_incremental_marking) return;
-  GCTracer* tracer = i_isolate()->heap()->tracer();
-  tracer->ResetForTesting();
-  StartTracing(tracer, GarbageCollector::MINOR_MARK_SWEEPER,
-               StartTracingMode::kAtomic);
-  tracer->AddScopeSample(GCTracer::Scope::MINOR_MS_BACKGROUND_MARKING,
-                         base::TimeDelta::FromMilliseconds(10));
-  tracer->AddScopeSample(GCTracer::Scope::MINOR_MS_BACKGROUND_MARKING,
-                         base::TimeDelta::FromMilliseconds(1));
-  StopTracing(i_isolate()->heap(), GarbageCollector::MINOR_MARK_SWEEPER);
-  EXPECT_EQ(
-      base::TimeDelta::FromMilliseconds(11),
-      tracer->current_.scopes[GCTracer::Scope::MINOR_MS_BACKGROUND_MARKING]);
-}
-
 TEST_F(GCTracerTest, BackgroundMajorMCScope) {
   if (v8_flags.stress_incremental_marking) return;
   GCTracer* tracer = i_isolate()->heap()->tracer();
@@ -623,6 +611,309 @@ TEST_F(GCTracerTest, CyclePriorities) {
   i_isolate()->SetPriority(Priority::kUserBlocking);
   i_isolate()->SetPriority(Priority::kUserVisible);
   EXPECT_FALSE(tracer->current_.priority.has_value());
+}
+
+namespace {
+
+class FullCycleMetricsRecorder final : public v8::metrics::Recorder {
+ public:
+  void AddMainThreadEvent(const v8::metrics::GarbageCollectionFullCycle& event,
+                          ContextId context_id) override {
+    events_.push_back(event);
+  }
+
+  const std::vector<v8::metrics::GarbageCollectionFullCycle>& events() const {
+    return events_;
+  }
+
+ private:
+  std::vector<v8::metrics::GarbageCollectionFullCycle> events_;
+};
+
+class YoungCycleMetricsRecorder final : public v8::metrics::Recorder {
+ public:
+  void AddMainThreadEvent(const v8::metrics::GarbageCollectionYoungCycle& event,
+                          ContextId context_id) override {
+    events_.push_back(event);
+  }
+
+  const std::vector<v8::metrics::GarbageCollectionYoungCycle>& events() const {
+    return events_;
+  }
+
+ private:
+  std::vector<v8::metrics::GarbageCollectionYoungCycle> events_;
+};
+
+}  // namespace
+
+TEST_F(GCTracerTest, FullCycleMetricsEndObjectSizeExceedsStart) {
+  if (v8_flags.stress_incremental_marking) return;
+  auto recorder = std::make_shared<FullCycleMetricsRecorder>();
+  isolate()->SetMetricsRecorder(recorder);
+
+  Heap* heap = i_isolate()->heap();
+  GCTracer* tracer = heap->tracer();
+  tracer->ResetForTesting();
+
+  // Case 1: end_object_size > start_object_size (e.g. alignment fillers added
+  // during compaction). bytes_freed and derived rates must clamp to 0.
+  StartTracing(tracer, GarbageCollector::MARK_COMPACTOR,
+               StartTracingMode::kAtomic);
+  tracer->current_.start_object_size = 1000;
+  tracer->current_.end_object_size = 1008;
+  tracer->current_.scopes[GCTracer::Scope::MARK_COMPACTOR] =
+      base::TimeDelta::FromMicroseconds(100);
+  StopTracing(heap, GarbageCollector::MARK_COMPACTOR);
+
+  ASSERT_EQ(1u, recorder->events().size());
+  {
+    const v8::metrics::GarbageCollectionFullCycle& event =
+        recorder->events().back();
+    EXPECT_EQ(1000, event.objects.bytes_before);
+    EXPECT_EQ(1008, event.objects.bytes_after);
+    EXPECT_EQ(0, event.objects.bytes_freed);
+    EXPECT_DOUBLE_EQ(0.0, event.collection_rate_in_percent);
+    EXPECT_DOUBLE_EQ(0.0, event.efficiency_in_bytes_per_us);
+    EXPECT_DOUBLE_EQ(0.0, event.main_thread_efficiency_in_bytes_per_us);
+  }
+
+  // Case 2: start_object_size > end_object_size reports normal freed bytes.
+  StartTracing(tracer, GarbageCollector::MARK_COMPACTOR,
+               StartTracingMode::kAtomic);
+  tracer->current_.start_object_size = 1000;
+  tracer->current_.end_object_size = 600;
+  tracer->current_.scopes[GCTracer::Scope::MARK_COMPACTOR] =
+      base::TimeDelta::FromMicroseconds(100);
+  StopTracing(heap, GarbageCollector::MARK_COMPACTOR);
+
+  ASSERT_EQ(2u, recorder->events().size());
+  {
+    const v8::metrics::GarbageCollectionFullCycle& event =
+        recorder->events().back();
+    EXPECT_EQ(1000, event.objects.bytes_before);
+    EXPECT_EQ(600, event.objects.bytes_after);
+    EXPECT_EQ(400, event.objects.bytes_freed);
+    EXPECT_DOUBLE_EQ(0.4, event.collection_rate_in_percent);
+    EXPECT_DOUBLE_EQ(4.0, event.efficiency_in_bytes_per_us);
+    EXPECT_DOUBLE_EQ(4.0, event.main_thread_efficiency_in_bytes_per_us);
+  }
+}
+
+TEST_F(GCTracerTest, FullCycleMetricsIncludesBackgroundArrayBufferSweep) {
+  if (v8_flags.stress_incremental_marking) return;
+  auto recorder = std::make_shared<FullCycleMetricsRecorder>();
+  isolate()->SetMetricsRecorder(recorder);
+
+  Heap* heap = i_isolate()->heap();
+  GCTracer* tracer = heap->tracer();
+  tracer->ResetForTesting();
+
+  StartTracing(tracer, GarbageCollector::MARK_COMPACTOR,
+               StartTracingMode::kAtomic);
+  tracer->current_.start_object_size = 1000;
+  tracer->current_.end_object_size = 600;
+  tracer->AddScopeSample(GCTracer::Scope::MARK_COMPACTOR,
+                         base::TimeDelta::FromMicroseconds(100));
+  tracer->AddScopeSample(GCTracer::Scope::MC_SWEEP,
+                         base::TimeDelta::FromMicroseconds(20));
+  tracer->AddScopeSample(GCTracer::Scope::MC_BACKGROUND_SWEEPING,
+                         base::TimeDelta::FromMicroseconds(40));
+  tracer->NotifyArrayBufferSweepingStarted();
+
+  // Completing regular full sweeping and cppgc must not report the cycle yet
+  // while background array buffer sweeping is still in progress.
+  StopTracing(heap, GarbageCollector::MARK_COMPACTOR);
+  EXPECT_TRUE(recorder->events().empty());
+
+  tracer->AddScopeSample(GCTracer::Scope::BACKGROUND_FULL_ARRAY_BUFFER_SWEEP,
+                         base::TimeDelta::FromMicroseconds(30));
+  tracer->NotifyArrayBufferSweepingCompleted();
+
+  ASSERT_EQ(1u, recorder->events().size());
+  const v8::metrics::GarbageCollectionFullCycle& event =
+      recorder->events().back();
+  EXPECT_EQ(100, event.main_thread.total_wall_clock_duration_in_us);
+  EXPECT_EQ(20, event.main_thread.sweep_wall_clock_duration_in_us);
+  EXPECT_EQ(170, event.total.total_wall_clock_duration_in_us);
+  EXPECT_EQ(90, event.total.sweep_wall_clock_duration_in_us);
+}
+
+TEST_F(GCTracerTest, YoungCycleMetricsIncludesBackgroundArrayBufferSweep) {
+  if (v8_flags.stress_incremental_marking) return;
+  auto recorder = std::make_shared<YoungCycleMetricsRecorder>();
+  isolate()->SetMetricsRecorder(recorder);
+
+  Heap* heap = i_isolate()->heap();
+  GCTracer* tracer = heap->tracer();
+  tracer->ResetForTesting();
+
+  StartTracing(tracer, GarbageCollector::SCAVENGER, StartTracingMode::kAtomic);
+  tracer->current_.young_object_size = 1000;
+  tracer->current_.survived_young_object_size = 300;
+  tracer->AddScopeSample(GCTracer::Scope::SCAVENGER,
+                         base::TimeDelta::FromMicroseconds(100));
+  tracer->AddScopeSample(
+      GCTracer::Scope::SCAVENGER_BACKGROUND_SCAVENGE_PARALLEL,
+      base::TimeDelta::FromMicroseconds(50));
+  tracer->NotifyArrayBufferSweepingStarted();
+
+  // Stopping the atomic pause and notifying regular young sweeping must not
+  // report the cycle yet while background array buffer sweeping is still in
+  // progress.
+  StopTracing(heap, GarbageCollector::SCAVENGER);
+  EXPECT_TRUE(recorder->events().empty());
+
+  tracer->AddScopeSample(GCTracer::Scope::BACKGROUND_YOUNG_ARRAY_BUFFER_SWEEP,
+                         base::TimeDelta::FromMicroseconds(25));
+  tracer->NotifyArrayBufferSweepingCompleted();
+
+  ASSERT_EQ(1u, recorder->events().size());
+  const v8::metrics::GarbageCollectionYoungCycle& event =
+      recorder->events().back();
+  EXPECT_EQ(100, event.main_thread_wall_clock_duration_in_us);
+  EXPECT_EQ(175, event.total_wall_clock_duration_in_us);
+  EXPECT_DOUBLE_EQ(700.0 / 175.0, event.efficiency_in_bytes_per_us);
+  EXPECT_DOUBLE_EQ(700.0 / 100.0, event.main_thread_efficiency_in_bytes_per_us);
+}
+
+TEST_F(GCTracerTest, YoungCycleMetricsWaitsForConcurrentArrayBufferSweep) {
+  if (v8_flags.single_generation || v8_flags.gc_global ||
+      v8_flags.stress_incremental_marking || v8_flags.stress_compaction ||
+      !v8_flags.concurrent_array_buffer_sweeping) {
+    return;
+  }
+  Heap* heap = i_isolate()->heap();
+
+  ManualGCScope manual_gc_scope(i_isolate());
+  DisableConservativeStackScanningScopeForTesting no_stack_scanning(heap);
+  heap->EnsureSweepingCompleted(
+      Heap::SweepingForcedFinalizationMode::kUnifiedHeap,
+      CompleteSweepingReason::kTesting);
+
+  auto recorder = std::make_shared<YoungCycleMetricsRecorder>();
+  isolate()->SetMetricsRecorder(recorder);
+
+  {
+    v8::HandleScope scope(isolate());
+    v8::Local<v8::ArrayBuffer> dead = v8::ArrayBuffer::New(isolate(), 64 * KB);
+    CHECK(!dead.IsEmpty());
+  }
+
+  heap->CollectGarbage(NEW_SPACE, GarbageCollectionReason::kTesting);
+  if (!heap->array_buffer_sweeper()->sweeping_in_progress()) {
+    GTEST_SKIP() << "Array buffer sweeping finished in the GC pause.";
+  }
+
+  // Young cycle must stay open until concurrent array buffer sweeping
+  // completes.
+  EXPECT_TRUE(recorder->events().empty());
+
+  heap->EnsureSweepingCompleted(
+      Heap::SweepingForcedFinalizationMode::kUnifiedHeap,
+      CompleteSweepingReason::kTesting);
+
+  ASSERT_EQ(1u, recorder->events().size());
+  const v8::metrics::GarbageCollectionYoungCycle& event =
+      recorder->events().back();
+  EXPECT_GE(event.total_wall_clock_duration_in_us,
+            event.main_thread_wall_clock_duration_in_us);
+}
+
+TEST_F(GCTracerTest, NestedYoungCycleWithArrayBufferSweepDuringFullSweeping) {
+  if (v8_flags.stress_incremental_marking) return;
+  class BothCyclesMetricsRecorder final : public v8::metrics::Recorder {
+   public:
+    void AddMainThreadEvent(
+        const v8::metrics::GarbageCollectionFullCycle& event,
+        ContextId context_id) override {
+      full_events_.push_back(event);
+    }
+    void AddMainThreadEvent(
+        const v8::metrics::GarbageCollectionYoungCycle& event,
+        ContextId context_id) override {
+      young_events_.push_back(event);
+    }
+    const std::vector<v8::metrics::GarbageCollectionFullCycle>& full_events()
+        const {
+      return full_events_;
+    }
+    const std::vector<v8::metrics::GarbageCollectionYoungCycle>& young_events()
+        const {
+      return young_events_;
+    }
+
+   private:
+    std::vector<v8::metrics::GarbageCollectionFullCycle> full_events_;
+    std::vector<v8::metrics::GarbageCollectionYoungCycle> young_events_;
+  };
+
+  auto recorder = std::make_shared<BothCyclesMetricsRecorder>();
+  isolate()->SetMetricsRecorder(recorder);
+
+  Heap* heap = i_isolate()->heap();
+  GCTracer* tracer = heap->tracer();
+  tracer->ResetForTesting();
+
+  // Start a full GC with concurrent array buffer sweeping; leave old-space
+  // sweeping in progress after the atomic pause.
+  StartTracing(tracer, GarbageCollector::MARK_COMPACTOR,
+               StartTracingMode::kAtomic);
+  tracer->AddScopeSample(GCTracer::Scope::MARK_COMPACTOR,
+                         base::TimeDelta::FromMicroseconds(100));
+  tracer->NotifyArrayBufferSweepingStarted();
+  tracer->StopAtomicPause();
+  tracer->StopObservablePause(GarbageCollector::MARK_COMPACTOR,
+                              base::TimeTicks::Now());
+  tracer->StopFullCycleIfFinished();
+  EXPECT_TRUE(recorder->full_events().empty());
+
+  // Full array buffer sweeping completes before the nested young GC starts
+  // (as enforced by CompleteSweepingYoung).
+  tracer->AddScopeSample(GCTracer::Scope::BACKGROUND_FULL_ARRAY_BUFFER_SWEEP,
+                         base::TimeDelta::FromMicroseconds(30));
+  tracer->NotifyArrayBufferSweepingCompleted();
+  EXPECT_TRUE(recorder->full_events().empty());
+
+  // Start a nested young GC with its own concurrent array buffer sweep.
+  StartTracing(tracer, GarbageCollector::SCAVENGER, StartTracingMode::kAtomic);
+  tracer->AddScopeSample(GCTracer::Scope::SCAVENGER,
+                         base::TimeDelta::FromMicroseconds(40));
+  tracer->NotifyArrayBufferSweepingStarted();
+  StopTracing(heap, GarbageCollector::SCAVENGER);
+  EXPECT_TRUE(recorder->young_events().empty());
+  EXPECT_TRUE(recorder->full_events().empty());
+
+  // Complete young array buffer sweeping; young cycle finishes and restores
+  // the interrupted full cycle.
+  tracer->AddScopeSample(GCTracer::Scope::BACKGROUND_YOUNG_ARRAY_BUFFER_SWEEP,
+                         base::TimeDelta::FromMicroseconds(15));
+  tracer->NotifyArrayBufferSweepingCompleted();
+  ASSERT_EQ(1u, recorder->young_events().size());
+  EXPECT_EQ(55,
+            recorder->young_events().back().total_wall_clock_duration_in_us);
+  EXPECT_TRUE(recorder->full_events().empty());
+
+  // Complete full sweeping + cppgc; full cycle finishes with its preserved
+  // BACKGROUND_FULL_ARRAY_BUFFER_SWEEP duration.
+  CppHeap* cpp_heap = heap->cpp_heap();
+  cpp_heap->object_allocator().ResetLinearAllocationBuffers();
+  cppgc::internal::StatsCollector* stats_collector =
+      cpp_heap->stats_collector();
+  stats_collector->NotifyMarkingStarted(
+      cppgc::internal::CollectionType::kMajor,
+      cppgc::Heap::MarkingType::kAtomic,
+      cppgc::internal::MarkingConfig::IsForcedGC::kNotForced);
+  stats_collector->NotifyMarkingCompleted(0);
+  stats_collector->NotifySweepingCompleted(cppgc::Heap::SweepingType::kAtomic);
+  tracer->NotifyFullSweepingCompletedAndStopCycleIfFinished();
+
+  ASSERT_EQ(1u, recorder->full_events().size());
+  EXPECT_EQ(
+      130,
+      recorder->full_events().back().total.total_wall_clock_duration_in_us);
+  EXPECT_EQ(
+      30, recorder->full_events().back().total.sweep_wall_clock_duration_in_us);
 }
 
 }  // namespace v8::internal

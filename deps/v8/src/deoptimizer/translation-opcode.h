@@ -118,6 +118,11 @@ inline bool IsTranslationInterpreterFrameOpcode(TranslationOpcode o) {
          o == TranslationOpcode::INTERPRETED_FRAME_WITHOUT_RETURN;
 }
 
+inline bool IsTranslationConstructStubFrameOpcode(TranslationOpcode o) {
+  return o == TranslationOpcode::CONSTRUCT_CREATE_STUB_FRAME ||
+         o == TranslationOpcode::CONSTRUCT_INVOKE_STUB_FRAME;
+}
+
 inline std::ostream& operator<<(std::ostream& out, TranslationOpcode opcode) {
   switch (opcode) {
 #define CASE(name, _)           \

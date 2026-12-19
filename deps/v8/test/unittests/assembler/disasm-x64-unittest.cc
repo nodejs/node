@@ -28,6 +28,8 @@
 #include <stdlib.h>
 
 #include <array>
+#include <string>
+#include <vector>
 
 #include "src/base/vector.h"
 #include "src/codegen/code-factory.h"
@@ -130,6 +132,92 @@ TEST_F(DisasmX64Test, EVEXVectorW) {
   EXPECT_EQ(len, 6);
   EXPECT_STREQ(out_buffer.data(),
                "62f1fe082ac0         vcvtqsi2ss xmm0,xmm0,rax");
+}
+
+// REX2 is decoded in every build, not just with V8_ENABLE_APX_F, so these raw
+// encodings are covered by the default configuration too.
+TEST_F(DisasmX64Test, REX2ExtendedGPRs) {
+  struct {
+    std::vector<uint8_t> bytes;
+    const char* expected;
+  } cases[] = {
+      // push/pop: REX2.W selects the PPX hint.
+      {{0xd5, 0x10, 0x50}, "pushq r16"},
+      {{0xd5, 0x19, 0x57}, "pushpq r31"},
+      {{0xd5, 0x11, 0x58}, "popq r24"},
+      // Register-direct mov, R4/R3/B4/B3 combinations.
+      {{0xd5, 0x49, 0x8b, 0xc0}, "movq r16,r8"},
+      {{0xd5, 0x55, 0x8b, 0xf8}, "movl r31,r24"},
+      {{0xd5, 0x10, 0x8b, 0xc0}, "movl rax,r16"},
+      // 0x66 selects a 16-bit operand size.
+      {{0x66, 0xd5, 0x40, 0x8b, 0xc8}, "movw r17,rax"},
+      // Memory operands: B4 extends the base, X4 the index. r20 is a valid
+      // index even though it shares rsp's encoding.
+      {{0xd5, 0x78, 0x8b, 0x44, 0xa1, 0x08}, "movq r16,[r17+r20*4+0x8]"},
+      {{0xd5, 0x5d, 0x89, 0x38}, "movq [r24],r31"},
+      // Other map 0 opcodes go through the legacy decoder.
+      {{0xd5, 0x58, 0x03, 0xc1}, "addq r16,r17"},
+      // Opcodes that encode the register in their low bits.
+      {{0xd5, 0x18, 0x90}, "xchgq rax,r16"},
+      {{0xd5, 0x10, 0xb0, 0x05}, "movb r16l,5"},
+      // Map 1: REX2.M0 replaces the 0x0F escape byte.
+      {{0xd5, 0xd0, 0xb6, 0xc1}, "movzxbl r16,r17"},
+      {{0xd5, 0x98, 0xc8}, "bswapq r16"},
+      {{0xd5, 0x90, 0x94, 0xc0}, "setzl r16l"},
+      // R4/B4 only extend GPRs; legacy SSE xmm operands ignore them.
+      {{0x66, 0xd5, 0xc0, 0x6f, 0xc1}, "movdqa xmm0,xmm1"},
+      {{0xd5, 0x90, 0x28, 0xc1}, "movaps xmm0,xmm1"},
+      // R4 is ignored where ModRM.reg is an opcode extension.
+      {{0xd5, 0x40, 0x8f, 0x00}, "pop [rax]"},
+      {{0x66, 0xd5, 0xc0, 0x71, 0xd0, 0x05}, "psrlw xmm0,5"},
+      {{0xd5, 0x48, 0xf7, 0xd0}, "notq rax"},
+      {{0xd5, 0x48, 0x83, 0xc0, 0x05}, "addq rax,0x5"},
+      {{0xd5, 0x40, 0xff, 0xc0}, "incl rax"},
+      {{0xd5, 0x40, 0xfe, 0xc8}, "decb al"},
+      {{0xd5, 0xc8, 0xba, 0xe8, 0x05}, "bts rax,5"},
+      // Memory-operand setcc consumes the whole operand.
+      {{0xd5, 0x80, 0x94, 0x05, 0x11, 0x22, 0x33, 0x44},
+       "setzl [rip+0x44332211]"},
+      // JMPABS ignores all REX2 payload bits but M0 and W.
+      {{0xd5, 0x10, 0xa1, 0xf0, 0xde, 0xbc, 0x9a, 0x78, 0x56, 0x34, 0x12},
+       "jmpabs 0x123456789abcdef0"},
+  };
+
+  disasm::NameConverter converter;
+  disasm::Disassembler disassembler(converter);
+  std::array<char, 128> out_buffer;
+  for (auto& c : cases) {
+    int len = disassembler.InstructionDecode(out_buffer, c.bytes.data());
+    EXPECT_EQ(len, static_cast<int>(c.bytes.size())) << c.expected;
+    std::string actual(out_buffer.data());
+    // Skip the hex dump and its padding; it is longer than the usual 20
+    // characters for instructions over 10 bytes (e.g. jmpabs).
+    size_t text = actual.find_first_not_of(' ', actual.find(' '));
+    EXPECT_EQ(actual.substr(text), c.expected);
+  }
+  // Opcodes that are #UD with REX2 are reported as unimplemented.
+  std::vector<uint8_t> undefined[] = {
+      {0xd5, 0x00, 0x0f, 0x38, 0x00, 0xc0},        // map 0 0x0F escape
+      {0xd5, 0x00, 0x40},                          // map 0 row 4
+      {0xd5, 0x00, 0x74, 0x00},                    // map 0 row 7 (jcc rel8)
+      {0xd5, 0x80, 0x84, 0x00, 0x00, 0x00, 0x00},  // map 1 row 8 (jcc rel32)
+      {0xd5, 0x80, 0x38, 0x00, 0xc0},              // map 1 row 3
+      {0xd5, 0x00, 0x66, 0x90},                    // prefix after REX2
+      {0xd5, 0x00, 0xc5, 0xf8, 0x77},              // VEX after REX2
+      {0xd5, 0x00, 0xd5, 0x00, 0x90},              // REX2 after REX2
+      // JMPABS with W=1, or with a 66/67/F2/F3 prefix.
+      {0xd5, 0x08, 0xa1, 0, 0, 0, 0, 0, 0, 0, 0},
+      {0x66, 0xd5, 0x00, 0xa1, 0, 0, 0, 0, 0, 0, 0, 0},
+      {0xf3, 0xd5, 0x00, 0xa1, 0, 0, 0, 0, 0, 0, 0, 0},
+      // F7 /1 is undefined; must not print a null mnemonic.
+      {0xf7, 0xc8, 0x00, 0x00, 0x00, 0x00},
+  };
+  for (std::vector<uint8_t>& bytes : undefined) {
+    disasm::Disassembler d(
+        converter, disasm::Disassembler::kContinueOnUnimplementedOpcode);
+    d.InstructionDecode(out_buffer, bytes.data());
+    EXPECT_TRUE(d.hit_unimplemented_opcode()) << out_buffer.data();
+  }
 }
 
 TEST_F(DisasmX64Test, DisasmX64) {
@@ -873,22 +961,27 @@ TEST_F(DisasmX64Test, DisasmX64CheckOutputSSE) {
   COMPARE("f3480f2a8c8b10270000 REX.W cvtsi2ss xmm1,[rbx+rcx*4+0x2710]",
           cvtqsi2ss(xmm1, Operand(rbx, rcx, times_4, 10000)));
   COMPARE("f3480f2aca           REX.W cvtsi2ss xmm1,rdx", cvtqsi2ss(xmm1, rdx));
-  COMPARE("f3480f5bc1           REX.W cvttps2dq xmm0,xmm1",
-          cvttps2dq(xmm0, xmm1));
-  COMPARE("f3480f5b848b10270000 REX.W cvttps2dq xmm0,[rbx+rcx*4+0x2710]",
+  COMPARE("f30f5bc1             cvttps2dq xmm0,xmm1", cvttps2dq(xmm0, xmm1));
+  COMPARE("f30f5b848b10270000   cvttps2dq xmm0,[rbx+rcx*4+0x2710]",
           cvttps2dq(xmm0, Operand(rbx, rcx, times_4, 10000)));
   COMPARE("0f28c1               movaps xmm0,xmm1", movaps(xmm0, xmm1));
   COMPARE("0f28848b10270000     movaps xmm0,[rbx+rcx*4+0x2710]",
           movaps(xmm0, Operand(rbx, rcx, times_4, 10000)));
-  COMPARE("66480f6f44240c       REX.W movdqa xmm0,[rsp+0xc]",
+  COMPARE("660f6f44240c         movdqa xmm0,[rsp+0xc]",
           movdqa(xmm0, Operand(rsp, 12)));
-  COMPARE("66480f7f44240c       REX.W movdqa [rsp+0xc],xmm0",
+  COMPARE("660f7f44240c         movdqa [rsp+0xc],xmm0",
           movdqa(Operand(rsp, 12), xmm0));
-  COMPARE("f3480f6f44240c       REX.W movdqu xmm0,[rsp+0xc]",
+  COMPARE("f30f6f44240c         movdqu xmm0,[rsp+0xc]",
           movdqu(xmm0, Operand(rsp, 12)));
-  COMPARE("f3480f7f44240c       REX.W movdqu [rsp+0xc],xmm0",
+  COMPARE("f30f7f44240c         movdqu [rsp+0xc],xmm0",
           movdqu(Operand(rsp, 12), xmm0));
-  COMPARE("f3480f6fc8           REX.W movdqu xmm1,xmm0", movdqu(xmm1, xmm0));
+  COMPARE("f30f6fc8             movdqu xmm1,xmm0", movdqu(xmm1, xmm0));
+  COMPARE("f3440f6fc1           movdqu xmm8,xmm1", movdqu(xmm8, xmm1));
+  COMPARE("f3410f6f4108         movdqu xmm0,[r9+0x8]",
+          movdqu(xmm0, Operand(r9, 8)));
+  COMPARE("f3450f5b08           cvttps2dq xmm9,[r8]",
+          cvttps2dq(xmm9, Operand(r8, 0)));
+  COMPARE("f3440f5bc1           cvttps2dq xmm8,xmm1", cvttps2dq(xmm8, xmm1));
   COMPARE("0f12e9               movhlps xmm5,xmm1", movhlps(xmm5, xmm1));
   COMPARE("440f12848b10270000   movlps xmm8,[rbx+rcx*4+0x2710]",
           movlps(xmm8, Operand(rbx, rcx, times_4, 10000)));
@@ -962,11 +1055,14 @@ TEST_F(DisasmX64Test, DisasmX64CheckOutputSSE2) {
           movupd(xmm0, Operand(rbx, rcx, times_4, 10000)));
   COMPARE("660f11848b10270000   movupd [rbx+rcx*4+0x2710],xmm0",
           movupd(Operand(rbx, rcx, times_4, 10000), xmm0));
-  COMPARE("66480f6f848b10270000 REX.W movdqa xmm0,[rbx+rcx*4+0x2710]",
+  COMPARE("660f6f848b10270000   movdqa xmm0,[rbx+rcx*4+0x2710]",
           movdqa(xmm0, Operand(rbx, rcx, times_4, 10000)));
-  COMPARE("66480f7f848b10270000 REX.W movdqa [rbx+rcx*4+0x2710],xmm0",
+  COMPARE("660f7f848b10270000   movdqa [rbx+rcx*4+0x2710],xmm0",
           movdqa(Operand(rbx, rcx, times_4, 10000), xmm0));
-  COMPARE("66480f7fc8           REX.W movdqa xmm0,xmm1", movdqa(xmm0, xmm1));
+  COMPARE("660f7fc8             movdqa xmm0,xmm1", movdqa(xmm0, xmm1));
+  COMPARE("66440f7fc9           movdqa xmm1,xmm9", movdqa(xmm1, xmm9));
+  COMPARE("66410f7f410c         movdqa [r9+0xc],xmm0",
+          movdqa(Operand(r9, 12), xmm0));
   COMPARE("660f2ec1             ucomisd xmm0,xmm1", ucomisd(xmm0, xmm1));
   COMPARE("66440f2e849310270000 ucomisd xmm8,[rbx+rdx*4+0x2710]",
           ucomisd(xmm8, Operand(rbx, rdx, times_4, 10000)));
@@ -1338,6 +1434,7 @@ TEST_F(DisasmX64Test, DisasmX64CheckOutputAVX) {
   COMPARE("c5fe7f848b10270000   vmovdqu [rbx+rcx*4+0x2710],ymm0",
           vmovdqu(Operand(rbx, rcx, times_4, 10000), ymm0));
   COMPARE("c5fe7fec             vmovdqu ymm4,ymm5", vmovdqu(ymm4, ymm5));
+  COMPARE("c5f877               vzeroupper", vzeroupper());
   COMPARE("c5e012cd             vmovhlps xmm1,xmm3,xmm5",
           vmovhlps(xmm1, xmm3, xmm5));
   COMPARE("c53012848b10270000   vmovlps xmm8,xmm9,[rbx+rcx*4+0x2710]",
@@ -1553,7 +1650,6 @@ TEST_F(DisasmX64Test, DisasmX64CheckOutputF16C) {
   }
 
   DisassemblerTester t;
-  std::string actual, exp;
   CpuFeatureScope scope(&t.assm_, F16C);
 
   COMPARE("c4e27d13c1           vcvtph2ps ymm0,xmm1", vcvtph2ps(ymm0, xmm1));
@@ -1718,6 +1814,32 @@ TEST_F(DisasmX64Test, DisasmX64CheckOutputAPX) {
   COMPARE_INSTR("poppq rax", poppq(rax));
   COMPARE_INSTR("poppq rcx", poppq(rcx));
 
+  // pushq/popq of EGPRs use REX2 with W=0 (no PPX hint).
+  COMPARE("d51050               pushq r16", pushq(r16));
+  COMPARE("d51150               pushq r24", pushq(r24));
+  COMPARE("d51058               popq r16", popq(r16));
+  COMPARE("d5115f               popq r31", popq(r31));
+  COMPARE("d51850               pushpq r16", pushpq(r16));
+  COMPARE("d5195f               poppq r31", poppq(r31));
+
+  // mov between base GPRs and EGPRs (register-direct form)
+  COMPARE("d5498bc0             movq r16,r8", movq(r16, r8));
+  COMPARE("d5488bc0             movq r16,rax", movq(r16, rax));
+  COMPARE("d5188bd0             movq rdx,r16", movq(rdx, r16));
+  COMPARE("d55d8bfc             movq r31,r28", movq(r31, r28));
+  COMPARE("d5408bc8             movl r17,rax", movl(r17, rax));
+  COMPARE("d5108bc0             movl rax,r16", movl(rax, r16));
+  COMPARE("d5558bf8             movl r31,r24", movl(r31, r24));
+
+  // mov with EGPRs in memory operands
+  COMPARE("d5788b44a108         movq r16,[r17+r20*4+0x8]",
+          movq(r16, Operand(r17, r20, times_4, 8)));
+  COMPARE("d55d8938             movq [r24],r31", movq(Operand(r24, 0), r31));
+
+  // Map 1 opcodes with EGPRs
+  COMPARE("d598c8               bswapq r16", bswapq(r16));
+  COMPARE("d59094c0             setzl r16l", setcc(equal, r16));
+
   // jmpabs (11 bytes, exceeds kHexOffset, use COMPARE with hex)
   COMPARE("d500a1f0debc9a78563412 jmpabs 0x123456789abcdef0",
           jmpabs(Immediate64(0x123456789abcdef0)));
@@ -1768,8 +1890,9 @@ TEST_F(DisasmX64Test, DisasmX64CheckOutputAPX) {
 
   // --- CMOVcc NDD (3-operand) ---
 
-  // cmovq with NDD: cmovzq ndd, reg, rm
-  COMPARE_INSTR("cmovzq rax,rdx,rcx", cmovq(equal, rax, rdx, rcx));
+  // cmovq with NDD: cmovzq ndd, reg, rm (ND=1, NF=0)
+  COMPARE("62f4fc1844d1         cmovzq rax,rdx,rcx",
+          cmovq(equal, rax, rdx, rcx));
   COMPARE_INSTR("cmovlq rax,rdx,rcx", cmovq(less, rax, rdx, rcx));
   // cmovl with NDD
   COMPARE_INSTR("cmovzl rax,rdx,rcx", cmovl(equal, rax, rdx, rcx));
@@ -1786,8 +1909,9 @@ TEST_F(DisasmX64Test, DisasmX64CheckOutputAPX) {
   // cfcmov 2-operand (reg, Operand): ND=0, NF=0
   COMPARE_INSTR("cfcmovzq rdx,[rbx]", cfcmovq(equal, rdx, Operand(rbx, 0)));
 
-  // cfcmov 2-operand (Operand, reg): ND=1, NF=0
-  COMPARE_INSTR("cfcmovzq [rbx],rdx", cfcmovq(equal, Operand(rbx, 0), rdx));
+  // cfcmov 2-operand (Operand, reg): ND=0, NF=1
+  COMPARE("62f4fc0c4413         cfcmovzq [rbx],rdx",
+          cfcmovq(equal, Operand(rbx, 0), rdx));
 
   // cfcmov 3-operand NDD (ndd, reg, reg): ND=1, NF=1
   COMPARE_INSTR("cfcmovzq rax,rdx,rcx", cfcmovq(equal, rax, rdx, rcx));
@@ -1894,6 +2018,62 @@ TEST_F(DisasmX64Test, DisasmX64CheckOutputAPX) {
   // Shift NDD with Operand
   COMPARE_INSTR("shlq rax,[rbx],0x6", shlq(rax, Operand(rbx, 0), Immediate(6)));
   COMPARE_INSTR("shlq rax,[rbx],cl", shlq_cl(rax, Operand(rbx, 0)));
+
+  // --- EVEX map 4 with r8..r15 (REX-range registers, no R4/X4/B4/V4) ---
+
+  COMPARE_INSTR("push2q r8,r15", push2q(r8, r15));
+  COMPARE_INSTR("pop2q r15,r8", pop2q(r15, r8));
+  COMPARE_INSTR("ccmpzq r9,r10", ccmpq(r9, r10, {}, equal));
+  COMPARE_INSTR("ccmpzq r11,[r12+r13*4+0x8]",
+                ccmpq(r11, Operand(r12, r13, times_4, 8), {}, equal));
+  COMPARE_INSTR("ctestzq r14,r8", ctestq(r8, r14, {}, equal));
+  COMPARE_INSTR("cmovzq r8,r9,r10", cmovq(equal, r8, r9, r10));
+  COMPARE_INSTR("addq r15,r14,r13", addq(r15, r14, r13));
+  COMPARE_INSTR("addq r8,rax,[r9+r12*2+0x8]",
+                addq(r8, rax, Operand(r9, r12, times_2, 8)));
+  COMPARE_INSTR("subq rax,r12,[rsp+r13*1+0x10]",
+                subq(rax, r12, Operand(rsp, r13, times_1, 16)));
+  COMPARE_INSTR("shlq r11,r12,0x6", shlq(r11, r12, Immediate(6)));
+
+  // --- EVEX map 4 with r16..r31 ---
+  // Register operands use R4 (reg), B4 (rm) and V4 (ndd); memory operands use
+  // B4 for the base and X4 (~EVEX.U) for the index.
+
+  COMPARE_INSTR("push2q r16,r17", push2q(r16, r17));
+  COMPARE_INSTR("push2pq r31,rcx", push2pq(r31, rcx));
+  COMPARE_INSTR("pop2q r16,r17", pop2q(r16, r17));
+  COMPARE_INSTR("pop2pq rbx,r31", pop2pq(rbx, r31));
+
+  COMPARE_INSTR("ccmpzq r16,r17", ccmpq(r16, r17, {}, equal));
+  COMPARE_INSTR("ccmpzq r24,0xc", ccmpq(r24, Immediate(12), {}, equal));
+  COMPARE_INSTR("ccmpzq r16,[r17+r20*4+0x8]",
+                ccmpq(r16, Operand(r17, r20, times_4, 8), {}, equal));
+  COMPARE_INSTR("ccmpzq [r25+r12*1+0x10],rcx",
+                ccmpq(Operand(r25, r12, times_1, 16), rcx, {}, equal));
+  COMPARE_INSTR("ctestzq r17,r31", ctestq(r31, r17, {}, equal));
+
+  COMPARE_INSTR("setzuz r16", setzucc(equal, r16));
+
+  COMPARE_INSTR("cmovzq r16,r17,r18", cmovq(equal, r16, r17, r18));
+  COMPARE_INSTR("cmovzq r31,rdx,[r24+r20*8+0x8]",
+                cmovq(equal, r31, rdx, Operand(r24, r20, times_8, 8)));
+  COMPARE_INSTR("cfcmovzq r16,r17", cfcmovq(equal, r16, r17));
+  COMPARE_INSTR("cfcmovzq [r17],r18", cfcmovq(equal, Operand(r17, 0), r18));
+
+  COMPARE_INSTR("addq r16,r17,r18", addq(r16, r17, r18));
+  COMPARE_INSTR("addq r31,r30,[r29+r28*2+0x8]",
+                addq(r31, r30, Operand(r29, r28, times_2, 8)));
+  COMPARE_INSTR("subl r20,rdx,r23", subl(r20, rdx, r23));
+  COMPARE_INSTR("andq rax,r19,rcx", andq(rax, r19, rcx));
+  COMPARE_INSTR("orq r16,rdx,r17", orq(r16, rdx, r17));
+  COMPARE_INSTR("xorq r16,r17,0x3", xorq(r16, r17, Immediate(3)));
+  COMPARE_INSTR("addq r24,[r16+0x8],0x3",
+                addq(r24, Operand(r16, 8), Immediate(3)));
+  COMPARE_INSTR("imulq r16,r17,r18", imulq(r16, r17, r18));
+  COMPARE_INSTR("negq r16,r17", negq(r16, r17));
+  COMPARE_INSTR("notq r31,[r20]", notq(r31, Operand(r20, 0)));
+  COMPARE_INSTR("shlq r16,r17,0x6", shlq(r16, r17, Immediate(6)));
+  COMPARE_INSTR("sarq r16,r17,cl", sarq_cl(r16, r17));
 }
 #endif  // V8_ENABLE_APX_F
 
@@ -1934,6 +2114,15 @@ TEST_F(DisasmX64Test, DisasmX64CheckOutputAVX10FP16) {
                 vaddph(xmm19, xmm18, Operand(r12, r13, times_2, 64)));
   COMPARE_INSTR("vaddph ymm19,ymm18,[r12+r13*2+0x80]",
                 vaddph(ymm19, ymm18, Operand(r12, r13, times_2, 128)));
+#ifdef V8_ENABLE_APX_F
+  // EGPR base/index: EVEX.B4 (byte1 bit 3) and EVEX.X4 (~EVEX.U).
+  COMPARE_INSTR("vaddph xmm3,xmm2,[r17+r20*4+0x40]",
+                vaddph(xmm3, xmm2, Operand(r17, r20, times_4, 64)));
+  COMPARE_INSTR("vaddph ymm19,ymm18,[r31+0x80]",
+                vaddph(ymm19, ymm18, Operand(r31, 128)));
+  COMPARE_INSTR("vaddph xmm3,xmm2,[rbx+r28*2+0x40]",
+                vaddph(xmm3, xmm2, Operand(rbx, r28, times_2, 64)));
+#endif  // V8_ENABLE_APX_F
   Label xmm_label, ymm_label;
   t.assm_.bind(&xmm_label);
   COMPARE_INSTR("vaddph xmm3,xmm2,[rip+0xfffffff6]",
@@ -2330,10 +2519,25 @@ TEST_F(DisasmX64Test, DisasmX64CheckOutputAVX10) {
   COMPARE_INSTR("vpternlogq ymm19,ymm18,ymm17,0xca",
                 vpternlogq(ymm19, ymm18, ymm17, 0xca));
   COMPARE_INSTR("vpternlogd xmm3{k1},xmm2,xmm1,0x33",
-                vpternlogd(xmm3, xmm2, xmm1, 0x33, Assembler::k1));
+                vpternlogd(xmm3, xmm2, xmm1, 0x33, KRegister::k1));
   COMPARE_INSTR(
       "vpternlogd xmm3{k1}{z},xmm2,xmm1,0x33",
-      vpternlogd(xmm3, xmm2, xmm1, 0x33, Assembler::k1, Assembler::kZeroing));
+      vpternlogd(xmm3, xmm2, xmm1, 0x33, KRegister::k1, Assembler::kZeroing));
+
+  // vcmpph: opmask destination, high registers, reg-mem, and an imm8 >= 16
+  // that has no pseudo-op name.
+  COMPARE_INSTR("vcmpph k1,xmm2,xmm1,(eq)",
+                vcmpph(KRegister::k1, xmm2, xmm1, 0x00));
+  COMPARE_INSTR("vcmpph k7,ymm18,ymm17,(le)",
+                vcmpph(KRegister::k7, ymm18, ymm17, 0x02));
+  COMPARE_INSTR("vcmpph k1,xmm2,[rbx+0x40],(lt)",
+                vcmpph(KRegister::k1, xmm2, Operand(rbx, 64), 0x01));
+  COMPARE_INSTR("vcmpph k1,xmm2,xmm1,0x1d",
+                vcmpph(KRegister::k1, xmm2, xmm1, 0x1d));
+
+  // vpmovm2w: low and high destination registers.
+  COMPARE_INSTR("vpmovm2w xmm2,k1", vpmovm2w(xmm2, KRegister::k1));
+  COMPARE_INSTR("vpmovm2w ymm18,k7", vpmovm2w(ymm18, KRegister::k7));
 }
 #endif  // V8_ENABLE_AVX10_1
 

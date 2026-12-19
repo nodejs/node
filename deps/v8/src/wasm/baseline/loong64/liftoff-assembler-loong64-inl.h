@@ -5,6 +5,8 @@
 #ifndef V8_WASM_BASELINE_LOONG64_LIFTOFF_ASSEMBLER_LOONG64_INL_H_
 #define V8_WASM_BASELINE_LOONG64_LIFTOFF_ASSEMBLER_LOONG64_INL_H_
 
+#include <iterator>
+
 #include "src/codegen/atomic-memory-order.h"
 #include "src/codegen/interface-descriptors-inl.h"
 #include "src/codegen/loong64/assembler-loong64-inl.h"
@@ -237,7 +239,7 @@ int LiftoffAssembler::PrepareStackFrame() {
   return offset;
 }
 
-void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
+void LiftoffAssembler::CallFrameSetupStub(int defined_function_index) {
 // The standard library used by gcc tryjobs does not consider `std::find` to be
 // `constexpr`, so wrap it in a `#ifdef __clang__` block.
 #ifdef __clang__
@@ -252,7 +254,7 @@ void LiftoffAssembler::CallFrameSetupStub(int declared_function_index) {
   // up the frame here.
   EnterFrame(StackFrame::WASM);
   LoadConstant(LiftoffRegister(kLiftoffFrameSetupFunctionReg),
-               WasmValue(declared_function_index));
+               WasmValue(defined_function_index));
   CallBuiltin(Builtin::kWasmLiftoffFrameSetup);
 }
 
@@ -337,15 +339,20 @@ void LiftoffAssembler::PatchPrepareStackFrame(
   patching_assembler.b(imm32 >> 2);
 
   // If the frame is bigger than the stack, we throw the stack overflow
-  // exception unconditionally. Thereby we can avoid the integer overflow
-  // check in the condition code.
+  // exception unconditionally.
   RecordComment("OOL: stack check for large frame");
   Label continuation;
   if (max_stack_space < v8_flags.stack_size * 1024) {
-    Register stack_limit = kScratchReg;
+    UseScratchRegisterScope temps(this);
+    Register stack_limit = temps.Acquire();
     LoadStackLimit(stack_limit, StackLimitKind::kRealStackLimit);
     Add_d(stack_limit, stack_limit, Operand(max_stack_space));
+    // A carry means that stack_limit + max_stack_space wrapped: skip the
+    // comparison and fall through to the stack overflow path.
+    Label carry;
+    Branch(&carry, ult, stack_limit, Operand(max_stack_space));
     Branch(&continuation, uge, sp, Operand(stack_limit));
+    bind(&carry);
   }
 
   if (v8_flags.wasm_growable_stacks) {
@@ -412,7 +419,7 @@ bool LiftoffAssembler::NeedsAlignment(ValueKind kind) {
   return kind == kS128 || is_reference(kind);
 }
 
-void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
+void LiftoffAssembler::CheckTierUp(int defined_func_index, int budget_used,
                                    Label* ool_label,
                                    const FreezeCacheState& frozen) {
   Register budget_array = kScratchReg;
@@ -427,7 +434,7 @@ void LiftoffAssembler::CheckTierUp(int declared_func_index, int budget_used,
        FieldMemOperand(instance_data,
                        WasmTrustedInstanceData::kTieringBudgetArrayOffset));
 
-  int budget_arr_offset = kInt32Size * declared_func_index;
+  int budget_arr_offset = kInt32Size * defined_func_index;
 
   Register budget = kScratchReg2;
   MemOperand budget_addr(budget_array, budget_arr_offset);
@@ -704,7 +711,9 @@ void LiftoffAssembler::AtomicLoad(LiftoffRegister dst, Register src_addr,
                                   Endianness /* endianness */) {
   DCHECK(memory_order == AtomicMemoryOrder::kSeqCst ||
          memory_order == AtomicMemoryOrder::kAcqRel);
-  int dbar_hint = memory_order == AtomicMemoryOrder::kSeqCst ? 0x10 : 0x14;
+  int dbar_hint = memory_order == AtomicMemoryOrder::kSeqCst
+                      ? Assembler::kDbarFull
+                      : Assembler::kDbarLoadAcquire;
   BlockTrampolinePoolScope block_trampoline_pool(this);
   UseScratchRegisterScope temps(this);
   MemOperand src_op =
@@ -766,7 +775,7 @@ void LiftoffAssembler::AtomicLoadTaggedPointer(Register dst, Register src_addr,
   if (memory_order != AtomicMemoryOrder::kSeqCst) {
     UNIMPLEMENTED();
   }
-  int dbar_hint = 0x10;
+  int dbar_hint = Assembler::kDbarFull;
   BlockTrampolinePoolScope block_trampoline_pool(this);
   MemOperand src_op = liftoff::GetMemOp(this, src_addr, offset_reg, offset_imm);
 
@@ -792,40 +801,62 @@ void LiftoffAssembler::AtomicStore(Register dst_addr, Register offset_reg,
                                    Endianness /* endianness */) {
   DCHECK(memory_order == AtomicMemoryOrder::kSeqCst ||
          memory_order == AtomicMemoryOrder::kAcqRel);
-  int dbar_hint = memory_order == AtomicMemoryOrder::kSeqCst ? 0x10 : 0x12;
   BlockTrampolinePoolScope block_trampoline_pool(this);
   UseScratchRegisterScope temps(this);
+
+  // A seq_cst store is a single full-barrier amswap; zero_reg discards the old
+  // value. Sub-word stores keep the barrier pair, as am* cannot mask.
+  if (memory_order == AtomicMemoryOrder::kSeqCst) {
+    switch (type.value()) {
+      case StoreType::kI32Store:
+      case StoreType::kI64Store32: {
+        Register addr = liftoff::CalculateActualAddress(
+            this, temps, dst_addr, offset_reg, offset_imm, i64_offset);
+        if (trapping_store_pc) *trapping_store_pc = pc_offset();
+        amswap_db_w(zero_reg, src.gp(), addr);
+        return;
+      }
+      case StoreType::kI64Store: {
+        Register addr = liftoff::CalculateActualAddress(
+            this, temps, dst_addr, offset_reg, offset_imm, i64_offset);
+        if (trapping_store_pc) *trapping_store_pc = pc_offset();
+        amswap_db_d(zero_reg, src.gp(), addr);
+        return;
+      }
+      default:
+        break;
+    }
+  }
+
   MemOperand dst_op =
       liftoff::GetMemOp(this, dst_addr, offset_reg, offset_imm, i64_offset);
-
+  dbar(Assembler::kDbarStoreRelease);
   switch (type.value()) {
     case StoreType::kI64Store8:
     case StoreType::kI32Store8: {
-      dbar(dbar_hint);
       St_b(src.gp(), dst_op, reinterpret_cast<int*>(trapping_store_pc));
       break;
     }
     case StoreType::kI64Store16:
     case StoreType::kI32Store16: {
-      dbar(dbar_hint);
       St_h(src.gp(), dst_op, reinterpret_cast<int*>(trapping_store_pc));
       break;
     }
     case StoreType::kI64Store32:
     case StoreType::kI32Store: {
-      dbar(dbar_hint);
       St_w(src.gp(), dst_op, reinterpret_cast<int*>(trapping_store_pc));
       break;
     }
     case StoreType::kI64Store: {
-      dbar(dbar_hint);
       St_d(src.gp(), dst_op, reinterpret_cast<int*>(trapping_store_pc));
       break;
     }
     default:
       UNREACHABLE();
   }
-  if (memory_order == AtomicMemoryOrder::kSeqCst) dbar(dbar_hint);
+  if (memory_order == AtomicMemoryOrder::kSeqCst) {
+    dbar(Assembler::kDbarSucceeding);
+  }
   DCHECK_IMPLIES(trapping_store_pc != nullptr,
                  Instruction::At(reinterpret_cast<uint8_t*>(*trapping_store_pc +
                                                             buffer_start_))
@@ -841,19 +872,13 @@ void LiftoffAssembler::AtomicStoreTaggedPointer(
   if (memory_order != AtomicMemoryOrder::kSeqCst) {
     UNIMPLEMENTED();
   }
-  int dbar_hint = 0x10;
   BlockTrampolinePoolScope block_trampoline_pool(this);
   MemOperand dst_op = liftoff::GetMemOp(this, dst_addr, offset_reg, offset_imm);
 
-  if (COMPRESS_POINTERS_BOOL) {
-    dbar(dbar_hint);
-    St_w(src, dst_op, reinterpret_cast<int*>(trapping_store_pc));
-    dbar(dbar_hint);
-  } else {
-    dbar(dbar_hint);
-    St_d(src, dst_op, reinterpret_cast<int*>(trapping_store_pc));
-    dbar(dbar_hint);
-  }
+  // A seq_cst store becomes a single amswap_db; it carries the full barrier
+  // and also handles the index register of {dst_op}.
+  AtomicStoreTaggedField(src, dst_op,
+                         reinterpret_cast<int*>(trapping_store_pc));
   DCHECK_IMPLIES(trapping_store_pc != nullptr,
                  Instruction::At(reinterpret_cast<uint8_t*>(*trapping_store_pc +
                                                             buffer_start_))
@@ -883,6 +908,9 @@ void LiftoffAssembler::AtomicStoreTaggedPointer(
   bind(&exit);
 }
 
+// LL and SC already carry memory-barrier semantics, so no barrier is needed
+// before the loop. A CAS can fail without executing the SC, which drops the
+// acquire part, hence the explicit acquire barrier at the end of the CAS loops.
 #define ASSEMBLE_ATOMIC_BINOP_EXT(load_linked, store_conditional, size, \
                                   bin_instr, aligned)                   \
   do {                                                                  \
@@ -890,7 +918,6 @@ void LiftoffAssembler::AtomicStoreTaggedPointer(
     andi(temp3, temp0, aligned);                                        \
     Sub_d(temp0, temp0, Operand(temp3));                                \
     slli_w(temp3, temp3, 3);                                            \
-    dbar(0);                                                            \
     bind(&binop);                                                       \
     load_linked(temp1, MemOperand(temp0, 0),                            \
                 reinterpret_cast<int*>(trapping_load_pc));              \
@@ -899,7 +926,6 @@ void LiftoffAssembler::AtomicStoreTaggedPointer(
     InsertBits(temp1, temp2, temp3, size);                              \
     store_conditional(temp1, MemOperand(temp0, 0));                     \
     BranchShort(&binop, eq, temp1, Operand(zero_reg));                  \
-    dbar(0);                                                            \
   } while (0)
 
 #define ATOMIC_BINOP_CASE(name, inst32, inst64, opcode)                        \
@@ -935,7 +961,9 @@ void LiftoffAssembler::AtomicStoreTaggedPointer(
         ASSEMBLE_ATOMIC_BINOP_EXT(Ll_w, Sc_w, 16, inst32, 3);                  \
         break;                                                                 \
       case StoreType::kI64Store32:                                             \
-        ASSEMBLE_ATOMIC_BINOP_EXT(Ll_d, Sc_d, 32, inst64, 7);                  \
+        if (trapping_load_pc) *trapping_load_pc = pc_offset();                 \
+        am##opcode##_db_w(result.gp(), value.gp(), temp0);                     \
+        Bstrpick_d(result.gp(), result.gp(), 31, 0);                           \
         break;                                                                 \
       case StoreType::kI32Store:                                               \
         if (trapping_load_pc) *trapping_load_pc = pc_offset();                 \
@@ -991,7 +1019,10 @@ void LiftoffAssembler::AtomicSub(Register dst_addr, Register offset_reg,
       ASSEMBLE_ATOMIC_BINOP_EXT(Ll_w, Sc_w, 16, Sub_w, 3);
       break;
     case StoreType::kI64Store32:
-      ASSEMBLE_ATOMIC_BINOP_EXT(Ll_d, Sc_d, 32, Sub_d, 7);
+      Sub_w(temp2, zero_reg, value.gp());
+      if (trapping_load_pc) *trapping_load_pc = pc_offset();
+      amadd_db_w(result.gp(), temp2, temp0);
+      Bstrpick_d(result.gp(), result.gp(), 31, 0);
       break;
     case StoreType::kI32Store:
       Sub_w(temp2, zero_reg, value.gp());
@@ -1021,7 +1052,6 @@ void LiftoffAssembler::AtomicSub(Register dst_addr, Register offset_reg,
     andi(temp1, temp0, aligned);                                             \
     Sub_d(temp0, temp0, Operand(temp1));                                     \
     slli_w(temp1, temp1, 3);                                                 \
-    dbar(0);                                                                 \
     bind(&exchange);                                                         \
     load_linked(temp2, MemOperand(temp0, 0),                                 \
                 reinterpret_cast<int*>(trapping_load_pc));                   \
@@ -1029,7 +1059,6 @@ void LiftoffAssembler::AtomicSub(Register dst_addr, Register offset_reg,
     InsertBits(temp2, value.gp(), temp1, size);                              \
     store_conditional(temp2, MemOperand(temp0, 0));                          \
     BranchShort(&exchange, eq, temp2, Operand(zero_reg));                    \
-    dbar(0);                                                                 \
   } while (0)
 
 void LiftoffAssembler::AtomicExchange(
@@ -1063,7 +1092,9 @@ void LiftoffAssembler::AtomicExchange(
       ASSEMBLE_ATOMIC_EXCHANGE_INTEGER_EXT(Ll_w, Sc_w, 16, 3);
       break;
     case StoreType::kI64Store32:
-      ASSEMBLE_ATOMIC_EXCHANGE_INTEGER_EXT(Ll_d, Sc_d, 32, 7);
+      if (trapping_load_pc) *trapping_load_pc = pc_offset();
+      amswap_db_w(result.gp(), value.gp(), temp0);
+      Bstrpick_d(result.gp(), result.gp(), 31, 0);
       break;
     case StoreType::kI32Store:
       if (trapping_load_pc) *trapping_load_pc = pc_offset();
@@ -1135,7 +1166,6 @@ void LiftoffAssembler::AtomicExchangeTaggedPointer(
   do {                                                              \
     Label compareExchange;                                          \
     Label exit;                                                     \
-    dbar(0);                                                        \
     bind(&compareExchange);                                         \
     load_linked(result.gp(), MemOperand(temp0, 0),                  \
                 reinterpret_cast<int*>(trapping_load_pc));          \
@@ -1144,7 +1174,7 @@ void LiftoffAssembler::AtomicExchangeTaggedPointer(
     store_conditional(temp2, MemOperand(temp0, 0));                 \
     BranchShort(&compareExchange, eq, temp2, Operand(zero_reg));    \
     bind(&exit);                                                    \
-    dbar(0);                                                        \
+    dbar(Assembler::kDbarLoadAcquire);                              \
   } while (0)
 
 #define ASSEMBLE_ATOMIC_COMPARE_EXCHANGE_INTEGER_EXT(            \
@@ -1155,18 +1185,17 @@ void LiftoffAssembler::AtomicExchangeTaggedPointer(
     andi(temp1, temp0, aligned);                                 \
     Sub_d(temp0, temp0, Operand(temp1));                         \
     slli_w(temp1, temp1, 3);                                     \
-    dbar(0);                                                     \
+    ExtractBits(temp3, expected_reg, zero_reg, size, false);     \
     bind(&compareExchange);                                      \
     load_linked(temp2, MemOperand(temp0, 0),                     \
                 reinterpret_cast<int*>(trapping_load_pc));       \
     ExtractBits(result.gp(), temp2, temp1, size, false);         \
-    ExtractBits(temp2, expected_reg, zero_reg, size, false);     \
-    BranchShort(&exit, ne, temp2, Operand(result.gp()));         \
+    BranchShort(&exit, ne, temp3, Operand(result.gp()));         \
     InsertBits(temp2, new_value.gp(), temp1, size);              \
     store_conditional(temp2, MemOperand(temp0, 0));              \
     BranchShort(&compareExchange, eq, temp2, Operand(zero_reg)); \
     bind(&exit);                                                 \
-    dbar(0);                                                     \
+    dbar(Assembler::kDbarLoadAcquire);                           \
   } while (0)
 
 void LiftoffAssembler::AtomicCompareExchange(
@@ -1178,8 +1207,17 @@ void LiftoffAssembler::AtomicCompareExchange(
   if (offset_reg != no_reg) pinned.set(offset_reg);
   Register expected_reg = expected.gp();
   Register temp0 = pinned.set(GetUnusedRegister(kGpReg, pinned)).gp();
-  Register temp1 = pinned.set(GetUnusedRegister(kGpReg, pinned)).gp();
+  Register temp1 = no_reg;
   Register temp2 = pinned.set(GetUnusedRegister(kGpReg, pinned)).gp();
+  Register temp3 = no_reg;
+  if (type.value() != StoreType::kI64Store) {
+    // Everyone but I64Store needs |temp1|.
+    temp1 = pinned.set(GetUnusedRegister(kGpReg, pinned)).gp();
+    if (type.value() != StoreType::kI32Store) {
+      // Everyone but I{64,32}Store needs |temp3|.
+      temp3 = pinned.set(GetUnusedRegister(kGpReg, pinned)).gp();
+    }
+  }
   MemOperand dst_op =
       liftoff::GetMemOp(this, dst_addr, offset_reg, offset_imm, i64_offset);
   Add_d(temp0, dst_op.base(), dst_op.offset());
@@ -1281,14 +1319,16 @@ void LiftoffAssembler::AtomicCompareExchangeTaggedPointer(
   }
 
   bind(&exit);
-  dbar(0x14);
+  dbar(Assembler::kDbarLoadAcquire);
   if constexpr (COMPRESS_POINTERS_BOOL) {
     Bstrpick_d(result.gp(), result.gp(), 31, 0);
     Or(result.gp(), result.gp(), kPtrComprCageBaseRegister);
   }
 }
 
-void LiftoffAssembler::AtomicFence(AtomicMemoryOrder /*order*/) { dbar(0x10); }
+void LiftoffAssembler::AtomicFence(AtomicMemoryOrder /*order*/) {
+  dbar(Assembler::kDbarFull);
+}
 
 void LiftoffAssembler::Pause() { ibar(0); }
 
@@ -1875,7 +1915,7 @@ void LiftoffAssembler::emit_i64_rol(LiftoffRegister dst, LiftoffRegister src,
 }
 void LiftoffAssembler::emit_i64_roli(LiftoffRegister dst, LiftoffRegister src,
                                      int32_t amount) {
-  rotri_d(dst.gp(), src.gp(), (64 - amount) & 63);
+  rotri_d(dst.gp(), src.gp(), (64 - (amount & 63)) & 63);
 }
 
 void LiftoffAssembler::emit_u32_to_uintptr(Register dst, Register src) {
@@ -2494,19 +2534,9 @@ void LiftoffAssembler::LoadTransform(LiftoffRegister dst, Register src_addr,
     }
   } else {
     DCHECK_EQ(LoadTransformationKind::kSplat, transform);
-    if (memtype == MachineType::Int8()) {
-      Ld_b(scratch, src_op, reinterpret_cast<int*>(trapping_load_pc));
-      vreplgr2vr_b(dstReg, scratch);
-    } else if (memtype == MachineType::Int16()) {
-      Ld_h(scratch, src_op, reinterpret_cast<int*>(trapping_load_pc));
-      vreplgr2vr_h(dstReg, scratch);
-    } else if (memtype == MachineType::Int32()) {
-      Ld_w(scratch, src_op, reinterpret_cast<int*>(trapping_load_pc));
-      vreplgr2vr_w(dstReg, scratch);
-    } else if (memtype == MachineType::Int64()) {
-      Ld_d(scratch, src_op, reinterpret_cast<int*>(trapping_load_pc));
-      vreplgr2vr_d(dstReg, scratch);
-    }
+    MacroAssembler::LoadSplat(
+        LoadStoreLaneParams(memtype.representation(), 0).sz, dstReg, src_op,
+        reinterpret_cast<int*>(trapping_load_pc));
   }
 }
 
@@ -2916,12 +2946,9 @@ void LiftoffAssembler::emit_f64x2_le(LiftoffRegister dst, LiftoffRegister lhs,
 void LiftoffAssembler::emit_s128_const(LiftoffRegister dst,
                                        const uint8_t imms[16]) {
   VRegister dstReg = dst.fp().toV();
-  uint64_t vals[2];
+  int64_t vals[2];
   memcpy(vals, imms, sizeof(vals));
-  li(kScratchReg, vals[0]);
-  vinsgr2vr_d(dstReg, kScratchReg, 0);
-  li(kScratchReg, vals[1]);
-  vinsgr2vr_d(dstReg, kScratchReg, 1);
+  Vmove(dstReg, vals);
 }
 
 void LiftoffAssembler::emit_s128_not(LiftoffRegister dst, LiftoffRegister src) {
@@ -4429,7 +4456,7 @@ void LiftoffAssembler::CallC(const std::initializer_list<VarState> args_list,
   // stack.
 
   // Execute the parallel register move for register parameters.
-  DCHECK_GE(arraysize(kCArgRegs), num_args);
+  DCHECK_GE(std::size(kCArgRegs), num_args);
   const VarState* const args = args_list.begin();
   ParallelMove parallel_move{this};
   for (int reg_arg = 0; reg_arg < num_args; ++reg_arg) {

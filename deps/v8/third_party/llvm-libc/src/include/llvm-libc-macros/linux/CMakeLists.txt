@@ -167,9 +167,23 @@ add_header(
 )
 
 add_header(
+  sys_swap_macros
+  HDR
+    sys-swap-macros.h
+)
+
+add_header(
   sys_time_macros
   HDR
     sys-time-macros.h
+)
+
+add_header(
+  sys_timerfd_macros
+  HDR
+    sys-timerfd-macros.h
+  DEPENDS
+    .fcntl_macros
 )
 
 add_header(
@@ -188,4 +202,10 @@ add_header(
   termios_macros
   HDR
     termios-macros.h
+)
+
+add_header(
+  stdio_macros
+  HDR
+    stdio-macros.h
 )

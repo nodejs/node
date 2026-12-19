@@ -282,7 +282,7 @@ Running test: testScopesPaused
     }
     [1] : {
         callFrameId : <callFrameId>
-        canBeRestarted : true
+        canBeRestarted : false
         functionLocation : {
             columnNumber : 2
             lineNumber : 11
@@ -560,7 +560,7 @@ Running test: testScopesPaused
     }
     [1] : {
         callFrameId : <callFrameId>
-        canBeRestarted : true
+        canBeRestarted : false
         functionLocation : {
             columnNumber : 2
             lineNumber : 11
@@ -838,7 +838,7 @@ Running test: testScopesPaused
     }
     [1] : {
         callFrameId : <callFrameId>
-        canBeRestarted : true
+        canBeRestarted : false
         functionLocation : {
             columnNumber : 2
             lineNumber : 11
@@ -1190,7 +1190,7 @@ Running test: testScopesPaused
     }
     [2] : {
         callFrameId : <callFrameId>
-        canBeRestarted : true
+        canBeRestarted : false
         functionLocation : {
             columnNumber : 2
             lineNumber : 11

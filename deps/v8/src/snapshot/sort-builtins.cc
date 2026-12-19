@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <fstream>
 
+#include "src/base/numerics/safe_conversions.h"
 #include "src/snapshot/embedded/embedded-data-inl.h"
 #include "src/snapshot/embedded/embedded-data.h"
 
@@ -21,7 +22,8 @@ Cluster::Cluster(uint32_t density, uint32_t size, Builtin target,
   sorter_->builtin_cluster_map_[target] = this;
 }
 
-BuiltinsSorter::BuiltinsSorter() {}
+BuiltinsSorter::BuiltinsSorter(BuiltinsCallGraph* call_graph)
+    : call_graph_profile_(call_graph) {}
 
 BuiltinsSorter::~BuiltinsSorter() {
   for (Cluster* cls : clusters_) {
@@ -30,9 +32,10 @@ BuiltinsSorter::~BuiltinsSorter() {
 }
 
 void Cluster::Merge(Cluster* other) {
+  CHECK_NE(this, other);
   for (Builtin builtin : other->targets_) {
     targets_.push_back(builtin);
-    sorter_->builtin_cluster_map_.emplace(builtin, this);
+    sorter_->builtin_cluster_map_[builtin] = this;
   }
   density_ = static_cast<uint32_t>(
       (time_approximation() + other->time_approximation()) /
@@ -51,7 +54,8 @@ void BuiltinsSorter::InitializeClusters() {
   for (uint32_t i = 0; i < static_cast<uint32_t>(builtin_size_.size()); i++) {
     Builtin id = Builtins::FromInt(i);
     Builtins::Kind kind = Builtins::KindOf(id);
-    if (kind == Builtins::Kind::ASM || kind == Builtins::Kind::CPP) {
+    if (kind == Builtins::Kind::CPP ||
+        (kind == Builtins::Kind::ASM && asm_callers_.count(id) == 0)) {
       // CHECK there is no data for execution count for non TurboFan compiled
       // builtin.
       CHECK_EQ(builtin_density_map_[id], 0);
@@ -77,50 +81,57 @@ Builtin BuiltinsSorter::FindBestPredecessorOf(Builtin callee) {
   for (auto caller_it = call_graph_.begin(); caller_it != call_graph_.end();
        caller_it++) {
     Builtin caller = caller_it->first;
+    if (caller == callee) continue;
     const CallProbabilities& callees_prob = caller_it->second;
-    if (callees_prob.count(callee) > 0) {
-      int32_t incoming_prob = callees_prob.at(callee).incoming_;
-      if (incoming_prob == -1) {
-        // We dont want to merge any cluster with -1 prob, because it means it's
-        // either a non TurboFan compiled builtin or its execution count too
-        // small.
-        continue;
-      }
-      if (bestPred == Builtin::kNoBuiltinId || incoming_prob > bestProb) {
-        bestPred = caller;
-        bestProb = incoming_prob;
-      }
-    }
+    auto it = callees_prob.find(callee);
+    if (it == callees_prob.end()) continue;
 
-    if (bestProb < kMinEdgeProbabilityThreshold ||
-        bestPred == Builtin::kNoBuiltinId) {
+    int32_t incoming_prob = it->second.incoming_;
+    if (incoming_prob == -1) {
+      // We dont want to merge any cluster with -1 prob, because it means it's
+      // either a non TurboFan compiled builtin or its execution count too
+      // small.
       continue;
     }
-
-    Cluster* predCls = builtin_cluster_map_[bestPred];
-    Cluster* succCls = builtin_cluster_map_[callee];
-
-    // Don't merge if the caller and callee are already in same cluster.
-    if (predCls == succCls) continue;
-    // Don't merge clusters if the combined size is too big.
-    if (predCls->size_ + succCls->size_ > kMaxClusterSize) continue;
-    if (predCls->density_ == 0) {
-      // Some density of cluster after normalized may be 0, in that case we dont
-      // merge them.
-      continue;
+    if (bestPred == Builtin::kNoBuiltinId || incoming_prob > bestProb) {
+      bestPred = caller;
+      bestProb = incoming_prob;
     }
-    CHECK(predCls->size_);
+  }
 
-    uint32_t new_density = static_cast<uint32_t>(
-        (predCls->time_approximation() + succCls->time_approximation()) /
-        (predCls->size_ + succCls->size_));
+  // The checks below apply to the most likely predecessor only. If it is
+  // rejected, the callee is not merged.
+  if (bestPred == Builtin::kNoBuiltinId ||
+      bestProb < kMinEdgeProbabilityThreshold) {
+    return Builtin::kNoBuiltinId;
+  }
 
-    // Don't merge clusters if the new merged density is lower too many times
-    // than current cluster, to avoid a huge dropping in cluster density, it
-    // will harm locality of builtins.
-    if (predCls->density_ / kMaxDensityDecreaseThreshold > new_density) {
-      continue;
-    }
+  Cluster* predCls = builtin_cluster_map_[bestPred];
+  Cluster* succCls = builtin_cluster_map_[callee];
+
+  // Don't merge if the caller and callee are already in same cluster.
+  if (predCls == succCls) return Builtin::kNoBuiltinId;
+  // Don't merge clusters if the combined size is too big.
+  if (predCls->size_ + succCls->size_ > kMaxClusterSize) {
+    return Builtin::kNoBuiltinId;
+  }
+  if (predCls->density_ == 0) {
+    // Some density of cluster after normalized may be 0, in that case we dont
+    // merge them.
+    return Builtin::kNoBuiltinId;
+  }
+  CHECK(predCls->size_);
+
+  uint64_t merged_time =
+      predCls->time_approximation() + succCls->time_approximation();
+  uint64_t merged_size = predCls->size_ + succCls->size_;
+
+  // Don't merge clusters if the new merged density is lower too many times
+  // than current cluster, to avoid a huge dropping in cluster density, it
+  // will harm locality of builtins. Cross-multiplied to avoid truncation.
+  if (uint64_t{predCls->density_} * merged_size >
+      uint64_t{kMaxDensityDecreaseThreshold} * merged_time) {
+    return Builtin::kNoBuiltinId;
   }
 
   return bestPred;
@@ -173,7 +184,7 @@ void BuiltinsSorter::ProcessBlockCountLineInfo(
   CHECK(std::getline(line_stream, caller_name, ','));
   Builtin caller_id = name2id[caller_name];
 
-  BuiltinsCallGraph* profiler = BuiltinsCallGraph::Get();
+  BuiltinsCallGraph* profiler = call_graph_profile_;
 
   char* end = nullptr;
   errno = 0;
@@ -204,6 +215,15 @@ void BuiltinsSorter::ProcessBlockCountLineInfo(
       // If the line of block density make sense (means it contain call to
       // other builtins in this block).
       for (const auto& callee_id : block_callees->at(block_id)) {
+        if (Builtins::KindOf(callee_id) == Builtins::Kind::ASM) {
+          // The edge is added in AddAsmBuiltinsToCallGraph, once the counts
+          // of all calling blocks are known.
+          if (normalized_count > 0) {
+            asm_callers_[callee_id][caller_id] += normalized_count;
+          }
+          continue;
+        }
+
         if (caller_density != 0) {
           outgoing_prob = normalized_count * 100 / caller_density;
         } else {
@@ -293,6 +313,32 @@ void BuiltinsSorter::InitializeCallGraph(const char* profiling_file,
       ProcessBlockCountLineInfo(line_stream, name2id);
     } else if (token == kBuiltinDensityMarker) {
       ProcessBuiltinDensityLineInfo(line_stream, name2id);
+    }
+  }
+  AddAsmBuiltinsToCallGraph();
+}
+
+void BuiltinsSorter::AddAsmBuiltinsToCallGraph() {
+  for (const auto& [callee, callers] : asm_callers_) {
+    uint64_t total = 0;
+    for (const auto& [caller, count] : callers) total += count;
+    // The sum may exceed the density of any profiled builtin.
+    bool inserted = builtin_density_map_
+                        .emplace(callee, base::saturated_cast<uint32_t>(total))
+                        .second;
+    CHECK(inserted);
+
+    for (const auto& [caller, count] : callers) {
+      uint32_t caller_density = builtin_density_map_.at(caller);
+      // As for profiled callees, a caller density of 0 is a normalization
+      // artifact.
+      int32_t outgoing_prob =
+          caller_density != 0
+              ? base::saturated_cast<int32_t>(count * 100 / caller_density)
+              : 100;
+      int32_t incoming_prob = static_cast<int32_t>(count * 100 / total);
+      call_graph_[caller].emplace(
+          callee, CallProbability(incoming_prob, outgoing_prob));
     }
   }
 }

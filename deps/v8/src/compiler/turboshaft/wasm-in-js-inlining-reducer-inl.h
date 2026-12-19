@@ -20,9 +20,11 @@
 #include "src/wasm/decoder.h"
 #include "src/wasm/function-body-decoder-impl.h"
 #include "src/wasm/turboshaft-graph-interface-inl.h"
+#include "src/wasm/wasm-debug.h"
 #include "src/wasm/wasm-module.h"
 #include "src/wasm/wasm-objects-inl.h"
 #include "src/wasm/wasm-opcodes-inl.h"
+#include "src/wasm/wasm-subtyping.h"
 
 namespace v8::internal::compiler::turboshaft {
 
@@ -119,9 +121,12 @@ class WasmInJSInliningReducer : public Next {
                 js_context, frame_state.value(),
                 descriptor->js_wasm_call_parameters->shared_fct_info());
         inlined_function_data = {
-            native_module, func_idx, wasm_inlined_frame_state,
+            native_module,
+            func_idx,
+            wasm_inlined_frame_state,
             descriptor->js_wasm_call_parameters->shared_fct_info().object(),
-            call_pos};
+            call_pos,
+            descriptor->js_wasm_call_parameters->has_break_on_entry()};
       }
 
       // The JS-to-Wasm wrapper is always inlined at this point, because the
@@ -329,6 +334,8 @@ class WasmInJsInliningInterface {
     switch (opcode) {
       case wasm::kExprI32Eqz:
         return __ Word32Equal(arg, 0);
+      case wasm::kExprI64Eqz:
+        return __ Word64Equal(arg, 0);
       case wasm::kExprF32Abs:
         return __ Float32Abs(arg);
       case wasm::kExprF32Neg:
@@ -357,12 +364,38 @@ class WasmInJsInliningInterface {
         return __ BitcastWord32ToFloat32(arg);
       case wasm::kExprI32ReinterpretF32:
         return __ BitcastFloat32ToWord32(arg);
+      case wasm::kExprI32ConvertI64:
+        return __ TruncateWord64ToWord32(arg);
+      case wasm::kExprI64SConvertI32:
+        return __ ChangeInt32ToInt64(arg);
+      case wasm::kExprI64UConvertI32:
+        return __ ChangeUint32ToUint64(arg);
+      case wasm::kExprF64ReinterpretI64:
+        return __ BitcastWord64ToFloat64(arg);
+      case wasm::kExprI64ReinterpretF64:
+        return __ BitcastFloat64ToWord64(arg);
+      case wasm::kExprF32SConvertI64:
+        return __ ChangeInt64ToFloat32(arg);
+      case wasm::kExprF32UConvertI64:
+        return __ ChangeUint64ToFloat32(arg);
+      case wasm::kExprF64SConvertI64:
+        return __ ChangeInt64ToFloat64(arg);
+      case wasm::kExprF64UConvertI64:
+        return __ ChangeUint64ToFloat64(arg);
       case wasm::kExprI32Clz:
         return __ Word32CountLeadingZeros(arg);
+      case wasm::kExprI64Clz:
+        return __ Word64CountLeadingZeros(arg);
       case wasm::kExprI32SExtendI8:
         return __ Word32SignExtend8(arg);
       case wasm::kExprI32SExtendI16:
         return __ Word32SignExtend16(arg);
+      case wasm::kExprI64SExtendI8:
+        return __ Word64SignExtend8(arg);
+      case wasm::kExprI64SExtendI16:
+        return __ Word64SignExtend16(arg);
+      case wasm::kExprI64SExtendI32:
+        return __ Word64SignExtendLower32(arg);
       case wasm::kExprRefIsNull:
         return __ IsNull(arg, input_type);
       case wasm::kExprRefAsNonNull:
@@ -377,21 +410,10 @@ class WasmInJsInliningInterface {
         return __ ExternConvertAny(arg, input_type.is_nullable());
 
       // We currently don't support operations that:
-      // - could trap,
-      // - call a builtin,
-      // - need the instance,
-      // - require later Int64Lowering (which is currently only compatible with
-      //   the Wasm pipeline).
-      case wasm::kExprI32ConvertI64:
-      case wasm::kExprI64SConvertI32:
-      case wasm::kExprI64UConvertI32:
-      case wasm::kExprF64ReinterpretI64:
-      case wasm::kExprI64ReinterpretF64:
-      case wasm::kExprI64Clz:
-      case wasm::kExprI64Eqz:
-      case wasm::kExprI64SExtendI8:
-      case wasm::kExprI64SExtendI16:
-      case wasm::kExprI64SExtendI32:
+      // - need explicit NaN/range checks for trapping float-to-int conversions,
+      // - need NaN/overflow handling for saturating float-to-int conversions,
+      // - or may call C helpers for ctz/popcount or floating-point rounding
+      //   when the target lacks native support.
       case wasm::kExprI32SConvertF32:
       case wasm::kExprI32UConvertF32:
       case wasm::kExprI32SConvertF64:
@@ -420,10 +442,6 @@ class WasmInJsInliningInterface {
       case wasm::kExprF64NearestInt:
       case wasm::kExprI64Ctz:
       case wasm::kExprI64Popcnt:
-      case wasm::kExprF32SConvertI64:
-      case wasm::kExprF32UConvertI64:
-      case wasm::kExprF64SConvertI64:
-      case wasm::kExprF64UConvertI64:
         // Not supported, but we are aware of it. Bailout below.
         break;
 
@@ -467,7 +485,7 @@ class WasmInJsInliningInterface {
           return __ Word32RotateLeft(lhs, __ Word32BitwiseAnd(rhs, 0x1f));
         } else {
           return __ Word32RotateRight(
-              lhs, __ Word32Sub(32, __ Word32BitwiseAnd(rhs, 0x1f)));
+              lhs, __ Word32BitwiseAnd(__ Word32Sub(0, rhs), 0x1f));
         }
       case wasm::kExprI32Eq:
         return __ Word32Equal(lhs, rhs);
@@ -490,14 +508,63 @@ class WasmInJsInliningInterface {
       case wasm::kExprI32GeU:
         return __ Uint32LessThanOrEqual(rhs, lhs);
 
-      case wasm::kExprF32CopySign: {
-        V<Word32> lhs_without_sign =
-            __ Word32BitwiseAnd(__ BitcastFloat32ToWord32(lhs), 0x7fffffff);
-        V<Word32> rhs_sign =
-            __ Word32BitwiseAnd(__ BitcastFloat32ToWord32(rhs), 0x80000000);
-        return __ BitcastWord32ToFloat32(
-            __ Word32BitwiseOr(lhs_without_sign, rhs_sign));
-      }
+      case wasm::kExprI64Add:
+        return __ Word64Add(lhs, rhs);
+      case wasm::kExprI64Sub:
+        return __ Word64Sub(lhs, rhs);
+      case wasm::kExprI64Mul:
+        return __ Word64Mul(lhs, rhs);
+      case wasm::kExprI64And:
+        return __ Word64BitwiseAnd(lhs, rhs);
+      case wasm::kExprI64Ior:
+        return __ Word64BitwiseOr(lhs, rhs);
+      case wasm::kExprI64Xor:
+        return __ Word64BitwiseXor(lhs, rhs);
+      case wasm::kExprI64Shl:
+        // If possible, the bitwise-and gets optimized away later.
+        return __ Word64ShiftLeft(
+            lhs, __ Word32BitwiseAnd(__ TruncateWord64ToWord32(rhs), 0x3f));
+      case wasm::kExprI64ShrS:
+        return __ Word64ShiftRightArithmetic(
+            lhs, __ Word32BitwiseAnd(__ TruncateWord64ToWord32(rhs), 0x3f));
+      case wasm::kExprI64ShrU:
+        return __ Word64ShiftRightLogical(
+            lhs, __ Word32BitwiseAnd(__ TruncateWord64ToWord32(rhs), 0x3f));
+      case wasm::kExprI64Ror:
+        return __ Word64RotateRight(
+            lhs, __ Word32BitwiseAnd(__ TruncateWord64ToWord32(rhs), 0x3f));
+      case wasm::kExprI64Rol:
+        if (SupportedOperations::word64_rol()) {
+          return __ Word64RotateLeft(
+              lhs, __ Word32BitwiseAnd(__ TruncateWord64ToWord32(rhs), 0x3f));
+        } else {
+          return __ Word64RotateRight(
+              lhs, __ Word32BitwiseAnd(
+                       __ Word32Sub(0, __ TruncateWord64ToWord32(rhs)), 0x3f));
+        }
+      case wasm::kExprI64Eq:
+        return __ Word64Equal(lhs, rhs);
+      case wasm::kExprI64Ne:
+        return __ Word32Equal(__ Word64Equal(lhs, rhs), 0);
+      case wasm::kExprI64LtS:
+        return __ Int64LessThan(lhs, rhs);
+      case wasm::kExprI64LeS:
+        return __ Int64LessThanOrEqual(lhs, rhs);
+      case wasm::kExprI64LtU:
+        return __ Uint64LessThan(lhs, rhs);
+      case wasm::kExprI64LeU:
+        return __ Uint64LessThanOrEqual(lhs, rhs);
+      case wasm::kExprI64GtS:
+        return __ Int64LessThan(rhs, lhs);
+      case wasm::kExprI64GeS:
+        return __ Int64LessThanOrEqual(rhs, lhs);
+      case wasm::kExprI64GtU:
+        return __ Uint64LessThan(rhs, lhs);
+      case wasm::kExprI64GeU:
+        return __ Uint64LessThanOrEqual(rhs, lhs);
+
+      case wasm::kExprF32CopySign:
+        return __ Float32CopySign(lhs, rhs);
       case wasm::kExprF32Add:
         return __ Float32Add(lhs, rhs);
       case wasm::kExprF32Sub:
@@ -519,9 +586,11 @@ class WasmInJsInliningInterface {
       case wasm::kExprF32Ge:
         return __ Float32LessThanOrEqual(rhs, lhs);
       case wasm::kExprF32Min:
-        return __ Float32Min(rhs, lhs);
+        return __ Float32Min(lhs, rhs);
       case wasm::kExprF32Max:
-        return __ Float32Max(rhs, lhs);
+        return __ Float32Max(lhs, rhs);
+      case wasm::kExprF64CopySign:
+        return __ Float64CopySign(lhs, rhs);
       case wasm::kExprF64Add:
         return __ Float64Add(lhs, rhs);
       case wasm::kExprF64Sub:
@@ -549,36 +618,8 @@ class WasmInJsInliningInterface {
       case wasm::kExprRefEq:
         return __ TaggedEqual(lhs, rhs);
 
-      // We currently don't support operations that:
-      // - could trap,
-      // - call a builtin,
-      // - need the instance,
-      // - require later Int64Lowering (which is currently only compatible with
-      //   the Wasm pipeline).
-      case wasm::kExprI64Add:
-      case wasm::kExprI64Sub:
-      case wasm::kExprI64Mul:
-      case wasm::kExprI64And:
-      case wasm::kExprI64Ior:
-      case wasm::kExprI64Xor:
-      case wasm::kExprI64Shl:
-      case wasm::kExprI64ShrS:
-      case wasm::kExprI64ShrU:
-      case wasm::kExprI64Ror:
-      case wasm::kExprI64Rol:
-      case wasm::kExprI64Eq:
-      case wasm::kExprI64Ne:
-      case wasm::kExprI64LtS:
-      case wasm::kExprI64LeS:
-      case wasm::kExprI64LtU:
-      case wasm::kExprI64LeU:
-      case wasm::kExprI64GtS:
-      case wasm::kExprI64GeS:
-      case wasm::kExprI64GtU:
-      case wasm::kExprI64GeU:
-
-      case wasm::kExprF64CopySign:
-
+      // Division/remainder checks and signed-remainder special cases are not
+      // implemented here yet.
       case wasm::kExprI32DivS:
       case wasm::kExprI32DivU:
       case wasm::kExprI32RemS:
@@ -648,24 +689,21 @@ class WasmInJsInliningInterface {
 
   void GlobalGet(FullDecoder* decoder, Value* result,
                  const wasm::GlobalIndexImmediate& imm) {
-    SharedFlag shared = decoder->module_->globals[imm.index].shared;
-    if (shared) {
-      return Bailout(decoder);
-    }
     result->op = __ GlobalGet(trusted_instance_data_, imm.global);
   }
 
   void GlobalSet(FullDecoder* decoder, const Value& value,
                  const wasm::GlobalIndexImmediate& imm) {
-    SharedFlag shared = decoder->module_->globals[imm.index].shared;
-    if (shared) {
-      return Bailout(decoder);
-    }
     __ GlobalSet(trusted_instance_data_, value.op, imm.global);
   }
 
   void Forward(FullDecoder* decoder, const Value& from, Value* to) {
-    to->op = from.op;
+    if (to->type.is_ref() &&
+        !wasm::IsSubtypeOf(from.type, to->type, decoder->module_)) {
+      to->op = __ AnnotateWasmType(from.get<Object>(), to->type);
+    } else {
+      to->op = from.op;
+    }
   }
 
   void DoReturn(FullDecoder* decoder, uint32_t drop_values) {
@@ -703,7 +741,8 @@ class WasmInJsInliningInterface {
                            Value* result) {
     __ TrapIfNot(__ IsNull(obj.get<Object>(), obj.type), frame_state_,
                  TrapId::kTrapIllegalCast);
-    Forward(decoder, obj, result);
+    result->op = __ AnnotateWasmType(
+        obj.get<Object>(), wasm::ToNullSentinel({obj.type, decoder->module_}));
   }
   void AssertNotNullTypecheck(FullDecoder* decoder, const Value& obj,
                               Value* result) {
@@ -781,16 +820,45 @@ class WasmInJsInliningInterface {
   // `turboshaft-graph-interface.cc`. Think of a way to DRY, e.g., by moving
   // functionality into Turboshaft `Assembler::Wasm*()` methods or introducing a
   // new, common reducer.
+  void RefI31(FullDecoder* decoder, const Value& input, Value* result) {
+    result->op = __ WasmRefI31(input.get<Word32>(), result->type.is_shared());
+  }
+
+  void I31GetS(FullDecoder* decoder, const Value& input, Value* result) {
+    result->op = __ WasmI31Get(NullCheck<Smi>(input), /*is_signed=*/true);
+  }
+
+  void I31GetU(FullDecoder* decoder, const Value& input, Value* result) {
+    result->op = __ WasmI31Get(NullCheck<Smi>(input), /*is_signed=*/false);
+  }
+
+  void RefTest(FullDecoder* decoder, wasm::HeapType target, const Value& object,
+               Value* result, bool null_succeeds) {
+    V<Map> rtt = RttCanon(target.ref_index());
+    compiler::WasmTypeCheckConfig config{
+        object.type,
+        ValueType::RefMaybeNull(
+            target, null_succeeds ? wasm::kNullable : wasm::kNonNullable),
+        compiler::GetExactness(decoder->module_, target)};
+    result->op = __ WasmTypeCheck(object.get<Object>(), rtt, config);
+  }
+
+  void RefTestAbstract(FullDecoder* decoder, const Value& object,
+                       wasm::HeapType type, Value* result, bool null_succeeds) {
+    compiler::WasmTypeCheckConfig config{
+        object.type,
+        ValueType::RefMaybeNull(
+            type, null_succeeds ? wasm::kNullable : wasm::kNonNullable)};
+    result->op = __ WasmTypeCheck(object.get<Object>(),
+                                  OptionalV<Map>::Nullopt(), config);
+  }
+
   void RefCast(FullDecoder* decoder, const Value& object, Value* result) {
-    ValueType target = result->type;
-    if (target.is_shared()) {
-      return Bailout(decoder);
-    }
     if (v8_flags.wasm_assume_ref_cast_succeeds) {
-      // TODO(14108): Implement type guards.
       Forward(decoder, object, result);
       return;
     }
+    ValueType target = result->type;
     V<Map> rtt = RttCanon(target.ref_index());
     compiler::WasmTypeCheckConfig config{
         object.type, target,
@@ -802,7 +870,6 @@ class WasmInJsInliningInterface {
   void RefCastAbstract(FullDecoder* decoder, const Value& object,
                        wasm::HeapType type, Value* result, bool null_succeeds) {
     if (v8_flags.wasm_assume_ref_cast_succeeds) {
-      // TODO(14108): Implement type guards.
       Forward(decoder, object, result);
       return;
     }
@@ -922,12 +989,7 @@ class WasmInJsInliningInterface {
   BAILOUT_WASM_OP(ArrayNewSegment)
   BAILOUT_WASM_OP(ArrayInitSegment)
 
-  BAILOUT_WASM_OP(RefI31)
-  BAILOUT_WASM_OP(I31GetS)
-  BAILOUT_WASM_OP(I31GetU)
   BAILOUT_WASM_OP(RefGetDesc)
-  BAILOUT_WASM_OP(RefTest)
-  BAILOUT_WASM_OP(RefTestAbstract)
 
   BAILOUT_WASM_OP(RefCastDescEq)
 
@@ -982,11 +1044,21 @@ class WasmInJsInliningInterface {
   BAILOUT_WASM_OP(StringHash)
 
   // Misc. proposals:
-  BAILOUT_WASM_OP(TraceInstruction)
   BAILOUT_WASM_OP(WideOp2)
   BAILOUT_WASM_OP(WideOp4)
 
  private:
+  template <typename T = Object>
+  V<T> NullCheck(const Value& value,
+                 TrapId trap_id = TrapId::kTrapNullDereference) {
+    V<T> not_null_value = value.get<T>();
+    if (value.type.is_nullable()) {
+      not_null_value =
+          __ AssertNotNull(not_null_value, frame_state_, value.type, trap_id);
+    }
+    return not_null_value;
+  }
+
   void set_current_wasm_source_position(FullDecoder* decoder) {
     __ set_current_wasm_source_position(
         SourcePosition(decoder->position(), inlining_id_));
@@ -1042,7 +1114,12 @@ WasmBodyInliningResult WasmInJSInliningReducer<Next>::TryInlineWasmBody(
     return WasmBodyInliningResult::Failed();
   }
   DCHECK_LT(func_idx - module->num_imported_functions,
-            module->num_declared_functions);
+            module->num_defined_functions);
+
+  if (native_module->compilation_state()->detected_features().has_shared()) {
+    TRACE("- not inlining: module uses experimental 'shared' feature");
+    return WasmBodyInliningResult::Failed();
+  }
 
   const bool has_current_catch_block = __ current_catch_block();
   if (lazy_deopt_on_throw) {
@@ -1061,6 +1138,19 @@ WasmBodyInliningResult WasmInJSInliningReducer<Next>::TryInlineWasmBody(
     // Relax this in the future (but this would be an extension over the old
     // Turbofan inlining, so it's not in the MVP.)
     TRACE("- not inlining: a current catch block is set");
+    return WasmBodyInliningResult::Failed();
+  }
+
+  if (inlined_data.has_break_on_entry ||
+      (native_module->HasDebugInfo() &&
+       native_module->GetDebugInfo()->HasBreakpoint(func_idx))) {
+    TRACE("- not inlining: wasm function has breakpoints");
+    return WasmBodyInliningResult::Failed();
+  }
+
+  if (__ data()->info()->HasReachedMaxInliningId()) {
+    TRACE("- not inlining: maximum inlining id has been reached");
+    __ data()->info()->set_could_not_inline_all_candidates();
     return WasmBodyInliningResult::Failed();
   }
 
@@ -1107,12 +1197,13 @@ WasmBodyInliningResult WasmInJSInliningReducer<Next>::TryInlineWasmBody(
       __ Bind(inlinee_body_and_rest);
       return WasmBodyInliningResult::Failed();
     }
+    DCHECK(!detected.has_shared());
     DCHECK(can_inline_decoder.interface().result().success);
   }
 
   // The inlining succeeded, register the inlined Wasm function in the
   // compilation info.
-  int inlining_id = __ data() -> info()->AddInlinedFunction(
+  int inlining_id = __ data()->info()->AddInlinedFunction(
       inlined_data.shared_fct_info, Handle<BytecodeArray>(),
       inlined_data.call_pos);
 
@@ -1125,7 +1216,7 @@ WasmBodyInliningResult WasmInJSInliningReducer<Next>::TryInlineWasmBody(
   emitting_decoder.Decode();
   DCHECK(emitting_decoder.ok());
   DCHECK(emitting_decoder.interface().result().success);
-  __ data() -> set_wasm_in_js_inlined_any_body();
+  __ data()->set_wasm_in_js_inlined_any_body();
   TRACE("- inlining Wasm function");
   return emitting_decoder.interface().result();
 }
@@ -1149,7 +1240,7 @@ WasmInJSInliningReducer<Next>::CreateWasmInlinedIntoJSFrameState(
   constexpr int kLocalCount = 0;
   const FrameStateType frame_type = FrameStateType::kWasmInlinedIntoJS;
   IndirectHandle<BytecodeArray> bytecode_array_handle = {};
-  Zone* zone = __ data() -> compilation_zone();
+  Zone* zone = __ data()->compilation_zone();
 
   const FrameStateFunctionInfo* frame_state_function_info =
       zone->template New<compiler::FrameStateFunctionInfo>(
@@ -1188,7 +1279,7 @@ WasmInJSInliningReducer<Next>::CreateJSWasmCallBuiltinContinuationFrameState(
   const FrameStateType frame_type =
       FrameStateType::kJSToWasmBuiltinContinuation;
   Handle<SharedFunctionInfo> shared = Handle<SharedFunctionInfo>();
-  Zone* zone = __ data() -> compilation_zone();
+  Zone* zone = __ data()->compilation_zone();
 
   const FrameStateFunctionInfo* frame_state_function_info =
       zone->template New<compiler::JSToWasmFrameStateFunctionInfo>(

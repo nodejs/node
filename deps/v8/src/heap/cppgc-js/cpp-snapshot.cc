@@ -23,6 +23,7 @@
 #include "src/handles/traced-handles.h"
 #include "src/heap/cppgc-internal/heap-object-header.h"
 #include "src/heap/cppgc-internal/heap-visitor.h"
+#include "src/heap/cppgc-internal/object-view.h"
 #include "src/heap/cppgc-internal/visitor.h"
 #include "src/heap/cppgc-js/cpp-heap.h"
 #include "src/heap/marking-worklist-inl.h"
@@ -37,6 +38,7 @@ namespace internal {
 
 class CppGraphBuilderImpl;
 using cppgc::internal::HeapObjectHeader;
+using cppgc::internal::ObjectView;
 
 constexpr std::string_view kEphemeronEdgeName =
     "part of key -> value pair in ephemeron table";
@@ -129,7 +131,7 @@ class CppGraphBuilderImpl final {
 
   HeapEntry* AddNode(const HeapObjectHeader& header) {
     DCHECK(pre_pass_done_);
-    size_t size = header.AllocatedSize();
+    size_t size = ObjectView<>(header).Size() + sizeof(HeapObjectHeader);
     Address lookup_address = reinterpret_cast<Address>(&header);
     SnapshotObjectId id = heap_object_map_->FindOrAddEntry(
         lookup_address, 0, HeapObjectsMap::MarkEntryAccessed::kYes,
@@ -155,7 +157,8 @@ class CppGraphBuilderImpl final {
       entry->set_name(
           HeapSnapshotGenerator::MergeNames(names_, cpp_name, entry->name()));
       entry->set_type(HeapEntry::kNative);
-      entry->add_self_size(header.AllocatedSize());
+      entry->add_self_size(ObjectView<>(header).Size() +
+                           sizeof(HeapObjectHeader));
       entry->set_detachedness(w_it->second.detachedness);
       heap_object_map_->AddMergedNativeEntry(
           reinterpret_cast<NativeObject>(
@@ -322,7 +325,8 @@ class GraphBuildingVisitor final : public JSVisitor {
     }
 
     // Regular path where both key and value are GarbageCollected objects.
-    auto& value_header = HeapObjectHeader::FromObject(value);
+    auto& value_header =
+        HeapObjectHeader::FromObject(value_desc.base_object_payload);
 
     graph_builder_.AddEphemeronEdge(parent_scope_, key_scope, value_header);
   }
@@ -625,10 +629,12 @@ void CppGraphBuilderImpl::Run() {
   // need to know for weak containers whether they were reachable from stack or
   // not.
   //
-  // Only add stack roots in case the callback is not run from generating a
-  // snapshot without stack. This avoids adding false-positive edges when
-  // conservatively scanning the stack.
-  if (cpp_heap_.isolate()->heap()->IsGCWithMainThreadStack()) {
+  // Only add stack roots when generating a snapshot with stack and CppHeap
+  // supports conservative stack scanning. This avoids adding false-positive
+  // edges when conservatively scanning the stack, and avoids scanning the stack
+  // when unsupported.
+  if (cpp_heap_.isolate()->heap()->CanCollectCppHeapWithStack() &&
+      cpp_heap_.isolate()->heap()->IsGCWithMainThreadStack()) {
     HeapEntry* native_stack_root = AddRootNode("C++ native stack roots");
     ParentScope native_stack_parent_scope(native_stack_root,
                                           ParentScope::Type::kRoot);

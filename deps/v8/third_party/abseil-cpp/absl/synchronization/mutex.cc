@@ -1572,9 +1572,10 @@ void Mutex::AssertNotHeld() const {
 }
 
 // Attempt to acquire *mu, and return whether successful.  The implementation
-// may spin for a short while if the lock cannot be acquired immediately.
-static bool TryAcquireWithSpinning(std::atomic<intptr_t>* mu) {
-  int c = globals.spinloop_iterations.load(std::memory_order_relaxed);
+// may spin up to `iterations` times if the lock cannot be acquired immediately.
+// Noinline so ProbeMutexSpinLoop() times the same loop.
+ABSL_ATTRIBUTE_NOINLINE static bool TryAcquireWithSpinning(
+    std::atomic<intptr_t>* mu, int iterations) {
   do {  // do/while somewhat faster on AMD
     intptr_t v = mu->load(std::memory_order_relaxed);
     if ((v & (kMuReader | kMuEvent)) != 0) {
@@ -1585,8 +1586,24 @@ static bool TryAcquireWithSpinning(std::atomic<intptr_t>* mu) {
                                            std::memory_order_relaxed)) {
       return true;
     }
-  } while (--c > 0);
+  } while (--iterations > 0);
   return false;
+}
+
+// Target duration of TryAcquireWithSpinning() on multi-CPU hosts.
+static constexpr int64_t kSpinNanoseconds = 800;
+
+ABSL_ATTRIBUTE_NOINLINE static void ProbeMutexSpinLoop(int iterations) {
+  std::atomic<intptr_t> mu{kMuWriter};
+  ABSL_RAW_CHECK(!TryAcquireWithSpinning(&mu, iterations),
+                 "TryAcquireWithSpinning acquired held mutex");
+}
+
+ABSL_ATTRIBUTE_NOINLINE void Mutex::LockSlowWithSpinning() {
+  if (!TryAcquireWithSpinning(
+          &mu_, globals.spinloop_iterations.load(std::memory_order_relaxed))) {
+    LockSlow(kExclusive, nullptr, 0);
+  }
 }
 
 void Mutex::lock() {
@@ -1599,9 +1616,7 @@ void Mutex::lock() {
           v, kMuWriter | v, std::memory_order_acquire,
           std::memory_order_relaxed))) {
     // try spin acquire, then slow loop
-    if (ABSL_PREDICT_FALSE(!TryAcquireWithSpinning(&this->mu_))) {
-      this->LockSlow(kExclusive, nullptr, 0);
-    }
+    this->LockSlowWithSpinning();
   }
   DebugOnlyLockEnter(this);
   ABSL_TSAN_MUTEX_POST_LOCK(this, 0, 0);
@@ -1767,6 +1782,61 @@ ABSL_ATTRIBUTE_NOINLINE bool Mutex::ReaderTryLockSlow() {
   return false;
 }
 
+ABSL_ATTRIBUTE_COLD ABSL_ATTRIBUTE_NOINLINE static bool
+TryLockSharedLoopingSlow(Mutex* mu, std::atomic<intptr_t>* mu_word,
+                         intptr_t v) {
+  // Recording events (`kMuEvent` set): retry until acquired or writer/waiter.
+  for (;;) {
+    if ((v & kShared->slow_need_zero) != 0) {
+      PostSynchEvent(mu, SYNCH_EV_READERTRYLOCK_FAILED);
+      ABSL_TSAN_MUTEX_POST_LOCK(mu,
+                                __tsan_mutex_read_lock | __tsan_mutex_try_lock |
+                                    __tsan_mutex_try_lock_failed,
+                                0);
+      return false;
+    }
+    if (mu_word->compare_exchange_weak(v, (kMuReader | v) + kMuOne,
+                                       std::memory_order_acquire,
+                                       std::memory_order_relaxed)) {
+      DebugOnlyLockEnter(mu);
+      PostSynchEvent(mu, SYNCH_EV_READERTRYLOCK_SUCCESS);
+      ABSL_TSAN_MUTEX_POST_LOCK(
+          mu, __tsan_mutex_read_lock | __tsan_mutex_try_lock, 0);
+      return true;
+    }
+  }
+}
+
+bool Mutex::TryLockSharedLooping() {
+  ABSL_TSAN_MUTEX_PRE_LOCK(this,
+                           __tsan_mutex_read_lock | __tsan_mutex_try_lock);
+  intptr_t v = mu_.load(std::memory_order_relaxed);
+  // Loop unboundedly while `mu_` changes under concurrent reader-only traffic,
+  // matching Rust's futex `RwLock::try_read()`. Exit on any writer, waiter, or
+  // event bit.
+  for (;;) {
+    if (ABSL_PREDICT_FALSE((v & (kMuWriter | kMuWait | kMuEvent)) != 0)) {
+      break;
+    }
+    if (ABSL_PREDICT_TRUE(mu_.compare_exchange_weak(
+            v, (kMuReader | v) + kMuOne, std::memory_order_acquire,
+            std::memory_order_relaxed))) {
+      DebugOnlyLockEnter(this);
+      ABSL_TSAN_MUTEX_POST_LOCK(
+          this, __tsan_mutex_read_lock | __tsan_mutex_try_lock, 0);
+      return true;
+    }
+  }
+  if (ABSL_PREDICT_TRUE((v & kMuEvent) == 0)) {
+    ABSL_TSAN_MUTEX_POST_LOCK(this,
+                              __tsan_mutex_read_lock | __tsan_mutex_try_lock |
+                                  __tsan_mutex_try_lock_failed,
+                              0);
+    return false;
+  }
+  return TryLockSharedLoopingSlow(this, &mu_, v);
+}
+
 void Mutex::unlock() {
   ABSL_TSAN_MUTEX_PRE_UNLOCK(this, 0);
   DebugOnlyLockLeave(this);
@@ -1900,7 +1970,10 @@ ABSL_ATTRIBUTE_NOINLINE void Mutex::LockSlow(MuHow how, const Condition* cond,
           globals.spinloop_iterations.load(std::memory_order_relaxed) == 0)) {
     if (absl::base_internal::NumCPUs() > 1) {
       // If this is multiprocessor, allow spinning.
-      globals.spinloop_iterations.store(1500, std::memory_order_relaxed);
+      globals.spinloop_iterations.store(
+          absl::base_internal::CalibrateSpinIterations(&ProbeMutexSpinLoop,
+                                                       kSpinNanoseconds),
+          std::memory_order_relaxed);
     } else {
       // If this a uniprocessor, only yield/sleep.
       globals.spinloop_iterations.store(-1, std::memory_order_relaxed);
@@ -2475,7 +2548,9 @@ ABSL_ATTRIBUTE_NOINLINE void Mutex::UnlockSlow(SynchWaitParams* waitp) {
         int64_t cycles_waited =
             (now - wake_list->waitp->contention_start_cycles);
         total_wait_cycles += cycles_waited;
-        if (max_wait_cycles == 0) max_wait_cycles = cycles_waited;
+        // Waiters in wake_list are not ordered by contention_start_cycles
+        // (e.g. due to priority queueing or LIFO requeueing).
+        max_wait_cycles = std::max(max_wait_cycles, cycles_waited);
         wake_list->waitp->contention_start_cycles = now;
         wake_list->waitp->should_submit_contention_data = true;
       }

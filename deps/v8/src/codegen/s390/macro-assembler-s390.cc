@@ -505,7 +505,8 @@ void MacroAssembler::Move(DoubleRegister dst, DoubleRegister src) {
 }
 
 void MacroAssembler::Move(Register dst, const MemOperand& src) {
-  LoadU64(dst, src);
+  // TODO: Use a scratch register scope here once ported to s390x.
+  LoadU64(dst, src, r1);
 }
 
 // Wrapper around Assembler::mvc (SS-a format)
@@ -533,13 +534,44 @@ void MacroAssembler::RotateInsertSelectBits(Register dst, Register src,
                                             const Operand& startBit,
                                             const Operand& endBit,
                                             const Operand& shiftAmt,
-                                            bool zeroBits) {
-  if (zeroBits)
-    // High tag the top bit of I4/EndBit to zero out any unselected bits
-    risbg(dst, src, startBit,
-          Operand(static_cast<intptr_t>(endBit.immediate() | 0x80)), shiftAmt);
-  else
-    risbg(dst, src, startBit, endBit, shiftAmt);
+                                            bool zeroBits, RCBit rc) {
+  // High tag the top bit of I4/EndBit to zero out any unselected bits
+  Operand endBitZero(static_cast<intptr_t>(endBit.immediate() | 0x80));
+  const Operand& endBitOrZero = zeroBits ? endBitZero : endBit;
+  if (rc == SetRC) {
+    risbg(dst, src, startBit, endBitOrZero, shiftAmt);
+  } else {
+    risbgn(dst, src, startBit, endBitOrZero, shiftAmt);
+  }
+}
+
+void MacroAssembler::RotateLeft(Register dst, Register src, Register shiftReg,
+                                const Operand& shiftAmt) {
+  rllg(dst, src, shiftReg, shiftAmt);
+}
+
+void MacroAssembler::RotateLeft(Register dst, Register src,
+                                const Operand& shiftAmt) {
+  RotateLeft(dst, src, r0, shiftAmt);
+}
+
+void MacroAssembler::RotateRight(Register dst, Register src, Register shiftReg,
+                                 const Operand& shiftAmt) {
+  if (shiftReg == r0) {
+    RotateLeft(dst, src, r0, Operand(64 - shiftAmt.immediate()));
+    return;
+  }
+
+  // Rotate right by (reg + imm) = rotate left by (-reg - imm).
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  lcgr(scratch, shiftReg);
+  RotateLeft(dst, src, scratch, Operand(-shiftAmt.immediate()));
+}
+
+void MacroAssembler::RotateRight(Register dst, Register src,
+                                 const Operand& shiftAmt) {
+  RotateRight(dst, src, r0, shiftAmt);
 }
 
 void MacroAssembler::BranchRelativeOnIdxHighP(Register dst, Register inc,
@@ -579,6 +611,8 @@ void MacroAssembler::PushArray(Register array, Register size, Register scratch,
 }
 
 void MacroAssembler::MultiPush(RegList regs, Register location) {
+  if (regs.is_empty()) return;
+
   int16_t num_to_push = regs.Count();
   int16_t stack_offset = num_to_push * kSystemPointerSize;
 
@@ -592,6 +626,8 @@ void MacroAssembler::MultiPush(RegList regs, Register location) {
 }
 
 void MacroAssembler::MultiPop(RegList regs, Register location) {
+  if (regs.is_empty()) return;
+
   int16_t stack_offset = 0;
 
   for (int16_t i = 0; i < Register::kNumRegisters; i++) {
@@ -604,6 +640,8 @@ void MacroAssembler::MultiPop(RegList regs, Register location) {
 }
 
 void MacroAssembler::MultiPushDoubles(DoubleRegList dregs, Register location) {
+  if (dregs.is_empty()) return;
+
   int16_t num_to_push = dregs.Count();
   int16_t stack_offset = num_to_push * kDoubleSize;
 
@@ -619,6 +657,8 @@ void MacroAssembler::MultiPushDoubles(DoubleRegList dregs, Register location) {
 
 void MacroAssembler::MultiPushV128(DoubleRegList dregs, Register scratch,
                                    Register location) {
+  if (dregs.is_empty()) return;
+
   int16_t num_to_push = dregs.Count();
   int16_t stack_offset = num_to_push * kSimd128Size;
 
@@ -633,6 +673,8 @@ void MacroAssembler::MultiPushV128(DoubleRegList dregs, Register scratch,
 }
 
 void MacroAssembler::MultiPopDoubles(DoubleRegList dregs, Register location) {
+  if (dregs.is_empty()) return;
+
   int16_t stack_offset = 0;
 
   for (int16_t i = 0; i < DoubleRegister::kNumRegisters; i++) {
@@ -647,6 +689,8 @@ void MacroAssembler::MultiPopDoubles(DoubleRegList dregs, Register location) {
 
 void MacroAssembler::MultiPopV128(DoubleRegList dregs, Register scratch,
                                   Register location) {
+  if (dregs.is_empty()) return;
+
   int16_t stack_offset = 0;
 
   for (int16_t i = 0; i < Simd128Register::kNumRegisters; i++) {
@@ -759,10 +803,19 @@ void MacroAssembler::LoadTaggedFieldWithoutDecompressing(
 void MacroAssembler::SmiUntag(Register dst, const MemOperand& src) {
   if (SmiValuesAre31Bits()) {
     LoadS32(dst, src);
+    SmiUntag(dst);
   } else {
-    LoadU64(dst, src);
+    // We can directly get the untagged value by loading the upper half on
+    // big endian. For little endian, such as in the case of the simulator,
+    // we will need to shift the offset to +4 to get the upper half.
+    DCHECK_EQ(kSmiShift, 32);
+#ifdef V8_TARGET_BIG_ENDIAN
+    LoadS32(dst, src);
+#else
+    LoadS32(dst, MemOperand(src.getIndexRegister(), src.getBaseRegister(),
+                            src.offset() + (kSmiShift / kBitsPerByte)));
+#endif
   }
-  SmiUntag(dst);
 }
 
 void MacroAssembler::SmiUntagField(Register dst, const MemOperand& src) {
@@ -2507,6 +2560,16 @@ void MacroAssembler::CheckPageFlag(
   }
 }
 
+void MacroAssembler::JumpIfMarking(Label* is_marking) {
+  DCHECK(root_array_available());
+  UseScratchRegisterScope temps(this);
+  Register scratch = temps.Acquire();
+  LoadU8(scratch,
+         MemOperand(kRootRegister, IsolateData::is_marking_flag_offset()));
+  CmpU64(scratch, Operand(0));
+  bne(is_marking);
+}
+
 Register GetRegisterThatIsNotOneOf(Register reg1, Register reg2, Register reg3,
                                    Register reg4, Register reg5,
                                    Register reg6) {
@@ -2529,6 +2592,15 @@ void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
   DCHECK(!AreAliased(object, scratch));
   DCHECK(!AreAliased(value, scratch));
 
+#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+  JumpIfUnsignedLessThan(value, kContiguousReadOnlyReservationSize, ok);
+#else   // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+  // Write barrier can also be removed if value is in read-only space.
+  CheckPageFlag(value, scratch, MemoryChunk::kIsInReadOnlyHeapMask, ne, ok);
+#endif  // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+
+  Label check_in_young;
+
   // The most common case: Static write barrier elimination is allowed on the
   // last young allocation.
   {
@@ -2539,15 +2611,8 @@ void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
     LoadU64(scratch1, MemOperand(kRootRegister,
                                  IsolateData::last_young_allocation_offset()));
     CmpU64(scratch, scratch1);
-    b(to_condition(Condition::kEqual), ok);
+    b(to_condition(Condition::kEqual), &check_in_young);
   }
-
-#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-  JumpIfUnsignedLessThan(value, kContiguousReadOnlyReservationSize, ok);
-#else   // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-  // Write barier can also be removed if value is in read-only space.
-  CheckPageFlag(value, scratch, MemoryChunk::kIsInReadOnlyHeapMask, ne, ok);
-#endif  // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
 
   Label not_ok;
 
@@ -2577,8 +2642,15 @@ void MacroAssembler::PreCheckSkippedWriteBarrier(Register object,
     LoadU64(scratch, MemOperand(kRootRegister,
                                 IsolateData::new_allocation_info_top_offset()));
     CmpU64(object, scratch);
-    b(to_condition(Condition::kUnsignedLessThan), ok);
+    b(to_condition(Condition::kUnsignedGreaterThanEqual), &not_ok);
   }
+
+  // Only skip the C++ check if the host is actually on a young-generation page
+  // (when young allocations are routed to old space, last_young_allocation_ or
+  // the new-space LAB may refer to a non-young page and must be checked in
+  // C++).
+  bind(&check_in_young);
+  CheckPageFlag(object, scratch, MemoryChunk::kIsInYoungGenerationMask, ne, ok);
 
   // Slow path: Potentially check more cases in C++.
   bind(&not_ok);
@@ -3524,10 +3596,14 @@ void MacroAssembler::CmpS32(Register dst, const Operand& opnd) {
 // Compare Pointer Sized  Register vs Immediate
 // This helper will set up proper relocation entries if required.
 void MacroAssembler::CmpS64(Register dst, const Operand& opnd) {
-  if (opnd.rmode() == RelocInfo::NO_INFO) {
+  if (opnd.rmode() == RelocInfo::NO_INFO && is_int32(opnd.immediate())) {
     cgfi(dst, opnd);
   } else {
-    mov(r0, opnd);  // Need to generate 64-bit relocation
+    DCHECK(dst != r0);
+
+    // Need to compare against a 64 bit immediate
+    // or a 64 bit relocation needs to be generated
+    mov(r0, opnd);
     cgr(dst, r0);
   }
 }
@@ -4061,10 +4137,11 @@ void MacroAssembler::LoadF64(DoubleRegister dst, const MemOperand& mem) {
 // Load Single Precision (32-bit) Floating Point number from memory
 void MacroAssembler::LoadF32(DoubleRegister dst, const MemOperand& mem) {
   if (is_uint12(mem.offset())) {
-    le_z(dst, mem);
+    lde(dst, mem);
   } else {
     DCHECK(is_int20(mem.offset()));
     ley(dst, mem);
+    lder(dst, dst);
   }
 }
 
@@ -4492,26 +4569,35 @@ void MacroAssembler::Popcnt32(Register dst, Register src) {
   DCHECK(src != r0);
   DCHECK(dst != r0);
 
-  popcnt(dst, src);
-  ShiftRightU32(r0, dst, Operand(16));
-  ar(dst, r0);
-  ShiftRightU32(r0, dst, Operand(8));
-  ar(dst, r0);
-  llgcr(dst, dst);
+  if (CpuFeatures::IsSupported(MISC_INSTR_EXT3)) {
+    LoadU32(dst, src);
+    popcnt(Condition(8), dst, dst);
+  } else {
+    popcnt(Condition(0), dst, src);
+    ShiftRightU32(r0, dst, Operand(16));
+    ar(dst, r0);
+    ShiftRightU32(r0, dst, Operand(8));
+    ar(dst, r0);
+    llgcr(dst, dst);
+  }
 }
 
 void MacroAssembler::Popcnt64(Register dst, Register src) {
   DCHECK(src != r0);
   DCHECK(dst != r0);
 
-  popcnt(dst, src);
-  ShiftRightU64(r0, dst, Operand(32));
-  AddS64(dst, r0);
-  ShiftRightU64(r0, dst, Operand(16));
-  AddS64(dst, r0);
-  ShiftRightU64(r0, dst, Operand(8));
-  AddS64(dst, r0);
-  LoadU8(dst, dst);
+  if (CpuFeatures::IsSupported(MISC_INSTR_EXT3)) {
+    popcnt(Condition(8), dst, src);
+  } else {
+    popcnt(Condition(0), dst, src);
+    ShiftRightU64(r0, dst, Operand(32));
+    AddS64(dst, r0);
+    ShiftRightU64(r0, dst, Operand(16));
+    AddS64(dst, r0);
+    ShiftRightU64(r0, dst, Operand(8));
+    AddS64(dst, r0);
+    LoadU8(dst, dst);
+  }
 }
 
 void MacroAssembler::SwapP(Register src, Register dst, Register scratch) {
@@ -5020,9 +5106,10 @@ void MacroAssembler::AtomicCmpExchangeHelper(Register addr, Register output,
   RotateInsertSelectBits(temp1, new_value, Operand(start), Operand(end),
                          Operand(shift_amount), false);
   CmpAndSwap(temp0, temp1, MemOperand(addr, offset));
+  // LeaveRC is required here, callers might branch on the CmpAndSwap CC.
   RotateInsertSelectBits(output, temp0, Operand(start + shift_amount),
                          Operand(end + shift_amount),
-                         Operand(64 - shift_amount), true);
+                         Operand(64 - shift_amount), true, LeaveRC);
 }
 
 void MacroAssembler::AtomicCmpExchangeU8(Register addr, Register output,

@@ -18,7 +18,6 @@
 #include "src/__support/FPUtil/dyadic_float.h"
 #include "src/__support/FPUtil/except_value_utils.h"
 #include "src/__support/FPUtil/multiply_add.h"
-#include "src/__support/FPUtil/rounding_mode.h"
 #include "src/__support/common.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/macros/optimization.h"            // LIBC_UNLIKELY
@@ -61,21 +60,18 @@ LIBC_INLINE void sincos(double x, double *sin_x, double *cos_x) {
 
         // For |x| < 2^-27, max(|sin(x) - x|, |cos(x) - 1|) < ulp(x)/2.
 #ifdef LIBC_TARGET_CPU_HAS_FMA_DOUBLE
-        *sin_x = fputil::multiply_add(x, -0x1.0p-54, x);
-        *cos_x = fputil::multiply_add(x, -x, 1.0);
+        *sin_x = fputil::sub_multiply(x, x, 0x1.0p-54);
+        *cos_x = fputil::sub_multiply(1.0, x, x);
 #else
         *cos_x = fputil::round_result_slightly_down(1.0);
-
-        if (LIBC_UNLIKELY(x_e < 4)) {
-#ifndef LIBC_MATH_HAS_ASSUME_ROUND_NEAREST_ONLY
-          int rounding_mode = fputil::quick_get_round();
-          if (rounding_mode == FE_TOWARDZERO ||
-              (xbits.sign() == Sign::POS && rounding_mode == FE_DOWNWARD) ||
-              (xbits.sign() == Sign::NEG && rounding_mode == FE_UPWARD))
-            *sin_x = FPBits(xbits.uintval() - 1).get_val();
-#endif // !LIBC_MATH_HAS_ASSUME_ROUND_NEAREST_ONLY
-        }
-        *sin_x = fputil::multiply_add(x, -0x1.0p-54, x);
+        // Without FMA, scale by 2^55 before subtracting x so all subnormals
+        // normalize (2^-1074 * 2^55 = 2^-1019) and |x| < ulp(x * 2^55)/2,
+        // avoiding subnormal-product ties and spurious FE_UNDERFLOW.
+        double x_scaled = fputil::multiply_sub(x, 0x1.0p55, x);
+        *sin_x = x_scaled * 0x1.0p-55;
+        // Restore FE_UNDERFLOW.
+        if (LIBC_UNLIKELY(x_e == 0))
+          fputil::raise_underflow_except_if_required<double>();
 #endif // LIBC_TARGET_CPU_HAS_FMA_DOUBLE
         return;
       }

@@ -9,6 +9,7 @@
 #include <optional>
 #include <type_traits>
 
+#include "include/v8-callbacks.h"
 #include "include/v8config.h"
 #include "src/base/functional/function-ref.h"
 #include "src/base/macros.h"
@@ -111,14 +112,6 @@ class V8_EXPORT_PRIVATE HeapAllocator final {
   void VerifyLinearAllocationAreas() const;
 #endif  // DEBUG
 
-  // Mark/Unmark all LABs except for new and shared space. Use for black
-  // allocation with sticky mark bits.
-  void MarkLinearAllocationAreasBlack();
-
-  // Mark/Unmark linear allocation areas in shared heap black. Used for black
-  // allocation with sticky mark bits.
-  void MarkSharedLinearAllocationAreasBlack();
-
   // Free linear allocation areas and reset free-lists.
   void FreeLinearAllocationAreasAndResetFreeLists();
   void FreeSharedLinearAllocationAreasAndResetFreeLists();
@@ -148,12 +141,14 @@ class V8_EXPORT_PRIVATE HeapAllocator final {
     return &shared_space_allocator_.value();
   }
 
-  bool RetryCustomAllocate(CustomAllocationFunction allocate,
-                           AllocationType allocation,
-                           GarbageCollectionReason gc_reason);
-  void RetryCustomAllocateOrFail(CustomAllocationFunction allocate,
-                                 AllocationType allocation,
-                                 GarbageCollectionReason gc_reason);
+  bool RetryCustomAllocate(
+      CustomAllocationFunction allocate, AllocationType allocation,
+      GarbageCollectionReason gc_reason,
+      GCCallbackFlags gc_callback_flags = kNoGCCallbackFlags);
+  void RetryCustomAllocateOrFail(
+      CustomAllocationFunction allocate, AllocationType allocation,
+      GarbageCollectionReason gc_reason,
+      GCCallbackFlags gc_callback_flags = kNoGCCallbackFlags);
 
 #if V8_VERIFY_WRITE_BARRIERS
   bool IsMostRecentYoungAllocation(Address object_address);
@@ -189,9 +184,10 @@ class V8_EXPORT_PRIVATE HeapAllocator final {
   void UpdatePendingLargeObject(Tagged<HeapObject> object,
                                 AllocationType allocation);
 
-  bool RetryCustomAllocateLight(CustomAllocationFunction allocate,
-                                AllocationType allocation,
-                                GarbageCollectionReason gc_reason);
+  bool RetryCustomAllocateLight(
+      CustomAllocationFunction allocate, AllocationType allocation,
+      GarbageCollectionReason gc_reason,
+      GCCallbackFlags gc_callback_flags = kNoGCCallbackFlags);
 
   V8_WARN_UNUSED_RESULT Tagged<HeapObject> AllocateRawSlowPath(
       AllocationRetryMode retry_mode, int size, AllocationType allocation,
@@ -199,14 +195,16 @@ class V8_EXPORT_PRIVATE HeapAllocator final {
       AllocationHint hint);
 
   void CollectGarbage(AllocationType allocation,
-                      GarbageCollectionReason gc_reason);
+                      GarbageCollectionReason gc_reason,
+                      GCCallbackFlags gc_callback_flags);
   void CollectAllAvailableGarbage(AllocationType allocation);
 
   // Performs a GC and retries the allocation in a loop. The caller of this
   // method needs to perform the heap limit check.
   bool CollectGarbageAndRetryAllocation(CustomAllocationFunction,
                                         AllocationType allocation,
-                                        GarbageCollectionReason gc_reason);
+                                        GarbageCollectionReason gc_reason,
+                                        GCCallbackFlags gc_callback_flags);
 
   bool ReachedAllocationTimeout();
 
@@ -222,7 +220,10 @@ class V8_EXPORT_PRIVATE HeapAllocator final {
   Heap* const heap_;
   YoungPendingAllocations* young_pending_allocations_ = nullptr;
   int max_regular_code_object_size_ = 0;
-  Space* spaces_[LAST_SPACE + 1];
+  // `spaces_[NEW_SPACE]` and `spaces_[NEW_LO_SPACE]` remain nullptr on
+  // background `HeapAllocator`s since young-generation allocation is only
+  // supported on the main thread.
+  Space* spaces_[LAST_SPACE + 1] = {};
   ReadOnlySpace* read_only_space_ = nullptr;
 
   std::optional<MainAllocator> new_space_allocator_;

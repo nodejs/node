@@ -261,8 +261,7 @@ void JSFunction::RequestOptimization(Isolate* isolate, CodeKind target_kind,
          ActiveTierIsBaseline(isolate) || ActiveTierIsMaglev(isolate));
   DCHECK(!ActiveTierIsTurbofan(isolate));
   DCHECK(shared()->HasBytecodeArray());
-  DCHECK(shared()->allows_lazy_compilation() ||
-         !shared()->optimization_disabled(target_kind));
+  DCHECK(!shared()->optimization_disabled(target_kind));
 
   if (IsConcurrent(mode)) {
     if (tiering_in_progress()) {
@@ -419,14 +418,24 @@ Maybe<bool> JSFunctionOrBoundFunctionOrWrappedFunction::CopyNameAndLength(
 
 // static
 MaybeHandle<String> JSBoundFunction::GetName(
-    Isolate* isolate, DirectHandle<JSBoundFunction> function) {
+    Isolate* isolate, DirectHandle<JSBoundFunction> function,
+    ShouldThrow should_throw) {
   Handle<String> prefix = isolate->factory()->bound__string();
   Handle<String> target_name = prefix;
   Factory* factory = isolate->factory();
+  auto TryNewConsString = [&](Handle<String> left,
+                              Handle<String> right) -> MaybeHandle<String> {
+    if (should_throw == kDontThrow &&
+        left->length() + right->length() > String::kMaxLength) {
+      return {};
+    }
+    return factory->NewConsString(left, right);
+  };
   // Concatenate the "bound " up to the last non-bound target.
   while (IsJSBoundFunction(function->bound_target_function())) {
-    ASSIGN_RETURN_ON_EXCEPTION(isolate, target_name,
-                               factory->NewConsString(prefix, target_name));
+    if (!TryNewConsString(prefix, target_name).ToHandle(&target_name)) {
+      return {};
+    }
     function = direct_handle(
         Cast<JSBoundFunction>(function->bound_target_function()), isolate);
   }
@@ -434,15 +443,17 @@ MaybeHandle<String> JSBoundFunction::GetName(
     DirectHandle<JSWrappedFunction> target(
         Cast<JSWrappedFunction>(function->bound_target_function()), isolate);
     Handle<String> name;
-    ASSIGN_RETURN_ON_EXCEPTION(isolate, name,
-                               JSWrappedFunction::GetName(isolate, target));
-    return factory->NewConsString(target_name, name);
+    if (!JSWrappedFunction::GetName(isolate, target, should_throw)
+             .ToHandle(&name)) {
+      return {};
+    }
+    return TryNewConsString(target_name, name);
   }
   if (IsJSFunction(function->bound_target_function())) {
     DirectHandle<JSFunction> target(
         Cast<JSFunction>(function->bound_target_function()), isolate);
     Handle<String> name = JSFunction::GetName(isolate, target);
-    return factory->NewConsString(target_name, name);
+    return TryNewConsString(target_name, name);
   }
   // This will omit the proper target name for bound JSProxies.
   return target_name;
@@ -451,14 +462,14 @@ MaybeHandle<String> JSBoundFunction::GetName(
 // static
 Maybe<uint32_t> JSBoundFunction::GetLength(
     Isolate* isolate, DirectHandle<JSBoundFunction> function) {
-  uint32_t nof_bound_arguments = function->bound_arguments()->ulength().value();
+  uint32_t nof_bound_arguments = function->bound_arguments()->length().value();
   while (IsJSBoundFunction(function->bound_target_function())) {
     function = direct_handle(
         Cast<JSBoundFunction>(function->bound_target_function()), isolate);
     // Make sure we never overflow {nof_bound_arguments}, the number of
     // arguments of a function is strictly limited by the max length of an
     // JSAarray, Smi::kMaxValue is thus a reasonably good overestimate.
-    const uint32_t length = function->bound_arguments()->ulength().value();
+    const uint32_t length = function->bound_arguments()->length().value();
     if (V8_LIKELY(Smi::kMaxValue - nof_bound_arguments > length)) {
       nof_bound_arguments += length;
     } else {
@@ -498,16 +509,26 @@ DirectHandle<String> JSBoundFunction::ToString(
 
 // static
 MaybeHandle<String> JSWrappedFunction::GetName(
-    Isolate* isolate, DirectHandle<JSWrappedFunction> function) {
-  STACK_CHECK(isolate, MaybeHandle<String>());
+    Isolate* isolate, DirectHandle<JSWrappedFunction> function,
+    ShouldThrow should_throw) {
+  if (should_throw == kThrowOnError) {
+    STACK_OVERFLOW_CHECK(isolate);
+  } else {
+    StackLimitCheck stack_check(isolate);
+    if (V8_UNLIKELY(stack_check.HasOverflowed())) {
+      return {};
+    }
+  }
   Factory* factory = isolate->factory();
   Handle<String> target_name = factory->empty_string();
   DirectHandle<JSReceiver> target(function->wrapped_target_function(), isolate);
   if (IsJSBoundFunction(*target)) {
     return JSBoundFunction::GetName(
-        isolate, direct_handle(
-                     Cast<JSBoundFunction>(function->wrapped_target_function()),
-                     isolate));
+        isolate,
+        direct_handle(
+            Cast<JSBoundFunction>(function->wrapped_target_function()),
+            isolate),
+        should_throw);
   } else if (IsJSFunction(*target)) {
     return JSFunction::GetName(
         isolate,
@@ -521,7 +542,7 @@ MaybeHandle<String> JSWrappedFunction::GetName(
 // static
 Maybe<uint32_t> JSWrappedFunction::GetLength(
     Isolate* isolate, DirectHandle<JSWrappedFunction> function) {
-  STACK_CHECK(isolate, Nothing<uint32_t>());
+  STACK_OVERFLOW_CHECK(isolate);
   DirectHandle<JSReceiver> target(function->wrapped_target_function(), isolate);
   if (IsJSBoundFunction(*target)) {
     return JSBoundFunction::GetLength(
@@ -680,6 +701,9 @@ void JSFunction::CreateAndAttachFeedbackVector(
   EnsureClosureFeedbackCellArray(isolate, function);
   DirectHandle<ClosureFeedbackCellArray> closure_feedback_cell_array(
       function->closure_feedback_cell_array(), isolate);
+  CHECK_EQ(closure_feedback_cell_array->length().value(),
+           static_cast<uint32_t>(
+               shared->feedback_metadata()->create_closure_slot_count()));
   DirectHandle<FeedbackVector> feedback_vector = FeedbackVector::New(
       isolate, shared, closure_feedback_cell_array,
       direct_handle(function->raw_feedback_cell(), isolate), compiled_scope);
@@ -696,11 +720,14 @@ void JSFunction::CreateAndAttachFeedbackVector(
       v8_flags.profile_guided_optimization_for_empty_feedback_vector &&
       function->feedback_vector()->length().value() == 0) {
     if (function->shared()->cached_tiering_decision() ==
-        CachedTieringDecision::kEarlyMaglev) {
+            CachedTieringDecision::kEarlyMaglev &&
+        !function->shared()->optimization_disabled(CodeKind::MAGLEV)) {
       function->RequestOptimization(isolate, CodeKind::MAGLEV,
                                     ConcurrencyMode::kConcurrent);
     } else if (function->shared()->cached_tiering_decision() ==
-               CachedTieringDecision::kEarlyTurbofan) {
+                   CachedTieringDecision::kEarlyTurbofan &&
+               !function->shared()->optimization_disabled(
+                   CodeKind::TURBOFAN_JS)) {
       function->RequestOptimization(isolate, CodeKind::TURBOFAN_JS,
                                     ConcurrencyMode::kConcurrent);
     }
@@ -713,6 +740,8 @@ void JSFunction::InitializeFeedbackCell(
     IsCompiledScope* is_compiled_scope,
     bool reset_budget_for_feedback_allocation) {
   if (function->has_feedback_vector()) {
+    CHECK_EQ(function->feedback_vector()->shared_function_info(),
+             function->shared());
     CHECK_EQ(function->feedback_vector()->length().value(),
              function->feedback_vector()->metadata()->slot_count());
     return;
@@ -721,7 +750,7 @@ void JSFunction::InitializeFeedbackCell(
   bool has_closure_feedback_cell_array =
       function->has_closure_feedback_cell_array();
   if (has_closure_feedback_cell_array) {
-    CHECK_EQ(function->closure_feedback_cell_array()->ulength().value(),
+    CHECK_EQ(function->closure_feedback_cell_array()->length().value(),
              static_cast<uint32_t>(function->shared()
                                        ->feedback_metadata()
                                        ->create_closure_slot_count()));
@@ -903,7 +932,16 @@ void JSFunction::SetInitialMap(Isolate* isolate,
                                DirectHandle<JSFunction> function,
                                DirectHandle<Map> initial_map,
                                DirectHandle<JSPrototype> prototype) {
-  SetInitialMap(isolate, function, initial_map, prototype, function);
+  // Generator functions are not constructors and every JSGeneratorObject
+  // already holds its closure directly. Substitute the realm's non-constructor
+  // empty function rather than null so TurboFan and Maglev generator next
+  // inlining can still check the constructor's native context without pinning
+  // closures across minor GC.
+  DirectHandle<JSFunction> constructor =
+      IsResumableFunction(function->shared()->kind())
+          ? direct_handle(function->native_context()->empty_function(), isolate)
+          : function;
+  SetInitialMap(isolate, function, initial_map, prototype, constructor);
 }
 
 void JSFunction::SetInitialMap(Isolate* isolate,
@@ -911,6 +949,8 @@ void JSFunction::SetInitialMap(Isolate* isolate,
                                DirectHandle<Map> initial_map,
                                DirectHandle<JSPrototype> prototype,
                                DirectHandle<JSFunction> constructor) {
+  DCHECK_IMPLIES(IsResumableFunction(function->shared()->kind()),
+                 *constructor == function->native_context()->empty_function());
   if (initial_map->prototype() != *prototype) {
     Map::SetPrototype(isolate, initial_map, prototype);
   }
@@ -944,8 +984,11 @@ void JSFunction::EnsureHasInitialMap(Isolate* isolate,
          IsResumableFunction(function->shared()->kind()));
   if (function->has_initial_map()) return;
 
+  // Generator objects are never constructed through `this`, so don't reserve
+  // in-object property slack for them.
+  const bool is_resumable = IsResumableFunction(function->shared()->kind());
   int expected_nof_properties =
-      CalculateExpectedNofProperties(isolate, function);
+      is_resumable ? 0 : CalculateExpectedNofProperties(isolate, function);
 
   // {CalculateExpectedNofProperties} can have had the side effect of creating
   // the initial map (e.g. it could have triggered an optimized compilation
@@ -955,7 +998,7 @@ void JSFunction::EnsureHasInitialMap(Isolate* isolate,
   // Create a new map with the size and number of in-object properties suggested
   // by the function.
   InstanceType instance_type;
-  if (IsResumableFunction(function->shared()->kind())) {
+  if (is_resumable) {
     instance_type = IsAsyncGeneratorFunction(function->shared()->kind())
                         ? JS_ASYNC_GENERATOR_OBJECT_TYPE
                         : JS_GENERATOR_OBJECT_TYPE;
@@ -982,7 +1025,11 @@ void JSFunction::EnsureHasInitialMap(Isolate* isolate,
   } else {
     DCHECK(!function->has_non_instance_prototype());
     prototype = isolate->factory()->NewFunctionPrototype(function);
-    Map::SetPrototype(isolate, map, prototype);
+    // A fresh generator prototype has no own properties, so normalizing it
+    // into prototype setup mode would only allocate a dictionary that is
+    // migrated back to fast mode on first use.
+    Map::SetPrototype(isolate, map, prototype,
+                      /*enable_prototype_setup_mode=*/!is_resumable);
   }
   DCHECK(map->has_fast_object_elements());
 
@@ -1202,6 +1249,7 @@ bool FastInitializeDerivedMap(Isolate* isolate,
 MaybeHandle<Map> JSFunction::GetDerivedMap(
     Isolate* isolate, DirectHandle<JSFunction> constructor,
     DirectHandle<JSReceiver> new_target) {
+  DCHECK(IsConstructor(*new_target));
   EnsureHasInitialMap(isolate, constructor);
 
   DirectHandle<Map> constructor_initial_map(constructor->initial_map(),

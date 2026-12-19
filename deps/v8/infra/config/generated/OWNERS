@@ -1,0 +1,2 @@
+# Ownership is controlled by the star files outside of /generated/.
+per-file *.cfg=*

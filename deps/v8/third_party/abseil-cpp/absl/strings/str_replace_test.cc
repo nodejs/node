@@ -14,6 +14,7 @@
 
 #include "absl/strings/str_replace.h"
 
+#include <cstddef>
 #include <list>
 #include <map>
 #include <string>
@@ -360,4 +361,86 @@ TEST(StrReplaceAll, Inplace) {
       &s);
   EXPECT_EQ(reps, 8);
   EXPECT_EQ(s, "pack my box with five dozen liquor jugs");
+}
+
+namespace {
+
+std::string RepeatString(absl::string_view unit, size_t count) {
+  std::string out;
+  out.reserve(unit.size() * count);
+  for (size_t i = 0; i < count; ++i) {
+    out.append(unit.data(), unit.size());
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST(StrReplaceAll, LinearScalingRepeatedSingleCharMismatch) {
+  constexpr size_t kLargeSize = 1 << 20;  // 1 MiB
+  const std::string a_haystack(kLargeSize, 'a');
+  const std::string a_then_b = std::string(kLargeSize / 2 - 1, 'a') + "b";
+  const std::string b_then_a = "b" + std::string(kLargeSize / 2 - 1, 'a');
+
+  EXPECT_EQ(absl::StrReplaceAll(a_haystack, {{a_then_b, "X"}, {b_then_a, "Y"}}),
+            a_haystack);
+}
+
+TEST(StrReplaceAll, LinearScalingPeriodicAdversarialMismatch) {
+  constexpr size_t kLargeSize = 1 << 20;  // 1 MiB
+  const std::string ab_haystack = RepeatString("ab", kLargeSize / 2);
+  const absl::string_view ab_quarter =
+      absl::string_view(ab_haystack).substr(0, kLargeSize / 4);
+  const std::string ab_adversarial = absl::StrCat(ab_quarter, "cc", ab_quarter);
+  EXPECT_EQ(absl::StrReplaceAll(ab_haystack, {{ab_adversarial, "Z"}}),
+            ab_haystack);
+}
+
+TEST(StrReplaceAll, LinearScalingOverlappingLongPeriodicPattern) {
+  constexpr size_t kLargeSize = 1 << 20;  // 1 MiB
+  std::string target = RepeatString("ab", kLargeSize / 2);
+  const std::string ba_long = RepeatString("ba", kLargeSize / 4);
+  const int count = absl::StrReplaceAll({{"ab", "x"}, {ba_long, "y"}}, &target);
+  EXPECT_EQ(count, static_cast<int>(kLargeSize / 2));
+  EXPECT_EQ(target, std::string(kLargeSize / 2, 'x'));
+}
+
+TEST(StrReplaceAll, LinearScalingOverlappingLongNonPeriodicPattern) {
+  const std::string ba_np = absl::StrCat(RepeatString("ba", 32768), "c");
+  const std::string np_chunk = absl::StrCat("a", ba_np);
+  std::string np_target = RepeatString(np_chunk, 16);
+  const int count =
+      absl::StrReplaceAll({{"ab", "x"}, {ba_np, "z"}}, &np_target);
+  EXPECT_EQ(count, 16 * 32768);
+  const std::string expected_np_chunk = std::string(32768, 'x') + "ac";
+  EXPECT_EQ(np_target, RepeatString(expected_np_chunk, 16));
+}
+
+TEST(StrReplaceAll, OverlappedLongNonPeriodicPatternFindsNextMatch) {
+  // A long non-periodic pattern overlapped by an earlier short replacement
+  // still matches again just past the midpoint of the invalidated match.
+  const std::string p_np = std::string(49, 'a') + "bc" + std::string(49, 'a');
+  std::string out = absl::StrCat("x", p_np, "bc", std::string(49, 'a'));
+  EXPECT_EQ(absl::StrReplaceAll({{"xa", "X"}, {p_np, "Y"}}, &out), 2);
+  EXPECT_EQ(out, absl::StrCat("X", std::string(48, 'a'), "bcY"));
+}
+
+TEST(StrReplaceAll, OverlappedLongPeriodicPatternBreaksPeriodAndMatchesLater) {
+  // A long periodic pattern (period 3) overlapped by an earlier short
+  // replacement fails to continue periodically and matches again at a later
+  // offset.
+  const std::string p_aba = RepeatString("aba", 27);
+  std::string out = absl::StrCat("x", p_aba, p_aba.substr(1));
+  EXPECT_EQ(absl::StrReplaceAll({{"xa", "X"}, {p_aba, "Y"}}, &out), 2);
+  EXPECT_EQ(out, absl::StrCat("X", p_aba.substr(1, 79), "Y"));
+}
+
+TEST(StrReplaceAll, OverlappedLongPeriodicPatternSkippedPastOverlapWindow) {
+  // When an earlier replacement extends completely past an overlapped long
+  // periodic pattern's self-overlap window, a later match is still replaced.
+  const std::string p_ba = RepeatString("ba", 40);
+  const std::string q_long = absl::StrCat("a", p_ba, std::string(19, 'q'));
+  std::string out = absl::StrCat(q_long, "zzzzz", p_ba);
+  EXPECT_EQ(absl::StrReplaceAll({{q_long, "Q"}, {p_ba, "P"}}, &out), 2);
+  EXPECT_EQ(out, "QzzzzzP");
 }

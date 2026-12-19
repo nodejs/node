@@ -16,6 +16,7 @@
 #include <array>
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 #include "absl/random/random.h"
@@ -153,5 +154,55 @@ BENCHMARK(BM_StrToLowerFromRvalref)
     ->DenseRange(0, 32)
     ->RangeMultiplier(2)
     ->Range(64, 1 << 26);
+
+static void BM_RemoveExtraAsciiWhitespace_NoExtra(benchmark::State& state) {
+  const size_t size = static_cast<size_t>(state.range(0));
+  std::string s;
+  s.reserve(size);
+  for (size_t i = 0; i < size; ++i) {
+    s.push_back((i % 6 == 5 && i + 1 < size) ? ' ' : 'a');
+  }
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(s);
+    absl::RemoveExtraAsciiWhitespace(&s);
+    benchmark::DoNotOptimize(s);
+  }
+  state.SetBytesProcessed(static_cast<int64_t>(state.iterations()) *
+                          static_cast<int64_t>(size));
+}
+BENCHMARK(BM_RemoveExtraAsciiWhitespace_NoExtra)
+    ->Arg(0)
+    ->Arg(8)
+    ->Arg(16)
+    ->Arg(32)
+    ->RangeMultiplier(4)
+    ->Range(64, 1 << 16);
+
+static void BM_RemoveExtraAsciiWhitespace_WithExtra(benchmark::State& state) {
+  const size_t size = static_cast<size_t>(state.range(0));
+  const std::string kPattern = "  ab \t cd  \n ";
+  std::string input;
+  input.reserve(size);
+  for (size_t i = 0; i < size; ++i) {
+    input.push_back(kPattern[i % kPattern.size()]);
+  }
+  std::string work;
+  work.reserve(size);
+  for (auto _ : state) {
+    work = input;
+    benchmark::DoNotOptimize(work);
+    absl::RemoveExtraAsciiWhitespace(&work);
+    benchmark::DoNotOptimize(work);
+  }
+  state.SetBytesProcessed(static_cast<int64_t>(state.iterations()) *
+                          static_cast<int64_t>(size));
+}
+BENCHMARK(BM_RemoveExtraAsciiWhitespace_WithExtra)
+    ->Arg(0)
+    ->Arg(8)
+    ->Arg(16)
+    ->Arg(32)
+    ->RangeMultiplier(4)
+    ->Range(64, 1 << 16);
 
 }  // namespace

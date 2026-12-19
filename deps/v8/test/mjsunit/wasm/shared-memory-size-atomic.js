@@ -5,6 +5,12 @@
 d8.file.execute('test/mjsunit/mjsunit.js');
 d8.file.execute('test/mjsunit/wasm/wasm-module-builder.js');
 
+function toLE32(value) {
+  const conv = new DataView(new ArrayBuffer(4));
+  conv.setInt32(0, value, true);
+  return new Int32Array(conv.buffer)[0];
+}
+
 const memory = new WebAssembly.Memory({initial: 1, maximum: 5, shared: true});
 
 const builder = new WasmModuleBuilder();
@@ -66,17 +72,18 @@ assertEquals('ready', msg1.status, msg1.error);
 
 // Wait for worker to enter the Wasm function Loop 1
 const i32 = new Int32Array(memory.buffer);
-while (Atomics.load(i32, 0) !== 1) {}
+const ready_le = toLE32(1);
+while (Atomics.load(i32, 0) !== ready_le) {}
 
 // Main thread grows memory first while worker is waiting in Loop 1
 memory.grow(1);
 
 const i32_grown = new Int32Array(memory.buffer);
 // Write magic payload to byte offset 65536 (index 16384 in Int32Array)
-Atomics.store(i32_grown, 16384, 0x778899);
+Atomics.store(i32_grown, 16384, toLE32(0x778899));
 
 // Release worker from Loop 1 by setting memory[0] = 2
-Atomics.store(i32_grown, 0, 2);
+Atomics.store(i32_grown, 0, toLE32(2));
 
 const msg2 = worker.getMessage();
 assertEquals('done', msg2.status, msg2.error);

@@ -6,6 +6,9 @@
 
 #if V8_TARGET_ARCH_LOONG64
 
+#include <algorithm>
+#include <optional>
+
 #include "src/base/cpu/cpu.h"
 #include "src/codegen/flush-instruction-cache.h"
 #include "src/codegen/loong64/assembler-loong64-inl.h"
@@ -296,12 +299,13 @@ uint32_t Assembler::GetSa3Field(Instr instr) { return instr & kSa3FieldMask; }
 
 // The link chain is terminated by a value in the instruction of 0,
 // which is an otherwise illegal value (branch 0 is inf loop).
-// The instruction 16-bit offset field addresses 32-bit words, but in
-// code is conv to an 18-bit value addressing bytes, hence the -4 value.
 
 const int kEndOfChain = 0;
 // Determines the end of the Jump chain (a subset of the label link chain).
 const int kEndOfJumpChain = 0;
+// Sentinel returned by target_at when the next link in the chain is at offset
+// 0.
+const int kFirstInstrLink = -4;
 
 bool Assembler::IsBranch(Instr instr) {
   uint32_t opcode = (instr >> 26) << 26;
@@ -424,9 +428,8 @@ static inline int32_t AddBranchOffset(int pos, Instr instr) {
     return kEndOfChain;
   } else {
     // Handle the case that next branch position is 0.
-    // TODO(LOONG_dev): Define -4 as a constant
     int32_t offset = pos + imm;
-    return offset == 0 ? -4 : offset;
+    return offset == 0 ? kFirstInstrLink : offset;
   }
 }
 
@@ -440,8 +443,8 @@ int Assembler::target_at(int pos, bool is_internal) {
       int64_t instr_address = reinterpret_cast<int64_t>(p);
       DCHECK(instr_address - address < INT_MAX);
       int delta = static_cast<int>(instr_address - address);
-      DCHECK(pos > delta);
-      return pos - delta;
+      DCHECK_GE(pos, delta);
+      return pos == delta ? kFirstInstrLink : pos - delta;
     }
   }
   Instr instr = instr_at(pos);
@@ -453,7 +456,8 @@ int Assembler::target_at(int pos, bool is_internal) {
       return kEndOfChain;
     } else {
       int32_t imm18 = ((instr & static_cast<int32_t>(kImm16Mask)) << 16) >> 14;
-      return (imm18 + pos);
+      int32_t offset = imm18 + pos;
+      return offset == 0 ? kFirstInstrLink : offset;
     }
   }
 
@@ -465,13 +469,15 @@ int Assembler::target_at(int pos, bool is_internal) {
     return AddBranchOffset(pos, instr);
   } else if (IsPcAddi(instr)) {
     // see LoadLabelRelative
-    int32_t si20;
-    si20 = (instr >> kRjShift) & 0xfffff;
+    int32_t si20 = (instr >> kRjShift) & 0xfffff;
     if (si20 == kEndOfJumpChain) {
       // EndOfChain sentinel is returned directly, not relative to pc or pos.
       return kEndOfChain;
     }
-    return pos + (si20 << 2);
+    int32_t imm22 =
+        static_cast<int32_t>(static_cast<uint32_t>(si20) << 12) >> 10;
+    int32_t offset = pos + imm22;
+    return offset == 0 ? kFirstInstrLink : offset;
   } else {
     UNREACHABLE();
   }
@@ -526,7 +532,7 @@ void Assembler::target_at_put(int pos, int target_pos, bool is_internal) {
     // For LoadLabelRelative function.
     int32_t imm = target_pos - pos;
     DCHECK_EQ(imm & 3, 0);
-    DCHECK(is_int22(imm));
+    CHECK(is_int22(imm));
     uint32_t siMask = 0xfffff << kRjShift;
     uint32_t si20 = ((imm >> 2) << kRjShift) & siMask;
     instr = (instr & ~siMask) | si20;
@@ -569,9 +575,7 @@ void Assembler::bind_to(Label* L, int pos) {
   bool is_internal = false;
   if (L->is_linked() && !trampoline_emitted_) {
     unbound_labels_count_--;
-    if (!is_internal_reference(L)) {
-      next_buffer_check_ += kTrampolineSlotsSize;
-    }
+    next_buffer_check_ += kTrampolineSlotsSize;
   }
 
   while (L->is_linked()) {
@@ -620,7 +624,7 @@ void Assembler::next(Label* L, bool is_internal) {
   int link = target_at(L->pos(), is_internal);
   if (link == kEndOfChain) {
     L->Unuse();
-  } else if (link == -4) {
+  } else if (link == kFirstInstrLink) {
     // Next position is pc_offset == 0
     L->link_to(0);
   } else {
@@ -1099,7 +1103,7 @@ int32_t Assembler::branch_offset_helper(Label* L, OffsetSize bits) {
   }
 
   int32_t offset = target_pos - pc_offset();
-  DCHECK(is_intn(offset, bits + 2));
+  CHECK(is_intn(offset, bits + 2));
   DCHECK_EQ(offset & 3, 0);
 
   return offset;
@@ -5591,23 +5595,466 @@ void Assembler::vpermi_w(VRegister vd, VRegister vj, uint32_t ui8) {
   GenImm(VPERMI_W, ui8, vj, vd, 8);
 }
 
-void Assembler::AdjustBaseAndOffset(MemOperand* src) {
-  // is_int12 must be passed a signed value, hence the static cast below.
-  if ((!src->hasIndexReg() && is_int12(src->offset())) || src->hasIndexReg()) {
-    return;
+namespace {
+
+static inline int64_t SignExtend(uint64_t value, int bits) {
+  return static_cast<int64_t>(value << (64 - bits)) >> (64 - bits);
+}
+
+template <typename LanesT>
+static bool LanesAllEqual(const LanesT& lanes) {
+  return std::all_of(std::begin(lanes), std::end(lanes),
+                     [&](const auto& lane) { return lane == lanes[0]; });
+}
+
+constexpr uint32_t kLsb10Mask = (1 << 10) - 1;
+constexpr uint32_t kLsb6Mask = (1 << 6) - 1;
+constexpr uint32_t kLsb9Mask = (1 << 9) - 1;
+
+// Minifloat is a small-magnitude, 8-bit FP format that can be packed into the
+// vldi immediate. It has 1 sign bit, 3 exponent bits (bias=2), and 4 mantissa
+// bits. Zeros are not supported. The following constants are for determining
+// if a "normal" IEEE 754 binary32 or binary64 can be represented as a
+// Minifloat.
+constexpr uint32_t kMinifloatF32ExponentHighBitsShift = 25;
+constexpr uint32_t kMinifloatF32MantissaShift = 19;
+constexpr uint32_t kMinifloatF32TrailingMask =
+    (UINT32_C(1) << kMinifloatF32MantissaShift) - 1;
+constexpr uint32_t kMinifloatF32ExponentHighBitsClear = 0b100000;
+constexpr uint32_t kMinifloatF32ExponentHighBitsSet = 0b011111;
+constexpr uint32_t kMinifloatF64ExponentHighBitsShift = 54;
+constexpr uint32_t kMinifloatF64MantissaShift = 48;
+constexpr uint64_t kMinifloatF64TrailingMask =
+    (UINT64_C(1) << kMinifloatF64MantissaShift) - 1;
+constexpr uint32_t kMinifloatF64ExponentHighBitsClear = 0b100000000;
+constexpr uint32_t kMinifloatF64ExponentHighBitsSet = 0b011111111;
+constexpr uint32_t kF32SignBitShift = 31;
+constexpr uint32_t kF64SignBitShift = 63;
+constexpr uint32_t kMinifloatBit6Shift = 6;
+constexpr uint32_t kMinifloatSignBitShift = 7;
+// BroadcastVldiMinifloatToEvenF32 repeats (payload, 0) f32 pairs, so its high
+// word must be zero, and the f32 minifloat pattern sits in the low word.
+constexpr uint32_t kData32Bits = 32;
+constexpr uint64_t kEvenF32HighWordMask = ((UINT64_C(1) << kData32Bits) - 1)
+                                          << kData32Bits;
+
+constexpr uint8_t ByteAt(uint64_t value, uint32_t index) {
+  return static_cast<uint8_t>((value >> (8 * index)) & 0xFF);
+}
+
+// A binary32 must match the following patterns to fit a Minifloat:
+//    s 011111ee mmmm0000000000000000000
+//      ... is packed into Minifloat s1eemmmm
+//    s 100000ee mmmm0000000000000000000
+//      ... is packed into Minifloat s0eemmmm
+constexpr std::optional<uint16_t> MinifloatF32Data(uint32_t word) {
+  const uint32_t exp_high_bits =
+      (word >> kMinifloatF32ExponentHighBitsShift) & kLsb6Mask;
+  if ((word & kMinifloatF32TrailingMask) != 0 ||
+      (exp_high_bits != kMinifloatF32ExponentHighBitsClear &&
+       exp_high_bits != kMinifloatF32ExponentHighBitsSet)) {
+    return std::nullopt;
   }
-  UseScratchRegisterScope temps(this);
-  Register scratch = temps.Acquire();
-  if (is_uint12(static_cast<int32_t>(src->offset()))) {
-    ori(scratch, zero_reg, src->offset() & kImm12Mask);
-  } else {
-    lu12i_w(scratch, src->offset() >> 12 & 0xfffff);
-    if (src->offset() & kImm12Mask) {
-      ori(scratch, scratch, src->offset() & kImm12Mask);
+  const uint32_t bit6 =
+      exp_high_bits == kMinifloatF32ExponentHighBitsSet ? 1 : 0;
+  return static_cast<uint16_t>(
+      ((word >> kF32SignBitShift) << kMinifloatSignBitShift) |
+      (bit6 << kMinifloatBit6Shift) |
+      ((word >> kMinifloatF32MantissaShift) & kLsb6Mask));
+}
+
+// A binary64 must match the following patterns to fit a Minifloat:
+//    s 011111111ee mmmm000000000000000000000000000000000000000000000000
+//      ... is packed into Minifloat s1eemmmm
+//    s 100000000ee mmmm000000000000000000000000000000000000000000000000
+//      ... is packed into Minifloat s0eemmmm
+constexpr std::optional<uint16_t> MinifloatF64Data(uint64_t dword) {
+  const uint64_t exp_high_bits =
+      (dword >> kMinifloatF64ExponentHighBitsShift) & kLsb9Mask;
+  if ((dword & kMinifloatF64TrailingMask) != 0 ||
+      (exp_high_bits != kMinifloatF64ExponentHighBitsClear &&
+       exp_high_bits != kMinifloatF64ExponentHighBitsSet)) {
+    return std::nullopt;
+  }
+  const uint32_t bit6 =
+      exp_high_bits == kMinifloatF64ExponentHighBitsSet ? 1 : 0;
+  return static_cast<uint16_t>(
+      (static_cast<uint32_t>(dword >> kF64SignBitShift)
+       << kMinifloatSignBitShift) |
+      (bit6 << kMinifloatBit6Shift) |
+      static_cast<uint32_t>((dword >> kMinifloatF64MantissaShift) & kLsb6Mask));
+}
+
+template <uint8_t ModeImm, typename Derived>
+class VldiMode {
+ public:
+  template <typename ViewT>
+  static std::optional<int16_t> encode(const ViewT& lanes) {
+    if (const auto data = Derived::tryEncode(lanes)) {
+      const uint16_t ui13 = static_cast<uint16_t>((ModeImm << 8) | *data);
+      return static_cast<int16_t>(SignExtend(ui13, 13));
     }
+    return std::nullopt;
   }
-  src->index_ = scratch;
-  src->offset_ = 0;
+};
+
+// Function names and patterns follow the "VLDI Helper" from "AreWeLoongYet?".
+// <https://areweloongyet.com/asmdb/vldiHelper>
+// <https://github.com/loongson-community/areweloongyet/blob/49a0f6d22506c1fbebc97da24d4c34a9cc116ee5/src/components/AsmDB/vldi.ts>
+// <https://searchfox.org/firefox-main/rev/935724ec422abe78319df96b43da22a28b2f6b7d/js/src/jit/loong64/Assembler-loong64.cpp#3387>
+
+// BroadcastU8To8: Simple case where all bytes are equal.
+class VldiModeBroadcastU8To8
+    : public VldiMode<0b00000, VldiModeBroadcastU8To8> {
+  friend class VldiMode<0b00000, VldiModeBroadcastU8To8>;
+
+  using ViewT = int8_t[16];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& bytes) {
+    if (!LanesAllEqual(bytes)) {
+      return std::nullopt;
+    }
+    return static_cast<uint8_t>(bytes[0]);
+  }
+};
+
+// BroadcastS10To64: This mode sign-extends simm10 to 64-bit, then broadcasts.
+class VldiModeBroadcastS10To64
+    : public VldiMode<0b01100, VldiModeBroadcastS10To64> {
+  friend class VldiMode<0b01100, VldiModeBroadcastS10To64>;
+
+  using ViewT = int64_t[2];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes) || !is_intn(lanes[0], 10)) {
+      return std::nullopt;
+    }
+    return static_cast<uint64_t>(lanes[0]) & kLsb10Mask;
+  }
+};
+
+// BroadcastBitExpandedU8To64: This mode unpacks payload bit |i| into byte |i|,
+// so every byte is 0x00 or 0xFF.
+class VldiModeBroadcastBitExpandedU8To64
+    : public VldiMode<0b11001, VldiModeBroadcastBitExpandedU8To64> {
+  friend class VldiMode<0b11001, VldiModeBroadcastBitExpandedU8To64>;
+
+  using ViewT = int64_t[2];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes)) {
+      return std::nullopt;
+    }
+    const uint64_t dword = static_cast<uint64_t>(lanes[0]);
+    bool expandable = true;
+    uint16_t data = 0;
+    for (uint8_t i = 0; i < 8 && expandable; i++) {
+      const uint8_t byte = ByteAt(dword, i);
+      const bool set = byte == 0xFF;
+      expandable &= (set || byte == 0);
+      data |= (static_cast<uint16_t>(set) << i);
+    }
+    return expandable ? std::make_optional(data) : std::nullopt;
+  }
+};
+
+// BroadcastVldiMinifloatToF64: This mode unpacks and broadcasts binary64 from a
+// Minifloat.
+class VldiModeBroadcastVldiMinifloatToF64
+    : public VldiMode<0b11100, VldiModeBroadcastVldiMinifloatToF64> {
+  friend class VldiMode<0b11100, VldiModeBroadcastVldiMinifloatToF64>;
+
+  using ViewT = int64_t[2];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes)) {
+      return std::nullopt;
+    }
+    return MinifloatF64Data(static_cast<uint64_t>(lanes[0]));
+  }
+};
+
+// BroadcastVldiMinifloatToEvenF32: This mode unpacks a Minifloat into binary32,
+// then broadcast 64-bit (value.f32, 0.f32) pairs. The net effect is lane 2*N
+// being the unpacked value, and lane 2*N+1 being zero.
+class VldiModeBroadcastVldiMinifloatToEvenF32
+    : public VldiMode<0b11011, VldiModeBroadcastVldiMinifloatToEvenF32> {
+  friend class VldiMode<0b11011, VldiModeBroadcastVldiMinifloatToEvenF32>;
+
+  using ViewT = int64_t[2];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes)) {
+      return std::nullopt;
+    }
+    const uint64_t dword = static_cast<uint64_t>(lanes[0]);
+    if ((dword & kEvenF32HighWordMask) != 0) {
+      return std::nullopt;
+    }
+    return MinifloatF32Data(static_cast<uint32_t>(dword));
+  }
+};
+
+// BroadcastS10To32: This mode sign-extends simm10 to 32-bit, then broadcasts.
+class VldiModeBroadcastS10To32
+    : public VldiMode<0b01000, VldiModeBroadcastS10To32> {
+  friend class VldiMode<0b01000, VldiModeBroadcastS10To32>;
+
+  using ViewT = int32_t[4];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes) || !is_intn(lanes[0], 10)) {
+      return std::nullopt;
+    }
+    return static_cast<uint32_t>(lanes[0]) & kLsb10Mask;
+  }
+};
+
+// BroadcastU8Shl24To32: This mode unpacks words patterned /0x(..)(00)(00)(00)/,
+// then broadcasts.
+class VldiModeBroadcastU8Shl24To32
+    : public VldiMode<0b10011, VldiModeBroadcastU8Shl24To32> {
+  friend class VldiMode<0b10011, VldiModeBroadcastU8Shl24To32>;
+
+  using ViewT = int32_t[4];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes)) {
+      return std::nullopt;
+    }
+    const uint32_t word = static_cast<uint32_t>(lanes[0]);
+    if (ByteAt(word, 0) != 0 || ByteAt(word, 1) != 0 || ByteAt(word, 2) != 0) {
+      return std::nullopt;
+    }
+    return ByteAt(word, 3);
+  }
+};
+
+// BroadcastU8Shl16To32: This mode unpacks words patterned /0x(00)(..)(00)(00)/,
+// then broadcasts.
+class VldiModeBroadcastU8Shl16To32
+    : public VldiMode<0b10010, VldiModeBroadcastU8Shl16To32> {
+  friend class VldiMode<0b10010, VldiModeBroadcastU8Shl16To32>;
+
+  using ViewT = int32_t[4];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes)) {
+      return std::nullopt;
+    }
+    const uint32_t word = static_cast<uint32_t>(lanes[0]);
+    if (ByteAt(word, 0) != 0 || ByteAt(word, 1) != 0 || ByteAt(word, 3) != 0) {
+      return std::nullopt;
+    }
+    return ByteAt(word, 2);
+  }
+};
+
+// BroadcastU8Shl8To32: This mode unpacks words patterned /0x(00)(00)(..)(00)/,
+// then broadcasts.
+class VldiModeBroadcastU8Shl8To32
+    : public VldiMode<0b10001, VldiModeBroadcastU8Shl8To32> {
+  friend class VldiMode<0b10001, VldiModeBroadcastU8Shl8To32>;
+
+  using ViewT = int32_t[4];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes)) {
+      return std::nullopt;
+    }
+    const uint32_t word = static_cast<uint32_t>(lanes[0]);
+    if (ByteAt(word, 0) != 0 || ByteAt(word, 2) != 0 || ByteAt(word, 3) != 0) {
+      return std::nullopt;
+    }
+    return ByteAt(word, 1);
+  }
+};
+
+// BroadcastU8FFFFTo32: This mode unpacks words patterned /0x(00)(..)(FF)(FF)/,
+// then broadcasts.
+class VldiModeBroadcastU8FFFFTo32
+    : public VldiMode<0b10111, VldiModeBroadcastU8FFFFTo32> {
+  friend class VldiMode<0b10111, VldiModeBroadcastU8FFFFTo32>;
+
+  using ViewT = int32_t[4];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes)) {
+      return std::nullopt;
+    }
+    const uint32_t word = static_cast<uint32_t>(lanes[0]);
+    if (ByteAt(word, 3) != 0 || ByteAt(word, 1) != 0xFF ||
+        ByteAt(word, 0) != 0xFF) {
+      return std::nullopt;
+    }
+    return ByteAt(word, 2);
+  }
+};
+
+// BroadcastU8FFTo32: This mode unpacks words patterned /0x(00)(00)(..)(FF)/,
+// then broadcasts.
+class VldiModeBroadcastU8FFTo32
+    : public VldiMode<0b10110, VldiModeBroadcastU8FFTo32> {
+  friend class VldiMode<0b10110, VldiModeBroadcastU8FFTo32>;
+
+  using ViewT = int32_t[4];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes)) {
+      return std::nullopt;
+    }
+    const uint32_t word = static_cast<uint32_t>(lanes[0]);
+    if (ByteAt(word, 3) != 0 || ByteAt(word, 2) != 0 ||
+        ByteAt(word, 0) != 0xFF) {
+      return std::nullopt;
+    }
+    return ByteAt(word, 1);
+  }
+};
+
+// BroadcastVldiMinifloatToF32: This mode unpacks and broadcasts binary32 from a
+// Minifloat.
+class VldiModeBroadcastVldiMinifloatToF32
+    : public VldiMode<0b11010, VldiModeBroadcastVldiMinifloatToF32> {
+  friend class VldiMode<0b11010, VldiModeBroadcastVldiMinifloatToF32>;
+
+  using ViewT = int32_t[4];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes)) {
+      return std::nullopt;
+    }
+    return MinifloatF32Data(static_cast<uint32_t>(lanes[0]));
+  }
+};
+
+// BroadcastS10To16: This mode sign-extends simm10 to 16-bit, then broadcasts.
+class VldiModeBroadcastS10To16
+    : public VldiMode<0b00100, VldiModeBroadcastS10To16> {
+  friend class VldiMode<0b00100, VldiModeBroadcastS10To16>;
+
+  using ViewT = int16_t[8];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes) || !is_intn(lanes[0], 10)) {
+      return std::nullopt;
+    }
+    return static_cast<uint16_t>(lanes[0]) & kLsb10Mask;
+  }
+};
+
+// BroadcastU8Shl8To16: This mode unpacks and broadcasts half-words patterned
+// /0x(..)(00)/.
+class VldiModeBroadcastU8Shl8To16
+    : public VldiMode<0b10101, VldiModeBroadcastU8Shl8To16> {
+  friend class VldiMode<0b10101, VldiModeBroadcastU8Shl8To16>;
+
+  using ViewT = int16_t[8];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes)) {
+      return std::nullopt;
+    }
+    const uint16_t half = static_cast<uint16_t>(lanes[0]);
+    if (ByteAt(half, 0) != 0) {
+      return std::nullopt;
+    }
+    return ByteAt(half, 1);
+  }
+};
+
+// BroadcastU8To16: This mode unpacks and broadcasts half-words patterned
+// /0x(00)(..)/.
+class VldiModeBroadcastU8To16
+    : public VldiMode<0b10100, VldiModeBroadcastU8To16> {
+  friend class VldiMode<0b10100, VldiModeBroadcastU8To16>;
+
+  using ViewT = int16_t[8];
+
+  static std::optional<uint16_t> tryEncode(const ViewT& lanes) {
+    if (!LanesAllEqual(lanes)) {
+      return std::nullopt;
+    }
+    const uint16_t half = static_cast<uint16_t>(lanes[0]);
+    if (ByteAt(half, 1) != 0) {
+      return std::nullopt;
+    }
+    return ByteAt(half, 0);
+  }
+};
+
+}  // namespace
+
+std::optional<int16_t> Assembler::EncodeVldiImmediate(const int64_t (&v)[2]) {
+  const auto& lanes64 = v;
+  const auto& lanes32 = reinterpret_cast<const int32_t (&)[4]>(v);
+  const auto& lanes16 = reinterpret_cast<const int16_t (&)[8]>(v);
+  const auto& bytes = reinterpret_cast<const int8_t (&)[16]>(v);
+
+  // === 8-BIT MODES ===
+
+  if (auto imm = VldiModeBroadcastU8To8::encode(bytes)) {
+    return *imm;
+  }
+
+  // Every remaining function broadcasts one 64-bit pattern, so fast-fail if the
+  // upper and lower 64-bit lanes don't match.
+  if (lanes64[0] != lanes64[1]) {
+    return std::nullopt;
+  }
+
+  // === 64-BIT MODES ===
+
+  if (auto imm = VldiModeBroadcastS10To64::encode(lanes64)) {
+    return *imm;
+  }
+  if (auto imm = VldiModeBroadcastBitExpandedU8To64::encode(lanes64)) {
+    return *imm;
+  }
+  if (auto imm = VldiModeBroadcastVldiMinifloatToF64::encode(lanes64)) {
+    return *imm;
+  }
+  if (auto imm = VldiModeBroadcastVldiMinifloatToEvenF32::encode(lanes64)) {
+    return *imm;
+  }
+
+  // === 32-BIT MODES ===
+
+  if (auto imm = VldiModeBroadcastS10To32::encode(lanes32)) {
+    return *imm;
+  }
+  if (auto imm = VldiModeBroadcastU8Shl24To32::encode(lanes32)) {
+    return *imm;
+  }
+  if (auto imm = VldiModeBroadcastU8Shl16To32::encode(lanes32)) {
+    return *imm;
+  }
+  if (auto imm = VldiModeBroadcastU8Shl8To32::encode(lanes32)) {
+    return *imm;
+  }
+  if (auto imm = VldiModeBroadcastU8FFFFTo32::encode(lanes32)) {
+    return *imm;
+  }
+  if (auto imm = VldiModeBroadcastU8FFTo32::encode(lanes32)) {
+    return *imm;
+  }
+  if (auto imm = VldiModeBroadcastVldiMinifloatToF32::encode(lanes32)) {
+    return *imm;
+  }
+
+  // === 16-BIT MODES ===
+
+  if (auto imm = VldiModeBroadcastS10To16::encode(lanes16)) {
+    return *imm;
+  }
+  if (auto imm = VldiModeBroadcastU8Shl8To16::encode(lanes16)) {
+    return *imm;
+  }
+  if (auto imm = VldiModeBroadcastU8To16::encode(lanes16)) {
+    return *imm;
+  }
+
+  return std::nullopt;
 }
 
 void Assembler::RelocateRelativeReference(
@@ -5699,8 +6146,11 @@ void Assembler::dd(Label* label) {
   if (label->is_bound()) {
     data = reinterpret_cast<uint64_t>(buffer_start_ + label->pos());
   } else {
+    if (!label->is_linked() && !trampoline_emitted_) {
+      unbound_labels_count_++;
+      next_buffer_check_ -= kTrampolineSlotsSize;
+    }
     data = jump_address(label);
-    unbound_labels_count_++;
     internal_reference_positions_.insert(label->pos());
   }
   RecordRelocInfo(RelocInfo::INTERNAL_REFERENCE);

@@ -15,7 +15,6 @@
 #include "src/heap/base-page.h"
 #include "src/heap/base-space.h"
 #include "src/heap/base/active-system-pages.h"
-#include "src/heap/free-list.h"
 #include "src/heap/linear-allocation-area.h"
 #include "src/heap/list.h"
 #include "src/heap/main-allocator.h"
@@ -32,18 +31,15 @@ namespace v8 {
 namespace internal {
 
 namespace heap {
-class HeapTester;
 class TestCodePageAllocatorScope;
 }  // namespace heap
 
 class AllocationObserver;
-class FreeList;
 class Heap;
 class Isolate;
 class LargeObjectSpace;
 class LargePage;
 class ObjectIterator;
-class PagedSpaceBase;
 class SemiSpace;
 
 // Some assertion macros used in the debugging mode.
@@ -66,8 +62,7 @@ void ForAll(Callback callback) {
 // sealed after startup (i.e. not ReadOnlySpace).
 class V8_EXPORT_PRIVATE Space : public BaseSpace {
  public:
-  Space(Heap* heap, AllocationSpace id, std::unique_ptr<FreeList> free_list)
-      : BaseSpace(heap, id), free_list_(std::move(free_list)) {}
+  Space(Heap* heap, AllocationSpace id) : BaseSpace(heap, id) {}
 
   ~Space() override = default;
 
@@ -99,11 +94,6 @@ class V8_EXPORT_PRIVATE Space : public BaseSpace {
 
   virtual NormalPage* InitializePage(MutablePage* chunk) { UNREACHABLE(); }
 
-  virtual void NotifyBlackAreaCreated(size_t size) {}
-  virtual void NotifyBlackAreaDestroyed(size_t size) {}
-
-  FreeList* free_list() { return free_list_.get(); }
-
   Address FirstPageAddress() const {
     DCHECK_NOT_NULL(first_page());
     return first_page()->ChunkAddress();
@@ -116,7 +106,6 @@ class V8_EXPORT_PRIVATE Space : public BaseSpace {
  protected:
   // The List manages the pages that belong to the given space.
   heap::List<MutablePage> memory_chunk_list_;
-  std::unique_ptr<FreeList> free_list_;
 };
 
 static_assert(sizeof(std::atomic<intptr_t>) == kSystemPointerSize);
@@ -195,8 +184,7 @@ class V8_EXPORT_PRIVATE SpaceWithLinearArea : public Space {
  public:
   // Creates this space and uses the existing `allocator`. It doesn't create a
   // new MainAllocator instance.
-  SpaceWithLinearArea(Heap* heap, AllocationSpace id,
-                      std::unique_ptr<FreeList> free_list);
+  SpaceWithLinearArea(Heap* heap, AllocationSpace id);
 
   virtual AllocatorPolicy* CreateAllocatorPolicy(MainAllocator* allocator) = 0;
 

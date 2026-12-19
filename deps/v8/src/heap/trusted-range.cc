@@ -5,12 +5,15 @@
 #include "src/heap/trusted-range.h"
 
 #include "src/heap/heap-inl.h"
+#include "src/sandbox/testing.h"
 #include "src/utils/allocation.h"
 
 namespace v8 {
 namespace internal {
 
 #ifdef V8_ENABLE_SANDBOX
+
+TrustedRange::~TrustedRange() { Free(); }
 
 bool TrustedRange::InitReservation(size_t requested) {
   DCHECK_LE(requested, kMaximalTrustedRangeSize);
@@ -61,14 +64,16 @@ bool TrustedRange::InitReservation(size_t requested) {
     // initialized and fields are left empty. To mitigate these, we make the
     // first pages of trusted space inaccessible so that any access is
     // guaranteed to crash safely.
-    size_t guard_region_size = 1 * MB;
-#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-    guard_region_size =
-        std::max(guard_region_size, kContiguousReadOnlyReservationSize);
-#endif  // CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-    DCHECK(IsAligned(guard_region_size, page_allocator_->AllocatePageSize()));
-    CHECK(page_allocator_->AllocatePagesAt(base(), guard_region_size,
+    DCHECK(IsAligned(kGuardRegionSize, page_allocator_->AllocatePageSize()));
+    CHECK(page_allocator_->AllocatePagesAt(base(), kGuardRegionSize,
                                            PageAllocator::kNoAccess));
+#ifdef V8_ENABLE_MEMORY_CORRUPTION_API
+    // Compressed nullptr dereferences in trusted space deterministically trap
+    // inside this inaccessible guard region. Register it as a safe region so
+    // the sandbox crash filter treats faults here as harmless.
+    SandboxTesting::RegisterSafeMemoryRegion(
+        base(), kGuardRegionSize, SandboxTesting::kReadAndWriteAccessIsSafe);
+#endif  // V8_ENABLE_MEMORY_CORRUPTION_API
   }
 
 #ifdef V8_ENABLE_SANDBOX_HARDWARE_SUPPORT
@@ -78,6 +83,15 @@ bool TrustedRange::InitReservation(size_t requested) {
 #endif  // V8_ENABLE_SANDBOX_HARDWARE_SUPPORT
 
   return success;
+}
+
+void TrustedRange::Free() {
+  if (IsReserved()) {
+#ifdef V8_ENABLE_MEMORY_CORRUPTION_API
+    SandboxTesting::UnregisterSafeMemoryRegion(base());
+#endif  // V8_ENABLE_MEMORY_CORRUPTION_API
+    VirtualMemoryCage::Free();
+  }
 }
 
 #endif  // V8_ENABLE_SANDBOX

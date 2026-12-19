@@ -53,12 +53,34 @@ RegExpLiteral* RegExp(Tree* t, std::string_view pattern,
   return r;
 }
 
+WasmBytesLiteral* WasmBytes(Tree* t, std::vector<uint8_t> bytes) {
+  WasmBytesLiteral* w = t->New<WasmBytesLiteral>();
+  w->bytes = std::move(bytes);
+  return w;
+}
+
 ThisExpression* This(Tree* t) { return t->New<ThisExpression>(); }
 
 MetaProperty* NewTarget(Tree* t) {
   MetaProperty* m = t->New<MetaProperty>();
   m->meta_kind = MetaPropertyKind::kNewTarget;
   return m;
+}
+
+MetaProperty* ImportMeta(Tree* t) {
+  MetaProperty* m = t->New<MetaProperty>();
+  m->meta_kind = MetaPropertyKind::kImportMeta;
+  return m;
+}
+
+ImportExpression* DynImport(Tree* t, Expression* source, Expression* options,
+                            bool is_defer, bool is_source) {
+  ImportExpression* imp = t->New<ImportExpression>();
+  imp->source = source;
+  imp->options = options;
+  imp->is_defer = is_defer;
+  imp->is_source = is_source;
+  return imp;
 }
 
 TemplateLiteral* Template(Tree* t, std::vector<std::string_view> strings,
@@ -551,6 +573,97 @@ LabeledStatement* Labeled(Tree* t, std::string_view label, Statement* body) {
 }
 
 EmptyStatement* Empty(Tree* t) { return t->New<EmptyStatement>(); }
+
+BundleModule* BundleMod(Tree* t, BundlePartKind kind, std::string_view name,
+                        std::vector<Statement*> body, bool strict) {
+  BundleModule* m = t->New<BundleModule>();
+  m->part_kind = kind;
+  m->name = t->Intern(name);
+  m->body = std::move(body);
+  m->strict = strict;
+  return m;
+}
+
+BundleModule* RawBundleMod(Tree* t, std::string_view name,
+                           std::string_view raw_text) {
+  BundleModule* m = t->New<BundleModule>();
+  m->part_kind = BundlePartKind::kRawModule;
+  m->name = t->Intern(name);
+  m->raw_text = t->Intern(raw_text);
+  return m;
+}
+
+ImportAttribute* ImportAttr(Tree* t, std::string_view key,
+                            std::string_view value) {
+  ImportAttribute* a = t->New<ImportAttribute>();
+  a->key = Id(t, key);
+  a->value = Str(t, value);
+  return a;
+}
+
+ImportSpecifier* ImportSpec(Tree* t, ImportSpecifierKind kind,
+                            std::string_view local, std::string_view imported) {
+  ImportSpecifier* s = t->New<ImportSpecifier>();
+  s->spec_kind = kind;
+  s->local = Id(t, local);
+  if (kind == ImportSpecifierKind::kNamed && !imported.empty()) {
+    s->imported = Id(t, imported);
+  }
+  return s;
+}
+
+ExportSpecifier* ExportSpec(Tree* t, std::string_view local,
+                            std::string_view exported) {
+  ExportSpecifier* s = t->New<ExportSpecifier>();
+  s->local = Id(t, local);
+  if (!exported.empty()) {
+    s->exported = Id(t, exported);
+  }
+  return s;
+}
+
+ImportDeclaration* ImportDecl(Tree* t, std::vector<ImportSpecifier*> specifiers,
+                              std::string_view source, ImportPhase phase,
+                              std::vector<ImportAttribute*> attributes) {
+  ImportDeclaration* d = t->New<ImportDeclaration>();
+  d->phase = phase;
+  d->specifiers = std::move(specifiers);
+  d->source = Str(t, source);
+  d->attributes = std::move(attributes);
+  return d;
+}
+
+ExportNamedDeclaration* ExportNamed(Tree* t, Statement* declaration,
+                                    std::vector<ExportSpecifier*> specifiers,
+                                    std::string_view source,
+                                    std::vector<ImportAttribute*> attributes) {
+  ExportNamedDeclaration* d = t->New<ExportNamedDeclaration>();
+  d->declaration = declaration;
+  d->specifiers = std::move(specifiers);
+  if (!source.empty()) {
+    d->source = Str(t, source);
+  }
+  d->attributes = std::move(attributes);
+  return d;
+}
+
+ExportDefaultDeclaration* ExportDefault(Tree* t, Node* declaration) {
+  ExportDefaultDeclaration* d = t->New<ExportDefaultDeclaration>();
+  d->declaration = declaration;
+  return d;
+}
+
+ExportAllDeclaration* ExportAll(Tree* t, std::string_view exported,
+                                std::string_view source,
+                                std::vector<ImportAttribute*> attributes) {
+  ExportAllDeclaration* d = t->New<ExportAllDeclaration>();
+  if (!exported.empty()) {
+    d->exported = Id(t, exported);
+  }
+  d->source = Str(t, source);
+  d->attributes = std::move(attributes);
+  return d;
+}
 
 void Anchor(Node* node, int32_t anchor) {
   Walk(node, [anchor](Node* n) {

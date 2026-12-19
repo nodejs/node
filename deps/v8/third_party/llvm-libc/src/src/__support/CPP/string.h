@@ -17,6 +17,7 @@
 #include "src/__support/CPP/string_view.h"
 #include "src/__support/integer_to_string.h" // IntegerToString
 #include "src/__support/libc_assert.h"
+#include "src/__support/macros/attributes.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/macros/null_check.h"
 #include "src/string/memory_utils/inline_memcpy.h"
@@ -55,7 +56,7 @@ LIBC_INLINE bool memory_overlaps(cpp::string_view a, cpp::string_view b) {
 // This class mimics std::string but does not intend to be a full fledged
 // implementation. Most notably it does not provide support for character traits
 // nor custom allocator.
-class string {
+class LIBC_GSL_OWNER string {
 private:
   static constexpr char NULL_CHARACTER = '\0';
   static constexpr char *get_empty_string() {
@@ -149,7 +150,7 @@ public:
     inline_memset((void *)buffer_, static_cast<uint8_t>(value), size_);
   }
 
-  LIBC_INLINE string &assign(cpp::string_view view) {
+  LIBC_INLINE string &assign(cpp::string_view view) LIBC_LIFETIMEBOUND {
     if (view.empty()) {
       set_size_and_add_null_character(0);
       return *this;
@@ -198,29 +199,42 @@ public:
   LIBC_INLINE constexpr size_t size() const { return size_; }
   LIBC_INLINE constexpr bool empty() const { return size_ == 0; }
 
-  LIBC_INLINE constexpr const char *data() const { return buffer_; }
-  LIBC_INLINE char *data() { return buffer_; }
+  LIBC_INLINE constexpr const char *data() const LIBC_LIFETIMEBOUND {
+    return buffer_;
+  }
+  LIBC_INLINE char *data() LIBC_LIFETIMEBOUND { return buffer_; }
 
-  LIBC_INLINE constexpr const char *begin() const { return data(); }
-  LIBC_INLINE char *begin() { return data(); }
+  LIBC_INLINE constexpr const char *begin() const LIBC_LIFETIMEBOUND {
+    return data();
+  }
+  LIBC_INLINE char *begin() LIBC_LIFETIMEBOUND { return data(); }
 
-  LIBC_INLINE constexpr const char *end() const { return data() + size_; }
-  LIBC_INLINE char *end() { return data() + size_; }
+  LIBC_INLINE constexpr const char *end() const LIBC_LIFETIMEBOUND {
+    return data() + size_;
+  }
+  LIBC_INLINE char *end() LIBC_LIFETIMEBOUND { return data() + size_; }
 
-  LIBC_INLINE constexpr const char &front() const { return data()[0]; }
-  LIBC_INLINE char &front() { return data()[0]; }
+  LIBC_INLINE constexpr const char &front() const LIBC_LIFETIMEBOUND {
+    return data()[0];
+  }
+  LIBC_INLINE char &front() LIBC_LIFETIMEBOUND { return data()[0]; }
 
-  LIBC_INLINE constexpr const char &back() const { return data()[size_ - 1]; }
-  LIBC_INLINE char &back() { return data()[size_ - 1]; }
+  LIBC_INLINE constexpr const char &back() const LIBC_LIFETIMEBOUND {
+    return data()[size_ - 1];
+  }
+  LIBC_INLINE char &back() LIBC_LIFETIMEBOUND { return data()[size_ - 1]; }
 
-  LIBC_INLINE constexpr const char &operator[](size_t index) const {
+  LIBC_INLINE constexpr const char &
+  operator[](size_t index) const LIBC_LIFETIMEBOUND {
     return data()[index];
   }
-  LIBC_INLINE char &operator[](size_t index) { return data()[index]; }
+  LIBC_INLINE char &operator[](size_t index) LIBC_LIFETIMEBOUND {
+    return data()[index];
+  }
 
-  LIBC_INLINE const char *c_str() const { return data(); }
+  LIBC_INLINE const char *c_str() const LIBC_LIFETIMEBOUND { return data(); }
 
-  LIBC_INLINE operator string_view() const {
+  LIBC_INLINE operator string_view() const LIBC_LIFETIMEBOUND {
     return string_view(buffer_, size_);
   }
 
@@ -271,7 +285,7 @@ public:
     return res;
   }
 
-  LIBC_INLINE string &append(cpp::string_view view) {
+  LIBC_INLINE string &append(cpp::string_view view) LIBC_LIFETIMEBOUND {
     if (view.empty())
       return *this;
 
@@ -294,7 +308,8 @@ public:
   }
 
   // Replaces the span [pos, pos + count) in this string with `str`.
-  LIBC_INLINE string &replace(size_t pos, size_t count, string_view str) {
+  LIBC_INLINE string &replace(size_t pos, size_t count,
+                              string_view str) LIBC_LIFETIMEBOUND {
     LIBC_ASSERT(pos <= size_); // Out of bounds.
 
     count = min(count, size_ - pos);

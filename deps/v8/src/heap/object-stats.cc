@@ -748,7 +748,7 @@ void ObjectStatsCollectorImpl::RecordVirtualJSObjectDetails(
   } else if (IsJSArray(object)) {
     if (elements != ReadOnlyRoots(heap_).empty_fixed_array()) {
       const uint32_t elements_object_size = elements->SafeSize().value();
-      const uint32_t elements_len = elements->ulength().value();
+      const uint32_t elements_len = elements->length().value();
       DCHECK_GE(elements_object_size, FixedArrayBase::kHeaderSize);
       const size_t element_size =
           (elements_object_size - FixedArrayBase::kHeaderSize) / elements_len;
@@ -1139,7 +1139,7 @@ void ObjectStatsCollectorImpl::
   if (!RecordSimpleVirtualObjectStats(parent, object, type)) return;
   if (IsFixedArrayExact(object)) {
     Tagged<FixedArray> array = Cast<FixedArray>(object);
-    const uint32_t array_len = array->ulength().value();
+    const uint32_t array_len = array->length().value();
     for (uint32_t i = 0; i < array_len; i++) {
       Tagged<Object> entry = array->get(i);
       if (!IsHeapObject(entry)) continue;
@@ -1156,7 +1156,7 @@ void ObjectStatsCollectorImpl::RecordVirtualBytecodeArrayDetails(
   // FixedArrays on constant pool are used for holding descriptor information.
   // They are shared with optimized code.
   Tagged<TrustedFixedArray> constant_pool = bytecode->constant_pool();
-  const uint32_t constant_pool_len = constant_pool->ulength().value();
+  const uint32_t constant_pool_len = constant_pool->length().value();
   for (uint32_t i = 0; i < constant_pool_len; i++) {
     Tagged<Object> entry = constant_pool->get(i);
     if (IsFixedArrayExact(entry)) {
@@ -1206,7 +1206,7 @@ void ObjectStatsCollectorImpl::RecordVirtualCodeDetails(
     RecordSimpleVirtualObjectStats(istream, code->deoptimization_data(),
                                    StatsEnum::DEOPTIMIZATION_DATA_TYPE);
     Tagged<DeoptimizationData> input_data = code->deoptimization_data();
-    if (input_data->ulength().value() > 0) {
+    if (input_data->length().value() > 0) {
       RecordSimpleVirtualObjectStats(code->deoptimization_data(),
                                      input_data->LiteralArray(),
                                      StatsEnum::OPTIMIZED_CODE_LITERALS_TYPE);

@@ -70,6 +70,33 @@ absl_source_set("seed_material") {
   }
 }
 
+absl_source_set("chacha_impl") {
+  sources = [ "chacha_impl.cc" ]
+  public = [ "chacha_impl.h" ]
+  visibility = [
+    ":*",
+    "//third_party/abseil-cpp/absl/random:*",
+  ]
+  deps = [
+    "//third_party/abseil-cpp/absl/base:config",
+    "//third_party/abseil-cpp/absl/base:core_headers",
+    "//third_party/abseil-cpp/absl/base:cpu_detect",
+    "//third_party/abseil-cpp/absl/base:endian",
+    "//third_party/abseil-cpp/absl/base:raw_logging_internal",
+    "//third_party/abseil-cpp/absl/numeric:bits",
+    "//third_party/abseil-cpp/absl/types:span",
+  ]
+  if (current_cpu == "arm64") {
+    # chacha_impl.cc includes <arm_sve.h> for per-function target("+sve2")
+    # runtime dispatch without TU-level +sve (do not add -march=...+sve2).
+    # Clang's builtin modulemap (merged into //build/modules:system) gates
+    # _Builtin_intrinsics.arm.sve on `requires sve`, failing under -fmodules.
+    # Remove once arm_sve.h is usable without `sve` in Clang's modulemap,
+    # excluded in //build/modules/BUILD.gn, or dropped from chacha_impl.cc.
+    use_libcxx_modules = false
+  }
+}
+
 absl_source_set("entropy_pool") {
   sources = [ "entropy_pool.cc" ]
   public = [ "entropy_pool.h" ]
@@ -252,10 +279,10 @@ absl_source_set("randen") {
   ]
   deps = [
     ":platform",
-    ":randen_hwaes",
     ":randen_hwaes_impl",
     ":randen_slow",
     "//third_party/abseil-cpp/absl/base:config",
+    "//third_party/abseil-cpp/absl/base:cpu_detect",
   ]
 }
 
@@ -272,19 +299,6 @@ absl_source_set("randen_slow") {
     "//third_party/abseil-cpp/absl/base:core_headers",
     "//third_party/abseil-cpp/absl/base:endian",
     "//third_party/abseil-cpp/absl/numeric:int128",
-  ]
-}
-
-absl_source_set("randen_hwaes") {
-  sources = [ "randen_detect.cc" ]
-  public = [ "randen_detect.h" ]
-  visibility = [
-    ":*",
-    "//third_party/abseil-cpp/absl/random:*",
-  ]
-  deps = [
-    ":platform",
-    "//third_party/abseil-cpp/absl/base:config",
   ]
 }
 
@@ -432,6 +446,17 @@ absl_test("seed_material_test") {
   sources = [ "seed_material_test.cc" ]
   deps = [
     ":seed_material",
+    "//third_party/abseil-cpp/absl/types:span",
+  ]
+}
+
+absl_test("chacha_impl_test") {
+  sources = [ "chacha_impl_test.cc" ]
+  deps = [
+    ":chacha_impl",
+    "//third_party/abseil-cpp/absl/base:config",
+    "//third_party/abseil-cpp/absl/strings",
+    "//third_party/abseil-cpp/absl/strings:string_view",
     "//third_party/abseil-cpp/absl/types:span",
   ]
 }

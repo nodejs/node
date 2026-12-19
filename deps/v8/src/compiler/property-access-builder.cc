@@ -207,7 +207,7 @@ MachineRepresentation PropertyAccessBuilder::ConvertRepresentation(
 
 std::optional<Node*> PropertyAccessBuilder::FoldLoadDictPrototypeConstant(
     PropertyAccessInfo const& access_info) {
-  DCHECK(V8_DICT_PROPERTY_CONST_TRACKING_BOOL);
+  DCHECK(V8_DICT_PROTOTYPES_BOOL);
   DCHECK(access_info.IsDictionaryProtoDataConstant());
 
   InternalIndex index = access_info.dictionary_index();
@@ -391,7 +391,6 @@ Node* PropertyAccessBuilder::BuildLoadDictionaryField(
     NameRef name, PropertyAccessInfo const& access_info,
     Node* lookup_start_object, Node* receiver, Node** effect, Node** control,
     FeedbackSource const& source, Node* context, Node* frame_state) {
-  DCHECK(!V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL);
   DCHECK(access_info.IsDictionaryDataField());
   DCHECK(source.IsValid());
 

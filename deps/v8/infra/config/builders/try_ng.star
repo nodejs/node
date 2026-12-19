@@ -3,7 +3,7 @@
 # found in the LICENSE file.
 
 load("//lib/bucket-defaults.star", "bucket_defaults")
-load("//lib/builders.star", "v8_builder")
+load("//lib/builders.star", "MOCK_DOM_PATHS", "REDLINE_PATHS", "v8_builder")
 load("//lib/gclient.star", "GCLIENT_VARS")
 load("//lib/lib.star", "CQ")
 load("//lib/siso.star", "SISO")
@@ -150,6 +150,11 @@ trybot_pair(
     name = "v8_linux64_dbg",
     cq_properties = CQ.BLOCK,
     cq_branch_properties = CQ.BLOCK,
+    # The compilator verifies changes touching the experimental mock DOM,
+    # which all other default CQ builders skip. It applies only to the
+    # compilator.
+    cq_compile_only_properties = CQ.on_files(*MOCK_DOM_PATHS),
+    add_default_filters = False,
     dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
 )
 
@@ -298,16 +303,14 @@ trybot_pair(
 )
 
 trybot_pair(
-    name = "v8_linux64_sticky_mark_bits_dbg",
-    cq_properties = CQ.OPTIONAL,
-    cq_compile_only_properties = CQ.BLOCK,
-    dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
-)
-
-trybot_pair(
     name = "v8_linux64_rel",
     cq_properties = CQ.BLOCK,
     cq_branch_properties = CQ.OPTIONAL,
+    # The compilator verifies changes touching Redline or the experimental mock
+    # DOM, which all other default CQ builders skip. It applies only to the
+    # compilator.
+    cq_compile_only_properties = CQ.on_files(*(REDLINE_PATHS + MOCK_DOM_PATHS)),
+    add_default_filters = False,
     dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
     gclient_vars = [GCLIENT_VARS.GCMOLE],
 )
@@ -316,6 +319,12 @@ trybot_pair(
     name = "v8_linux64_predictable_rel",
     cq_properties = CQ.OPTIONAL,
     cq_branch_properties = CQ.OPTIONAL,
+    dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
+)
+
+trybot_pair(
+    name = "v8_linux64_ppc64_rel",
+    cq_properties = CQ.OPTIONAL,
     dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
 )
 
@@ -339,6 +348,12 @@ trybot_pair(
 
 trybot_pair(
     name = "v8_linux64_loong64_rel",
+    cq_properties = CQ.OPTIONAL,
+    dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
+)
+
+trybot_pair(
+    name = "v8_linux64_s390x_rel",
     cq_properties = CQ.OPTIONAL,
     dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
 )

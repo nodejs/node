@@ -5,6 +5,7 @@
 #ifndef V8_OBJECTS_FREE_SPACE_H_
 #define V8_OBJECTS_FREE_SPACE_H_
 
+#include "src/base/strong-alias.h"
 #include "src/common/globals.h"
 #include "src/objects/heap-object.h"
 #include "src/objects/smi.h"
@@ -15,6 +16,9 @@
 
 namespace v8 {
 namespace internal {
+
+using ClearFreedMemoryMode =
+    base::StrongAlias<struct ClearFreedMemoryModeTag, bool>;
 
 // FreeSpace are fixed-size free memory blocks used by the heap and GC.
 // They look like heap objects (are heap object tagged and have a map) so that
@@ -45,6 +49,15 @@ V8_OBJECT class FreeSpace : public HeapObject {
                              int size, RelaxedStoreTag);
   inline int Size();
 
+  // Initialize a filler or FreeSpace object in `writable_free_space` without
+  // verifying recorded slots. Optionally clears the payload bytes beyond the
+  // filler header when `clear_memory_mode` is true. Safe to call from
+  // background threads (where reading remembered sets would race) and on memory
+  // that cannot have recorded slots (such as young generation semi-space).
+  static inline void InitializeFiller(
+      Heap* heap, const WritableFreeSpace& writable_free_space,
+      ClearFreedMemoryMode clear_memory_mode = ClearFreedMemoryMode{false});
+
   // Accessors for the next field.
   inline Tagged<FreeSpace> next() const;
   inline void SetNext(const Heap* heap,
@@ -59,7 +72,6 @@ V8_OBJECT class FreeSpace : public HeapObject {
 
  private:
   friend class Heap;
-  friend class SandboxTesting;
 
   inline bool IsValid(const Heap* isolate) const;
 

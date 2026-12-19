@@ -512,12 +512,6 @@ class PropertyDetails {
   // doesn't overwrite other fields.
   static_assert(DictionaryStorageField::kLastUsedBit == 30);
 
-  // All bits for non-global dictionary mode objects except enumeration index
-  // must fit in a byte.
-  static_assert(KindField::kLastUsedBit < 8);
-  static_assert(ConstnessField::kLastUsedBit < 8);
-  static_assert(AttributesField::kLastUsedBit < 8);
-
   static const int kInitialIndex = 1;
 
   static constexpr PropertyConstness kConstIfDictConstnessTracking =
@@ -544,39 +538,6 @@ class PropertyDetails {
   void PrintAsSlowTo(std::ostream& out, bool print_dict_index);
   void PrintAsFastTo(std::ostream& out, PrintMode mode = kPrintFull);
 
-  // Encodes those property details for non-global dictionary properties
-  // with an enumeration index of 0 as a single byte.
-  uint8_t ToByte() {
-    // We only care about the value of KindField, ConstnessField, and
-    // AttributesField. We've statically asserted earlier that these fields fit
-    // into a byte together.
-
-    DCHECK_EQ(PropertyLocation::kField, location());
-    static_assert(static_cast<int>(PropertyLocation::kField) == 0);
-
-    DCHECK_EQ(PropertyCellType::kNoCell, cell_type());
-    static_assert(static_cast<int>(PropertyCellType::kNoCell) == 0);
-
-    // Only to be used when the enum index isn't actually maintained
-    // by the PropertyDetails:
-    DCHECK_EQ(0, dictionary_index());
-
-    return value_;
-  }
-
-  // Only to be used for bytes obtained by ToByte. In particular, only used for
-  // non-global dictionary properties.
-  static PropertyDetails FromByte(uint8_t encoded_details) {
-    // The 0-extension to 32bit sets PropertyLocation to kField,
-    // PropertyCellType to kNoCell, and enumeration index to 0, as intended.
-    // Everything else is obtained from |encoded_details|.
-    PropertyDetails details(encoded_details);
-    DCHECK_EQ(PropertyLocation::kField, details.location());
-    DCHECK_EQ(PropertyCellType::kNoCell, details.cell_type());
-    DCHECK_EQ(0, details.dictionary_index());
-    return details;
-  }
-
  private:
 #ifndef V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE
   PropertyDetails(int value, int pointer) {
@@ -593,8 +554,6 @@ class PropertyDetails {
   PropertyDetails(int value, PropertyAttributes attributes) {
     value_ = AttributesField::update(value, attributes);
   }
-
-  explicit PropertyDetails(uint32_t value) : value_{value} {}
 
   uint32_t value_;
 };

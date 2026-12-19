@@ -90,10 +90,9 @@ struct ExternalPointerTableEntry {
   // Returns true if this entry contains an evacuation entry.
   inline bool HasEvacuationEntry() const;
 
-  // Move the content of this entry into the provided entry, possibly clearing
-  // the marking bit. Used during table compaction and during promotion.
-  // Invalidates the source entry.
-  inline void Evacuate(ExternalPointerTableEntry& dest, EvacuateMarkMode mode);
+  // Move the content of this entry into the provided entry. Used during table
+  // compaction and during promotion. Invalidates the source entry.
+  inline void Evacuate(ExternalPointerTableEntry& dest);
 
   // Copy the content of the given entry into this entry.
   // The source entry remains valid.
@@ -240,14 +239,8 @@ struct ExternalEntityTableCompactionTraits<ExternalPointerTableEntry> {
  * -----------------------------------
  * Young-generation objects with external pointer slots allocate their
  * ExternalPointerTable entries in a spatially partitioned young external
- * pointer space.  There are two different mechanisms:
- *  - When using the semi-space nursery, promoting an object evacuates its EPT
- *    entries to the old external pointer space.
- *  - For the in-place MinorMS nursery, possibly-concurrent marking populates
- *    the SURVIVOR_TO_EXTERNAL_POINTER remembered sets.  In the pause, promoted
- *    objects use this remembered set to evacuate their EPT entries to the old
- *    external pointer space.  Survivors have their EPT entries are left in
- *    place.
+ * pointer space. When using the semi-space nursery, promoting an object
+ * evacuates its EPT entries to the old external pointer space.
  * In a full collection, segments from the young EPT space are eagerly promoted
  * during the pause, leaving the young generation empty.
  *
@@ -271,6 +264,7 @@ class V8_EXPORT_PRIVATE ExternalPointerTable
   static_assert(kMaxExternalPointers == Base::kMaxCapacity);
 #endif
   static_assert(Base::kSupportsCompaction);
+  static_assert(kLastManagedResourceTag < kExternalPointerZappedEntryTag);
 
  public:
   ExternalPointerTable() = default;
@@ -355,7 +349,6 @@ class V8_EXPORT_PRIVATE ExternalPointerTable
   inline ExternalPointerHandle Evacuate(Space* from_space, Space* to_space,
                                         ExternalPointerHandle handle,
                                         Address handle_location,
-                                        EvacuateMarkMode mode,
                                         ExternalPointerTagRange tag_range);
 
   // Evacuate all segments from from_space to to_space, leaving from_space empty
@@ -370,16 +363,19 @@ class V8_EXPORT_PRIVATE ExternalPointerTable
   // SweepAndCompact is the same as EvacuateAndSweepAndCompact, except without
   // the evacuation phase.
   //
-  // Sweep is the same as SweepAndCompact, but assumes that compaction was not
-  // running.
+  // Sweep is a non-compacting sweep for spaces that are not compacting (e.g.
+  // the young space during Scavenge). When max_retained_bytes is non-zero, it
+  // retains up to that many bytes of lowest-index empty segments (bounded by
+  // the number of segments with non-free entries at sweep start so idle pools
+  // decay) to avoid segment allocation and page-fault thrashing across
+  // Scavenges.
   //
   // Returns the number of live entries after sweeping.
   uint32_t EvacuateAndSweepAndCompact(Space* to_space, Space* from_space,
                                       Counters* counters);
   uint32_t SweepAndCompact(Space* space, Counters* counters);
-  uint32_t Sweep(Space* space, Counters* counters);
-
-  inline bool Contains(Space* space, ExternalPointerHandle handle) const;
+  uint32_t Sweep(Space* space, Counters* counters,
+                 size_t max_retained_bytes = 0);
 
   // Verifies that all entries in the given space are valid.
   //
@@ -414,6 +410,12 @@ class V8_EXPORT_PRIVATE ExternalPointerTable
     // and mark bit, and unlinks this resource from the entry. Used when a
     // resource is retired while its owning heap object may remain reachable.
     inline void ClearExternalPointerTableEntry();
+
+    // Returns true if this resource is still referenced by an entry in an
+    // ExternalPointerTable.
+    bool HasExternalPointerTableEntry() const {
+      return ept_entry_ != kNullExternalPointerHandle;
+    }
 
    private:
     friend class ExternalPointerTable;

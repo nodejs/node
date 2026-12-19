@@ -17,9 +17,6 @@ class WasmBuiltinsAssembler : public CodeStubAssembler {
 
   TNode<WasmTrustedInstanceData> LoadInstanceDataFromFrame();
 
-  TNode<WasmTrustedInstanceData> LoadTrustedDataFromInstance(
-      TNode<WasmInstanceObject>);
-
   TNode<NativeContext> LoadContextFromWasmOrJsFrame();
 
   TNode<NativeContext> LoadContextFromInstanceData(
@@ -30,15 +27,16 @@ class WasmBuiltinsAssembler : public CodeStubAssembler {
   TNode<FixedArray> LoadFuncRefsFromInstanceData(
       TNode<WasmTrustedInstanceData>);
 
-  TNode<FixedArray> LoadManagedObjectMapsFromInstanceData(
-      TNode<WasmTrustedInstanceData>);
-
   TNode<Float64T> StringToFloat64(TNode<String>);
 
   TNode<BoolT> InSharedSpace(TNode<HeapObject>);
 
   TNode<Object> LoadWasmRefFromSlot(TNode<Object> object,
                                     TNode<IntPtrT> offset);
+
+  TNode<Object> SelectCallIndirectTarget(TNode<BoolT> is_same_instance,
+                                         TNode<Smi> same_instance_target,
+                                         TNode<Symbol> cross_instance_symbol);
 };
 
 }  // namespace internal

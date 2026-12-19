@@ -71,3 +71,29 @@ function BitwiseAnd(a, b) {
   result = temp;
 }
 TestBinary(BitwiseAnd);
+
+function TestUnusedDivisionByZero(f, expected) {
+  %PrepareFunctionForOptimization(f);
+  assertEquals(expected, f(4n, 2n));
+  %OptimizeFunctionOnNextCall(f);
+  assertEquals(expected, f(4n, 2n));
+  assertOptimized(f);
+  assertThrows(() => f(4n, 0n), RangeError);
+}
+%NeverOptimizeFunction(TestUnusedDivisionByZero);
+
+function DivideUnused(a, b) {
+  let dividend = a + 0n;
+  let divisor = b + 0n;
+  dividend / divisor;
+  return 42;
+}
+TestUnusedDivisionByZero(DivideUnused, 42);
+
+function ModulusUnused(a, b) {
+  let dividend = a + 0n;
+  let divisor = b + 0n;
+  dividend % divisor;
+  return 43;
+}
+TestUnusedDivisionByZero(ModulusUnused, 43);

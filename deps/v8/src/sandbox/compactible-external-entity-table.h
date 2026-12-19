@@ -17,20 +17,6 @@ namespace internal {
 class Isolate;
 class Histogram;
 
-// Specifies how the marking bit of an entry should be handled during
-// evacuation.
-enum class EvacuateMarkMode {
-  // Verify the entry is unmarked and leave it unmarked. Used during table
-  // compaction when entries in the evacuation area have already been swept and
-  // unmarked, and during Scavenger promotion when entries in the young space
-  // are unmarked.
-  kLeaveUnmarked,
-  // Explicitly clear the marking bit on the destination entry. Used during GC
-  // promotion when marked young entries are promoted and should start unmarked
-  // in old space.
-  kClearMark
-};
-
 template <typename Entry>
 struct ExternalEntityTableCompactionTraits;
 
@@ -104,7 +90,6 @@ class V8_EXPORT_PRIVATE CompactibleExternalEntityTable
 
  public:
   using Segment = typename Base::Segment;
-  using EvacuateMarkMode = v8::internal::EvacuateMarkMode;
   static constexpr bool kSupportsCompaction = true;
 
   struct CompactionResult {

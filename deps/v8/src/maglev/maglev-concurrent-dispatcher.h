@@ -48,7 +48,11 @@ class MaglevCompilationJob final : public OptimizedCompilationJob {
   base::TimeDelta time_taken_to_execute() { return time_taken_to_execute_; }
   base::TimeDelta time_taken_to_finalize() { return time_taken_to_finalize_; }
 
-  void RecordCompilationStats(Isolate* isolate) const;
+  void RecordCompilationStats(Isolate* isolate);
+  // Records the histograms that RecordCompilationStats() deferred, if any.
+  void RecordDeferredCompilationStats(Isolate* isolate);
+  // Defers the histograms to the thread that destroys the job.
+  void set_defer_compilation_stats() { defer_compilation_stats_ = true; }
 
   void DisposeOnMainThread(Isolate* isolate);
 
@@ -62,6 +66,7 @@ class MaglevCompilationJob final : public OptimizedCompilationJob {
                                 std::unique_ptr<MaglevCompilationInfo>&& info);
   void BeginPhaseKind(const char* name);
   void EndPhaseKind();
+  void RecordCompilationHistograms(Isolate* isolate) const;
 
   MaglevCompilationInfo* info() const { return info_.get(); }
 
@@ -70,6 +75,9 @@ class MaglevCompilationJob final : public OptimizedCompilationJob {
   // Currently only totals are collected.
   compiler::ZoneStats zone_stats_;
   std::unique_ptr<MaglevPipelineStatistics> pipeline_statistics_;
+  base::TimeDelta total_time_;
+  bool defer_compilation_stats_ = false;
+  bool has_deferred_compilation_stats_ = false;
 };
 
 // The public API for Maglev concurrent compilation.
@@ -98,6 +106,9 @@ class V8_EXPORT_PRIVATE MaglevConcurrentDispatcher final {
   bool is_enabled() const { return static_cast<bool>(job_handle_); }
 
  private:
+  // Destroys the queued jobs on this thread, recording their deferred stats.
+  void DrainDestructionQueue();
+
   Isolate* const isolate_;
   std::unique_ptr<JobHandle> job_handle_;
   QueueT incoming_queue_;

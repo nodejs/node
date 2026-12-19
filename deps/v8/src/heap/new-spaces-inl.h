@@ -19,7 +19,7 @@
 namespace v8 {
 namespace internal {
 
-SemiSpaceObjectIterator::SemiSpaceObjectIterator(const SemiSpaceNewSpace* space)
+SemiSpaceObjectIterator::SemiSpaceObjectIterator(const NewSpace* space)
     : current_page_(space->first_page()),
       current_object_(current_page_ ? current_page_->area_start()
                                     : kNullAddress) {}
@@ -47,23 +47,23 @@ Tagged<HeapObject> SemiSpaceObjectIterator::Next() {
 }
 
 // -----------------------------------------------------------------------------
-// SemiSpaceNewSpace
+// NewSpace
 
-void SemiSpaceNewSpace::IncrementAllocationTop(Address new_top) {
+void NewSpace::IncrementAllocationTop(Address new_top) {
   DCHECK_LE(allocation_top_, new_top);
   DCHECK_EQ(NormalPage::FromAllocationAreaAddress(allocation_top_),
             NormalPage::FromAllocationAreaAddress(new_top));
   allocation_top_ = new_top;
 }
 
-void SemiSpaceNewSpace::DecrementAllocationTop(Address new_top) {
+void NewSpace::DecrementAllocationTop(Address new_top) {
   DCHECK_LE(new_top, allocation_top_);
   DCHECK_EQ(NormalPage::FromAllocationAreaAddress(allocation_top_),
             NormalPage::FromAllocationAreaAddress(new_top));
   allocation_top_ = new_top;
 }
 
-bool SemiSpaceNewSpace::IsAddressBelowAgeMark(Address address) const {
+bool NewSpace::IsAddressBelowAgeMark(Address address) const {
   // Note that we use MemoryChunk here on purpose to avoid the page metadata
   // table lookup for performance reasons.
   MemoryChunk* chunk = MemoryChunk::FromAddress(address);
@@ -89,7 +89,7 @@ bool SemiSpaceNewSpace::IsAddressBelowAgeMark(Address address) const {
   return !on_age_mark_page || address < age_mark;
 }
 
-bool SemiSpaceNewSpace::ShouldBePromoted(Address object) const {
+bool NewSpace::ShouldBePromoted(Address object) const {
   return IsAddressBelowAgeMark(object);
 }
 

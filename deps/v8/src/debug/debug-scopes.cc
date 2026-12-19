@@ -4,7 +4,6 @@
 
 #include "src/debug/debug-scopes.h"
 
-#include <algorithm>
 #include <optional>
 
 #include "src/ast/modules.h"
@@ -15,16 +14,40 @@
 #include "src/objects/js-generator-inl.h"
 #include "src/objects/source-text-module.h"
 #include "src/objects/string-set.h"
+#include "src/sandbox/check.h"
 #include "src/utils/ostreams.h"
 
 namespace v8 {
 namespace internal {
+
+namespace {
+
+bool ContextMatchesScopeType(const DebugScriptScope& scope,
+                             Tagged<Context> context) {
+  if (context->IsDebugEvaluateContext()) return false;
+  Tagged<ScopeInfo> scope_info = context->scope_info();
+  if (scope_info->IsEmpty()) return false;
+  if ((scope.scope_type() == SCRIPT_SCOPE ||
+       scope.scope_type() == REPL_MODE_SCOPE) &&
+      IsNativeContext(context)) {
+    return true;
+  }
+  return scope_info->scope_type() == scope.scope_type();
+}
+
+}  // namespace
 
 ScopeIterator::ScopeIterator(Isolate* isolate, FrameInspector* frame_inspector)
     : isolate_(isolate),
       frame_inspector_(frame_inspector),
       function_(frame_inspector_->GetFunction()),
       script_(frame_inspector_->GetScript()) {
+#if V8_ENABLE_WEBASSEMBLY
+  if (frame_inspector->IsWasm()) {
+    return;
+  }
+#endif  // V8_ENABLE_WEBASSEMBLY
+
   if (!IsContext(*frame_inspector->GetContext())) {
     // Optimized frame, context or function cannot be materialized. Give up.
     return;
@@ -99,8 +122,9 @@ void ScopeIterator::Restart() {
   debug_scope_info_ = EnsureDebugScriptScopeInfo(isolate_, script_);
   current_scope_index_ = start_scope_index_;
   DCHECK_NE(current_scope_index_, -1);
-  if (ignore_nested_scopes_) UnwindToClosureContext();
+  unwrapped_debug_evaluate_context_ = false;
   UnwrapEvaluationContext();
+  UnwindToCurrentScopeContext();
   seen_script_scope_ = false;
 }
 
@@ -114,21 +138,13 @@ void ScopeIterator::TryParseAndRetrieveScopes() {
     return;
   }
 
-  bool ignore_nested_scopes = false;
-  if (shared_info->HasBreakInfo(isolate_) && frame_inspector_ != nullptr) {
-    // The source position at return is always the end of the function,
-    // which is not consistent with the current scope chain. Therefore all
-    // nested with, catch and block contexts are skipped, and we can only
-    // inspect the function scope.
-    // This can only happen if we set a break point inside right before the
-    // return, which requires a debug info to be available.
-    Handle<DebugInfo> debug_info(shared_info->GetDebugInfo(isolate_), isolate_);
-
-    // Find the break point where execution has stopped.
-    BreakLocation location = BreakLocation::FromFrame(debug_info, GetFrame());
-
-    ignore_nested_scopes = location.IsReturn();
-  }
+  // The source position at return may not be consistent with the active nested
+  // contexts because `Return` does not pop block, catch, or with contexts.
+  // Detect return-position pauses from the frame's original bytecode even when
+  // breakpoints have already been removed while paused.
+  const bool ignore_nested_scopes =
+      frame_inspector_ != nullptr &&
+      isolate_->debug()->IsBreakAtReturn(GetFrame());
 
   DirectHandle<Script> script(Cast<Script>(shared_info->script()), isolate_);
   debug_scope_info_ = EnsureDebugScriptScopeInfo(isolate_, script);
@@ -149,33 +165,68 @@ void ScopeIterator::TryParseAndRetrieveScopes() {
   }
   closure_scope_index_ = debug_closure_scope->scope_index();
   start_scope_index_ =
-      FindInnermostScope(*debug_closure_scope, GetSourcePosition())
-          .scope_index();
+      ignore_nested_scopes
+          ? closure_scope_index_
+          : FindInnermostScope(*debug_closure_scope, GetSourcePosition())
+                .scope_index();
   current_scope_index_ = start_scope_index_;
 
-  if (ignore_nested_scopes) {
-    ignore_nested_scopes_ = true;
-    current_scope_index_ = closure_scope_index_;
-    start_scope_index_ = current_scope_index_;
-    UnwindToClosureContext();
-  }
-
   UnwrapEvaluationContext();
+  UnwindToCurrentScopeContext();
 }
 
-void ScopeIterator::UnwindToClosureContext() {
-  DCHECK(ignore_nested_scopes_);
-  DCHECK_EQ(current_scope_index_, closure_scope_index_);
-  // ignore_nested_scopes_ is only used for the return-position breakpoint,
-  // so we can safely assume that the closure context for the current
-  // function exists if it needs one. The `Return` bytecode does not pop
-  // block, catch or with contexts, so the frame's context may still be one
-  // of those. If the closure scope doesn't need a context, the scopes outside
-  // of it start with the function's context.
-  if (closure_scope().needs_context()) {
-    context_ = handle(context_->closure_context(), isolate_);
-  } else {
-    context_ = handle(function_->context(), isolate_);
+void ScopeIterator::UnwindToCurrentScopeContext() {
+  if (!InPausedFunctionScopes()) return;
+
+  DisallowGarbageCollection no_gc;
+  Tagged<Context> outer_context = UnwrapEvaluationContext(function_->context());
+
+  auto is_outer_context = [&](Tagged<Context> context) {
+    if (context == outer_context) return true;
+    // Cached recursive direct eval reuses a single JSFunction and overwrites
+    // its `context` field in place (preserving `scope_info()`). Match the
+    // caller's ScopeInfo so an outer activation still unwinds to its own
+    // activation's enclosing context instead of walking past it.
+    return closure_scope().is_eval_scope() &&
+           !outer_context->scope_info()->IsEmpty() &&
+           context->scope_info() == outer_context->scope_info();
+  };
+
+  auto matches_ancestor_scope = [&](Tagged<Context> context) {
+    if (context->scope_info()->IsEmpty()) return false;
+    int context_id = context->scope_info()->UniqueIdInScript();
+    for (std::optional<DebugScriptScope> scope = current_scope();
+         scope.has_value(); scope = scope->parent()) {
+      if (scope->needs_context() &&
+          scope->unique_id_in_script() == context_id &&
+          ContextMatchesScopeType(*scope, context)) {
+        return true;
+      }
+      if (scope->scope_index() == closure_scope_index_) break;
+    }
+    return false;
+  };
+
+  // If the frame holds an inner context whose scope lies below
+  // `current_scope()` (for example at a `Return` bytecode or while evaluating
+  // a nested construct with an outer source position), unwind until `context_`
+  // matches an ancestor scope within the paused function or its outer creation
+  // context. If `context_` already belongs to an enclosing ancestor scope (such
+  // as pausing before a nested context is pushed), the loop exits immediately.
+  bool unwrapped = unwrapped_debug_evaluate_context_;
+  for (Tagged<Context> current = *context_;;) {
+    if (is_outer_context(current) ||
+        (!unwrapped && matches_ancestor_scope(current))) {
+      if (current != *context_) {
+        context_ = handle(current, isolate_);
+        if (unwrapped) unwrapped_debug_evaluate_context_ = true;
+      }
+      return;
+    }
+    if (IsNativeContext(current)) return;
+    Tagged<Context> previous = current->previous();
+    if (previous->IsDebugEvaluateContext()) unwrapped = true;
+    current = UnwrapEvaluationContext(previous);
   }
 }
 
@@ -197,7 +248,10 @@ Tagged<Context> ScopeIterator::UnwrapEvaluationContext(
 }
 
 void ScopeIterator::UnwrapEvaluationContext() {
-  context_ = handle(UnwrapEvaluationContext(*context_), isolate_);
+  if (context_->IsDebugEvaluateContext()) {
+    unwrapped_debug_evaluate_context_ = true;
+    context_ = handle(UnwrapEvaluationContext(*context_), isolate_);
+  }
 }
 
 DirectHandle<JSObject> ScopeIterator::MaterializeScopeDetails() {
@@ -259,8 +313,14 @@ ScopeIterator::VariableInfo ScopeIterator::GetVariableInfo(Mode mode) const {
   ScopeType type = Type();
 
   // `with` and global scopes are backed by arbitrary objects. Consistent with
-  // DeclaresLocals(), we treat them as having available variables.
-  if (type == ScopeTypeWith || type == ScopeTypeGlobal) {
+  // DeclaresLocals(), we treat them as having available variables when backed
+  // by an active context.
+  if (type == ScopeTypeWith) {
+    if (mode != Mode::ALL) return VariableInfo::kEmpty;
+    return HasContext() ? VariableInfo::kAvailable
+                        : VariableInfo::kAllUnavailable;
+  }
+  if (type == ScopeTypeGlobal) {
     return mode == Mode::ALL ? VariableInfo::kAvailable : VariableInfo::kEmpty;
   }
 
@@ -313,6 +373,7 @@ bool ScopeIterator::InPausedFunctionScopes() const {
 
 bool ScopeIterator::ContextBelongsToCurrentScript() const {
   if (!HasScope()) return true;
+  if (unwrapped_debug_evaluate_context_) return false;
 
   const bool closure_created_in_own_context =
       current_scope().is_script_scope() || current_scope().is_module_scope();
@@ -322,13 +383,12 @@ bool ScopeIterator::ContextBelongsToCurrentScript() const {
   // none of the paused function's own contexts have been pushed yet (e.g.
   // pausing in a function before context allocation). Top-level script and
   // module functions are the exception because they execute directly within
-  // their own ScriptContext / ModuleContext.
-  if (InPausedFunctionScopes()) {
-    if (!closure_created_in_own_context &&
-        *context_ == UnwrapEvaluationContext(function_->context())) {
-      return false;
-    }
-    return true;
+  // their own ScriptContext / ModuleContext. Fall through to the caller/global
+  // checks below so cached recursive direct evals (whose shared JSFunction
+  // `context` may point to another activation) still reject caller contexts.
+  if (InPausedFunctionScopes() && !closure_created_in_own_context &&
+      *context_ == UnwrapEvaluationContext(function_->context())) {
+    return false;
   }
 
   // 2. If the current script is a direct eval script, walk the caller's
@@ -345,10 +405,10 @@ bool ScopeIterator::ContextBelongsToCurrentScript() const {
     }
   }
 
-  // 3. For any other inner scope not in the paused function, reaching a
-  // NativeContext, ScriptContext, or ModuleContext means all runtime contexts
-  // allocated by the current script have been unwound, unless current_scope()
-  // is itself the top-level script or module scope.
+  // 3. For any other inner scope, reaching a NativeContext, ScriptContext, or
+  // ModuleContext means all runtime contexts allocated by the current script
+  // have been unwound, unless current_scope() is itself the top-level script
+  // or module scope.
   if (!closure_created_in_own_context &&
       (IsNativeContext(*context_) || context_->IsScriptContext() ||
        context_->IsModuleContext())) {
@@ -366,10 +426,11 @@ bool ScopeIterator::HasContext() const {
     if (!ContextBelongsToCurrentScript()) return false;
 
     // Otherwise, context_ belongs to the same script as current_scope() and
-    // we can detect a not-yet-pushed context by comparing the scope ID of the
-    // parsed scope and the runtime scope.
-    if (current_scope().unique_id_in_script() !=
-        context_->scope_info()->UniqueIdInScript()) {
+    // we can detect a mismatched or not-yet-pushed context by comparing the
+    // scope type and ID of the parsed scope and the runtime scope.
+    if (!ContextMatchesScopeType(current_scope(), *context_) ||
+        current_scope().unique_id_in_script() !=
+            context_->scope_info()->UniqueIdInScript()) {
       return false;
     }
   }
@@ -471,9 +532,7 @@ void ScopeIterator::Next() {
   if (scope_type == ScopeTypeScript) {
     DCHECK_IMPLIES(HasScope(), current_scope().is_script_scope());
     seen_script_scope_ = true;
-    if (context_->IsScriptContext()) {
-      context_ = handle(context_->previous(), isolate_);
-    }
+    context_ = handle(context_->native_context(), isolate_);
     current_scope_index_ = -1;
   } else if (HasScope()) {
     AdvanceScope();
@@ -564,7 +623,9 @@ Handle<JSObject> ScopeIterator::ScopeObject(Mode mode) {
   }
   if (type == ScopeTypeWith) {
     DCHECK_EQ(Mode::ALL, mode);
-    DCHECK(HasContext());
+    if (!HasContext()) {
+      return isolate_->factory()->NewSlowJSObjectWithNullProto();
+    }
     return WithContextExtension();
   }
 
@@ -574,6 +635,7 @@ Handle<JSObject> ScopeIterator::ScopeObject(Mode mode) {
 #ifdef V8_ENABLE_TDZ_HOLE
     DCHECK(!IsTheHole(*value));
 #endif
+    DCHECK(!IsStaleRegister(*value));
     if (IsOptimizedOut(*value)) {
       JSObject::SetAccessor(
           scope, name, isolate_->factory()->value_unavailable_accessor(), NONE)
@@ -700,7 +762,7 @@ void ScopeIterator::DebugPrint() {
 
     case ScopeIterator::ScopeTypeLocal: {
       os << "Local:\n";
-      if (NeedsContext()) {
+      if (HasContext()) {
         Print(*context_, os);
         if (context_->has_extension()) {
           DirectHandle<HeapObject> extension(context_->extension(), isolate_);
@@ -713,7 +775,9 @@ void ScopeIterator::DebugPrint() {
 
     case ScopeIterator::ScopeTypeWith:
       os << "With:\n";
-      Print(context_->extension(), os);
+      if (HasContext()) {
+        Print(context_->extension(), os);
+      }
       break;
 
     case ScopeIterator::ScopeTypeCatch:
@@ -755,7 +819,7 @@ int ScopeIterator::GetSourcePosition() const {
     DCHECK(!generator_.is_null());
     SharedFunctionInfo::EnsureSourcePositionsAvailable(
         isolate_, direct_handle(generator_->function()->shared(), isolate_));
-    return generator_->source_position();
+    return generator_->source_position(isolate_);
   }
 }
 
@@ -850,11 +914,22 @@ bool ScopeIterator::VisitLocals(const Visitor& visitor, Mode mode,
     // around "this", since the current way is rather hacky when the
     // receiver is context-allocated.
     auto [this_alloc, this_index] = current_scope().receiver_info();
-    Handle<Object> receiver =
-        this_alloc == VariableAllocationInfo::CONTEXT
-            ? handle(context_->GetNoCell(this_index), isolate_)
-        : frame_inspector_ == nullptr ? handle(generator_->receiver(), isolate_)
-                                      : frame_inspector_->GetReceiver();
+    Handle<Object> receiver;
+    if (this_alloc == VariableAllocationInfo::CONTEXT) {
+      if (HasContext() && this_index >= 0 &&
+          context_->scope_info()->ReceiverContextSlotIndex() == this_index) {
+        CHECK_LT(static_cast<unsigned>(this_index),
+                 static_cast<unsigned>(context_->length()));
+        receiver = indirect_handle(Context::Get(context_, this_index, isolate_),
+                                   isolate_);
+      } else {
+        receiver = isolate_->factory()->optimized_out();
+      }
+    } else {
+      receiver = frame_inspector_ == nullptr
+                     ? handle(generator_->receiver(), isolate_)
+                     : frame_inspector_->GetReceiver();
+    }
     if (visitor(isolate_->factory()->this_string(), receiver, scope_type)) {
       return true;
     }
@@ -863,14 +938,17 @@ bool ScopeIterator::VisitLocals(const Visitor& visitor, Mode mode,
   if (current_scope().has_function_variable()) {
     auto [fn_alloc, fn_index] = current_scope().function_variable_info();
     if (mode != Mode::STACK || fn_alloc != VariableAllocationInfo::CONTEXT) {
-      DirectHandle<String> name(current_scope().function_variable_name(),
-                                isolate_);
+      DirectHandle<InternalizedString> name(
+          current_scope().function_variable_name(), isolate_);
       Handle<Object> function_value;
       if (InInnerScope()) {
         function_value = frame_inspector_ == nullptr
                              ? function_
                              : frame_inspector_->GetFunction();
-      } else if (fn_alloc == VariableAllocationInfo::CONTEXT && HasContext()) {
+      } else if (fn_alloc == VariableAllocationInfo::CONTEXT && HasContext() &&
+                 fn_index >= 0 &&
+                 context_->scope_info()->FunctionContextSlotIndex(*name) ==
+                     fn_index) {
         CHECK_LT(static_cast<unsigned>(fn_index),
                  static_cast<unsigned>(context_->length()));
         function_value = indirect_handle(
@@ -919,18 +997,11 @@ bool ScopeIterator::VisitLocals(const Visitor& visitor, Mode mode,
               generator_->parameters_and_registers();
           CHECK_GE(index, 0);
           CHECK_LT(static_cast<uint32_t>(index),
-                   parameters_and_registers->ulength().value());
+                   parameters_and_registers->length().value());
           value = handle(parameters_and_registers->get(index), isolate_);
         } else if (var.is_receiver) {
           value = frame_inspector_->GetReceiver();
         } else {
-          JavaScriptFrame* frame = GetFrame();
-          if (frame->is_unoptimized()) {
-            CHECK_GE(index, 0);
-            CHECK_LT(static_cast<uint32_t>(index),
-                     std::max(frame->GetActualArgumentCount(),
-                              frame->ComputeParametersCount()));
-          }
           value = frame_inspector_->GetParameter(index);
         }
         break;
@@ -949,18 +1020,18 @@ bool ScopeIterator::VisitLocals(const Visitor& visitor, Mode mode,
           index += parameter_count;
           CHECK_GE(index, 0);
           CHECK_LT(static_cast<uint32_t>(index),
-                   parameters_and_registers->ulength().value());
+                   parameters_and_registers->length().value());
           value = handle(parameters_and_registers->get(index), isolate_);
-          if (IsLocalInTdz(var, *value)) {
+          if (IsStaleRegister(*value)) {
+            value = isolate_->factory()->optimized_out();
+          } else if (IsLocalInTdz(var, *value)) {
             value = isolate_->factory()->tdz_hole_value();
           }
         } else {
-          JavaScriptFrame* frame = GetFrame();
-          if (frame->is_unoptimized()) {
-            CHECK_GE(index, 0);
-            CHECK_LT(index, frame->ComputeExpressionsCount());
-          }
           value = frame_inspector_->GetExpression(index);
+          if (IsStaleRegister(*value)) {
+            value = isolate_->factory()->optimized_out();
+          }
           if (IsOptimizedOut(*value)) {
             // We'll rematerialize this later.
             if (args_alloc == VariableAllocationInfo::STACK &&
@@ -977,7 +1048,7 @@ bool ScopeIterator::VisitLocals(const Visitor& visitor, Mode mode,
         }
         break;
 
-      case VariableLocation::CONTEXT:
+      case VariableLocation::CONTEXT: {
         if (mode == Mode::STACK) continue;
         if (!HasContext()) {
           // If the context was not yet pushed we report the variable as
@@ -985,7 +1056,11 @@ bool ScopeIterator::VisitLocals(const Visitor& visitor, Mode mode,
           value = isolate_->factory()->tdz_hole_value();
           break;
         }
-        DCHECK_EQ(context_->scope_info()->ContextSlotIndex(*name), index);
+        int slot_index = context_->scope_info()->ContextSlotIndex(*name);
+        if (slot_index < 0 || slot_index != index) {
+          value = isolate_->factory()->optimized_out();
+          break;
+        }
         // Context::get() only DCHECKs the index. Make sure a context that is
         // out of sync with the parsed scope can't cause an out-of-bounds read.
         CHECK_LT(static_cast<unsigned>(index),
@@ -993,9 +1068,14 @@ bool ScopeIterator::VisitLocals(const Visitor& visitor, Mode mode,
         value =
             indirect_handle(Context::Get(context_, index, isolate_), isolate_);
         break;
+      }
 
       case VariableLocation::MODULE: {
         if (mode == Mode::STACK) continue;
+        if (!HasContext()) {
+          value = isolate_->factory()->optimized_out();
+          break;
+        }
         // if (var->IsExport()) continue;
         DirectHandle<SourceTextModule> module(context_->module(), isolate_);
         value = SourceTextModule::LoadVariable(isolate_, module, var.index);
@@ -1062,17 +1142,15 @@ void ScopeIterator::VisitLocalScope(const Visitor& visitor, Mode mode,
         JavaScriptFrame* frame = GetFrame();
         if (!arguments_optimized_out &&
             args_alloc == VariableAllocationInfo::STACK) {
-          if (frame->is_unoptimized()) {
-            CHECK_GE(args_index, 0);
-            CHECK_LT(args_index, frame->ComputeExpressionsCount());
-          }
-          arguments_optimized_out =
-              IsOptimizedOut(*frame_inspector_->GetExpression(args_index));
+          Tagged<Object> arguments_value =
+              *frame_inspector_->GetExpression(args_index);
+          arguments_optimized_out = IsOptimizedOut(arguments_value) ||
+                                    IsStaleRegister(arguments_value);
         }
 
         if (arguments_optimized_out) {
           Handle<JSObject> arguments = Accessors::FunctionGetArguments(
-              frame, frame_inspector_->inlined_frame_index());
+              frame, frame_inspector_->inlined_jsframe_index());
           if (visitor(isolate_->factory()->arguments_string(), arguments,
                       scope_type)) {
             return;
@@ -1100,7 +1178,7 @@ void ScopeIterator::VisitLocalScope(const Visitor& visitor, Mode mode,
                                 true)
             .ToHandleChecked();
 
-    uint32_t keys_len = keys->ulength().value();
+    const uint32_t keys_len = keys->length().value();
     for (uint32_t i = 0; i < keys_len; i++) {
       // Names of variables introduced by eval are strings.
       DCHECK(IsString(keys->get(i)));
@@ -1141,12 +1219,13 @@ bool ScopeIterator::SetLocalVariableValue(DirectHandle<String> variable_name,
                 generator_->parameters_and_registers(), isolate_);
             CHECK_GE(index, 0);
             CHECK_LT(static_cast<uint32_t>(index),
-                     parameters_and_registers->ulength().value());
+                     parameters_and_registers->length().value());
             parameters_and_registers->set(index, *new_value);
           } else {
             JavaScriptFrame* frame = GetFrame();
             if (!frame->is_unoptimized()) return false;
 
+            SBXCHECK_GE(index, 0);
             frame->SetParameterValue(index, *new_value);
           }
           return true;
@@ -1164,7 +1243,7 @@ bool ScopeIterator::SetLocalVariableValue(DirectHandle<String> variable_name,
                 generator_->parameters_and_registers(), isolate_);
             CHECK_GE(index, 0);
             CHECK_LT(static_cast<uint32_t>(index),
-                     parameters_and_registers->ulength().value());
+                     parameters_and_registers->length().value());
             Tagged<Object> current_val = parameters_and_registers->get(index);
             // Intentional: SetLocalVariableValue intentionally checks only
             // actual hole values (IsTheHole / IsTdzHole) and does not call
@@ -1194,6 +1273,9 @@ bool ScopeIterator::SetLocalVariableValue(DirectHandle<String> variable_name,
             //    invariants and is overwritten when the initializer executes.
             //    We intentionally do not care about this edge case and consider
             //    it working as intended.
+            if (IsOptimizedOut(current_val) || IsStaleRegister(current_val)) {
+              return false;
+            }
             if (IsTheHole(current_val) || IsTdzHole(current_val)) {
               return false;
             }
@@ -1203,17 +1285,27 @@ bool ScopeIterator::SetLocalVariableValue(DirectHandle<String> variable_name,
             JavaScriptFrame* frame = GetFrame();
             if (!frame->is_unoptimized()) return false;
 
-            CHECK_GE(index, 0);
-            CHECK_LT(index, frame->ComputeExpressionsCount());
+            UnoptimizedJSFrame* unoptimized_frame =
+                UnoptimizedJSFrame::cast(frame);
+            // Bound by the BytecodeArray's trusted register_count() in addition
+            // to ComputeExpressionsCount(), because ComputeExpressionsCount()
+            // spans down to sp() and includes alignment padding and outgoing
+            // call/API frame slots.
+            SBXCHECK_GE(index, 0);
+            SBXCHECK_LT(
+                index, unoptimized_frame->GetBytecodeArray()->register_count());
+            SBXCHECK_LT(index, unoptimized_frame->ComputeExpressionsCount());
             DirectHandle<Object> current_val =
                 frame_inspector_->GetExpression(index);
-            if (IsOptimizedOut(*current_val)) return false;
+            if (IsOptimizedOut(*current_val) || IsStaleRegister(*current_val)) {
+              return false;
+            }
             // Intentional: As explained above, check only actual hole values
             // for stack registers.
             if (IsTheHole(*current_val) || IsTdzHole(*current_val)) {
               return false;
             }
-            frame->SetExpression(index, *new_value);
+            unoptimized_frame->SetExpression(index, *new_value);
           }
           return true;
 
@@ -1224,8 +1316,9 @@ bool ScopeIterator::SetLocalVariableValue(DirectHandle<String> variable_name,
           // Skip the write if the context's ScopeInfo doesn't know anything
           // about this variable.
           VariableLookupResult lookup_result;
-          if (context_->scope_info()->ContextSlotIndex(
-                  *variable_name, &lookup_result) != index) {
+          int slot_index = context_->scope_info()->ContextSlotIndex(
+              *variable_name, &lookup_result);
+          if (slot_index < 0 || slot_index != index) {
             return false;
           }
           CHECK_LT(static_cast<unsigned>(index),

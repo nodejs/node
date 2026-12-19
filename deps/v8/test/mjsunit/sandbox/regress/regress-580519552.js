@@ -66,10 +66,15 @@ maglev_fn(sample_obj);
 
 // Read `maglev_fn`'s CodeWrapper from `sample_obj`'s Map::dependent_code (when
 // Maglev optimization is enabled).
-const kMapDependentCodeOffset = 28;
-const kWeakArrayListLengthOffset = 8;
-const kWeakArrayListDataOffset = 12;
-const kCodeWrapperCodeOffset = 4;
+const kMapDependentCodeOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('MAP_TYPE'), 'dependent_code');
+const kWeakArrayListType = Sandbox.getInstanceTypeIdFor('WEAK_ARRAY_LIST_TYPE');
+const kWeakArrayListLengthOffset =
+    Sandbox.getFieldOffset(kWeakArrayListType, 'length');
+const kWeakArrayListDataOffset =
+    Sandbox.getFieldOffset(kWeakArrayListType, 'objects');
+const kCodeWrapperCodeOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('CODE_WRAPPER_TYPE'), 'code');
 const kSfiOffset = Sandbox.getFieldOffset(
     Sandbox.getInstanceTypeIdFor('JS_FUNCTION_TYPE'), 'shared_function_info');
 

@@ -5,6 +5,8 @@
 #include "src/objects/intl-objects.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -13,9 +15,15 @@
 #include <utility>
 #include <vector>
 
+#include "absl/container/flat_hash_set.h"
 #include "src/api/api-inl.h"
 #include "src/base/compiler-specific.h"
+#include "src/base/lazy-instance.h"
 #include "src/base/logging.h"
+#include "src/base/platform/mutex.h"
+#ifdef V8_ENABLE_ICU4X_NORMALIZER
+#include "src/base/small-vector.h"
+#endif  // V8_ENABLE_ICU4X_NORMALIZER
 #include "src/base/strings.h"
 #include "src/common/globals.h"
 #include "src/date/date.h"
@@ -63,6 +71,11 @@
 #include "unicode/uvernum.h"  // U_ICU_VERSION_MAJOR_NUM
 #pragma GCC diagnostic pop
 
+#ifdef V8_ENABLE_ICU4X_NORMALIZER
+#include "icu4x/ComposingNormalizer.hpp"
+#include "icu4x/DecomposingNormalizer.hpp"
+#endif  // V8_ENABLE_ICU4X_NORMALIZER
+
 #ifndef V8_INTL_SUPPORT
 #error Internationalization is expected to be enabled.
 #endif  // V8_INTL_SUPPORT
@@ -75,17 +88,85 @@ static_assert(
 #undef STR
 #undef XSTR
 
+#ifdef V8_ENABLE_ICU4X_NORMALIZER
+namespace {
+
+constexpr size_t kIcu4xNormalizeInlineCapacity = 64;
+static_assert(size_t{v8::internal::String::kMaxLength} * sizeof(uint16_t) <=
+              static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max()));
+
+struct Icu4xNormalizeBuffer {
+  v8::base::SmallVector<uint16_t, kIcu4xNormalizeInlineCapacity> data;
+  bool grow_failed = false;
+};
+
+}  // namespace
+
+extern "C" {
+
+static void FlushIcu4xNormalizeBuffer(icu4x::diplomat::capi::DiplomatWrite* w) {
+  auto* buf = reinterpret_cast<Icu4xNormalizeBuffer*>(w->context);
+  DCHECK_EQ(w->len % sizeof(uint16_t), size_t{0});
+  buf->grow_failed = w->grow_failed;
+  buf->data.resize_no_init(w->len / sizeof(uint16_t));
+}
+
+static bool GrowIcu4xNormalizeBuffer(icu4x::diplomat::capi::DiplomatWrite* w,
+                                     size_t requested) {
+  auto* buf = reinterpret_cast<Icu4xNormalizeBuffer*>(w->context);
+  DCHECK_EQ(w->len % sizeof(uint16_t), size_t{0});
+  size_t requested_elements =
+      requested / sizeof(uint16_t) +
+      (requested % sizeof(uint16_t) != 0 ? size_t{1} : size_t{0});
+  if (requested_elements > size_t{v8::internal::String::kMaxLength}) {
+    return false;
+  }
+  // Update size() to include code units already written by ICU4X before
+  // reallocating so SmallVector::Grow preserves them.
+  buf->data.resize_no_init(w->len / sizeof(uint16_t));
+  buf->data.reserve(requested_elements);
+  w->cap =
+      std::min(buf->data.capacity(), size_t{v8::internal::String::kMaxLength}) *
+      sizeof(uint16_t);
+  w->buf = reinterpret_cast<char*>(buf->data.data());
+  return true;
+}
+
+}  // extern "C"
+
+namespace icu4x::diplomat {
+template <>
+struct WriteTrait<Icu4xNormalizeBuffer> {
+  static inline capi::DiplomatWrite Construct(Icu4xNormalizeBuffer& buf) {
+    DCHECK_LE(buf.data.size(), size_t{v8::internal::String::kMaxLength});
+    capi::DiplomatWrite w;
+    w.context = &buf;
+    w.buf = reinterpret_cast<char*>(buf.data.data());
+    w.len = buf.data.size() * sizeof(uint16_t);
+    w.cap = std::min(buf.data.capacity(),
+                     size_t{v8::internal::String::kMaxLength}) *
+            sizeof(uint16_t);
+    w.grow_failed = false;
+    w.flush = FlushIcu4xNormalizeBuffer;
+    w.grow = GrowIcu4xNormalizeBuffer;
+    return w;
+  }
+};
+}  // namespace icu4x::diplomat
+#endif  // V8_ENABLE_ICU4X_NORMALIZER
+
 START_PROHIBIT_SIGN_CONVERSION()
 
 namespace v8::internal {
 
 namespace {
 
-// Performs a SBXCHECK-ed conversion from V8 length to ICU length (int32_t).
+// Performs a SBXCHECK-ed conversion from V8 string length to ICU length
+// (int32_t).
 int32_t to_icu_length(uint32_t value) {
-  int32_t result = static_cast<int32_t>(value);
-  SBXCHECK_LE(0, result);
-  return result;
+  static_assert(String::kMaxLength <= std::numeric_limits<int32_t>::max());
+  SBXCHECK_LE(value, String::kMaxLength);
+  return static_cast<int32_t>(value);
 }
 
 // Performs a SBXCHECK-ed conversion from ICU length (int32_t) to V8 length.
@@ -125,7 +206,7 @@ constexpr uint8_t kToLower[256] = {
 };
 
 inline constexpr uint8_t ToLatin1Lower(uint8_t ch) {
-  static_assert(std::numeric_limits<decltype(ch)>::max() < arraysize(kToLower));
+  static_assert(std::numeric_limits<decltype(ch)>::max() < std::size(kToLower));
   return kToLower[ch];
 }
 // Ensure callers explicitly truncate uint16_t.
@@ -207,12 +288,25 @@ inline uint32_t FindFirstUpperOrNonAscii(Tagged<String> s, uint32_t length) {
   return length;
 }
 
+inline uint32_t FindFirstUpperOrNonAscii(base::Vector<const uint16_t> s) {
+  const uint32_t length = static_cast<uint32_t>(s.size());
+  for (uint32_t index = 0; index < length; ++index) {
+    uint16_t ch = s[index];
+    if (V8_UNLIKELY(IsAsciiUpper(ch) || ch & ~0x7F)) {
+      return index;
+    }
+  }
+  return length;
+}
+
 const UChar* GetUCharBufferFromFlat(const String::FlatContent& flat,
                                     std::unique_ptr<base::uc16[]>* dest,
                                     uint32_t length) {
   DCHECK(flat.IsFlat());
+  DCHECK_LE(length, flat.length());
   if (flat.IsOneByte()) {
     if (!*dest) {
+      SBXCHECK_LE(length, String::kMaxLength);
       dest->reset(NewArray<base::uc16>(length));
       CopyChars(dest->get(), flat.ToOneByteVector().begin(), length);
     }
@@ -281,17 +375,11 @@ icu::UnicodeString Intl::ToICUUnicodeString(Isolate* isolate,
   constexpr unsigned int kShortStringSize = 80;
   UChar short_string_buffer[kShortStringSize];
   const UChar* uchar_buffer = nullptr;
-  const String::FlatContent& flat = string->GetFlatContent(no_gc);
+  const String::FlatContent flat = string->GetFlatContent(no_gc);
   // We read the length from the heap, so it may be untrusted (in the sandbox
   // attacker model) and we therefore need to use an unsigned int here when
   // comparing it against the kShortStringSize.
-  uint32_t length = string->length();
-  if (flat.IsOneByte() && length <= kShortStringSize) {
-    CopyChars(short_string_buffer, flat.ToOneByteVector().begin(), length);
-    uchar_buffer = short_string_buffer;
-  } else {
-    uchar_buffer = GetUCharBufferFromFlat(flat, &sap, length);
-  }
+  uint32_t length = flat.length();
   // As the length is untrusted, we should also double-check the offset here.
   // Technically it's fine for the offset to go out-of-bounds since it will
   // only cause an OOB read (not write) outside the sandbox, but we still want
@@ -299,6 +387,12 @@ icu::UnicodeString Intl::ToICUUnicodeString(Isolate* isolate,
   // allocate temporary buffers inside the sandbox, then there would be no need
   // for additional bounds checks here (since we're using 32-bit sizes/offsets).
   SBXCHECK_LE(offset, length);
+  if (flat.IsOneByte() && length <= kShortStringSize) {
+    CopyChars(short_string_buffer, flat.ToOneByteVector().begin(), length);
+    uchar_buffer = short_string_buffer;
+  } else {
+    uchar_buffer = GetUCharBufferFromFlat(flat, &sap, length);
+  }
   return icu::UnicodeString(uchar_buffer + offset,
                             to_icu_length(length - offset));
 }
@@ -310,15 +404,10 @@ icu::StringPiece ToICUStringPiece(Isolate* isolate, DirectHandle<String> string,
   DCHECK(string->IsFlat());
   DisallowGarbageCollection no_gc;
 
-  const String::FlatContent& flat = string->GetFlatContent(no_gc);
+  const String::FlatContent flat = string->GetFlatContent(no_gc);
   if (!flat.IsOneByte()) return icu::StringPiece();
 
-  uint32_t length = string->length();
-  const char* char_buffer =
-      reinterpret_cast<const char*>(flat.ToOneByteVector().begin());
-  if (!String::IsAscii(char_buffer, length)) {
-    return icu::StringPiece();
-  }
+  uint32_t length = flat.length();
   // As the length is untrusted, we should also double-check the offset here.
   // Technically it's fine for the offset to go out-of-bounds since it will
   // only cause an OOB read (not write) outside the sandbox, but we still want
@@ -326,6 +415,11 @@ icu::StringPiece ToICUStringPiece(Isolate* isolate, DirectHandle<String> string,
   // allocate temporary buffers inside the sandbox, then there would be no need
   // for additional bounds checks here (since we're using 32-bit sizes/offsets).
   SBXCHECK_LE(offset, length);
+  const char* char_buffer =
+      reinterpret_cast<const char*>(flat.ToOneByteVector().begin());
+  if (!String::IsAscii(char_buffer, length)) {
+    return icu::StringPiece();
+  }
   return icu::StringPiece(char_buffer + offset, to_icu_length(length - offset));
 }
 
@@ -387,8 +481,9 @@ Tagged<String> Intl::ConvertOneByteToLower(Tagged<String> src,
 
   DisallowGarbageCollection no_gc;
 
-  const uint32_t length = src->length();
   String::FlatContent src_flat = src->GetFlatContent(no_gc);
+  const uint32_t length = src_flat.length();
+  DCHECK_LE(length, dst->length());
   uint8_t* dst_data = Cast<SeqOneByteString>(dst)->GetChars(no_gc);
 
   if (src_flat.IsOneByte()) {
@@ -407,10 +502,11 @@ Tagged<String> Intl::ConvertOneByteToLower(Tagged<String> src,
     }
   } else {
     DCHECK(src_flat.IsTwoByte());
-    uint32_t index_to_first_unprocessed = FindFirstUpperOrNonAscii(src, length);
+    base::Vector<const uint16_t> src_vec = src_flat.ToUC16Vector();
+    uint32_t index_to_first_unprocessed = FindFirstUpperOrNonAscii(src_vec);
     if (index_to_first_unprocessed == length) return src;
 
-    const uint16_t* src_data = src_flat.ToUC16Vector().begin();
+    const uint16_t* src_data = src_vec.begin();
     CopyChars(dst_data, src_data, index_to_first_unprocessed);
     for (uint32_t index = index_to_first_unprocessed; index < length; ++index) {
       // Truncating cast of two-byte src character to one-byte value. For valid
@@ -458,12 +554,14 @@ MaybeHandle<String> Intl::ConvertToLower(Isolate* isolate,
 
 MaybeDirectHandle<String> Intl::ConvertToUpper(Isolate* isolate,
                                                DirectHandle<String> s) {
-  uint32_t length = s->length();
-  if (s->IsOneByteRepresentation() && length > 0) {
-    uint32_t prefix;
+  if (s->IsOneByteRepresentation()) {
+    uint32_t length = 0;
+    uint32_t prefix = 0;
     {
       DisallowGarbageCollection no_gc;
       String::FlatContent flat = s->GetFlatContent(no_gc);
+      length = flat.length();
+      if (length == 0) return isolate->factory()->empty_string();
       if (flat.IsOneByte()) {
         prefix = FastAsciiCasePrefixLength<unibrow::ToUppercase>(
             reinterpret_cast<const char*>(flat.ToOneByteVector().begin()),
@@ -482,13 +580,14 @@ MaybeDirectHandle<String> Intl::ConvertToUpper(Isolate* isolate,
     {
       DisallowGarbageCollection no_gc;
       String::FlatContent flat = s->GetFlatContent(no_gc);
+      DCHECK_EQ(flat.length(), length);
       uint8_t* dest = result->GetChars(no_gc);
       if (flat.IsOneByte()) {
         base::Vector<const uint8_t> src = flat.ToOneByteVector();
-        std::memcpy(result->GetChars(no_gc), src.begin(), prefix);
+        std::memcpy(dest, src.begin(), prefix);
         uint32_t ascii_prefix_length =
             FastAsciiConvert<unibrow::ToUppercase>(
-                reinterpret_cast<char*>(result->GetChars(no_gc)) + prefix,
+                reinterpret_cast<char*>(dest) + prefix,
                 reinterpret_cast<const char*>(src.begin()) + prefix,
                 length - prefix) +
             prefix;
@@ -521,6 +620,7 @@ MaybeDirectHandle<String> Intl::ConvertToUpper(Isolate* isolate,
         isolate->factory()->NewRawOneByteString(length + sharp_s_count));
     DisallowGarbageCollection no_gc;
     String::FlatContent flat = s->GetFlatContent(no_gc);
+    DCHECK_EQ(flat.length(), length);
     if (flat.IsOneByte()) {
       ToUpperWithSharpS(flat.ToOneByteVector(), result);
     } else {
@@ -791,16 +891,28 @@ Maybe<std::string> CanonicalizeLanguageTag(Isolate* isolate,
   return Intl::ValidateAndCanonicalizeUnicodeLocaleId(isolate, locale);
 }
 
+Maybe<std::string> ThrowInvalidLanguageTagError(Isolate* isolate,
+                                                std::string_view locale) {
+  // Cap the printed tag well below String::kMaxLength so lossy UTF-8 decoding
+  // (which can expand unpaired surrogates 3x) and MessageFormatter::Format
+  // cannot overflow.
+  constexpr size_t kMaxPrintedLength = 1000;
+  static_assert(kMaxPrintedLength <= String::kMaxLength);
+  DirectHandle<String> locale_str =
+      locale.size() <= kMaxPrintedLength
+          ? isolate->factory()->NewStringFromUtf8(locale).ToHandleChecked()
+          : isolate->factory()->NewStringFromStaticChars("<string too long>");
+  THROW_NEW_ERROR(
+      isolate, NewRangeError(MessageTemplate::kInvalidLanguageTag, locale_str));
+}
+
 }  // anonymous namespace
 
 // static
 Maybe<std::string> Intl::ValidateAndCanonicalizeUnicodeLocaleId(
     Isolate* isolate, std::string_view locale_in) {
   if (!IsStructurallyValidLanguageTag(locale_in)) {
-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kInvalidLanguageTag,
-                                           isolate->factory()
-                                               ->NewStringFromUtf8(locale_in)
-                                               .ToHandleChecked()));
+    return ThrowInvalidLanguageTagError(isolate, locale_in);
   }
 
   std::string locale(locale_in);
@@ -834,38 +946,25 @@ Maybe<std::string> Intl::ValidateAndCanonicalizeUnicodeLocaleId(
   icu::Locale icu_locale = icu::Locale::forLanguageTag(locale, error);
 
   if (U_FAILURE(error) || icu_locale.isBogus()) {
-    THROW_NEW_ERROR(
-        isolate,
-        NewRangeError(
-            MessageTemplate::kInvalidLanguageTag,
-            isolate->factory()->NewStringFromUtf8(locale).ToHandleChecked()));
+    return ThrowInvalidLanguageTagError(isolate, locale);
   }
 
   // Use LocaleBuilder to validate locale.
   icu_locale = icu::LocaleBuilder().setLocale(icu_locale).build(error);
   icu_locale.canonicalize(error);
   if (U_FAILURE(error) || icu_locale.isBogus()) {
-    THROW_NEW_ERROR(
-        isolate,
-        NewRangeError(
-            MessageTemplate::kInvalidLanguageTag,
-            isolate->factory()->NewStringFromUtf8(locale).ToHandleChecked()));
+    return ThrowInvalidLanguageTagError(isolate, locale);
   }
   Maybe<std::string> maybe_to_language_tag = Intl::ToLanguageTag(icu_locale);
   if (maybe_to_language_tag.IsNothing()) {
-    THROW_NEW_ERROR(
-        isolate,
-        NewRangeError(
-            MessageTemplate::kInvalidLanguageTag,
-            isolate->factory()->NewStringFromUtf8(locale).ToHandleChecked()));
+    return ThrowInvalidLanguageTagError(isolate, locale);
   }
 
   return maybe_to_language_tag;
 }
 
 Maybe<std::vector<std::string>> Intl::CanonicalizeLocaleList(
-    Isolate* isolate, DirectHandle<Object> locales,
-    bool only_return_one_result) {
+    Isolate* isolate, DirectHandle<Object> locales) {
   // 1. If locales is undefined, then
   if (IsUndefined(*locales)) {
     // 1a. Return a new empty List.
@@ -945,8 +1044,6 @@ Maybe<std::vector<std::string>> Intl::CanonicalizeLocaleList(
       seen.push_back(canonicalized_tag);
     }
     // 7d. Increase k by 1. (See loop header.)
-    // Optimization: some callers only need one result.
-    if (only_return_one_result) return Just(seen);
   }
   // 8. Return seen.
   return Just(seen);
@@ -967,7 +1064,7 @@ MaybeDirectHandle<String> Intl::StringLocaleConvertCase(
     Isolate* isolate, DirectHandle<String> s, bool to_upper,
     DirectHandle<Object> locales) {
   std::vector<std::string> requested_locales;
-  if (!CanonicalizeLocaleList(isolate, locales, true).To(&requested_locales)) {
+  if (!CanonicalizeLocaleList(isolate, locales).To(&requested_locales)) {
     return {};
   }
   std::string_view requested_locale = requested_locales.empty()
@@ -1172,8 +1269,8 @@ constexpr uint8_t kCollationWeightsL3[256] = {
     1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,
     1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  0,
 };
-constexpr int kCollationWeightsLength = arraysize(kCollationWeightsL1);
-static_assert(kCollationWeightsLength == arraysize(kCollationWeightsL3));
+constexpr int kCollationWeightsLength = std::size(kCollationWeightsL1);
+static_assert(kCollationWeightsLength == std::size(kCollationWeightsL3));
 // clang-format on
 
 // The inlined localeCompare fast path bails on a byte >= 128 in the
@@ -1380,6 +1477,21 @@ bool CollatorAllowsFastComparison(const icu::Collator& icu_collator) {
   ucol_getRules(icu_collator.toUCollator(), &rules_length);
   if (rules_length != 0) return false;
 
+  // The tailored set and contractions/expansions depend only on the immutable
+  // ICU collation data for this valid locale (since collation keyword and
+  // rules are empty). Cache verified locale names so we don't re-enumerate the
+  // entire ICU collation trie on every comparison.
+  static base::LazyMutex verified_locales_mutex = LAZY_MUTEX_INITIALIZER;
+  static base::LeakyObject<absl::flat_hash_set<std::string>> verified_locales;
+  const bool can_cache_locale = !icu_locale.isBogus();
+  const std::string_view locale_name =
+      can_cache_locale ? std::string_view(icu_locale.getName())
+                       : std::string_view{};
+  if (can_cache_locale) {
+    base::MutexGuard guard(verified_locales_mutex.Pointer());
+    if (verified_locales.get()->contains(locale_name)) return true;
+  }
+
   USet* tailored_set = ucol_getTailoredSet(icu_collator.toUCollator(), &status);
   DCHECK(U_SUCCESS(status));
   if (USetContainsAllAsciiItem(tailored_set)) return false;
@@ -1395,6 +1507,11 @@ bool CollatorAllowsFastComparison(const icu::Collator& icu_collator) {
   DCHECK(U_SUCCESS(status));
   uset_close(contractions);
   uset_close(expansions);
+
+  if (can_cache_locale) {
+    base::MutexGuard guard(verified_locales_mutex.Pointer());
+    verified_locales.get()->emplace(locale_name);
+  }
 
   return true;
 }
@@ -1471,14 +1588,13 @@ std::optional<UCollationResult> TryFastCompareStrings(
   DCHECK(!SharedStringAccessGuardIfNeeded::IsNeeded(*string1));
   DCHECK(!SharedStringAccessGuardIfNeeded::IsNeeded(*string2));
 
-  const uint32_t length1 = string1->length();
-  const uint32_t length2 = string2->length();
-  uint32_t common_length = std::min(length1, length2);
-
   FastCompareStringsData d;
   DisallowGarbageCollection no_gc;
-  const String::FlatContent& flat1 = string1->GetFlatContent(no_gc);
-  const String::FlatContent& flat2 = string2->GetFlatContent(no_gc);
+  const String::FlatContent flat1 = string1->GetFlatContent(no_gc);
+  const String::FlatContent flat2 = string2->GetFlatContent(no_gc);
+  const uint32_t length1 = flat1.length();
+  const uint32_t length2 = flat2.length();
+  uint32_t common_length = std::min(length1, length2);
   if (!FastCompareStringFlatContent(flat1, flat2, common_length, &d)) {
     DCHECK_EQ(d.l1_result, UCollationResult::UCOL_EQUAL);
     return d.FastCompareFailed(processed_until_out);
@@ -2180,8 +2296,9 @@ MaybeDirectHandle<JSArray> CreateArrayFromList(
   for (uint32_t i = 0; i < length; i++) {
     // a. Let status be CreateDataProperty(array, ! ToString(n), e).
     const std::string& part = elements[i];
-    DirectHandle<String> value =
-        factory->NewStringFromUtf8(part).ToHandleChecked();
+    DirectHandle<String> value;
+    ASSIGN_RETURN_ON_EXCEPTION(isolate, value,
+                               factory->NewStringFromUtf8(part));
     MAYBE_RETURN(JSObject::AddDataElement(isolate, array, i, value, attr), {});
   }
   // 5. Return array.
@@ -2237,7 +2354,7 @@ MaybeDirectHandle<JSArray> Intl::GetCanonicalLocales(
     Isolate* isolate, DirectHandle<Object> locales) {
   // 1. Let ll be ? CanonicalizeLocaleList(locales).
   Maybe<std::vector<std::string>> maybe_ll =
-      CanonicalizeLocaleList(isolate, locales, false);
+      CanonicalizeLocaleList(isolate, locales);
   MAYBE_RETURN(maybe_ll, {});
 
   // 2. Return CreateArrayFromList(ll).
@@ -2439,7 +2556,7 @@ MaybeDirectHandle<JSObject> Intl::SupportedLocalesOf(
 
   // Let requestedLocales be ? CanonicalizeLocaleList(locales).
   Maybe<std::vector<std::string>> requested_locales =
-      CanonicalizeLocaleList(isolate, locales, false);
+      CanonicalizeLocaleList(isolate, locales);
   MAYBE_RETURN(requested_locales, {});
 
   // Return ? SupportedLocales(availableLocales, requestedLocales, options).
@@ -2494,6 +2611,10 @@ bool Intl::IsWellFormedCurrency(std::string_view currency) {
 
 bool Intl::IsValidCalendar(const icu::Locale& locale,
                            const std::string& value) {
+  const char* legacy_type = uloc_toLegacyType("calendar", value.c_str());
+  if (legacy_type != nullptr && strcmp("islamic-rgsa", legacy_type) == 0) {
+    return false;
+  }
   return IsValidExtension<icu::Calendar>(locale, "calendar", value);
 }
 
@@ -2600,8 +2721,9 @@ std::map<std::string, std::string> LookupAndValidateUnicodeExtensions(
 std::string LookupMatcher(Isolate* isolate,
                           const std::set<std::string>& available_locales,
                           const std::vector<std::string>& requested_locales) {
+  // The lookup matcher omits materializing the result record.
+
   // 1. Let result be a new Record.
-  std::string result;
 
   // 2. For each element locale of requestedLocales in List order, do
   for (const std::string& locale : requested_locales) {
@@ -2657,15 +2779,20 @@ std::string LookupMatcher(Isolate* isolate,
 //
 // https://tc39.es/ecma402/#sec-resolvelocale
 Maybe<Intl::ResolvedLocale> Intl::ResolveLocale(
-    Isolate* isolate, const std::set<std::string>& available_locales,
+    Isolate* isolate, AvailableLocalesGetter get_available_locales,
     const std::vector<std::string>& requested_locales, MatcherOption matcher,
     const std::set<std::string>& relevant_extension_keys) {
+  DCHECK_NOT_NULL(get_available_locales);
   std::string locale;
   if (matcher == Intl::MatcherOption::kBestFit &&
       v8_flags.harmony_intl_best_fit_matcher) {
-    locale = BestFitMatcher(isolate, available_locales, requested_locales);
+    locale =
+        BestFitMatcher(isolate, get_available_locales(), requested_locales);
+  } else if (requested_locales.empty()) {
+    // LookupMatcher returns DefaultLocale() for an empty list.
+    locale = isolate->DefaultLocale();
   } else {
-    locale = LookupMatcher(isolate, available_locales, requested_locales);
+    locale = LookupMatcher(isolate, get_available_locales(), requested_locales);
   }
 
   Maybe<icu::Locale> maybe_icu_locale = CreateICULocale(locale);
@@ -2682,14 +2809,132 @@ Maybe<Intl::ResolvedLocale> Intl::ResolveLocale(
       Intl::ResolvedLocale{canonicalized_locale, icu_locale, extensions});
 }
 
+namespace {
+
+enum class NormalizationForm { kNFC, kNFD, kNFKC, kNFKD };
+
+#ifdef V8_ENABLE_ICU4X_NORMALIZER
+const icu4x::ComposingNormalizer* GetIcu4xNfcNormalizer() {
+  static base::LeakyObject<std::unique_ptr<icu4x::ComposingNormalizer>>
+      normalizer(icu4x::ComposingNormalizer::create_nfc());
+  return normalizer.get()->get();
+}
+
+const icu4x::ComposingNormalizer* GetIcu4xNfkcNormalizer() {
+  static base::LeakyObject<std::unique_ptr<icu4x::ComposingNormalizer>>
+      normalizer(icu4x::ComposingNormalizer::create_nfkc());
+  return normalizer.get()->get();
+}
+
+const icu4x::DecomposingNormalizer* GetIcu4xNfdNormalizer() {
+  static base::LeakyObject<std::unique_ptr<icu4x::DecomposingNormalizer>>
+      normalizer(icu4x::DecomposingNormalizer::create_nfd());
+  return normalizer.get()->get();
+}
+
+const icu4x::DecomposingNormalizer* GetIcu4xNfkdNormalizer() {
+  static base::LeakyObject<std::unique_ptr<icu4x::DecomposingNormalizer>>
+      normalizer(icu4x::DecomposingNormalizer::create_nfkd());
+  return normalizer.get()->get();
+}
+
+template <typename Icu4xNormalizerT>
+bool NormalizeUtf16WithIcu4x(const Icu4xNormalizerT* normalizer,
+                             std::u16string_view input,
+                             Icu4xNormalizeBuffer& out) {
+  CHECK_NOT_NULL(normalizer);
+  size_t normalized_prefix_len = normalizer->is_normalized16_up_to(input);
+  if (normalized_prefix_len == input.size()) return false;
+
+  out.data.reserve(input.size());
+  if (normalized_prefix_len > 0) {
+    out.data.resize_no_init(normalized_prefix_len);
+    base::MemCopy(out.data.data(), input.data(),
+                  normalized_prefix_len * sizeof(uint16_t));
+  }
+  normalizer->normalize16_write(input.substr(normalized_prefix_len), out);
+  return true;
+}
+
+bool NormalizeUtf16WithIcu4x(NormalizationForm form, std::u16string_view input,
+                             Icu4xNormalizeBuffer& out) {
+  switch (form) {
+    case NormalizationForm::kNFC:
+      return NormalizeUtf16WithIcu4x(GetIcu4xNfcNormalizer(), input, out);
+    case NormalizationForm::kNFD:
+      return NormalizeUtf16WithIcu4x(GetIcu4xNfdNormalizer(), input, out);
+    case NormalizationForm::kNFKC:
+      return NormalizeUtf16WithIcu4x(GetIcu4xNfkcNormalizer(), input, out);
+    case NormalizationForm::kNFKD:
+      return NormalizeUtf16WithIcu4x(GetIcu4xNfkdNormalizer(), input, out);
+  }
+  UNREACHABLE();
+}
+
+// Fast-path check for inputs that are trivially already normalized. Returning
+// false does not guarantee normalization will change the string.
+bool IsAlreadyNormalized(const String::FlatContent& flat,
+                         NormalizationForm form) {
+  DCHECK(flat.IsFlat());
+  if (flat.length() == 0) return true;
+  if (!flat.IsOneByte()) return false;
+  // Every Latin-1 (U+0000..=U+00FF) string is already in NFC.
+  if (form == NormalizationForm::kNFC) return true;
+  // ASCII is invariant under all normalization forms.
+  base::Vector<const uint8_t> chars = flat.ToOneByteVector();
+  return String::IsAscii(chars.begin(), flat.length());
+}
+
+MaybeDirectHandle<String> Icu4xNormalize(Isolate* isolate,
+                                         DirectHandle<String> input,
+                                         NormalizationForm form) {
+  DCHECK(input->IsFlat());
+  static_assert(sizeof(base::uc16) == sizeof(char16_t));
+  Icu4xNormalizeBuffer normalized;
+  bool changed = false;
+  {
+    DisallowGarbageCollection no_gc;
+    String::FlatContent flat = input->GetFlatContent(no_gc);
+    if (IsAlreadyNormalized(flat, form)) return input;
+    if (flat.IsOneByte()) {
+      base::Vector<const uint8_t> chars = flat.ToOneByteVector();
+      base::SmallVector<char16_t, kIcu4xNormalizeInlineCapacity> utf16_input;
+      utf16_input.resize_no_init(chars.size());
+      CopyChars(utf16_input.data(), chars.begin(), chars.size());
+      changed = NormalizeUtf16WithIcu4x(
+          form, std::u16string_view(utf16_input.data(), utf16_input.size()),
+          normalized);
+    } else {
+      base::Vector<const base::uc16> chars = flat.ToUC16Vector();
+      changed = NormalizeUtf16WithIcu4x(
+          form,
+          std::u16string_view(reinterpret_cast<const char16_t*>(chars.begin()),
+                              chars.size()),
+          normalized);
+    }
+  }
+  if (normalized.grow_failed) {
+    THROW_NEW_ERROR(isolate, NewInvalidStringLengthError());
+  }
+  if (!changed) return input;
+  return isolate->factory()->NewStringFromTwoByte(
+      base::Vector<const base::uc16>(normalized.data.data(),
+                                     normalized.data.size()));
+}
+#endif  // V8_ENABLE_ICU4X_NORMALIZER
+
+}  // namespace
+
 // https://tc39.es/ecma262/#sec-string.prototype.normalize
 MaybeDirectHandle<String> Intl::Normalize(Isolate* isolate,
                                           DirectHandle<String> string,
                                           DirectHandle<Object> form_input) {
+  NormalizationForm normalization_form;
   const char* form_name;
   UNormalization2Mode form_mode;
   if (IsUndefined(*form_input)) {
     // default is FNC
+    normalization_form = NormalizationForm::kNFC;
     form_name = "nfc";
     form_mode = UNORM2_COMPOSE;
   } else {
@@ -2698,18 +2943,22 @@ MaybeDirectHandle<String> Intl::Normalize(Isolate* isolate,
                                Object::ToString(isolate, form_input));
 
     if (String::Equals(isolate, form, isolate->factory()->NFC_string())) {
+      normalization_form = NormalizationForm::kNFC;
       form_name = "nfc";
       form_mode = UNORM2_COMPOSE;
     } else if (String::Equals(isolate, form,
                               isolate->factory()->NFD_string())) {
+      normalization_form = NormalizationForm::kNFD;
       form_name = "nfc";
       form_mode = UNORM2_DECOMPOSE;
     } else if (String::Equals(isolate, form,
                               isolate->factory()->NFKC_string())) {
+      normalization_form = NormalizationForm::kNFKC;
       form_name = "nfkc";
       form_mode = UNORM2_COMPOSE;
     } else if (String::Equals(isolate, form,
                               isolate->factory()->NFKD_string())) {
+      normalization_form = NormalizationForm::kNFKD;
       form_name = "nfkc";
       form_mode = UNORM2_DECOMPOSE;
     } else {
@@ -2721,10 +2970,17 @@ MaybeDirectHandle<String> Intl::Normalize(Isolate* isolate,
     }
   }
 
-  int32_t length = to_icu_length(string->length());
   string = String::Flatten(isolate, string);
+
+#ifdef V8_ENABLE_ICU4X_NORMALIZER
+  if (v8_flags.use_icu4x_normalizer) {
+    return Icu4xNormalize(isolate, string, normalization_form);
+  }
+#else
+  USE(normalization_form);
+#endif  // V8_ENABLE_ICU4X_NORMALIZER
+
   icu::UnicodeString result;
-  std::unique_ptr<base::uc16[]> sap;
   UErrorCode status = U_ZERO_ERROR;
   icu::UnicodeString input = ToICUUnicodeString(isolate, string);
   // Getting a singleton. Should not free it.
@@ -2736,7 +2992,7 @@ MaybeDirectHandle<String> Intl::Normalize(Isolate* isolate,
   int32_t normalized_prefix_length =
       normalizer->spanQuickCheckYes(input, status);
   // Quick return if the input is already normalized.
-  if (length == normalized_prefix_length) return string;
+  if (input.length() == normalized_prefix_length) return string;
   icu::UnicodeString unnormalized =
       input.tempSubString(normalized_prefix_length);
   // Read-only alias of the normalized prefix.
@@ -2992,6 +3248,11 @@ MaybeDirectHandle<JSArray> Intl::ToJSArray(
 
 bool Intl::RemoveCollation(const char* collation) {
   return strcmp("standard", collation) == 0 || strcmp("search", collation) == 0;
+}
+
+bool Intl::IsLegacyIslamicCalendar(const char* calendar) {
+  return strcmp("islamic", calendar) == 0 ||
+         strcmp("islamic-rgsa", calendar) == 0;
 }
 
 // See the list in https://tc39.es/ecma402/#sec-issanctionedsimpleunitidentifier

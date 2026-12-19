@@ -6,12 +6,9 @@
 #define V8_BUILTINS_BUILTINS_DEFINITIONS_H_
 
 #ifdef V8_METAGEN_GENERATION_PASS
-// During the metagen libclang harvest the generated headers may not
-// exist yet: the harvest runs before (and independently of) the
-// generators, so it must parse without them. Both lists only feed
-// BUILTIN_LIST's expansion downstream; defining them to empty keeps
-// the Builtin enum well-formed, minus entries the harvest never
-// references by name.
+// metagen parses this file before the generated headers exist. Define their
+// lists as empty. The Builtin enum then lacks the generated builtins, which
+// metagen does not need.
 #define BUILTIN_LIST_BYTECODE_HANDLERS(V_TSA, V)
 #define BUILTIN_LIST_FROM_TORQUE(CPP, TFJ_TSA, TFJ, TFC_TSA, TFC, TFS, TFH, ASM)
 #define TORQUE_FUNCTION_POINTER_TYPE_TO_BUILTIN_MAP(V)
@@ -356,10 +353,13 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   ASM(JSEntry, JSEntry)                                                        \
   ASM(JSConstructEntry, JSEntry)                                               \
   ASM(JSRunMicrotasksEntry, RunMicrotasksEntry)                                \
+  ASM(JSBuiltinEntry, JSEntry)                                                 \
   /* Call a JSValue. */                                                        \
   ASM(JSEntryTrampoline, JSEntry)                                              \
   /* Construct a JSValue. */                                                   \
   ASM(JSConstructEntryTrampoline, JSEntry)                                     \
+  /* Call a builtin directly. */                                               \
+  ASM(JSBuiltinEntryTrampoline, JSEntry)                                       \
   ASM(ResumeGeneratorTrampoline, ResumeGenerator)                              \
   TFC(ResumeGeneratorTrampoline_WithCatch, ResumeGenerator)                    \
                                                                                \
@@ -475,8 +475,8 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   /* Type conversions */                                                       \
   TFC(ToNumber, TypeConversion)                                                \
   TFC(ToBigInt, TypeConversion)                                                \
-  TFC(ToNumber_Baseline, TypeConversion_Baseline)                              \
-  TFC(ToNumeric_Baseline, TypeConversion_Baseline)                             \
+  TFC(ToNumber_Baseline, UnaryOp_WithEmbeddedFeedbackOffset)                   \
+  TFC(ToNumeric_Baseline, UnaryOp_WithEmbeddedFeedbackOffset)                  \
   TFC(PlainPrimitiveToNumber, TypeConversionNoContext)                         \
   TFC(ToNumberConvertBigInt, TypeConversion)                                   \
   TFC(ToBigIntConvertNumber, TypeConversion)                                   \
@@ -499,6 +499,7 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   TFH(KeyedStoreIC_Megamorphic, StoreWithVector)                               \
   TFH(DefineKeyedOwnIC_Megamorphic, StoreNoFeedback)                           \
   TFH(LoadGlobalIC_NoFeedback, LoadGlobalNoFeedback)                           \
+  TFH(LoadIC_FunctionName, LoadWithVector)                                     \
   TFH(LoadIC_FunctionPrototype, LoadWithVector)                                \
   TFH(LoadIC_StringLength, LoadWithVector)                                     \
   TFH(LoadIC_StringWrapperLength, LoadWithVector)                              \
@@ -536,6 +537,7 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
                                                                                \
   /* Object property helpers */                                                \
   TFS(HasProperty, NeedsContext{true}, kObject, kKey)                          \
+  TFS(HasOwnProperty, NeedsContext{true}, kObject, kKey)                       \
   TFS(DeleteProperty, NeedsContext{true}, kObject, kKey, kLanguageMode)        \
   TFS(CopyDataProperties, NeedsContext{true}, kTarget, kSource)                \
   TFS(SetDataProperties, NeedsContext{true}, kTarget, kSource)                 \
@@ -858,6 +860,7 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   CPP(GlobalEscape, kDontAdaptArgumentsSentinel)                               \
   CPP(GlobalUnescape, kDontAdaptArgumentsSentinel)                             \
   CPP(GlobalEval, kDontAdaptArgumentsSentinel)                                 \
+  CPP(GlobalEvalReturnFirstArg, kDontAdaptArgumentsSentinel)                   \
   TFJ(GlobalIsFinite, kJSArgcReceiverSlots + 1, kReceiver, kNumber)            \
   TFJ(GlobalIsNaN, kJSArgcReceiverSlots + 1, kReceiver, kNumber)               \
                                                                                \
@@ -931,7 +934,7 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   TFH(CloneObjectIC_Slow, CloneObjectWithVector)                               \
   TFH(KeyedHasIC, KeyedHasICWithVector)                                        \
   TFH(KeyedHasICBaseline, KeyedHasICBaseline)                                  \
-  TFH(KeyedHasIC_Megamorphic, KeyedHasICWithVector)                            \
+  TFH(KeyedHasIC_Megamorphic, HasProperty)                                     \
   TFH(AddLhsIsStringConstantInternalizeWithVector,                             \
       AddStringConstantInternalizeWithVector)                                  \
   TFH(AddLhsIsStringConstantInternalizeTrampoline,                             \
@@ -957,6 +960,7 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   /* Map */                                                                    \
   TFS(FindOrderedHashMapEntry, NeedsContext{true}, kTable, kKey)               \
   TFJ(MapConstructor, kDontAdaptArgumentsSentinel)                             \
+  TFS(MapSet, NeedsContext{true}, kCollection, kKey, kValue)                   \
   TFJ(MapPrototypeSet, kJSArgcReceiverSlots + 2, kReceiver, kKey, kValue)      \
   TFJ(MapPrototypeDelete, kJSArgcReceiverSlots + 1, kReceiver, kKey)           \
   TFJ(MapPrototypeGet, kJSArgcReceiverSlots + 1, kReceiver, kKey)              \
@@ -1201,6 +1205,7 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   /* Set */                                                                    \
   TFS(FindOrderedHashSetEntry, NeedsContext{true}, kTable, kKey)               \
   TFJ(SetConstructor, kDontAdaptArgumentsSentinel)                             \
+  TFS(SetAdd, NeedsContext{true}, kCollection, kKey)                           \
   TFJ(SetPrototypeHas, kJSArgcReceiverSlots + 1, kReceiver, kKey)              \
   TFJ(SetPrototypeAdd, kJSArgcReceiverSlots + 1, kReceiver, kKey)              \
   TFJ(SetPrototypeDelete, kJSArgcReceiverSlots + 1, kReceiver, kKey)           \
@@ -2072,7 +2077,11 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
   V(AsyncFunctionAwait)                              \
   V(AsyncGeneratorResolve)                           \
   V(AsyncGeneratorAwait)                             \
+  V(AsyncModuleEvaluate)                             \
   V(PromiseAll)                                      \
+  V(PromiseAllKeyed)                                 \
+  V(PromiseAllSettled)                               \
+  V(PromiseAllSettledKeyed)                          \
   V(PromiseAny)                                      \
   V(PromiseConstructor)                              \
   V(PromiseConstructorLazyDeoptContinuation)         \

@@ -17,7 +17,8 @@ namespace cpp {
 
 // move
 template <class T>
-LIBC_INLINE constexpr cpp::remove_reference_t<T> &&move(T &&t) {
+LIBC_INLINE constexpr cpp::remove_reference_t<T> &&
+move(T &&t LIBC_LIFETIMEBOUND) {
   return static_cast<typename cpp::remove_reference_t<T> &&>(t);
 }
 

@@ -5,6 +5,8 @@
 #ifndef V8_HEAP_TRUSTED_RANGE_H_
 #define V8_HEAP_TRUSTED_RANGE_H_
 
+#include <algorithm>
+
 #include "include/v8-internal.h"
 #include "src/common/globals.h"
 #include "src/utils/allocation.h"
@@ -19,9 +21,19 @@ namespace internal {
 // special virtual memory cage hosts them. It also acts as a pointer
 // compression cage inside of which compressed pointers can be used to
 // reference objects. We have one trusted range per isolate group.
-class TrustedRange final : public VirtualMemoryCage {
+class V8_EXPORT_PRIVATE TrustedRange final : public VirtualMemoryCage {
  public:
+  static constexpr size_t kGuardRegionSize =
+#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+      std::max<size_t>(1 * MB, kContiguousReadOnlyReservationSize);
+#else
+      1 * MB;
+#endif  // CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+
+  ~TrustedRange() override;
+
   bool InitReservation(size_t requested);
+  void Free();
 };
 
 #endif  // V8_ENABLE_SANDBOX

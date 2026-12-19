@@ -39,6 +39,8 @@ class MaglevPrintingVisitor {
  public:
   explicit MaglevPrintingVisitor(std::ostream& os, Graph* graph,
                                  MaglevPhase phase);
+  explicit MaglevPrintingVisitor(LineCountingStream& os, Graph* graph,
+                                 MaglevPhase phase);
 
   void PreProcessGraph(Graph* graph);
   void PostProcessGraph(Graph* graph) {}
@@ -55,20 +57,11 @@ class MaglevPrintingVisitor {
   std::ostream& os() { return *os_for_additional_info_; }
 
  private:
+  MaglevPrintingVisitor(std::ostream& os, LineCountingStream* counting_stream,
+                        Graph* graph, MaglevPhase phase);
+
   bool has_regalloc_data() const {
-    return is_maglev_ && phase_ >= MaglevPhase::kAnyUseMarking;
-  }
-  bool print_sweepable_dead_phis() const {
-    // The AnyUseMarking processor can keep phis in the graph but remove their
-    // backedge, which leads to DCHECK failures when trying to print regalloc
-    // data for the removed backedge when displaying phi gap moves. We thus use
-    // the avoid printing regalloc data for dead phis' inputs after this phase.
-    if (!is_maglev_) {
-      // Turbolev never has Maglev regalloc, so no issues there.
-      return true;
-    }
-    // The regalloc data can be incomplete only after AnyUseMarking.
-    return phase_ != MaglevPhase::kAnyUseMarking;
+    return is_maglev_ && phase_ >= MaglevPhase::kDeadNodeSweeping;
   }
 
   std::ostream& os_;

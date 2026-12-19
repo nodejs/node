@@ -135,7 +135,8 @@ void BytecodeVerifier::VerifyFull(IsolateForSandbox isolate,
     VerifyRegister(incoming_new_target_or_generator, true);
   }
 
-  uint32_t constant_pool_length = bytecode->constant_pool()->ulength().value();
+  const uint32_t constant_pool_length =
+      bytecode->constant_pool()->length().value();
 
   interpreter::BytecodeArrayIterator iterator(bytecode);
   interpreter::Bytecode previous_bytecode = interpreter::Bytecode::kIllegal;
@@ -308,16 +309,6 @@ bool BytecodeVerifier::IsAllowedRuntimeFunction(Runtime::FunctionId id) {
     case Runtime::kPatchLoadICUninitializedBaseline:
     case Runtime::kLoadIC_Miss_FromBaseline:
     case Runtime::kInstallBaselineCode:
-    case Runtime::kSwissTableAdd:
-    case Runtime::kSwissTableAllocate:
-    case Runtime::kSwissTableDelete:
-    case Runtime::kSwissTableDetailsAt:
-    case Runtime::kSwissTableElementsCount:
-    case Runtime::kSwissTableEquals:
-    case Runtime::kSwissTableFindEntry:
-    case Runtime::kSwissTableUpdate:
-    case Runtime::kSwissTableValueAt:
-    case Runtime::kSwissTableKeyAt:
     case Runtime::kDebugPrintPtr:
     case Runtime::kCopyDataPropertiesWithExcludedPropertiesOnStack:
 #if V8_ENABLE_SPARKPLUG_PLUS

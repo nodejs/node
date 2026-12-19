@@ -194,6 +194,13 @@ class Serializer : public SerializerDeserializer {
     return reference_map()->LookupReference(o) != nullptr;
   }
 
+  // Whether |obj| is a root that the deserializer has at this point of the
+  // snapshot.
+  virtual bool IsRootAndHasBeenSerialized(Tagged<HeapObject> obj) const {
+    RootIndex root_index;
+    return root_index_map()->Lookup(obj, &root_index);
+  }
+
   Isolate* isolate() const { return isolate_; }
 
   int TotalAllocationSize() const;
@@ -294,6 +301,17 @@ class Serializer : public SerializerDeserializer {
   // trusted section.
   bool SerializeTrustedExport(Tagged<HeapObject> obj);
 
+  // Returns true if the JS dispatch entry was serialized as a reference into
+  // the trusted section.
+  bool SerializeTrustedJSDispatchEntry(JSDispatchHandle handle);
+
+  // Returns whether a reference to |obj| through an object cache was put into
+  // |sink|.
+  virtual bool SerializeUsingObjectCache(SnapshotByteSink* sink,
+                                         Handle<HeapObject> obj) {
+    return false;
+  }
+
   bool SerializeReadOnlyObjectReference(Tagged<HeapObject> obj,
                                         SnapshotByteSink* sink);
 
@@ -369,6 +387,8 @@ class Serializer : public SerializerDeserializer {
   friend class SnapshotData;
   friend class TrustedSectionSerializer;
 
+  void PutTrustedExternalRef(uint32_t index);
+
   struct BackrefLocation {
     size_t position;
     uint32_t index;
@@ -393,6 +413,7 @@ class Serializer : public SerializerDeserializer {
 
   // Used to provide deterministic IDs to the serialized dispatch handles.
   std::unordered_map<JSDispatchHandle, uint32_t> dispatch_handle_map_;
+  uint32_t next_trusted_external_ref_ = 0;
 
   // Objects which have started being serialized, but haven't yet been allocated
   // with the allocator, are considered "pending". References to them don't have
@@ -502,10 +523,12 @@ class Serializer::ObjectSerializer : public ObjectVisitor {
                                ExternalPointerTag tag);
   void OutputRawData(Address up_to);
   uint32_t SerializeBackingStore(void* backing_store, uint32_t byte_length,
-                                 Maybe<uint32_t> max_byte_length);
+                                 Maybe<uint32_t> max_byte_length,
+                                 SharedFlag is_shared, bool is_immutable);
   void SerializeJSTypedArray();
   void SerializeJSArrayBuffer();
   void SerializeNativeContext();
+  void SerializeScript();
   void SerializeExternalString();
   void SerializeExternalStringAsSequentialString();
   void SerializeSlicedStringAsSequentialString();

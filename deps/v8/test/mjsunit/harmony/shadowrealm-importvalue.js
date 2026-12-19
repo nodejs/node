@@ -38,7 +38,7 @@ globalThis.foobar = 'outer-scope';
   // Promise is created in caller realm.
   assertInstanceof(promise, Promise);
 
-  assertThrowsAsync(promise, TypeError, "[object Object] is not a function");
+  assertThrowsAsync(promise, TypeError, "#<Object> is not a function");
 }
 
 {
@@ -67,7 +67,7 @@ globalThis.foobar = 'outer-scope';
   const promise = shadowRealm.importValue('./shadowrealm-skip-3-throw-object.mjs', 'foo');
   // Promise is created in caller realm.
   assertInstanceof(promise, Promise);
-  assertThrowsAsync(promise, TypeError, 'Cannot import in ShadowRealm ([object Object])');
+  assertThrowsAsync(promise, TypeError, 'Cannot import in ShadowRealm (#<Object>)');
 }
 
 // Invalid args

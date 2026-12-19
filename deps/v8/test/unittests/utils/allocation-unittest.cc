@@ -13,6 +13,11 @@
 #include <limits>
 #include <vector>
 
+#include "include/libplatform/libplatform.h"
+#include "include/v8-initialization.h"
+#include "src/flags/flags.h"
+#include "src/init/isolate-group.h"
+#include "src/init/v8.h"
 #include "src/zone/accounting-allocator.h"
 #include "src/zone/zone-segment.h"
 #include "test/unittests/test-utils.h"
@@ -143,6 +148,7 @@ TEST_F(MemoryAllocationPermissionsTest, DoTest) {
 // Basic tests of allocation.
 
 class AllocationTest : public TestWithPlatform {};
+using AllocationDeathTest = AllocationTest;
 
 TEST_F(AllocationTest, AllocateAndFree) {
   size_t page_size = v8::internal::AllocatePageSize();
@@ -283,6 +289,124 @@ TEST_F(AllocationTest, BoundedPageAllocatorInvalidSizes) {
   CHECK(bpa.FreePages(allocated, NormalPage::kPageSize));
 }
 
+namespace {
+
+class FailingPageAllocator final : public v8::PageAllocator {
+ public:
+  explicit FailingPageAllocator(v8::PageAllocator* inner) : inner_(inner) {}
+
+  void set_fail_decommit_and_permissions(bool fail) { fail_ = fail; }
+
+  size_t AllocatePageSize() override { return inner_->AllocatePageSize(); }
+  size_t CommitPageSize() override { return inner_->CommitPageSize(); }
+  void SetRandomMmapSeed(int64_t seed) override {
+    inner_->SetRandomMmapSeed(seed);
+  }
+  void* GetRandomMmapAddr() override { return inner_->GetRandomMmapAddr(); }
+  void* AllocatePages(void* address, size_t length, size_t alignment,
+                      Permission permissions) override {
+    return inner_->AllocatePages(address, length, alignment, permissions);
+  }
+  bool FreePages(void* address, size_t length) override {
+    return inner_->FreePages(address, length);
+  }
+  bool ReleasePages(void* address, size_t length, size_t new_length) override {
+    return fail_ ? false : inner_->ReleasePages(address, length, new_length);
+  }
+  bool SetPermissions(void* address, size_t length,
+                      Permission permissions) override {
+    if (fail_ && permissions == Permission::kNoAccess) return false;
+    return inner_->SetPermissions(address, length, permissions);
+  }
+  bool DiscardSystemPages(void* address, size_t size) override {
+    return fail_ ? false : inner_->DiscardSystemPages(address, size);
+  }
+  bool DecommitPages(void* address, size_t size) override {
+    return fail_ ? false : inner_->DecommitPages(address, size);
+  }
+
+ private:
+  v8::PageAllocator* inner_;
+  bool fail_ = false;
+};
+
+}  // namespace
+
+TEST_F(AllocationTest, BoundedPageAllocatorReleaseAndFreeFailure) {
+  v8::PageAllocator* platform_allocator =
+      v8::internal::GetPlatformPageAllocator();
+  FailingPageAllocator failing_allocator(platform_allocator);
+  constexpr size_t kReservationSize = 4 * NormalPage::kPageSize;
+
+  VirtualMemory reservation(
+      platform_allocator, kReservationSize, v8::PageAllocator::AllocationHint(),
+      NormalPage::kPageSize, PageAllocator::Permission::kNoAccess);
+
+  base::BoundedPageAllocator bpa(
+      &failing_allocator, reservation.address(), kReservationSize,
+      NormalPage::kPageSize,
+      base::PageInitializationMode::kAllocatedPagesCanBeUninitialized,
+      base::PageFreeingMode::kMakeInaccessible);
+
+  const Address base_addr = bpa.begin();
+  CHECK(bpa.AllocatePagesAt(base_addr, 2 * NormalPage::kPageSize,
+                            PageAllocator::Permission::kReadWrite));
+  void* ptr = reinterpret_cast<void*>(base_addr);
+
+  // Failed ReleasePages must not trim the region in RegionAllocator.
+  failing_allocator.set_fail_decommit_and_permissions(true);
+  CHECK(
+      !bpa.ReleasePages(ptr, 2 * NormalPage::kPageSize, NormalPage::kPageSize));
+  CHECK(!bpa.AllocatePagesAt(base_addr + NormalPage::kPageSize,
+                             NormalPage::kPageSize,
+                             PageAllocator::Permission::kReadWrite));
+
+  // Failed FreePages must not free the region in RegionAllocator.
+  CHECK(!bpa.FreePages(ptr, 2 * NormalPage::kPageSize));
+  CHECK(!bpa.AllocatePagesAt(base_addr, NormalPage::kPageSize,
+                             PageAllocator::Permission::kReadWrite));
+
+  // Once permission updates succeed again, freeing the full 2-page region
+  // works.
+  failing_allocator.set_fail_decommit_and_permissions(false);
+  CHECK(bpa.FreePages(ptr, 2 * NormalPage::kPageSize));
+  CHECK(bpa.AllocatePagesAt(base_addr, 2 * NormalPage::kPageSize,
+                            PageAllocator::Permission::kReadWrite));
+  CHECK(bpa.FreePages(ptr, 2 * NormalPage::kPageSize));
+}
+
+TEST_F(AllocationDeathTest, BoundedPageAllocatorZeroInitializedFreeFailureOOM) {
+  v8::PageAllocator* platform_allocator =
+      v8::internal::GetPlatformPageAllocator();
+  FailingPageAllocator failing_allocator(platform_allocator);
+  constexpr size_t kReservationSize = NormalPage::kPageSize;
+
+  VirtualMemory reservation(
+      platform_allocator, kReservationSize, v8::PageAllocator::AllocationHint(),
+      NormalPage::kPageSize, PageAllocator::Permission::kNoAccess);
+
+  base::BoundedPageAllocator bpa(
+      &failing_allocator, reservation.address(), kReservationSize,
+      NormalPage::kPageSize,
+      base::PageInitializationMode::kAllocatedPagesMustBeZeroInitialized,
+      base::PageFreeingMode::kMakeInaccessible);
+
+  void* ptr =
+      bpa.AllocatePages(nullptr, NormalPage::kPageSize, NormalPage::kPageSize,
+                        PageAllocator::Permission::kReadWrite);
+  ASSERT_NE(nullptr, ptr);
+
+  EXPECT_DEATH_IF_SUPPORTED(
+      {
+        failing_allocator.set_fail_decommit_and_permissions(true);
+        // DecommitPages() fails here and must trigger an OOM crash.
+        bpa.FreePages(ptr, NormalPage::kPageSize);
+      },
+      "Fatal process out of memory");
+
+  CHECK(bpa.FreePages(ptr, NormalPage::kPageSize));
+}
+
 // ASAN isn't configured to return nullptr, so skip all of these tests.
 #if !defined(V8_USE_ADDRESS_SANITIZER) && !defined(MEMORY_SANITIZER) && \
     !defined(THREAD_SANITIZER)
@@ -317,6 +441,52 @@ TEST_F(AllocationTest, AccountingAllocatorCurrentAndMax) {
 
 #endif  // !defined(V8_USE_ADDRESS_SANITIZER) && !defined(MEMORY_SANITIZER) &&
         // !defined(THREAD_SANITIZER)
+
+namespace {
+
+void* AlwaysFailingMalloc(size_t size) { return nullptr; }
+
+template <typename TMixin>
+class WithNoMemoryPoolMixin : public TMixin {
+ public:
+  WithNoMemoryPoolMixin() {
+    v8_flags.memory_pool.Overwrite(false);
+    v8_flags.memory_pool_release_on_malloc_failures.Overwrite(true);
+  }
+};
+
+using AllocationWithoutMemoryPoolTest = v8::WithDefaultPlatformMixin<
+    WithNoMemoryPoolMixin<v8::WithSaveFlagsMixin<::testing::Test>>>;
+
+}  // namespace
+
+TEST_F(AllocationWithoutMemoryPoolTest, OnCriticalMemoryPressure) {
+  // --no-memory-pool implies --no-memory-pool-release-on-malloc-failures.
+  CHECK(!v8_flags.memory_pool);
+  CHECK(!v8_flags.memory_pool_release_on_malloc_failures);
+  CHECK_NOT_NULL(IsolateGroup::current());
+  CHECK_NULL(IsolateGroup::current()->memory_pool());
+  // Re-enable after flag implication enforcement to also exercise the null
+  // memory_pool() guard (e.g. during single-cage IsolateGroup initialization).
+  v8_flags.memory_pool_release_on_malloc_failures.Overwrite(true);
+  CHECK_NULL(AllocWithRetry(16, AlwaysFailingMalloc));
+}
+
+TEST(AllocationPreInitTest, OnCriticalMemoryPressureWithoutIsolateGroup) {
+  SaveFlags save_flags;
+  auto platform = v8::platform::NewDefaultPlatform(
+      0, v8::platform::IdleTaskSupport::kEnabled);
+  V8::InitializePlatformForTesting(platform.get());
+  v8_flags.memory_pool_release_on_malloc_failures.Overwrite(true);
+  CHECK_NULL(IsolateGroup::current());
+  CHECK_NULL(AllocWithRetry(16, AlwaysFailingMalloc));
+  v8_flags.freeze_flags_after_init.Overwrite(false);
+  v8::V8::Initialize();
+  v8::V8::Dispose();
+  CHECK_NULL(IsolateGroup::current());
+  CHECK_NULL(AllocWithRetry(16, AlwaysFailingMalloc));
+  v8::V8::DisposePlatform();
+}
 
 }  // namespace allocation_unittest
 }  // namespace internal

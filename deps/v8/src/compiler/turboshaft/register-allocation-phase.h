@@ -9,6 +9,7 @@
 #ifdef BUILTIN_BLOCK_POSITION
 #include "src/compiler/backend/block-position.h"
 #endif
+#include "src/compiler/backend/code-generator.h"
 #include "src/compiler/backend/frame-elider.h"
 #include "src/compiler/backend/jump-threading.h"
 #include "src/compiler/backend/move-optimizer.h"
@@ -132,7 +133,7 @@ struct ConnectRangesPhase {
 
   void Run(PipelineData* data, Zone* temp_zone) {
     LiveRangeConnector connector(data->register_allocation_data());
-    connector.ConnectRanges(temp_zone);
+    connector.ConnectRanges();
   }
 };
 

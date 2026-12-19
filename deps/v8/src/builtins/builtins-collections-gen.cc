@@ -24,9 +24,23 @@ namespace internal {
 template <class T>
 using TVariable = compiler::TypedCodeAssemblerVariable<T>;
 
+void BaseCollectionsAssembler::AddWeakCollectionEntryFast(
+    TNode<Context> context, TNode<JSAny> collection, TNode<Object> key,
+    TNode<Object> value, MessageTemplate invalid_key_message) {
+  Label throw_invalid_key(this, Label::kDeferred), done(this);
+  GotoIfCannotBeHeldWeakly(key, &throw_invalid_key);
+  CallBuiltin(Builtin::kWeakCollectionSet, context, collection, key, value);
+  Goto(&done);
+
+  BIND(&throw_invalid_key);
+  ThrowTypeError(context, invalid_key_message);
+
+  BIND(&done);
+}
+
 void BaseCollectionsAssembler::AddConstructorEntry(
     Variant variant, TNode<Context> context, TNode<JSAny> collection,
-    TNode<Object> add_function, TNode<JSAny> key_value,
+    std::optional<TNode<Object>> add_function, TNode<JSAny> key_value,
     Label* if_may_have_side_effects, Label* if_exception,
     TVariable<Object>* var_exception) {
   compiler::ScopedExceptionHandler handler(this, if_exception, var_exception);
@@ -39,10 +53,24 @@ void BaseCollectionsAssembler::AddConstructorEntry(
             : LoadKeyValuePair(context, key_value);
     TNode<Object> key_n = pair.key;
     TNode<Object> value_n = pair.value;
-    Call(context, add_function, collection, key_n, value_n);
+    if (add_function.has_value()) {
+      Call(context, *add_function, collection, key_n, value_n);
+    } else if (variant == kMap) {
+      CallBuiltin(Builtin::kMapSet, context, collection, key_n, value_n);
+    } else {
+      AddWeakCollectionEntryFast(context, collection, key_n, value_n,
+                                 MessageTemplate::kInvalidWeakMapKey);
+    }
   } else {
     DCHECK(variant == kSet || variant == kWeakSet);
-    Call(context, add_function, collection, key_value);
+    if (add_function.has_value()) {
+      Call(context, *add_function, collection, key_value);
+    } else if (variant == kSet) {
+      CallBuiltin(Builtin::kSetAdd, context, collection, key_value);
+    } else {
+      AddWeakCollectionEntryFast(context, collection, key_value, TrueConstant(),
+                                 MessageTemplate::kInvalidWeakSetValue);
+    }
   }
 }
 
@@ -195,10 +223,9 @@ void BaseCollectionsAssembler::AddConstructorEntriesFromFastJSArray(
     Label* if_may_have_side_effects, TVariable<IntPtrT>& var_current_index) {
   TNode<FixedArrayBase> elements = LoadElements(fast_jsarray);
   TNode<Int32T> elements_kind = LoadElementsKind(fast_jsarray);
-  TNode<JSFunction> add_func = GetInitialAddFunction(variant, native_context);
   CSA_DCHECK(this,
              TaggedEqual(GetAddFunction(variant, native_context, collection),
-                         add_func));
+                         GetInitialAddFunction(variant, native_context)));
   CSA_DCHECK(this, IsFastJSArrayWithNoCustomIteration(context, fast_jsarray));
   TNode<IntPtrT> length = PositiveSmiUntag(LoadFastJSArrayLength(fast_jsarray));
   CSA_DCHECK(
@@ -217,7 +244,7 @@ void BaseCollectionsAssembler::AddConstructorEntriesFromFastJSArray(
     auto set_entry = [&](TNode<IntPtrT> index) {
       TNode<JSAny> element =
           CAST(LoadAndNormalizeFixedArrayElement(CAST(elements), index));
-      AddConstructorEntry(variant, context, collection, add_func, element,
+      AddConstructorEntry(variant, context, collection, std::nullopt, element,
                           if_may_have_side_effects);
     };
 
@@ -245,7 +272,7 @@ void BaseCollectionsAssembler::AddConstructorEntriesFromFastJSArray(
       auto set_entry = [&](TNode<IntPtrT> index) {
         TNode<JSAny> entry = CAST(LoadAndNormalizeFixedDoubleArrayElement(
             elements, UncheckedCast<IntPtrT>(index)));
-        AddConstructorEntry(variant, context, collection, add_func, entry);
+        AddConstructorEntry(variant, context, collection, std::nullopt, entry);
       };
       BuildFastLoop<IntPtrT>(var_current_index, IntPtrConstant(0), length,
                              set_entry, 1, kNoLoopUnrolling,
@@ -820,7 +847,7 @@ TNode<Uint32T> CollectionsBuiltinsAssembler::CallGetHashRaw(
 TNode<Uint32T> CollectionsBuiltinsAssembler::GetHash(
     const TNode<HeapObject> key) {
   TVARIABLE(Uint32T, var_hash);
-  Label if_receiver(this), if_other(this), done(this);
+  Label if_receiver(this), if_other(this, Label::kDeferred), done(this);
   Branch(IsJSReceiver(key), &if_receiver, &if_other);
 
   BIND(&if_receiver);
@@ -1279,8 +1306,8 @@ void CollectionsBuiltinsAssembler::SameValueZeroBigInt(
   GotoIf(TaggedIsSmi(candidate_key), if_not_same);
   GotoIfNot(IsBigInt(CAST(candidate_key)), if_not_same);
 
-  Branch(TaggedEqual(CallRuntime(Runtime::kBigIntEqualToBigInt,
-                                 NoContextConstant(), key, candidate_key),
+  Branch(TaggedEqual(CallBuiltin(Builtin::kBigIntEqual, NoContextConstant(),
+                                 key, candidate_key),
                      TrueConstant()),
          if_same, if_not_same);
 }
@@ -1783,20 +1810,31 @@ void CollectionsBuiltinsAssembler::TableSet(const TNode<Context> context,
                         store_at_existing_entry);
 }
 
+TF_BUILTIN(MapSet, CollectionsBuiltinsAssembler) {
+  const auto context = Parameter<Context>(Descriptor::kContext);
+  const auto receiver = Parameter<JSMap>(Descriptor::kCollection);
+  auto original_key = Parameter<JSAny>(Descriptor::kKey);
+  const auto value = Parameter<JSAny>(Descriptor::kValue);
+
+  CSA_DCHECK(this, HasInstanceType(receiver, JS_MAP_TYPE));
+
+  TVARIABLE(JSAny, key, original_key);
+  TableSet(context, receiver, LoadTable(receiver), &key, value);
+
+  Return(receiver);
+}
+
 TF_BUILTIN(MapPrototypeSet, CollectionsBuiltinsAssembler) {
   const auto orig_receiver = Parameter<JSAny>(Descriptor::kReceiver);
-  auto original_key = Parameter<JSAny>(Descriptor::kKey);
+  const auto key = Parameter<JSAny>(Descriptor::kKey);
   const auto value = Parameter<JSAny>(Descriptor::kValue);
   const auto context = Parameter<Context>(Descriptor::kContext);
 
-  TVARIABLE(JSAny, key, original_key);
   ThrowIfNotInstanceType(context, orig_receiver, JS_MAP_TYPE,
                          "Map.prototype.set");
   const TNode<JSMap> receiver = CAST(orig_receiver);
 
-  TableSet(context, receiver, LoadTable(receiver), &key, value);
-
-  Return(receiver);
+  Return(CallBuiltin(Builtin::kMapSet, context, receiver, key, value));
 }
 
 TF_BUILTIN(MapPrototypeGetOrInsert, CollectionsBuiltinsAssembler) {
@@ -2041,19 +2079,18 @@ TF_BUILTIN(MapPrototypeDelete, CollectionsBuiltinsAssembler) {
   Return(TrueConstant());
 }
 
-TF_BUILTIN(SetPrototypeAdd, CollectionsBuiltinsAssembler) {
-  const auto receiver = Parameter<Object>(Descriptor::kReceiver);
-  auto original_key = Parameter<JSAny>(Descriptor::kKey);
+TF_BUILTIN(SetAdd, CollectionsBuiltinsAssembler) {
   const auto context = Parameter<Context>(Descriptor::kContext);
+  const auto receiver = Parameter<JSSet>(Descriptor::kCollection);
+  auto original_key = Parameter<JSAny>(Descriptor::kKey);
+
+  CSA_DCHECK(this, HasInstanceType(receiver, JS_SET_TYPE));
 
   TVARIABLE(JSAny, key, original_key);
 
-  ThrowIfNotInstanceType(context, receiver, JS_SET_TYPE, "Set.prototype.add");
-
   GrowCollection<OrderedHashSet> grow = [this, context, receiver]() {
     CallRuntime(Runtime::kSetGrow, context, receiver);
-    return LoadObjectField<OrderedHashSet>(CAST(receiver),
-                                           offsetof(JSSet, table_));
+    return LoadObjectField<OrderedHashSet>(receiver, offsetof(JSSet, table_));
   };
 
   ApplyAtEntry<OrderedHashSet> store_at_new_entry =
@@ -2068,10 +2105,23 @@ TF_BUILTIN(SetPrototypeAdd, CollectionsBuiltinsAssembler) {
       };
 
   const TNode<OrderedHashSet> table =
-      LoadObjectField<OrderedHashSet>(CAST(receiver), offsetof(JSSet, table_));
+      LoadObjectField<OrderedHashSet>(receiver, offsetof(JSSet, table_));
   AddToOrderedHashTable(table, &key, grow, store_at_new_entry,
                         store_at_existing_entry);
+
   Return(receiver);
+}
+
+TF_BUILTIN(SetPrototypeAdd, CollectionsBuiltinsAssembler) {
+  const auto orig_receiver = Parameter<Object>(Descriptor::kReceiver);
+  const auto key = Parameter<JSAny>(Descriptor::kKey);
+  const auto context = Parameter<Context>(Descriptor::kContext);
+
+  ThrowIfNotInstanceType(context, orig_receiver, JS_SET_TYPE,
+                         "Set.prototype.add");
+  const TNode<JSSet> receiver = CAST(orig_receiver);
+
+  Return(CallBuiltin(Builtin::kSetAdd, context, receiver, key));
 }
 
 TNode<OrderedHashSet> CollectionsBuiltinsAssembler::AddToSetTable(
@@ -2566,7 +2616,7 @@ void CollectionsBuiltinsAssembler::TryLookupOrderedHashTableIndex(
     const TNode<CollectionType> table, TVariable<JSAny>* key,
     TVariable<IntPtrT>* result, Label* if_entry_found, Label* if_not_found) {
   Label if_key_smi(this), if_key_string(this), if_key_heap_number(this),
-      if_key_bigint(this), if_key_minus_0(this);
+      if_key_bigint(this, Label::kDeferred), if_key_minus_0(this);
 
   GotoIf(TaggedIsSmi(key->value()), &if_key_smi);
 
@@ -2583,7 +2633,7 @@ void CollectionsBuiltinsAssembler::TryLookupOrderedHashTableIndex(
 
   BIND(&if_key_string);
   {
-    Label if_unique(this), if_not_thin(this);
+    Label if_unique(this), if_not_thin(this, Label::kDeferred);
     GotoIf(IsInternalizedStringInstanceType(key_instance_type), &if_unique);
     GotoIfNot(IsSetWord32(key_instance_type, kThinStringTagBit), &if_not_thin);
     {
@@ -3201,14 +3251,10 @@ TF_BUILTIN(WeakMapPrototypeSet, WeakCollectionsBuiltinsAssembler) {
   ThrowIfNotInstanceType(context, receiver, JS_WEAK_MAP_TYPE,
                          "WeakMap.prototype.set");
 
-  Label throw_invalid_key(this);
-  GotoIfCannotBeHeldWeakly(key, &throw_invalid_key);
-
-  Return(
-      CallBuiltin(Builtin::kWeakCollectionSet, context, receiver, key, value));
-
-  BIND(&throw_invalid_key);
-  ThrowTypeError(context, MessageTemplate::kInvalidWeakMapKey);
+  const TNode<JSWeakMap> weak_map = CAST(receiver);
+  AddWeakCollectionEntryFast(context, weak_map, key, value,
+                             MessageTemplate::kInvalidWeakMapKey);
+  Return(weak_map);
 }
 
 TF_BUILTIN(WeakMapPrototypeGetOrInsert, WeakCollectionsBuiltinsAssembler) {
@@ -3282,14 +3328,10 @@ TF_BUILTIN(WeakSetPrototypeAdd, WeakCollectionsBuiltinsAssembler) {
   ThrowIfNotInstanceType(context, receiver, JS_WEAK_SET_TYPE,
                          "WeakSet.prototype.add");
 
-  Label throw_invalid_value(this);
-  GotoIfCannotBeHeldWeakly(value, &throw_invalid_value);
-
-  Return(CallBuiltin(Builtin::kWeakCollectionSet, context, receiver, value,
-                     TrueConstant()));
-
-  BIND(&throw_invalid_value);
-  ThrowTypeError(context, MessageTemplate::kInvalidWeakSetValue);
+  const TNode<JSWeakSet> weak_set = CAST(receiver);
+  AddWeakCollectionEntryFast(context, weak_set, value, TrueConstant(),
+                             MessageTemplate::kInvalidWeakSetValue);
+  Return(weak_set);
 }
 
 TF_BUILTIN(WeakSetPrototypeDelete, CodeStubAssembler) {

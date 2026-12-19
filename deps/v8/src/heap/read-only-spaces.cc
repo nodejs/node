@@ -33,6 +33,9 @@ namespace v8 {
 namespace internal {
 
 ReadOnlyArtifacts::~ReadOnlyArtifacts() {
+  // Unregister ReadOnlyHeap guard regions before freeing the backing pages.
+  read_only_heap_.reset();
+
   // SharedReadOnlySpace is aware that it doesn't actually own the pages.
   shared_read_only_space_->TearDown(nullptr);
 
@@ -157,11 +160,6 @@ MemoryChunk::MainThreadFlags ReadOnlyPage::InitialFlags() const {
 #if !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
   flags |= MemoryChunk::READ_ONLY_HEAP;
 #endif  // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-#if V8_ENABLE_STICKY_MARK_BITS_BOOL
-  if constexpr (v8_flags.sticky_mark_bits.value()) {
-    flags |= MemoryChunk::STICKY_MARK_BIT_CONTAINS_ONLY_OLD;
-  }
-#endif  // V8_ENABLE_STICKY_MARK_BITS_BOOL
   return flags;
 }
 
@@ -199,7 +197,8 @@ void ReadOnlySpace::RepairFreeSpacesBeforeSerialization() {
     // Put a filler object in the gap between the end of the allocated objects
     // and the end of the allocatable area.
     if (start < end) {
-      heap()->CreateFillerObjectAt(start, static_cast<int>(end - start));
+      heap()->CreateFillerObjectAt(start, static_cast<int>(end - start),
+                                   Executability::NOT_EXECUTABLE);
     }
   }
 }
@@ -362,7 +361,8 @@ void ReadOnlySpace::FreeLinearAllocationArea() {
     return;
   }
 
-  heap()->CreateFillerObjectAt(top_, static_cast<int>(limit_ - top_));
+  heap()->CreateFillerObjectAt(top_, static_cast<int>(limit_ - top_),
+                               Executability::NOT_EXECUTABLE);
 
   BasePage::UpdateHighWaterMark(top_);
 
@@ -399,7 +399,8 @@ void ReadOnlySpace::EnsureSpaceForAllocation(int size_in_bytes) {
   pages_.push_back(metadata);
 
   heap()->CreateFillerObjectAt(metadata->area_start(),
-                               static_cast<int>(metadata->area_size()));
+                               static_cast<int>(metadata->area_size()),
+                               Executability::NOT_EXECUTABLE);
 
   top_ = metadata->area_start();
   limit_ = metadata->area_end();
@@ -437,6 +438,7 @@ AllocationResult ReadOnlySpace::AllocateRawUnmappableAllocation(
   int filler_size = base::checked_cast<int>(allocation_start - top_);
   Address filler_address = AllocateRawUnaligned(filler_size).ToAddress();
   heap()->CreateFillerObjectAt(filler_address, filler_size,
+                               Executability::NOT_EXECUTABLE,
                                ClearFreedMemoryMode{true});
 
   CHECK_EQ(allocation_start, top_);
@@ -471,7 +473,8 @@ Tagged<HeapObject> ReadOnlySpace::TryAllocateLinearlyAligned(
   top_ = new_top;
   if (filler_size > 0) {
     return heap()->PrecedeWithFiller(HeapObject::FromAddress(current_top),
-                                     filler_size);
+                                     filler_size,
+                                     Executability::NOT_EXECUTABLE);
   }
 
   return HeapObject::FromAddress(current_top);
@@ -547,7 +550,8 @@ size_t ReadOnlyPage::ShrinkToHighWaterMark() {
     }
     heap()->CreateFillerObjectAt(
         filler.address(),
-        static_cast<int>(area_end() - filler.address() - unused));
+        static_cast<int>(area_end() - filler.address() - unused),
+        Executability::NOT_EXECUTABLE);
     heap()->memory_allocator()->PartialFreeMemory(
         this, ChunkAddress() + size() - unused, unused, area_end() - unused);
     if (filler.address() != area_end()) {
@@ -560,7 +564,8 @@ size_t ReadOnlyPage::ShrinkToHighWaterMark() {
 
 void ReadOnlySpace::ShrinkPages() {
   BasePage::UpdateHighWaterMark(top_);
-  heap()->CreateFillerObjectAt(top_, static_cast<int>(limit_ - top_));
+  heap()->CreateFillerObjectAt(top_, static_cast<int>(limit_ - top_),
+                               Executability::NOT_EXECUTABLE);
 
   for (ReadOnlyPage* page : pages_) {
     DCHECK(page->never_evacuate());
@@ -620,7 +625,8 @@ void ReadOnlySpace::FinalizeSpaceForDeserialization(int sfi_id) {
   // and update accounting stats.
   for (ReadOnlyPage* page : pages_) {
     Address top = page->ChunkAddress() + page->high_water_mark_;
-    heap()->CreateFillerObjectAt(top, static_cast<int>(page->area_end() - top));
+    heap()->CreateFillerObjectAt(top, static_cast<int>(page->area_end() - top),
+                                 Executability::NOT_EXECUTABLE);
     page->ShrinkToHighWaterMark();
     accounting_stats_.IncreaseCapacity(page->area_size());
     accounting_stats_.IncreaseAllocatedBytes(page->allocated_bytes(), page);

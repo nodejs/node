@@ -24,6 +24,7 @@
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "absl/base/macros.h"
 #include "absl/base/port.h"
 #include "absl/strings/string_view.h"
 
@@ -77,6 +78,26 @@ TEST(EncodeUTF8Char, BasicFunction) {
 #pragma clang diagnostic pop
 #endif
 #endif  // !defined(__cpp_char8_t)
+
+bool IsHardened() {
+  bool hardened = false;
+  ABSL_HARDENING_ASSERT([&hardened]() {
+    hardened = true;
+    return true;
+  }());
+  return hardened;
+}
+
+TEST(EncodeUTF8Char, SurrogatesAssert) {
+  if (!IsHardened()) {
+    GTEST_SKIP() << "ABSL_HARDENING_ASSERT is disabled.";
+  }
+  char buf[kMaxEncodedUTF8Size];
+  EXPECT_DEATH_IF_SUPPORTED(absl::strings_internal::EncodeUTF8Char(buf, 0xD800),
+                            "");
+  EXPECT_DEATH_IF_SUPPORTED(absl::strings_internal::EncodeUTF8Char(buf, 0xDFFF),
+                            "");
+}
 
 struct WideToUtf8TestCase {
   std::string description;

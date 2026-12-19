@@ -56,6 +56,10 @@ void SymbolDecoratorDeleter::operator()(SymbolDecorator* ptr) {
   base_internal::LowLevelAlloc::Free(ptr);
 }
 
+#if !defined(ABSL_INTERNAL_HAVE_ELF_SYMBOLIZE)
+void FlushSymbolizeAddressMap() {}
+#endif
+
 }  // namespace debugging_internal
 
 ABSL_NAMESPACE_END

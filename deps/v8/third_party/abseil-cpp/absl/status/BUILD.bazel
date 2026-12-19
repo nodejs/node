@@ -103,6 +103,8 @@ cc_binary(
     tags = ["benchmark"],
     deps = [
         ":status",
+        "//absl/strings",
+        "//absl/strings:cord",
         "//absl/types:source_location",
         "@google_benchmark//:benchmark_main",
     ],
@@ -227,6 +229,8 @@ cc_library(
         ":statusor",
         "//absl/base:config",
         "//absl/base:core_headers",
+        "//absl/base:preprocessor",
+        "//absl/meta:type_traits",
         "//absl/types:source_location",
     ],
 )

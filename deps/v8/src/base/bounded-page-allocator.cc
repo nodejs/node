@@ -123,15 +123,26 @@ bool BoundedPageAllocator::AllocatePagesAt(Address address, size_t size,
   }
 
   void* ptr = reinterpret_cast<void*>(address);
-  if (!page_allocator_->SetPermissions(ptr, size, access)) {
-    // This most likely means that we ran out of memory.
-    CHECK_EQ(region_allocator_.FreeRegion(address), size);
-    allocation_status_ = AllocationStatus::kFailedToCommit;
-    return false;
+  if (page_initialization_mode_ == PageInitializationMode::kRecommitOnly) {
+    // In kRecommitOnly mode, it's assumed that free regions are already
+    // discarded with fixed permissions (reconfiguring permissions is
+    // disallowed), so kNoAccess/kNoAccessWillJitLater allocations do not need
+    // to change permissions or recommit pages.
+    if (access == PageAllocator::kNoAccess ||
+        access == PageAllocator::kNoAccessWillJitLater ||
+        page_allocator_->RecommitPages(ptr, size, access)) {
+      allocation_status_ = AllocationStatus::kSuccess;
+      return true;
+    }
+  } else if (page_allocator_->SetPermissions(ptr, size, access)) {
+    allocation_status_ = AllocationStatus::kSuccess;
+    return true;
   }
 
-  allocation_status_ = AllocationStatus::kSuccess;
-  return true;
+  // This most likely means that we ran out of memory.
+  CHECK_EQ(region_allocator_.FreeRegion(address), size);
+  allocation_status_ = AllocationStatus::kFailedToCommit;
+  return false;
 }
 
 bool BoundedPageAllocator::ResizeAllocationAt(
@@ -234,8 +245,10 @@ bool BoundedPageAllocator::FreePages(void* raw_address, size_t size) {
     // pages here, which will cause any wired pages to be removed by the OS.
     success = page_allocator_->DecommitPages(raw_address, size);
     // Since we require zero-initialized pages, we must fail here if we cannot
-    // decomitt the range.
-    CHECK(success);
+    // decommit the range (e.g., when hitting OS VMA limits).
+    if (!success) [[unlikely]] {
+      FatalOOM(OOMType::kProcess, "BoundedPageAllocator::FreePages");
+    }
   } else {
     switch (page_freeing_mode_) {
       case PageFreeingMode::kMakeInaccessible:
@@ -251,8 +264,10 @@ bool BoundedPageAllocator::FreePages(void* raw_address, size_t size) {
     }
   }
 
-  MutexGuard guard(&mutex_);
-  CHECK_EQ(size, region_allocator_.FreeRegion(address));
+  if (success) {
+    MutexGuard guard(&mutex_);
+    CHECK_EQ(size, region_allocator_.FreeRegion(address));
+  }
 
   return success;
 }
@@ -284,27 +299,32 @@ bool BoundedPageAllocator::ReleasePages(void* raw_address, size_t size,
   }
 #endif
 
-  if (new_allocated_size < allocated_size) {
-    region_allocator_.TrimRegion(address, new_allocated_size);
-  }
-
   // Keep the region in "used" state just uncommit some pages.
   void* free_address = reinterpret_cast<void*>(address + new_size);
   size_t free_size = size - new_size;
+  bool success = false;
   if (page_initialization_mode_ ==
       PageInitializationMode::kAllocatedPagesMustBeZeroInitialized) {
     DCHECK_NE(page_freeing_mode_, PageFreeingMode::kDiscard);
     // See comment in FreePages().
-    return (page_allocator_->DecommitPages(free_address, free_size));
+    success = page_allocator_->DecommitPages(free_address, free_size);
+  } else {
+    switch (page_freeing_mode_) {
+      case PageFreeingMode::kMakeInaccessible:
+        DCHECK_EQ(page_initialization_mode_,
+                  PageInitializationMode::kAllocatedPagesCanBeUninitialized);
+        success = page_allocator_->SetPermissions(free_address, free_size,
+                                                  PageAllocator::kNoAccess);
+        break;
+      case PageFreeingMode::kDiscard:
+        success = page_allocator_->DiscardSystemPages(free_address, free_size);
+        break;
+    }
   }
-  if (page_freeing_mode_ == PageFreeingMode::kMakeInaccessible) {
-    DCHECK_EQ(page_initialization_mode_,
-              PageInitializationMode::kAllocatedPagesCanBeUninitialized);
-    return page_allocator_->SetPermissions(free_address, free_size,
-                                           PageAllocator::kNoAccess);
+  if (success && new_allocated_size < allocated_size) {
+    region_allocator_.TrimRegion(address, new_allocated_size);
   }
-  CHECK_EQ(page_freeing_mode_, PageFreeingMode::kDiscard);
-  return page_allocator_->DiscardSystemPages(free_address, free_size);
+  return success;
 }
 
 bool BoundedPageAllocator::SetPermissions(void* address, size_t size,

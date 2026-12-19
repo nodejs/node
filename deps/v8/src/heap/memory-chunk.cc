@@ -10,8 +10,12 @@
 #include "src/heap/code-range.h"
 #include "src/heap/memory-chunk-inl.h"
 
-#if !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
-#include "src/heap/read-only-spaces.h"
+#if defined(V8_ENABLE_SANDBOX) && !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+#include "src/sandbox/hardware-support.h"
+#endif
+
+#ifdef THREAD_SANITIZER
+#include "src/heap/local-heap.h"
 #endif
 
 namespace v8 {
@@ -38,8 +42,6 @@ constexpr MemoryChunk::MainThreadFlags MemoryChunk::kEvacuationCandidateMask;
 // static
 constexpr MemoryChunk::MainThreadFlags MemoryChunk::kIsInYoungGenerationMask;
 // static
-constexpr MemoryChunk::MainThreadFlags MemoryChunk::kIsLargePageMask;
-// static
 constexpr MemoryChunk::MainThreadFlags
     MemoryChunk::kSkipEvacuationSlotsRecordingMask;
 
@@ -54,8 +56,9 @@ MemoryChunk::MemoryChunk(MainThreadFlags flags, BasePage* metadata)
   auto metadata_index = MetadataTableIndex(address());
   IsolateGroup::BasePageTableEntry* metadata_pointer_table =
       MetadataTableAddress();
-  DCHECK_IMPLIES(metadata_pointer_table[metadata_index].metadata() != nullptr,
-                 metadata_pointer_table[metadata_index].metadata() == metadata);
+  DCHECK_IMPLIES(
+      metadata_pointer_table[metadata_index].Load().metadata != nullptr,
+      metadata_pointer_table[metadata_index].Load().metadata == metadata);
   metadata_pointer_table[metadata_index].SetMetadata(
       metadata, Isolate::FromHeap(metadata->heap()));
   metadata_index_ = metadata_index;
@@ -70,12 +73,13 @@ void MemoryChunk::ClearMetadataPointer(BasePage* metadata) {
       MetadataTableAddress();
   IsolateGroup::BasePageTableEntry& chunk_metadata =
       metadata_pointer_table[metadata_index];
-  if (chunk_metadata.metadata() == nullptr) {
-    DCHECK_EQ(chunk_metadata.isolate(), nullptr);
+  const auto [entry_isolate, entry_metadata] = chunk_metadata.Load();
+  if (entry_metadata == nullptr) {
+    DCHECK_EQ(entry_isolate, nullptr);
     return;
   }
-  CHECK_EQ(chunk_metadata.metadata(), metadata);
-  metadata_pointer_table[metadata_index].SetMetadata(nullptr, nullptr);
+  CHECK_EQ(entry_metadata, metadata);
+  chunk_metadata.SetMetadata(nullptr, nullptr);
 }
 
 // static
@@ -120,11 +124,19 @@ bool MemoryChunk::SandboxSafeInReadOnlySpace() const {
   // It also helps making TSAN happy, since it doesn't like the way we
   // initialize the MemoryChunks.
   // (See BasePage::SynchronizedHeapLoad).
-  if (!InReadOnlySpace()) {
-    return false;
+  const BasePage* metadata;
+  {
+    // OutsideSandboxOrInReadonlySpace() is called inside SBXCHECK(), which
+    // activates DisallowSandboxAccess. Allow reading the untrusted header here
+    // and verify against the out-of-sandbox BasePage below.
+    AllowSandboxAccess sandbox_access(
+        "Read untrusted MemoryChunk header for read-only space check");
+    if (!InReadOnlySpace()) {
+      return false;
+    }
+    metadata = Metadata();
   }
-  SBXCHECK_EQ(static_cast<const ReadOnlyPage*>(Metadata())->ChunkAddress(),
-              address());
+  SBXCHECK(metadata->IsReadOnlyPage());
   return true;
 #endif  // !CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
 }
@@ -146,16 +158,13 @@ void MemoryChunk::InitializationMemoryFence() {
 #else
   IsolateGroup::BasePageTableEntry* metadata_pointer_table =
       MetadataTableAddress();
-  static_assert(sizeof(base::AtomicWord) ==
-                sizeof(metadata_pointer_table[0].metadata()));
   static_assert(sizeof(base::Atomic32) == sizeof(metadata_index_));
-  base::Release_Store(
-      reinterpret_cast<base::AtomicWord*>(
-          metadata_pointer_table[metadata_index_].metadata_slot()),
-      reinterpret_cast<base::AtomicWord>(
-          metadata_pointer_table[metadata_index_].metadata()));
+  const uint32_t metadata_index = MetadataTableIndex(address());
+  IsolateGroup::BasePageTableEntry& metadata_entry =
+      metadata_pointer_table[metadata_index];
+  metadata_entry.metadata_release_store(metadata_entry.Load().metadata);
   base::Release_Store(reinterpret_cast<base::Atomic32*>(&metadata_index_),
-                      metadata_index_);
+                      metadata_index);
 #endif
 #endif
 }
@@ -170,15 +179,31 @@ void MemoryChunk::SynchronizedLoad() const {
 #else
   IsolateGroup::BasePageTableEntry* metadata_pointer_table =
       MetadataTableAddress();
-  static_assert(sizeof(base::AtomicWord) ==
-                sizeof(metadata_pointer_table[0].metadata()));
   static_assert(sizeof(base::Atomic32) == sizeof(metadata_index_));
   uint32_t metadata_index =
       base::Acquire_Load(reinterpret_cast<base::Atomic32*>(
           &(const_cast<MemoryChunk*>(this)->metadata_index_)));
-  BasePage* metadata = reinterpret_cast<BasePage*>(
-      base::Acquire_Load(reinterpret_cast<base::AtomicWord*>(
-          metadata_pointer_table[metadata_index].metadata_slot())));
+  const IsolateGroup::BasePageTableEntry& metadata_entry =
+      metadata_pointer_table
+          [metadata_index &
+           MemoryChunkConstants::kMetadataPointerTableSizeMask];
+  const auto [entry_isolate, metadata] = metadata_entry.LoadAcquire();
+  if (entry_isolate !=
+      reinterpret_cast<Isolate*>(IsolateGroup::BasePageTableEntry::
+                                     kReadOnlyOrSharedEntryIsolateSentinel)) {
+    const Isolate* current_isolate = Isolate::TryGetCurrent();
+    if (current_isolate == nullptr) {
+      // Scopes such as SetCurrentLocalHeapScope set LocalHeap without calling
+      // Isolate::SetCurrent().
+      if (LocalHeap* local_heap = LocalHeap::TryGetCurrent()) {
+        current_isolate = Isolate::FromHeap(local_heap->heap());
+      }
+    }
+    if (current_isolate == nullptr || entry_isolate != current_isolate) {
+      return;
+    }
+  }
+  if (metadata == nullptr) return;
 #endif
   metadata->SynchronizedHeapLoad();
 }

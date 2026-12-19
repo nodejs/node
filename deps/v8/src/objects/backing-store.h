@@ -185,8 +185,7 @@ class V8_EXPORT_PRIVATE BackingStore : public BackingStoreBase {
   // contents of this backing store into it.
   std::unique_ptr<BackingStore> CopyWasmMemory(Isolate* isolate,
                                                size_t new_pages,
-                                               size_t max_pages,
-                                               WasmMemoryFlag wasm_memory);
+                                               size_t max_pages);
 
   // Send asynchronous updates to attached memory objects in other isolates
   // after the backing store has been grown. Memory objects in this
@@ -292,6 +291,7 @@ class V8_EXPORT_PRIVATE BackingStore : public BackingStoreBase {
     page_allocator_ = std::move(page_allocator);
   }
 #endif
+  std::shared_ptr<v8::PageAllocator> get_page_allocator() const;
 
   void* buffer_start_ = nullptr;
   std::atomic<size_t> byte_length_;

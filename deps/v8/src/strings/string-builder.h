@@ -44,41 +44,6 @@ class FixedArrayBuilder {
   bool has_non_smi_elements_;
 };
 
-class ReplacementStringBuilder {
- public:
-  ReplacementStringBuilder(Heap* heap, DirectHandle<String> subject,
-                           uint32_t estimated_part_count);
-
-  // Caution: Callers must ensure the builder has enough capacity.
-  static inline void AddSubjectSlice(FixedArrayBuilder* builder, int from,
-                                     int to);
-
-  inline void AddSubjectSlice(int from, int to);
-
-  void AddString(DirectHandle<String> string);
-
-  MaybeDirectHandle<String> ToString();
-
-  void IncrementCharacterCount(uint32_t by) {
-    if (character_count_ > String::kMaxLength - by) {
-      static_assert(String::kMaxLength < kMaxInt);
-      character_count_ = kMaxInt;
-    } else {
-      character_count_ += by;
-    }
-  }
-
- private:
-  void AddElement(DirectHandle<Object> element);
-  void EnsureCapacity(uint32_t elements);
-
-  Heap* heap_;
-  FixedArrayBuilder array_builder_;
-  DirectHandle<String> subject_;
-  uint32_t character_count_;
-  bool is_one_byte_;
-};
-
 class IncrementalStringBuilder {
  public:
   explicit IncrementalStringBuilder(Isolate* isolate);

@@ -86,6 +86,84 @@ void AllocateRaw(MaglevAssembler* masm, Isolate* isolate,
   __ bind(*done);
 }
 
+void AllocateSlowAndComputeNewTop(MaglevAssembler* masm,
+                                  RegisterSnapshot register_snapshot,
+                                  Register object, Builtin builtin,
+                                  int reservation_size_in_bytes,
+                                  int bump_size_in_bytes,
+                                  ZoneLabelRef store_top) {
+  register_snapshot.live_registers.clear(object);
+  register_snapshot.live_tagged_registers.clear(object);
+  {
+    SaveRegisterStateForCall save_register_state(masm, register_snapshot);
+    using D = AllocateDescriptor;
+    __ Move(D::GetRegisterParameter(D::kRequestedSize),
+            reservation_size_in_bytes);
+    __ CallBuiltin(builtin);
+    save_register_state.DefineSafepoint();
+    __ Move(object, kReturnRegister0);
+  }
+  __ AddWord(object, object, Operand(bump_size_in_bytes - kHeapObjectTag));
+  __ Jump(*store_top);
+}
+
+void AllocateRawWithReservation(MaglevAssembler* masm, Isolate* isolate,
+                                RegisterSnapshot register_snapshot,
+                                Register object, int bump_size_in_bytes,
+                                int reservation_size_in_bytes,
+                                AllocationType alloc_type,
+                                AllocationAlignment alignment) {
+  DCHECK(masm->allow_allocate());
+  DCHECK_EQ(alignment, kTaggedAligned);
+  DCHECK_LE(bump_size_in_bytes, reservation_size_in_bytes);
+  DCHECK_LE(reservation_size_in_bytes, kMaxRegularHeapObjectSize);
+  if (bump_size_in_bytes == reservation_size_in_bytes) {
+    AllocateRaw(masm, isolate, register_snapshot, object, bump_size_in_bytes,
+                alloc_type, alignment);
+    return;
+  }
+  if (v8_flags.single_generation) {
+    alloc_type = AllocationType::kOld;
+  }
+  IsolateFieldId top = SpaceAllocationTopAddress(alloc_type);
+  IsolateFieldId limit = SpaceAllocationLimitAddress(alloc_type);
+  ZoneLabelRef store_top(masm);
+  MaglevAssembler::TemporaryRegisterScope temps(masm);
+  Register scratch = temps.AcquireScratch();
+  // Check that the whole reservation fits, but only bump top by
+  // {bump_size_in_bytes}.
+  __ LoadWord(object, __ ExternalReferenceAsOperand(top));
+  __ AddWord(object, object, Operand(reservation_size_in_bytes));
+  __ LoadWord(scratch, __ ExternalReferenceAsOperand(limit));
+  __ MacroAssembler::Branch(
+      __ MakeDeferredCode(AllocateSlowAndComputeNewTop, register_snapshot,
+                          object, AllocateBuiltin(alloc_type),
+                          reservation_size_in_bytes, bump_size_in_bytes,
+                          store_top),
+      Ugreater_equal, object, Operand(scratch));
+  __ SubWord(object, object,
+             Operand(reservation_size_in_bytes - bump_size_in_bytes));
+  __ bind(*store_top);
+  __ Move(__ ExternalReferenceAsOperand(top), object);
+#if V8_VERIFY_WRITE_BARRIERS
+  if (v8_flags.verify_write_barriers) {
+    ExternalReference last_young_allocation =
+        ExternalReference::last_young_allocation_address(isolate);
+
+    if (alloc_type == AllocationType::kYoung) {
+      __ SubWord(object, object, bump_size_in_bytes);
+      __ StoreWord(object, __ ExternalReferenceAsOperand(last_young_allocation,
+                                                         scratch));
+      __ AddWord(object, object, bump_size_in_bytes);
+    } else {
+      __ StoreWord(zero_reg, __ ExternalReferenceAsOperand(
+                                 last_young_allocation, scratch));
+    }
+  }
+#endif  // V8_VERIFY_WRITE_BARRIERS
+  SubSizeAndTagObject(masm, object, bump_size_in_bytes);
+}
+
 void MaglevAssembler::Allocate(RegisterSnapshot register_snapshot,
                                Register object, int size_in_bytes,
                                AllocationType alloc_type,
@@ -100,6 +178,39 @@ void MaglevAssembler::Allocate(RegisterSnapshot register_snapshot,
                                AllocationAlignment alignment) {
   AllocateRaw(this, isolate_, register_snapshot, object, size_in_bytes,
               alloc_type, alignment);
+}
+
+void MaglevAssembler::Allocate(RegisterSnapshot register_snapshot,
+                               Register object, int bump_size_in_bytes,
+                               int reservation_size_in_bytes,
+                               AllocationType alloc_type,
+                               AllocationAlignment alignment) {
+  AllocateRawWithReservation(this, isolate_, register_snapshot, object,
+                             bump_size_in_bytes, reservation_size_in_bytes,
+                             alloc_type, alignment);
+}
+
+void MaglevAssembler::AllocateFolded(Register object, int size_in_bytes,
+                                     AllocationType alloc_type,
+                                     AllocationAlignment alignment) {
+  DCHECK_EQ(alignment, kTaggedAligned);
+  DCHECK_GT(size_in_bytes, 0);
+  if (v8_flags.single_generation) {
+    alloc_type = AllocationType::kOld;
+  }
+  IsolateFieldId top = SpaceAllocationTopAddress(alloc_type);
+  LoadWord(object, ExternalReferenceAsOperand(top));
+  AddWord(object, object, Operand(size_in_bytes));
+  if (v8_flags.debug_code) {
+    TemporaryRegisterScope temps(this);
+    Register scratch = temps.AcquireScratch();
+    IsolateFieldId limit = SpaceAllocationLimitAddress(alloc_type);
+    LoadWord(scratch, ExternalReferenceAsOperand(limit));
+    MacroAssembler::Assert(Uless_equal, AbortReason::kUnexpectedValue, object,
+                           Operand(scratch));
+  }
+  Move(ExternalReferenceAsOperand(top), object);
+  SubSizeAndTagObject(this, object, size_in_bytes);
 }
 
 void MaglevAssembler::OSRPrologue(Graph* graph) {
@@ -302,7 +413,7 @@ void MaglevAssembler::StringFromCharCode(RegisterSnapshot register_snapshot,
             if (need_restore_result) {
               __ Move(result, string);
             }
-            __ jmp(*done);
+            __ Jump(*done);
           },
           register_snapshot, done, result, char_code, scratch),
       Ugreater, char_code, Operand(String::kMaxOneByteCharCode));
@@ -342,7 +453,7 @@ void MaglevAssembler::IsObjectType(Register object, Register scratch1,
                  // so no harm if they are aliased.
   Jump(&Done, Label::kNear);
   bind(&ConditionMet);
-  Mv(flags, zero_reg);  // Condition is met
+  Move(flags, zero_reg);  // Condition is met
   bind(&Done);
 }
 
@@ -383,7 +494,7 @@ void MaglevAssembler::StringCharCodeOrCodePointAt(
           __ SmiUntag(kReturnRegister0);
           __ Move(result, kReturnRegister0);
         }
-        __ jmp(*done);
+        __ Jump(*done);
       },
       mode, register_snapshot, done, result, string, index);
 
@@ -435,6 +546,22 @@ void MaglevAssembler::StringCharCodeOrCodePointAt(
     MaglevAssembler::TemporaryRegisterScope temps(this);
     Register offset = temps.AcquireScratch();
 
+    if (mode == BuiltinStringPrototypeCharCodeOrCodePointAt::kCodePointAt) {
+      Label unwrap_sliced;
+      And(offset, instance_type, Operand(kOneByteStringTag));
+      MacroAssembler::Branch(&unwrap_sliced, kNotEqual, offset,
+                             Operand(zero_reg), Label::kNear);
+      // Unwrapping a two-byte SlicedString loses its end bound; if {index} is
+      // the last code unit of the slice, fall back to the runtime before
+      // unwrapping.
+      Register length = temps.AcquireScratch();
+      Lw(length, FieldMemOperand(string, offsetof(String, length_)));
+      Add32(offset, index, Operand(1));
+      MacroAssembler::Branch(deferred_runtime_call, kUnsignedGreaterThanEqual,
+                             offset, Operand(length), Label::kNear);
+      bind(&unwrap_sliced);
+    }
+
     LoadAndUntagTaggedSignedField(offset, string,
                                   offsetof(SlicedString, offset_));
     LoadTaggedField(string, string, offsetof(SlicedString, parent_));
@@ -471,7 +598,7 @@ void MaglevAssembler::StringCharCodeOrCodePointAt(
     // (CharCodeAt/CodePointAt), since it cannot be the first half of a
     // surrogate pair.
     SeqOneByteStringCharCodeAt(result, string, index);
-    MacroAssembler::Branch(result_fits_one_byte);
+    Jump(result_fits_one_byte);
 
     bind(&two_byte_string);
     // {instance_type} is unused from this point, so we can use as scratch.

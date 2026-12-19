@@ -12,6 +12,7 @@
 #include "src/heap/heap-layout-inl.h"
 #include "src/objects/casting.h"
 #include "src/objects/heap-object-inl.h"
+#include "src/objects/shared-function-info.h"
 #include "src/objects/smi.h"
 #include "src/objects/tagged-index.h"
 #include "src/roots/roots.h"
@@ -75,10 +76,6 @@ bool IsShared(Tagged<Object> obj) {
   switch (instance_type) {
     case SHARED_SEQ_TWO_BYTE_STRING_TYPE:
     case SHARED_SEQ_ONE_BYTE_STRING_TYPE:
-    case SHARED_EXTERNAL_TWO_BYTE_STRING_TYPE:
-    case SHARED_EXTERNAL_ONE_BYTE_STRING_TYPE:
-    case SHARED_UNCACHED_EXTERNAL_TWO_BYTE_STRING_TYPE:
-    case SHARED_UNCACHED_EXTERNAL_ONE_BYTE_STRING_TYPE:
       DCHECK(HeapLayout::InAnySharedSpace(object));
       return true;
 #if V8_ENABLE_WEBASSEMBLY

@@ -13,6 +13,7 @@ in_category(
     "ASAN",
     main_multibranch_builder_pair(
         name = "V8 Linux64 ASAN",
+        release_branches = True,
         dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
         barrier = BARRIER.LKGR_TREE_CLOSER,
     ),
@@ -22,7 +23,6 @@ in_category(
         properties = {"target_arch": "arm", "target_bits": 64},
         gclient_vars = [GCLIENT_VARS.LINUX_ARM64_SYMBOLIZER],
         barrier = BARRIER.TREE_CLOSER,
-        first_branch_version = "14.9",
     ),
     main_multibranch_builder_pair(
         name = "V8 Mac64 ASAN",
@@ -52,11 +52,13 @@ in_category(
     "TSAN",
     main_multibranch_builder(
         name = "V8 Linux64 TSAN - builder",
+        release_branches = True,
         dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
         barrier = BARRIER.LKGR_TREE_CLOSER,
     ),
     main_multibranch_builder(
         name = "V8 Linux64 TSAN",
+        release_branches = True,
         parent_builder = "V8 Linux64 TSAN - builder",
         barrier = BARRIER.LKGR_TREE_CLOSER,
     ),
@@ -64,7 +66,6 @@ in_category(
         name = "V8 Linux64 TSAN - debug",
         dimensions = {"os": "Ubuntu-22.04", "cpu": "x86-64"},
         notifies = ["TSAN debug failures"],
-        first_branch_version = "11.2",
     ),
     main_multibranch_builder(
         name = "V8 Linux64 TSAN - isolates",

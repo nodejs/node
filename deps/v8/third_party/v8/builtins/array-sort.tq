@@ -184,8 +184,8 @@ transitioning macro NewSortState(
     is_reset_to_generic: False,
     min_gallop: kMinGallopWins,
     pending_runs_size: 0,
-    // This temporary array is not used for the BinaryInsertionSort used on
-    // small arrays
+    // Allocated lazily in ArrayPowerSortImpl only when multiple runs need to
+    // be merged.
     pending_runs: kEmptyFixedArray,
     pending_powers: kEmptyFixedArray,
     work_array: AllocateZeroedFixedArray(workArrayLength),
@@ -1292,11 +1292,6 @@ transitioning macro ArrayPowerSortImpl(
   if (length < 2) return;
   let remaining: Smi = length;
 
-  sortState.pending_runs =
-      AllocateZeroedFixedArray(Convert<intptr>(kMaxMergePending));
-  sortState.pending_powers =
-      AllocateZeroedFixedArray(Convert<intptr>(kMaxMergePending));
-
   // Port of CPython's minrun_next(): produces balanced run lengths that sum
   // exactly to length, each equal to floor(length/2^e) or ceil(length/2^e).
   // Find e such that floor(length/2^e) is in [32, 64).
@@ -1335,6 +1330,16 @@ transitioning macro ArrayPowerSortImpl(
     let stackSize: Smi = GetPendingRunsSize(sortState);
 
     if (stackSize == 0) {
+      dcheck(low == 0);
+      if (currentRunLength == remaining) {
+        // The entire array was sorted in a single run (e.g., length < 64 or
+        // already-sorted / strictly-descending input); no merge stack needed.
+        return;
+      }
+      sortState.pending_runs =
+          AllocateZeroedFixedArray(Convert<intptr>(kMaxMergePending));
+      sortState.pending_powers =
+          AllocateZeroedFixedArray(Convert<intptr>(kMaxMergePending));
       PushRun(sortState, low, currentRunLength);
     } else {
       const pendingRuns = sortState.pending_runs;
@@ -1561,7 +1566,7 @@ transitioning macro ArrayPowerSortTail(
     numberOfNonUndefined: Smi): void {
   const isToSorted: constexpr bool = false;
 
-  if (numberOfNonUndefined < kMaxBinaryInsertionSortLength) {
+  if (numberOfNonUndefined <= kMaxBinaryInsertionSortLength) {
     // Faster for small arrays.
     BinaryInsertionSort(0, 0, numberOfNonUndefined);
   } else {

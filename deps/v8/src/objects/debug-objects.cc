@@ -36,30 +36,33 @@ void DebugInfo::SetDebugExecutionMode(ExecutionMode value) {
 }
 
 void DebugInfo::ClearBreakInfo(Isolate* isolate) {
-  if (HasInstrumentedBytecodeArray()) {
+  const bool keep_for_side_effect_check =
+      HasInstrumentedBytecodeArray() && DebugExecutionMode() == kSideEffects;
+  if (HasInstrumentedBytecodeArray() && !keep_for_side_effect_check) {
     // If the function is currently running on the stack, we need to update the
     // bytecode pointers on the stack so they point to the original
     // BytecodeArray before releasing that BytecodeArray from this DebugInfo.
     // Otherwise, it could be flushed and cause problems on resume. See v8:9067.
     {
       RedirectActiveFunctions redirect_visitor(
-          isolate, shared(),
-          RedirectActiveFunctions::Mode::kUseOriginalBytecode);
+          isolate, this, RedirectActiveFunctions::Mode::kUseOriginalBytecode);
       redirect_visitor.VisitThread(isolate, isolate->thread_local_top());
       isolate->thread_manager()->IterateArchivedThreads(&redirect_visitor);
     }
 
-    SharedFunctionInfo::UninstallDebugBytecode(shared(), isolate);
+    SharedFunctionInfo::UninstallDebugBytecode(this, isolate);
   }
   set_break_points(ReadOnlyRoots(isolate).empty_fixed_array());
 
   Flags new_flags = flags(kRelaxedLoad)
                         .with_has_break_info(false)
-                        .with_prepared_for_debug_execution(false)
                         .with_break_at_entry(false)
                         .with_can_break_at_entry(false)
-                        .with_debug_execution_mode(false)
                         .with_deoptimized_for_break_info(false);
+  if (!keep_for_side_effect_check) {
+    new_flags = new_flags.with_prepared_for_debug_execution(false)
+                    .with_debug_execution_mode(false);
+  }
   set_flags(new_flags, kRelaxedStore);
 }
 
@@ -98,7 +101,7 @@ bool DebugInfo::HasBreakPoint(Isolate* isolate, int source_position) {
 Tagged<Object> DebugInfo::GetBreakPointInfo(Isolate* isolate,
                                             int source_position) {
   DCHECK(HasBreakInfo());
-  const uint32_t break_points_len = break_points()->ulength().value();
+  const uint32_t break_points_len = break_points()->length().value();
   for (uint32_t i = 0; i < break_points_len; i++) {
     if (!IsUndefined(break_points()->get(i))) {
       Tagged<BreakPointInfo> break_point_info =
@@ -116,7 +119,7 @@ bool DebugInfo::ClearBreakPoint(Isolate* isolate,
                                 DirectHandle<BreakPoint> break_point) {
   DCHECK(debug_info->HasBreakInfo());
   const uint32_t break_points_len =
-      debug_info->break_points()->ulength().value();
+      debug_info->break_points()->length().value();
   for (uint32_t i = 0; i < break_points_len; i++) {
     if (IsUndefined(debug_info->break_points()->get(i))) continue;
     DirectHandle<BreakPointInfo> break_point_info(
@@ -146,7 +149,7 @@ void DebugInfo::SetBreakPoint(Isolate* isolate,
   // break points before. Try to find a free slot.
   std::optional<uint32_t> index;
   const uint32_t break_points_len =
-      debug_info->break_points()->ulength().value();
+      debug_info->break_points()->length().value();
   for (uint32_t i = 0; i < break_points_len; i++) {
     if (IsUndefined(debug_info->break_points()->get(i))) {
       index = i;
@@ -192,7 +195,7 @@ DirectHandle<Object> DebugInfo::GetBreakPoints(Isolate* isolate,
 uint32_t DebugInfo::GetBreakPointCount(Isolate* isolate) {
   DCHECK(HasBreakInfo());
   uint32_t count = 0;
-  uint32_t break_points_len = break_points()->ulength().value();
+  const uint32_t break_points_len = break_points()->length().value();
   for (uint32_t i = 0; i < break_points_len; i++) {
     if (!IsUndefined(break_points()->get(i))) {
       Tagged<BreakPointInfo> break_point_info =
@@ -208,7 +211,7 @@ DirectHandle<Object> DebugInfo::FindBreakPointInfo(
     DirectHandle<BreakPoint> break_point) {
   DCHECK(debug_info->HasBreakInfo());
   const uint32_t break_points_len =
-      debug_info->break_points()->ulength().value();
+      debug_info->break_points()->length().value();
   for (uint32_t i = 0; i < break_points_len; i++) {
     if (!IsUndefined(debug_info->break_points()->get(i))) {
       DirectHandle<BreakPointInfo> break_point_info(
@@ -270,7 +273,7 @@ void BreakPointInfo::ClearBreakPoint(
   DCHECK(IsFixedArray(break_point_info->break_points()));
   DirectHandle<FixedArray> old_array(
       Cast<FixedArray>(break_point_info->break_points()), isolate);
-  const uint32_t old_array_len = old_array->ulength().value();
+  const uint32_t old_array_len = old_array->length().value();
   DCHECK_GT(old_array_len, 0);
   DirectHandle<FixedArray> new_array =
       isolate->factory()->NewFixedArray(old_array_len - 1);
@@ -312,7 +315,7 @@ void BreakPointInfo::SetBreakPoint(
   // If there was more than one break point before extend array.
   DirectHandle<FixedArray> old_array(
       Cast<FixedArray>(break_point_info->break_points()), isolate);
-  const uint32_t old_array_len = old_array->ulength().value();
+  const uint32_t old_array_len = old_array->length().value();
   DirectHandle<FixedArray> new_array =
       isolate->factory()->NewFixedArray(old_array_len + 1);
   for (uint32_t i = 0; i < old_array_len; i++) {
@@ -339,7 +342,7 @@ bool BreakPointInfo::HasBreakPoint(
   }
   // Multiple break points.
   Tagged<FixedArray> array = Cast<FixedArray>(break_point_info->break_points());
-  const uint32_t array_len = array->ulength().value();
+  const uint32_t array_len = array->length().value();
   for (uint32_t i = 0; i < array_len; i++) {
     if (IsEqual(Cast<BreakPoint>(array->get(i)), *break_point)) {
       return true;
@@ -366,7 +369,7 @@ MaybeDirectHandle<BreakPoint> BreakPointInfo::GetBreakPointById(
     // Multiple break points.
     Tagged<FixedArray> array =
         Cast<FixedArray>(break_point_info->break_points());
-    const uint32_t array_len = array->ulength().value();
+    const uint32_t array_len = array->length().value();
     for (uint32_t i = 0; i < array_len; i++) {
       Tagged<BreakPoint> breakpoint = Cast<BreakPoint>(array->get(i));
       if (breakpoint->id() == breakpoint_id) {
@@ -384,7 +387,7 @@ uint32_t BreakPointInfo::GetBreakPointCount(Isolate* isolate) {
   // Single break point.
   if (!IsFixedArray(break_points())) return 1;
   // Multiple break points.
-  return Cast<FixedArray>(break_points())->ulength().value();
+  return Cast<FixedArray>(break_points())->length().value();
 }
 
 CoverageInfo::CoverageInfo(const AllocationWitness& witness,

@@ -6,6 +6,7 @@
 
 #include <sstream>
 
+#include "include/v8-external.h"
 #include "include/v8-template.h"
 #include "src/api/api-inl.h"
 #include "src/debug/debug.h"
@@ -147,6 +148,92 @@ class TestDebugHelper {
 };
 
 using DebugHelperTest = ::v8::TestWithIsolate;
+
+TEST(DebugHelperHandleTest, GetHandleValue) {
+  static Address slot_value = 0;
+  static size_t read_count = 0;
+  static d::MemoryAccessResult read_status = d::MemoryAccessResult::kOk;
+  auto read_slot = [](uintptr_t address, void* destination, size_t byte_count) {
+    CHECK_EQ(address, reinterpret_cast<uintptr_t>(&slot_value));
+    CHECK_EQ(byte_count, sizeof(Address));
+    ++read_count;
+    // Even a failing reader can have written partial or unusable bytes.
+    memcpy(destination, &slot_value, byte_count);
+    return read_status;
+  };
+  uintptr_t slot_address = reinterpret_cast<uintptr_t>(&slot_value);
+  const Address values[] = {
+      0,  // Smi zero is a value in both storage kinds.
+      Smi::FromInt(42).ptr(),
+      Smi::FromInt(-17).ptr(),
+      static_cast<Address>(UINT64_C(0x1234567887654321)),
+      static_cast<Address>(UINT64_C(0x1234567887654321)) | kWeakHeapObjectMask,
+      kClearedWeakHeapObjectLower32,
+      static_cast<Address>(UINT64_C(0x1234567800000000)),
+  };
+  read_status = d::MemoryAccessResult::kOk;
+  for (auto kind :
+       {d::HandleStorageKind::kDirect, d::HandleStorageKind::kIndirect}) {
+    for (uintptr_t storage_address : {uintptr_t{0}, uintptr_t{0x2000}}) {
+      for (Address value : values) {
+        read_count = 0;
+        slot_value = value;
+        auto result = d::GetHandleValue(
+            kind,
+            kind == d::HandleStorageKind::kIndirect ? slot_address : value,
+            read_slot, storage_address);
+        CHECK_EQ(result.memory_access_result, d::MemoryAccessResult::kOk);
+        CHECK(!result.is_empty);
+        CHECK_EQ(result.value, value);
+        CHECK_EQ(result.value_address, kind == d::HandleStorageKind::kIndirect
+                                           ? slot_address
+                                           : storage_address);
+        CHECK_EQ(read_count, kind == d::HandleStorageKind::kIndirect ? 1 : 0);
+      }
+    }
+    // Direct tagged-null (1) and a null indirect slot pointer are empty.
+    read_count = 0;
+    auto empty = d::GetHandleValue(
+        kind, kind == d::HandleStorageKind::kIndirect ? 0 : kTaggedNullAddress,
+        nullptr, 0x2000);
+    CHECK_EQ(empty.memory_access_result, d::MemoryAccessResult::kOk);
+    CHECK(empty.is_empty);
+    CHECK_EQ(empty.value, 0);
+    CHECK_EQ(empty.value_address, 0);
+    CHECK_EQ(read_count, 0);
+  }
+  // A non-null indirect slot containing direct tagged-null (1) is not empty.
+  read_count = 0;
+  slot_value = kTaggedNullAddress;
+  auto sentinel_slot = d::GetHandleValue(d::HandleStorageKind::kIndirect,
+                                         slot_address, read_slot);
+  CHECK_EQ(sentinel_slot.memory_access_result, d::MemoryAccessResult::kOk);
+  CHECK(!sentinel_slot.is_empty);
+  CHECK_EQ(sentinel_slot.value, kTaggedNullAddress);
+  CHECK_EQ(sentinel_slot.value_address, slot_address);
+  CHECK_EQ(read_count, 1);
+
+  auto register_value =
+      d::GetHandleValue(d::HandleStorageKind::kDirect, 0, nullptr);
+  CHECK_EQ(register_value.memory_access_result, d::MemoryAccessResult::kOk);
+  CHECK(!register_value.is_empty);
+  CHECK_EQ(register_value.value, 0);
+  CHECK_EQ(register_value.value_address, 0);
+
+  for (auto failure : {d::MemoryAccessResult::kAddressNotValid,
+                       d::MemoryAccessResult::kAddressValidButInaccessible}) {
+    read_count = 0;
+    read_status = failure;
+    slot_value = values[3];
+    auto result = d::GetHandleValue(d::HandleStorageKind::kIndirect,
+                                    slot_address, read_slot, 0x2000);
+    CHECK_EQ(result.memory_access_result, failure);
+    CHECK(!result.is_empty);
+    CHECK_EQ(result.value, 0);
+    CHECK_EQ(result.value_address, 0);
+    CHECK_EQ(read_count, 1);
+  }
+}
 
 TEST_F(DebugHelperTest, GetObjectProperties) {
   v8::Isolate* isolate = v8_isolate();
@@ -418,7 +505,7 @@ TEST_F(DebugHelperTest, GetObjectProperties) {
       ReadProp<i::Tagged_t>(*props, "instance_descriptors"), &ReadMemory,
       heap_addresses);
   CHECK_EQ(props->num_properties,
-           V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL ? 7 : 6);
+           V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL ? 7 : 6);
   // It should have at least two descriptors (possibly plus slack).
   CheckProp(*props->properties[1], "uint16_t", "number_of_all_descriptors");
   uint16_t number_of_all_descriptors =
@@ -426,8 +513,7 @@ TEST_F(DebugHelperTest, GetObjectProperties) {
   CHECK_GE(number_of_all_descriptors, 2);
   // The "entries" property should describe the struct layout for each
   // element in the array.
-  const int descriptor_idx =
-      V8_ENABLE_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL ? 6 : 5;
+  const int descriptor_idx = V8_ADD_DESCRIPTOR_ARRAY_LOOKUP_TABLE_BOOL ? 6 : 5;
   const d::ObjectProperty& descriptors = *props->properties[descriptor_idx];
   // No C++ type is reported directly because there may not be an actual C++
   // struct with this layout, hence the empty string in this check.
@@ -548,6 +634,117 @@ TEST_F(DebugHelperTest, GetObjectPropertiesWithOnlyIsolate) {
   expected << "\"test string\" (0x" << std::hex << string.ptr()
            << " <v8::internal::SeqOneByteString>)";
   CHECK(expected.str() == props->brief);
+
+  // Verify that read-only roots on later pages do not shadow page-0 roots at
+  // the same within-page offset (e.g. later-page holes at 0x0fffd shadowing
+  // TheHoleValue) or leak into page-0 lookups, and that contiguous compressed
+  // read-only space builds resolve known objects and maps on later pages.
+  ReadOnlySpace* ro_space = heap->read_only_space();
+  ReadOnlyPage* first_ro_page = ro_space->pages().front();
+  d::HeapAddresses ro_only{0, 0, first_ro_page->ChunkAddress(), 0, 0, 0, 0};
+  ReadOnlyRoots ro_roots(i_isolate);
+  Tagged<HeapObject> the_hole = ro_roots.the_hole_value();
+  CHECK(first_ro_page->Contains(the_hole.address()));
+  {
+    MemoryFailureRegion failure(0, UINTPTR_MAX);
+    props = d::GetObjectProperties(the_hole.ptr(), &ReadMemory, ro_only);
+    CHECK(StartsWith(props->brief, "TheHoleValue"));
+
+#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+    // Bare compressed pointers without a cage base resolve known RO and mutable
+    // objects with low confidence ("maybe"), while respecting the contiguous RO
+    // reservation boundary.
+    d::HeapAddresses unknown{0, 0, 0, 0, 0, 0, 0};
+    props = d::GetObjectProperties(static_cast<i::Tagged_t>(true_value.ptr()),
+                                   &ReadMemory, unknown);
+    CHECK_EQ(props->type_check_result, d::TypeCheckResult::kUnableToDecompress);
+    CHECK(StartsWith(props->brief, "maybe TrueValue"));
+
+    props = d::GetObjectProperties(static_cast<i::Tagged_t>(empty_script.ptr()),
+                                   &ReadMemory, unknown);
+    CHECK_EQ(props->type_check_result, d::TypeCheckResult::kUnableToDecompress);
+    CHECK(StartsWith(props->brief, "maybe EmptyScript"));
+
+    // An RO-range compressed pointer at empty_script's within-page offset must
+    // not match old_space's EmptyScript.
+    props = d::GetObjectProperties(
+        MemoryChunk::AddressToOffset(empty_script.ptr()), &ReadMemory, unknown);
+    CHECK_EQ(props->type_check_result, d::TypeCheckResult::kUnableToDecompress);
+    CHECK(!Contains(props->brief, "EmptyScript"));
+
+    // An address past the contiguous RO reservation must not match RO roots in
+    // either the known-page or unknown-page lookup path.
+    Address past_ro_reservation =
+        first_ro_page->ChunkAddress() + kContiguousReadOnlyReservationSize +
+        (true_value.ptr() - first_ro_page->ChunkAddress());
+    props = d::GetObjectProperties(past_ro_reservation, &ReadMemory, ro_only);
+    CHECK(!Contains(props->brief, "TrueValue"));
+    props = d::GetObjectProperties(
+        static_cast<i::Tagged_t>(past_ro_reservation), &ReadMemory, unknown);
+    CHECK(!Contains(props->brief, "TrueValue"));
+#endif
+  }
+
+  if (ro_space->pages().size() > 1) {
+    Tagged<HeapObject> later_root = ro_roots.noop_named_interceptor_info();
+    Tagged<Map> external_map = ro_roots.external_map();
+    CHECK(!first_ro_page->Contains(later_root.address()));
+    CHECK(!first_ro_page->Contains(external_map.address()));
+    Address synthetic_page0_obj =
+        first_ro_page->ChunkAddress() +
+        MemoryChunk::AddressToOffset(later_root.ptr());
+    Address synthetic_page0_map =
+        first_ro_page->ChunkAddress() +
+        MemoryChunk::AddressToOffset(external_map.ptr());
+    {
+      MemoryFailureRegion failure(0, UINTPTR_MAX);
+      props = d::GetObjectProperties(synthetic_page0_obj, &ReadMemory, ro_only);
+      CHECK(!Contains(props->brief, "NoOpNamedInterceptorInfo"));
+      props = d::GetObjectProperties(synthetic_page0_map, &ReadMemory, ro_only);
+      CHECK(!Contains(props->brief, "ExternalMap"));
+#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+      // Contiguous compressed read-only space supports resolving objects on
+      // any read-only page from read_only_space_first_page alone, or as bare
+      // compressed pointers without a cage base.
+      props = d::GetObjectProperties(later_root.ptr(), &ReadMemory, ro_only);
+      CHECK(StartsWith(props->brief, "NoOpNamedInterceptorInfo"));
+
+      Tagged<HeapObject> later_hole = ro_roots.basic_block_counters_marker();
+      CHECK(!first_ro_page->Contains(later_hole.address()));
+      props = d::GetObjectProperties(later_hole.ptr(), &ReadMemory, ro_only);
+      CHECK(StartsWith(props->brief, "BasicBlockCountersMarker"));
+
+      d::HeapAddresses unknown{0, 0, 0, 0, 0, 0, 0};
+      props = d::GetObjectProperties(static_cast<i::Tagged_t>(later_root.ptr()),
+                                     &ReadMemory, unknown);
+      CHECK_EQ(props->type_check_result,
+               d::TypeCheckResult::kUnableToDecompress);
+      CHECK(StartsWith(props->brief, "maybe NoOpNamedInterceptorInfo"));
+#endif
+    }
+#if CONTIGUOUS_COMPRESSED_READ_ONLY_SPACE_BOOL
+    // Also verify isolate-only lookup resolves later-page read-only objects
+    // (both uncompressed and compressed).
+    props =
+        d::GetObjectProperties(later_root.ptr(), &ReadMemory, heap_addresses);
+    CHECK(StartsWith(props->brief, "NoOpNamedInterceptorInfo"));
+    props = d::GetObjectProperties(static_cast<i::Tagged_t>(later_root.ptr()),
+                                   &ReadMemory, heap_addresses);
+    CHECK(StartsWith(props->brief, "NoOpNamedInterceptorInfo"));
+
+    // Verify that known maps on later read-only pages resolve when the map
+    // itself is inaccessible (exercising FindKnownMapInstanceTypes).
+    int dummy = 0;
+    v8::Local<v8::External> external =
+        v8::External::New(isolate, &dummy, v8::kExternalPointerTypeTagDefault);
+    DirectHandle<Object> external_obj = v8::Utils::OpenDirectHandle(*external);
+    MemoryFailureRegion failure(external_map.address(),
+                                external_map.address() + i::Map::kSize);
+    props = d::GetObjectProperties((*external_obj).ptr(), &ReadMemory, ro_only);
+    CHECK_EQ(props->type_check_result, d::TypeCheckResult::kKnownMapPointer);
+    CHECK_EQ(props->type, std::string("v8::internal::JSExternalObject"));
+#endif
+  }
 }
 
 static void FrameIterationCheck(
@@ -702,6 +899,73 @@ TEST_F(DebugHelperTest, SmallOrderedHashSetGetObjectProperties) {
   CheckProp(*props->properties[4], "uint8_t", "padding",
             d::PropertyKind::kArrayOfKnownSize, 1);
 #endif
+}
+
+TEST_F(DebugHelperTest, NativeContextGetObjectProperties) {
+  LocalContext context;
+  Isolate* isolate = context.i_isolate();
+  PtrComprCageAccessScope ptr_compr_cage_access_scope(isolate);
+  HandleScope scope(isolate);
+
+  context.local()->SetAlignedPointerInEmbedderDataV2(
+      1, reinterpret_cast<void*>(0x12345600), v8::kEmbedderDataTypeTagDefault);
+
+  d::HeapAddresses heap_addresses{0, 0, 0, 0, 0, 0, 0};
+  DirectHandle<NativeContext> native_context = isolate->native_context();
+  d::ObjectPropertiesResultPtr props = d::GetObjectProperties(
+      native_context->ptr(), &ReadMemory, heap_addresses);
+  CHECK_EQ(props->type_check_result, d::TypeCheckResult::kUsedMap);
+  CHECK_EQ(props->type, std::string("v8::internal::Context"));
+
+  const d::ObjectProperty& elements = FindProp(*props, "elements");
+  CheckProp(elements, "v8::internal::TaggedMember<v8::internal::Object>",
+            "elements", d::PropertyKind::kArrayOfKnownSize,
+            Context::FIRST_EMBEDDER_DATA_INDEX);
+  CHECK_EQ(elements.address, native_context->ptr() - kHeapObjectTag +
+                                 Context::OffsetOfElementAt(0));
+
+  const d::ObjectProperty& native_context_elements =
+      FindProp(*props, "native_context_elements");
+  CheckProp(
+      native_context_elements,
+      "v8::internal::TaggedMember<v8::internal::Object>",
+      "native_context_elements", d::PropertyKind::kArrayOfKnownSize,
+      Context::NATIVE_CONTEXT_SLOTS - (Context::LAST_EMBEDDER_DATA_INDEX + 1));
+  CHECK_EQ(
+      native_context_elements.address,
+      native_context->ptr() - kHeapObjectTag +
+          Context::OffsetOfElementAt(Context::LAST_EMBEDDER_DATA_INDEX + 1));
+
+  int elements_count = 0;
+  for (size_t i = 0; i < props->num_properties; ++i) {
+    if (std::string("elements") == props->properties[i]->name) {
+      elements_count++;
+    }
+  }
+  CHECK_EQ(elements_count, 1);
+
+  // Non-native contexts should still report a single "elements" array and no
+  // "native_context_elements" property.
+  v8::Local<v8::Value> fn = CompileRun(
+      "(function() { let x = 1; return function() { return x++; }; })()");
+  DirectHandle<JSFunction> js_function =
+      Cast<JSFunction>(v8::Utils::OpenDirectHandle(*fn));
+  DirectHandle<Context> func_context(js_function->context(), isolate);
+  CHECK(func_context->IsFunctionContext());
+
+  d::ObjectPropertiesResultPtr func_props =
+      d::GetObjectProperties(func_context->ptr(), &ReadMemory, heap_addresses);
+  CHECK_EQ(func_props->type_check_result, d::TypeCheckResult::kUsedMap);
+  CHECK_EQ(func_props->type, std::string("v8::internal::Context"));
+
+  const d::ObjectProperty& func_elements = FindProp(*func_props, "elements");
+  CheckProp(func_elements, "v8::internal::TaggedMember<v8::internal::Object>",
+            "elements", d::PropertyKind::kArrayOfKnownSize,
+            func_context->length());
+  for (size_t i = 0; i < func_props->num_properties; ++i) {
+    CHECK_NE(std::string("native_context_elements"),
+             std::string(func_props->properties[i]->name));
+  }
 }
 
 }  // namespace internal

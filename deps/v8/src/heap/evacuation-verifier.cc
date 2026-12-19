@@ -89,17 +89,12 @@ void EvacuationVerifier::VerifyEvacuationOnPage(Address start, Address end) {
 void EvacuationVerifier::VerifyEvacuation(NewSpace* space) {
   if (!space) return;
 
-  if (v8_flags.minor_ms) {
-    VerifyEvacuation(PagedNewSpace::From(space)->paged_space());
-    return;
-  }
-
   for (NormalPage* p : *space) {
     VerifyEvacuationOnPage(p->area_start(), p->area_end());
   }
 }
 
-void EvacuationVerifier::VerifyEvacuation(PagedSpaceBase* space) {
+void EvacuationVerifier::VerifyEvacuation(PagedSpace* space) {
   for (NormalPage* p : *space) {
     if (p->is_evacuation_candidate()) continue;
     VerifyEvacuationOnPage(p->area_start(), p->area_end());
@@ -108,9 +103,8 @@ void EvacuationVerifier::VerifyEvacuation(PagedSpaceBase* space) {
 
 void EvacuationVerifier::VerifyHeapObjectImpl(Tagged<HeapObject> heap_object) {
   if (!ShouldVerifyObject(heap_object)) return;
-  CHECK_IMPLIES(
-      !v8_flags.sticky_mark_bits && HeapLayout::InYoungGeneration(heap_object),
-      Heap::InToPage(heap_object));
+  CHECK_IMPLIES(HeapLayout::InYoungGeneration(heap_object),
+                Heap::InToPage(heap_object));
   CHECK(!MarkCompactCollector::IsOnEvacuationCandidate(heap_object));
 }
 

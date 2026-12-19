@@ -48,20 +48,12 @@
 
 namespace v8::internal {
 
-#define OPTIONAL_ACCESSORS(holder, name, type, offset)                         \
-  DEF_GETTER(holder, has_##name, bool) {                                       \
-    Tagged<Object> value = TaggedField<Object, offset>::load(cage_base, this); \
-    return !IsUndefined(value);                                                \
-  }                                                                            \
+#define OPTIONAL_ACCESSORS(holder, name, type, offset)              \
+  DEF_GETTER(holder, has_##name, bool) {                            \
+    Tagged<Object> value = TaggedField<Object, offset>::load(this); \
+    return !IsUndefined(value);                                     \
+  }                                                                 \
   ACCESSORS_CHECKED2(holder, name, type, offset, !IsUndefined(value), true)
-
-#define PRIMITIVE_ACCESSORS(holder, name, type, offset)              \
-  type holder::name() const {                                        \
-    return ReadMaybeUnalignedValue<type>(FIELD_ADDR(this, offset));  \
-  }                                                                  \
-  void holder::set_##name(type value) {                              \
-    WriteMaybeUnalignedValue<type>(FIELD_ADDR(this, offset), value); \
-  }
 
 // WasmModuleObject
 Tagged<CppGCManaged<wasm::NativeModule>>
@@ -76,6 +68,15 @@ void WasmModuleObject::set_managed_native_module(
 Tagged<Script> WasmModuleObject::script() const { return script_.load(); }
 void WasmModuleObject::set_script(Tagged<Script> value, WriteBarrierMode mode) {
   script_.store(this, value, mode);
+}
+
+int WasmModuleObject::flags() const { return flags_.load().value(); }
+void WasmModuleObject::set_flags(int value) {
+  flags_.store(this, Smi::FromInt(value));
+}
+bool WasmModuleObject::is_esm() const { return IsEsmField::decode(flags()); }
+void WasmModuleObject::set_is_esm(bool value) {
+  set_flags(IsEsmField::update(flags(), value));
 }
 
 CppGCManaged<wasm::NativeModule>::Ptr WasmModuleObject::native_module() {
@@ -273,130 +274,78 @@ Address WasmGlobalObject::storage() const {
 
 // WasmTrustedInstanceData
 
-PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, memory0_start, uint8_t*,
-                    kMemory0StartOffset)
-PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, memory0_size_or_address, Address,
-                    kMemory0SizeOrAddressOffset)
-// ACCESSORS/OPTIONAL_ACCESSORS/PROTECTED_POINTER_ACCESSORS all use
-// CONDITIONAL_*_WRITE_BARRIER(this, ...) which expands to (object)->... —
-// arrow access that fails for HeapObject value types.  Spell out the
-// impls manually using *Tagged<WasmTrustedInstanceData>(this) instead.
-
-// Tagged field accessors (replaces ACCESSORS).
-#define WTI_TAGGED_ACCESSORS(name, type, offset)                             \
-  type WasmTrustedInstanceData::name() const {                               \
-    return TaggedField<type, offset>::load(this);                            \
-  }                                                                          \
-  void WasmTrustedInstanceData::set_##name(type value,                       \
-                                           WriteBarrierMode mode) {          \
-    TaggedField<type, offset>::store(this, value);                           \
-    CONDITIONAL_WRITE_BARRIER(Tagged<WasmTrustedInstanceData>(this), offset, \
-                              value, mode);                                  \
-  }
-
-// Optional tagged field accessors (replaces OPTIONAL_ACCESSORS).
-#define WTI_OPTIONAL_TAGGED_ACCESSORS(name, type, offset)                    \
-  bool WasmTrustedInstanceData::has_##name() const {                         \
-    Tagged<Object> value = TaggedField<Object, offset>::load(this);          \
-    return !IsUndefined(value);                                              \
-  }                                                                          \
-  type WasmTrustedInstanceData::name() const {                               \
-    DCHECK(has_##name());                                                    \
-    return TaggedField<type, offset>::load(this);                            \
-  }                                                                          \
-  void WasmTrustedInstanceData::set_##name(type value,                       \
-                                           WriteBarrierMode mode) {          \
-    TaggedField<type, offset>::store(this, value);                           \
-    CONDITIONAL_WRITE_BARRIER(Tagged<WasmTrustedInstanceData>(this), offset, \
-                              value, mode);                                  \
-  }
-
-// Protected pointer accessors (replaces PROTECTED_POINTER_ACCESSORS).
-// PROTECTED_POINTER_ACCESSORS requires a TrustedObject base; spell out
-// the impls manually now that WasmTrustedInstanceData derives from
-// ExposedTrustedObject.
-#define WTI_PROTECTED_POINTER_ACCESSORS(name, type, offset)                 \
-  Tagged<type> WasmTrustedInstanceData::name() const {                      \
-    DCHECK(has_##name());                                                   \
-    return ReadProtectedPointerField<type>(offset);                         \
-  }                                                                         \
-  void WasmTrustedInstanceData::set_##name(Tagged<type> value,              \
-                                           WriteBarrierMode mode) {         \
-    WriteProtectedPointerField(offset, value);                              \
-    CONDITIONAL_PROTECTED_POINTER_WRITE_BARRIER(this, offset, value, mode); \
-  }                                                                         \
-  bool WasmTrustedInstanceData::has_##name() const {                        \
-    return !IsProtectedPointerFieldEmpty(offset);                           \
-  }                                                                         \
-  void WasmTrustedInstanceData::clear_##name() {                            \
-    ClearProtectedPointerField(offset);                                     \
-  }
-
-WTI_PROTECTED_POINTER_ACCESSORS(managed_native_module,
-                                TrustedManaged<wasm::NativeModule>,
-                                kProtectedManagedNativeModuleOffset)
-WTI_TAGGED_ACCESSORS(imported_mutable_globals_buffers, Tagged<FixedArray>,
-                     kImportedMutableGlobalsBuffersOffset)
-WTI_TAGGED_ACCESSORS(imported_mutable_globals_offsets, Tagged<FixedUInt32Array>,
-                     kImportedMutableGlobalsOffsetsOffset)
+DEF_PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, memory0_start,
+                        kMemory0StartOffset, uint8_t*)
+DEF_PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, memory0_size_or_address,
+                        kMemory0SizeOrAddressOffset, Address)
+PROTECTED_POINTER_ACCESSORS(WasmTrustedInstanceData, managed_native_module,
+                            TrustedManaged<wasm::NativeModule>,
+                            kProtectedManagedNativeModuleOffset)
+ACCESSORS(WasmTrustedInstanceData, imported_mutable_globals_buffers,
+          Tagged<FixedArray>, kImportedMutableGlobalsBuffersOffset)
+ACCESSORS(WasmTrustedInstanceData, imported_mutable_globals_offsets,
+          Tagged<FixedUInt32Array>, kImportedMutableGlobalsOffsetsOffset)
 #if V8_ENABLE_DRUMBRAKE
-WTI_TAGGED_ACCESSORS(imported_function_indices, Tagged<FixedInt32Array>,
-                     kImportedFunctionIndicesOffset)
+ACCESSORS(WasmTrustedInstanceData, imported_function_indices,
+          Tagged<FixedInt32Array>, kImportedFunctionIndicesOffset)
 #endif  // V8_ENABLE_DRUMBRAKE
-PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, jump_table_start, Address,
-                    kJumpTableStartOffset)
-PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, hook_on_function_call_address,
-                    Address, kHookOnFunctionCallAddressOffset)
-PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, tiering_budget_array,
-                    std::atomic<uint32_t>*, kTieringBudgetArrayOffset)
-WTI_PROTECTED_POINTER_ACCESSORS(memory_bases_and_sizes,
-                                TrustedFixedAddressArray,
-                                kProtectedMemoryBasesAndSizesOffset)
-WTI_PROTECTED_POINTER_ACCESSORS(shared_memory_backing_stores,
-                                ProtectedFixedArray,
-                                kProtectedSharedMemoryBackingStoresOffset)
-WTI_PROTECTED_POINTER_ACCESSORS(data_segments,
-                                TrustedPodArray<wasm::WireBytesRef>,
-                                kProtectedDataSegmentsOffset)
-WTI_TAGGED_ACCESSORS(element_segments, Tagged<FixedArray>,
-                     kElementSegmentsOffset)
-PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, break_on_entry, uint8_t,
-                    kBreakOnEntryOffset)
+DEF_PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, jump_table_start,
+                        kJumpTableStartOffset, Address)
+DEF_PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, hook_on_function_call_address,
+                        kHookOnFunctionCallAddressOffset, Address)
+DEF_PRIMITIVE_ACCESSORS(WasmTrustedInstanceData, tiering_budget_array,
+                        kTieringBudgetArrayOffset, std::atomic<uint32_t>*)
+PROTECTED_POINTER_ACCESSORS(WasmTrustedInstanceData, memory_bases_and_sizes,
+                            TrustedFixedAddressArray,
+                            kProtectedMemoryBasesAndSizesOffset)
+PROTECTED_POINTER_ACCESSORS(WasmTrustedInstanceData,
+                            shared_memory_backing_stores, ProtectedFixedArray,
+                            kProtectedSharedMemoryBackingStoresOffset)
+PROTECTED_POINTER_ACCESSORS(WasmTrustedInstanceData, data_segments,
+                            TrustedPodArray<wasm::WireBytesRef>,
+                            kProtectedDataSegmentsOffset)
+ACCESSORS(WasmTrustedInstanceData, element_segments, Tagged<FixedArray>,
+          kElementSegmentsOffset)
+bool WasmTrustedInstanceData::break_on_entry() const {
+  return RELAXED_READ_UINT8_FIELD(this, kBreakOnEntryOffset) != 0;
+}
+void WasmTrustedInstanceData::set_break_on_entry(bool value) {
+  RELAXED_WRITE_UINT8_FIELD(this, kBreakOnEntryOffset, value ? 1 : 0);
+}
 
-WTI_OPTIONAL_TAGGED_ACCESSORS(instance_object, Tagged<WasmInstanceObject>,
-                              kInstanceObjectOffset)
-WTI_OPTIONAL_TAGGED_ACCESSORS(native_context, Tagged<NativeContext>,
-                              kNativeContextOffset)
-WTI_TAGGED_ACCESSORS(memory_objects, Tagged<FixedArray>, kMemoryObjectsOffset)
-WTI_TAGGED_ACCESSORS(untagged_globals_buffer, Tagged<ByteArray>,
-                     kUntaggedGlobalsBufferOffset)
-WTI_TAGGED_ACCESSORS(tagged_globals_buffer, Tagged<FixedArray>,
-                     kTaggedGlobalsBufferOffset)
-WTI_TAGGED_ACCESSORS(tables, Tagged<FixedArray>, kTablesOffset)
-WTI_PROTECTED_POINTER_ACCESSORS(dispatch_table0, WasmDispatchTable,
-                                kProtectedDispatchTable0Offset)
-WTI_PROTECTED_POINTER_ACCESSORS(dispatch_tables, ProtectedFixedArray,
-                                kProtectedDispatchTablesOffset)
-WTI_PROTECTED_POINTER_ACCESSORS(dispatch_table_for_imports,
-                                WasmDispatchTableForImports,
-                                kProtectedDispatchTableForImportsOffset)
-WTI_PROTECTED_POINTER_ACCESSORS(tags_table, TrustedFixedArray,
-                                kProtectedTagsTableOffset)
+OPTIONAL_ACCESSORS(WasmTrustedInstanceData, instance_object,
+                   Tagged<WasmInstanceObject>, kInstanceObjectOffset)
+OPTIONAL_ACCESSORS(WasmTrustedInstanceData, native_context,
+                   Tagged<NativeContext>, kNativeContextOffset)
+ACCESSORS(WasmTrustedInstanceData, memory_objects, Tagged<FixedArray>,
+          kMemoryObjectsOffset)
+ACCESSORS(WasmTrustedInstanceData, untagged_globals_buffer, Tagged<ByteArray>,
+          kUntaggedGlobalsBufferOffset)
+ACCESSORS(WasmTrustedInstanceData, tagged_globals_buffer, Tagged<FixedArray>,
+          kTaggedGlobalsBufferOffset)
+ACCESSORS(WasmTrustedInstanceData, tables, Tagged<FixedArray>, kTablesOffset)
+PROTECTED_POINTER_ACCESSORS(WasmTrustedInstanceData, dispatch_table0,
+                            WasmDispatchTable, kProtectedDispatchTable0Offset)
+PROTECTED_POINTER_ACCESSORS(WasmTrustedInstanceData, dispatch_tables,
+                            ProtectedFixedArray, kProtectedDispatchTablesOffset)
+PROTECTED_POINTER_ACCESSORS(WasmTrustedInstanceData, dispatch_table_for_imports,
+                            WasmDispatchTableForImports,
+                            kProtectedDispatchTableForImportsOffset)
 #if V8_ENABLE_DRUMBRAKE
-WTI_PROTECTED_POINTER_ACCESSORS(interpreter_handle,
-                                TrustedManaged<wasm::InterpreterHandle>,
-                                kProtectedInterpreterHandleOffset)
+PROTECTED_POINTER_ACCESSORS(WasmTrustedInstanceData, interpreter_handle,
+                            TrustedManaged<wasm::InterpreterHandle>,
+                            kProtectedInterpreterHandleOffset)
 #endif  // V8_ENABLE_DRUMBRAKE
-#undef WTI_PROTECTED_POINTER_ACCESSORS
-WTI_TAGGED_ACCESSORS(func_refs, Tagged<FixedArray>, kFuncRefsOffset)
-WTI_TAGGED_ACCESSORS(managed_object_maps, Tagged<FixedArray>,
-                     kManagedObjectMapsOffset)
-WTI_TAGGED_ACCESSORS(feedback_vectors, Tagged<FixedArray>,
-                     kFeedbackVectorsOffset)
-WTI_TAGGED_ACCESSORS(well_known_imports, Tagged<FixedArray>,
-                     kWellKnownImportsOffset)
-#undef WTI_TAGGED_ACCESSORS
-#undef WTI_OPTIONAL_TAGGED_ACCESSORS
+OPTIONAL_ACCESSORS(WasmTrustedInstanceData, tags_table, Tagged<FixedArray>,
+                   kTagsTableOffset)
+ACCESSORS(WasmTrustedInstanceData, func_refs, Tagged<FixedArray>,
+          kFuncRefsOffset)
+ACCESSORS(WasmTrustedInstanceData, managed_object_maps, Tagged<FixedArray>,
+          kManagedObjectMapsOffset)
+ACCESSORS(WasmTrustedInstanceData, feedback_vectors, Tagged<FixedArray>,
+          kFeedbackVectorsOffset)
+ACCESSORS(WasmTrustedInstanceData, well_known_imports, Tagged<FixedArray>,
+          kWellKnownImportsOffset)
 
 void WasmTrustedInstanceData::clear_padding() {
   constexpr int kPaddingBytes = FIELD_SIZE(kOptionalPaddingOffset);
@@ -523,54 +472,12 @@ ImportedFunctionEntry::ImportedFunctionEntry(
 
 // WasmDispatchTable
 
-// TODO(jgruber): Spelled out (not PROTECTED_POINTER_ACCESSORS) because the
-// macro expands to CONDITIONAL_PROTECTED_POINTER_WRITE_BARRIER(this, ...),
-// which is not valid on a V8_OBJECT / HeapObject holder. The macro
-// needs a Tagged<T>-wrapped self; spell the accessors out until the barrier
-// macro is updated.
-Tagged<TrustedManaged<WasmDispatchTableData>>
-WasmDispatchTable::protected_offheap_data() const {
-  DCHECK(has_protected_offheap_data());
-  return ReadProtectedPointerField<TrustedManaged<WasmDispatchTableData>>(
-      kProtectedOffheapDataOffset);
-}
-void WasmDispatchTable::set_protected_offheap_data(
-    Tagged<TrustedManaged<WasmDispatchTableData>> value,
-    WriteBarrierMode mode) {
-  WriteProtectedPointerField(kProtectedOffheapDataOffset, value);
-  CONDITIONAL_PROTECTED_POINTER_WRITE_BARRIER(this, kProtectedOffheapDataOffset,
-                                              value, mode);
-}
-bool WasmDispatchTable::has_protected_offheap_data() const {
-  return !IsProtectedPointerFieldEmpty(kProtectedOffheapDataOffset);
-}
-void WasmDispatchTable::clear_protected_offheap_data() {
-  ClearProtectedPointerField(kProtectedOffheapDataOffset);
-}
-// TODO(jgruber): See the WasmDispatchTable block above:
-// PROTECTED_POINTER_ACCESSORS expands to
-// CONDITIONAL_PROTECTED_POINTER_WRITE_BARRIER(this, ...) which does not
-// work on a V8_OBJECT holder; spell the accessors out until the barrier
-// macro is updated.
-Tagged<TrustedManaged<WasmDispatchTableData>>
-WasmDispatchTableForImports::protected_offheap_data() const {
-  DCHECK(has_protected_offheap_data());
-  return ReadProtectedPointerField<TrustedManaged<WasmDispatchTableData>>(
-      kProtectedOffheapDataOffset);
-}
-void WasmDispatchTableForImports::set_protected_offheap_data(
-    Tagged<TrustedManaged<WasmDispatchTableData>> value,
-    WriteBarrierMode mode) {
-  WriteProtectedPointerField(kProtectedOffheapDataOffset, value);
-  CONDITIONAL_PROTECTED_POINTER_WRITE_BARRIER(this, kProtectedOffheapDataOffset,
-                                              value, mode);
-}
-bool WasmDispatchTableForImports::has_protected_offheap_data() const {
-  return !IsProtectedPointerFieldEmpty(kProtectedOffheapDataOffset);
-}
-void WasmDispatchTableForImports::clear_protected_offheap_data() {
-  ClearProtectedPointerField(kProtectedOffheapDataOffset);
-}
+PROTECTED_POINTER_ACCESSORS(WasmDispatchTable, protected_offheap_data,
+                            TrustedManaged<WasmDispatchTableData>,
+                            kProtectedOffheapDataOffset)
+PROTECTED_POINTER_ACCESSORS(WasmDispatchTableForImports, protected_offheap_data,
+                            TrustedManaged<WasmDispatchTableData>,
+                            kProtectedOffheapDataOffset)
 
 WasmDispatchTableData* WasmDispatchTable::offheap_data() const {
   if (!has_protected_offheap_data()) return nullptr;
@@ -581,23 +488,8 @@ WasmDispatchTableData* WasmDispatchTableForImports::offheap_data() const {
   return protected_offheap_data()->unsafe_raw();
 }
 
-Tagged<ProtectedWeakFixedArray> WasmDispatchTable::protected_uses() const {
-  DCHECK(has_protected_uses());
-  return ReadProtectedPointerField<ProtectedWeakFixedArray>(
-      kProtectedUsesOffset);
-}
-void WasmDispatchTable::set_protected_uses(
-    Tagged<ProtectedWeakFixedArray> value, WriteBarrierMode mode) {
-  WriteProtectedPointerField(kProtectedUsesOffset, value);
-  CONDITIONAL_PROTECTED_POINTER_WRITE_BARRIER(this, kProtectedUsesOffset, value,
-                                              mode);
-}
-bool WasmDispatchTable::has_protected_uses() const {
-  return !IsProtectedPointerFieldEmpty(kProtectedUsesOffset);
-}
-void WasmDispatchTable::clear_protected_uses() {
-  ClearProtectedPointerField(kProtectedUsesOffset);
-}
+PROTECTED_POINTER_ACCESSORS(WasmDispatchTable, protected_uses,
+                            ProtectedWeakFixedArray, kProtectedUsesOffset)
 
 wasm::CanonicalValueType WasmDispatchTable::table_type() const {
   return wasm::CanonicalValueType::FromRawBitField(
@@ -686,19 +578,43 @@ struct CastTraits<WasmExportedFunction> {
 Tagged<WasmTrustedInstanceData> WasmImportData::importing_instance_data()
     const {
   DCHECK(has_importing_instance_data());
-  return protected_importing_instance_data_.load();
+  return TrustedCast<WasmTrustedInstanceData>(
+      protected_importing_instance_data_or_wrapper_handle_.load());
 }
 void WasmImportData::set_importing_instance_data(
     Tagged<WasmTrustedInstanceData> value, WriteBarrierMode mode) {
-  protected_importing_instance_data_.store(this, value, mode);
+  protected_importing_instance_data_or_wrapper_handle_.store(this, value, mode);
 }
 bool WasmImportData::has_importing_instance_data() const {
-  return !protected_importing_instance_data_.load().is_null();
+  Tagged<UnionOf<WasmTrustedInstanceData, TrustedForeign>> value =
+      protected_importing_instance_data_or_wrapper_handle_.load();
+  return !value.is_null() && IsWasmTrustedInstanceData(value);
 }
 void WasmImportData::clear_importing_instance_data() {
-  protected_importing_instance_data_.store(this, {}, SKIP_WRITE_BARRIER);
+  protected_importing_instance_data_or_wrapper_handle_.store(
+      this, {}, SKIP_WRITE_BARRIER);
 }
 
+Tagged<TrustedManaged<wasm::WasmWrapperHandle>> WasmImportData::wrapper_handle()
+    const {
+  DCHECK(has_wrapper_handle());
+  return TrustedCast<TrustedManaged<wasm::WasmWrapperHandle>>(
+      protected_importing_instance_data_or_wrapper_handle_.load());
+}
+void WasmImportData::set_wrapper_handle(
+    Tagged<TrustedManaged<wasm::WasmWrapperHandle>> value,
+    WriteBarrierMode mode) {
+  protected_importing_instance_data_or_wrapper_handle_.store(this, value, mode);
+}
+bool WasmImportData::has_wrapper_handle() const {
+  Tagged<UnionOf<WasmTrustedInstanceData, TrustedForeign>> value =
+      protected_importing_instance_data_or_wrapper_handle_.load();
+  return !value.is_null() && IsTrustedForeign(value);
+}
+void WasmImportData::clear_wrapper_handle() {
+  protected_importing_instance_data_or_wrapper_handle_.store(
+      this, {}, SKIP_WRITE_BARRIER);
+}
 
 Tagged<NativeContext> WasmImportData::native_context() const {
   return native_context_.load();
@@ -805,6 +721,8 @@ WasmFuncRef::WasmFuncRef(const AllocationWitness& witness,
     : HeapObject(witness, rtt), trusted_internal_(witness, internal) {
   DCHECK_EQ(WASM_FUNC_REF_TYPE, rtt->instance_type());
   DCHECK_EQ(WasmFuncRef::kSize, rtt->instance_size());
+  DCHECK(IsWasmTypeInfo(rtt->constructor_or_back_pointer()));
+  DCHECK_EQ(rtt->wasm_type_info()->type_index(), internal->sig()->index());
 }
 
 Tagged<WasmInternalFunction> WasmFuncRef::internal(
@@ -846,18 +764,11 @@ void WasmFunctionData::set_js_promise_flags(int value) {
 // WasmExportedFunctionData
 Tagged<WasmTrustedInstanceData> WasmExportedFunctionData::instance_data()
     const {
-  DCHECK(has_instance_data());
   return protected_instance_data_.load();
 }
 void WasmExportedFunctionData::set_instance_data(
     Tagged<WasmTrustedInstanceData> value, WriteBarrierMode mode) {
   protected_instance_data_.store(this, value, mode);
-}
-bool WasmExportedFunctionData::has_instance_data() const {
-  return !protected_instance_data_.load().is_null();
-}
-void WasmExportedFunctionData::clear_instance_data() {
-  protected_instance_data_.store(this, {}, SKIP_WRITE_BARRIER);
 }
 
 Tagged<Code> WasmExportedFunctionData::c_wrapper_code(
@@ -904,6 +815,10 @@ void WasmCapiFunctionData::set_embedder_data(Tagged<CppGCManagedBase> value,
                                              WriteBarrierMode mode) {
   embedder_data_.store(this, value, mode);
 }
+Address WasmCapiFunctionData::callback() const { return callback_.value(); }
+void WasmCapiFunctionData::set_callback(Address value) {
+  callback_.set_value(value);
+}
 
 // WasmCapiFunction
 
@@ -939,11 +854,11 @@ void WasmTypeInfo::set_canonical_type(uint32_t value) {
   canonical_type_ = value;
 }
 
-uint32_t WasmTypeInfo::canonical_element_type() const {
-  return canonical_element_type_;
+uint32_t WasmTypeInfo::element_type_or_tagged_field_mask() const {
+  return element_type_or_tagged_field_mask_;
 }
-void WasmTypeInfo::set_canonical_element_type(uint32_t value) {
-  canonical_element_type_ = value;
+void WasmTypeInfo::set_element_type_or_tagged_field_mask(uint32_t value) {
+  element_type_or_tagged_field_mask_ = value;
 }
 
 int WasmTypeInfo::supertypes_length() const {
@@ -976,7 +891,14 @@ wasm::CanonicalTypeIndex WasmTypeInfo::type_index() const {
 }
 
 wasm::CanonicalValueType WasmTypeInfo::element_type() const {
-  return wasm::CanonicalValueType::FromRawBitField(canonical_element_type());
+  DCHECK_EQ(type().ref_type_kind(), wasm::RefTypeKind::kArray);
+  return wasm::CanonicalValueType::FromRawBitField(
+      element_type_or_tagged_field_mask());
+}
+
+uint32_t WasmTypeInfo::struct_tagged_field_mask() const {
+  DCHECK_EQ(type().ref_type_kind(), wasm::RefTypeKind::kStruct);
+  return element_type_or_tagged_field_mask();
 }
 
 // WasmContinuationObject
@@ -989,9 +911,6 @@ void WasmContinuationObject::set_stack_obj(Tagged<WasmStackObject> value,
 }
 
 #undef OPTIONAL_ACCESSORS
-#undef READ_PRIMITIVE_FIELD
-#undef WRITE_PRIMITIVE_FIELD
-#undef PRIMITIVE_ACCESSORS
 
 // WasmTableObject
 Tagged<FixedArray> WasmTableObject::entries() const { return entries_.load(); }
@@ -1291,8 +1210,34 @@ int WasmStruct::DecodeInstanceSizeFromMap(Tagged<Map> map) {
          (map->WasmByte1() << kObjectAlignmentBits);
 }
 
+// static
+int WasmStruct::MapInstanceSize(int instance_size) {
+  DCHECK_GT(instance_size, 0);
+  DCHECK(IsAligned(instance_size, kTaggedSize));
+  return instance_size <= JSObject::kMaxInstanceSize ? instance_size
+                                                     : kVariableSizeSentinel;
+}
+
 int WasmStruct::GcSafeSize(Tagged<Map> map) {
+  int instance_size = map->instance_size();
+  if (V8_LIKELY(instance_size != kVariableSizeSentinel)) {
+    return instance_size;
+  }
   return DecodeInstanceSizeFromMap(map);
+}
+
+Tagged<WasmTypeInfo> WasmStruct::GcSafeTypeInfo(Tagged<Map> map) {
+  DCHECK(map->instance_type() == WASM_STRUCT_TYPE ||
+         map->instance_type() == WASM_CUSTOM_MAP_TYPE);
+  Tagged<HeapObject> raw = Cast<HeapObject>(map->constructor_or_back_pointer());
+  // The {WasmTypeInfo} might be in the middle of being moved, which is why we
+  // can't read its map for a checked cast. But we can rely on its primitive
+  // fields being intact in the old location.
+  return UncheckedCast<WasmTypeInfo>(raw);
+}
+
+uint32_t WasmStruct::GcSafeTaggedFieldMask(Tagged<Map> map) {
+  return GcSafeTypeInfo(map)->struct_tagged_field_mask();
 }
 
 Address WasmStruct::RawFieldAddress(int raw_offset) {
@@ -1303,13 +1248,6 @@ Address WasmStruct::RawFieldAddress(int raw_offset) {
 // TODO(jkummerow): Stop shadowing {HeapObject::RawField} maybe?
 ObjectSlot WasmStruct::RawField(int raw_offset) {
   return ObjectSlot(RawFieldAddress(raw_offset));
-}
-
-void WasmStruct::SetTaggedFieldValue(int raw_offset, Tagged<Object> value,
-                                     WriteBarrierMode mode) {
-  int offset = WasmStruct::kHeaderSize + raw_offset;
-  TaggedField<Object>::store(Tagged<WasmStruct>(this), offset, value);
-  CONDITIONAL_WRITE_BARRIER(Tagged<HeapObject>(this), offset, value, mode);
 }
 
 Tagged<Map> WasmStruct::described_rtt() const {

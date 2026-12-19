@@ -308,6 +308,8 @@ std::unique_ptr<BackingStore> BackingStore::TryAllocateAndPartiallyCommitMemory(
   if (maximum_pages > std::numeric_limits<size_t>::max() / page_size) {
     return nullptr;
   }
+  CHECK_LE(initial_pages, maximum_pages);
+  CHECK_LE(byte_length, max_byte_length);
 
   // Cannot reserve 0 pages on some OSes.
   if (maximum_pages == 0) maximum_pages = 1;
@@ -489,14 +491,16 @@ std::unique_ptr<BackingStore> BackingStore::AllocateWasmMemory(
   return backing_store;
 }
 
-std::unique_ptr<BackingStore> BackingStore::CopyWasmMemory(
-    Isolate* isolate, size_t new_pages, size_t max_pages,
-    WasmMemoryFlag wasm_memory) {
+std::unique_ptr<BackingStore> BackingStore::CopyWasmMemory(Isolate* isolate,
+                                                           size_t new_pages,
+                                                           size_t max_pages) {
+  DCHECK(is_wasm_memory());
   // Note that we could allocate uninitialized to save initialization cost here,
   // but since Wasm memories are allocated by the page allocator, the zeroing
   // cost is already built-in.
   auto new_backing_store = BackingStore::AllocateWasmMemory(
-      isolate, new_pages, max_pages, wasm_memory, SharedFlag(is_shared()));
+      isolate, new_pages, max_pages, wasm_memory_flag(),
+      SharedFlag(is_shared()));
 
   if (!new_backing_store ||
       new_backing_store->has_guard_regions() != has_guard_regions()) {
@@ -553,7 +557,7 @@ std::optional<size_t> BackingStore::GrowWasmMemoryInPlace(Isolate* isolate,
 
   size_t old_length = byte_length_.load(std::memory_order_seq_cst);
   size_t current_pages = old_length / wasm::kWasmPageSize;
-  DCHECK_LE(current_pages, max_pages);
+  SBXCHECK_LE(current_pages, max_pages);
 
   // Check if we have exceeded the supplied maximum.
   if (mode == GrowMode::kGrowBy && delta_pages > max_pages - current_pages) {
@@ -567,7 +571,8 @@ std::optional<size_t> BackingStore::GrowWasmMemoryInPlace(Isolate* isolate,
   size_t new_length = new_pages * wasm::kWasmPageSize;
 
   // Try to adjust the permissions on the memory.
-  if (!i::SetPermissions(GetPlatformPageAllocator(), buffer_start_, new_length,
+  std::shared_ptr<PageAllocator> page_allocator = get_page_allocator();
+  if (!i::SetPermissions(page_allocator.get(), buffer_start_, new_length,
                          PageAllocator::kReadWrite)) {
     // This is a nondeterministic failure; mark as such in the WasmEngine (for
     // differential fuzzing).
@@ -616,11 +621,14 @@ BackingStore::ResizeOrGrowResult BackingStore::ResizeInPlace(
 
   size_t new_committed_length = new_committed_pages * page_size;
   DCHECK_LE(new_byte_length, new_committed_length);
-  DCHECK(!is_shared());
+  SBXCHECK(!is_shared());
+  SBXCHECK(is_resizable_by_js());
 
   // Validate the new length against the out-of-sandbox capacity to prevent
   // an in-sandbox corruption from bypassing bounds checks.
   SBXCHECK_LE(new_byte_length, max_byte_length_);
+
+  std::shared_ptr<PageAllocator> page_allocator = get_page_allocator();
 
   if (new_byte_length < byte_length_) {
     // Zero the memory so that in case the buffer is grown later, we have
@@ -642,13 +650,21 @@ BackingStore::ResizeOrGrowResult BackingStore::ResizeInPlace(
 
     if (new_committed_pages < old_committed_pages) {
       size_t old_committed_length = old_committed_pages * page_size;
-      if (!i::SetPermissions(
-              GetPlatformPageAllocator(),
-              reinterpret_cast<uint8_t*>(buffer_start_) + new_committed_length,
-              old_committed_length - new_committed_length,
-              PageAllocator::kNoAccess)) {
-        return kFailure;
-      }
+      // Un-committing the pages is best-effort. It can fail even though it
+      // releases memory: if the range starts or ends in the middle of a
+      // mapping, the OS needs to split the mapping, which fails when the
+      // process is at its mapping limit (e.g., vm.max_map_count on Linux).
+      // The failure can also be partial (e.g., mprotect on Linux doesn't roll
+      // back the mappings it already changed), so some of the pages might
+      // already be inaccessible. Thus we cannot fail the resize and keep the
+      // old length. Letting the resize succeed is safe: all the pages we tried
+      // to un-commit are past the new length, and their contents were zeroed
+      // above, so growing the buffer later still yields zeroed memory.
+      USE(i::SetPermissions(
+          page_allocator.get(),
+          reinterpret_cast<uint8_t*>(buffer_start_) + new_committed_length,
+          old_committed_length - new_committed_length,
+          PageAllocator::kNoAccess));
     }
 
     // Changing the byte length wouldn't strictly speaking be needed, since
@@ -664,7 +680,7 @@ BackingStore::ResizeOrGrowResult BackingStore::ResizeInPlace(
   }
 
   // Try to adjust the permissions on the memory.
-  if (!i::SetPermissions(GetPlatformPageAllocator(), buffer_start_,
+  if (!i::SetPermissions(page_allocator.get(), buffer_start_,
                          new_committed_length, PageAllocator::kReadWrite)) {
     return kFailure;
   }
@@ -685,11 +701,14 @@ BackingStore::ResizeOrGrowResult BackingStore::GrowInPlace(
 
   size_t new_committed_length = new_committed_pages * page_size;
   DCHECK_LE(new_byte_length, new_committed_length);
-  DCHECK(is_shared());
+  SBXCHECK(is_shared());
+  SBXCHECK(is_resizable_by_js() || is_wasm_memory());
 
   // Validate the new length against the out-of-sandbox capacity to prevent
   // an in-sandbox corruption from bypassing bounds checks.
   SBXCHECK_LE(new_byte_length, max_byte_length_);
+
+  std::shared_ptr<PageAllocator> page_allocator = get_page_allocator();
 
   // See comment in GrowWasmMemoryInPlace.
   // GrowableSharedArrayBuffer.prototype.grow can be called from several
@@ -713,7 +732,7 @@ BackingStore::ResizeOrGrowResult BackingStore::GrowInPlace(
     }
 
     // Try to adjust the permissions on the memory.
-    if (!i::SetPermissions(GetPlatformPageAllocator(), buffer_start_,
+    if (!i::SetPermissions(page_allocator.get(), buffer_start_,
                            new_committed_length, PageAllocator::kReadWrite)) {
       return kFailure;
     }
@@ -776,6 +795,19 @@ SharedWasmMemoryData* BackingStore::get_shared_wasm_memory_data() const {
   auto shared_wasm_memory_data = type_specific_data_.shared_wasm_memory_data;
   CHECK(shared_wasm_memory_data);
   return shared_wasm_memory_data;
+}
+
+std::shared_ptr<v8::PageAllocator> BackingStore::get_page_allocator() const {
+#ifdef V8_ENABLE_SANDBOX
+  auto page_allocator = page_allocator_.lock();
+  CHECK_NOT_NULL(page_allocator);
+  return page_allocator;
+#else
+  // Use the aliasing constructor with an empty shared_ptr so no control block
+  // is allocated and the singleton platform PageAllocator is not owned.
+  return std::shared_ptr<v8::PageAllocator>(
+      std::shared_ptr<v8::PageAllocator>{}, GetPlatformPageAllocator());
+#endif
 }
 
 namespace {

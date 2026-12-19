@@ -302,3 +302,17 @@ ABSL_MSVC_TEST_FLAGS = [
     "/wd4996",
     "/DNOMINMAX",
 ]
+
+ABSL_RANDOM_HWAES_ARM64_FLAGS = [
+    "-march=armv8-a+crypto",
+]
+
+ABSL_RANDOM_HWAES_PPC_FLAGS = [
+    "-mcrypto",
+    "-mpower8-vector",
+    "-mvsx",
+]
+
+ABSL_RANDOM_HWAES_X64_FLAGS = [
+    "-maes",
+]

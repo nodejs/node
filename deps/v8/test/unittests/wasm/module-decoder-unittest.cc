@@ -60,7 +60,7 @@ namespace module_decoder_unittest {
 #define EMPTY_FUNCTION_SECTION SECTION(Function, ENTRY_COUNT(0))
 #define EMPTY_FUNCTION_BODIES_SECTION SECTION(Code, ENTRY_COUNT(0))
 #define SECTION_NAMES(...) \
-  SECTION(Unknown, ADD_COUNT('n', 'a', 'm', 'e'), ##__VA_ARGS__)
+  SECTION(Unknown, ADD_COUNT('n', 'a', 'm', 'e') __VA_OPT__(, __VA_ARGS__))
 #define EMPTY_NAMES_SECTION SECTION_NAMES()
 #define SECTION_SRC_MAP(...)                                               \
   SECTION(Unknown,                                                         \
@@ -3922,6 +3922,35 @@ TEST_F(WasmModuleVerifyTest, PassiveElementSegmentExternRef) {
       // code ------------------------------------------------------------------
       ONE_EMPTY_BODY};
   EXPECT_VERIFIES(data);
+}
+
+TEST_F(WasmModuleVerifyTest, PassiveElementSegmentNonReferenceType) {
+  static const uint8_t data[] = {
+      // element segments  -----------------------------------------------------
+      SECTION(Element, ENTRY_COUNT(1), PASSIVE_WITH_ELEMENTS, kI32Code,
+              U32V_1(1), WASM_I32V_1(0), kExprEnd)};
+  EXPECT_FAILURE_WITH_MSG(
+      data, "Only reference types can be used as element segment types");
+}
+
+TEST_F(WasmModuleVerifyTest, DeclarativeElementSegmentNonReferenceType) {
+  static const uint8_t data[] = {
+      // element segments  -----------------------------------------------------
+      SECTION(Element, ENTRY_COUNT(1), DECLARATIVE_WITH_ELEMENTS, kF64Code,
+              U32V_1(0))};
+  EXPECT_FAILURE_WITH_MSG(
+      data, "Only reference types can be used as element segment types");
+}
+
+TEST_F(WasmModuleVerifyTest, ActiveElementSegmentNonReferenceType) {
+  static const uint8_t data[] = {
+      // table declaration -----------------------------------------------------
+      SECTION(Table, ENTRY_COUNT(1), kFuncRefCode, kNoMaximum, 1),
+      // element segments  -----------------------------------------------------
+      SECTION(Element, ENTRY_COUNT(1), ACTIVE_WITH_ELEMENTS, TABLE_INDEX0,
+              WASM_INIT_EXPR_I32V_1(0), kI32Code, U32V_1(0))};
+  EXPECT_FAILURE_WITH_MSG(
+      data, "Only reference types can be used as element segment types");
 }
 
 TEST_F(WasmModuleVerifyTest, PassiveElementSegmentWithIndices) {

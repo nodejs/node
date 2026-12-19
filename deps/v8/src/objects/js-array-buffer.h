@@ -55,8 +55,7 @@ V8_OBJECT class JSArrayBuffer : public JSAPIObjectWithEmbedderSlots {
 
   // [extension]: extension object used for GC
   inline ArrayBufferExtension* extension() const;
-  template <typename IsolateT>
-  inline void set_extension(IsolateT* isolate, ArrayBufferExtension* value);
+  inline void set_extension(Isolate* isolate, ArrayBufferExtension* value);
   inline void init_extension();
   // Returns the current extension and resets it to nullptr. Expects a witness
   // DisallowGarbageCollection to make sure the returned extension isn't freed
@@ -166,6 +165,10 @@ V8_OBJECT class JSArrayBuffer : public JSAPIObjectWithEmbedderSlots {
                                Isolate* isolate,
                                Tagged<MaybeObject> views = kNoView);
 
+  V8_EXPORT_PRIVATE void AttachBackingStore(
+      Isolate* isolate, std::shared_ptr<BackingStore> backing_store,
+      SharedFlag shared, ResizableFlag resizable);
+
   // Detach the backing store from this array buffer if it is detachable.
   // This sets the internal pointer and length to 0 and unregisters the backing
   // store from the array buffer tracker. If the array buffer is not detachable,
@@ -202,7 +205,8 @@ V8_OBJECT class JSArrayBuffer : public JSAPIObjectWithEmbedderSlots {
   // Allocates an ArrayBufferExtension for this array buffer. This is assumed to
   // be only called during setup as it always creates a new extension.
   V8_EXPORT_PRIVATE ArrayBufferExtension* CreateExtension(
-      Isolate* isolate, std::shared_ptr<BackingStore> backing_store);
+      Isolate* isolate, std::shared_ptr<BackingStore> backing_store,
+      SharedFlag shared, ResizableFlag resizable);
 
   // Dispatched behavior.
   DECL_PRINTER(JSArrayBuffer)
@@ -536,6 +540,8 @@ V8_OBJECT class JSTypedArray : public JSArrayBufferView {
   inline void* DataPtr();
 
   inline void SetOffHeapDataPtr(Isolate* isolate, void* base, Address offset);
+  inline void SetOnHeapDataPtr(Isolate* isolate, Tagged<ByteArray> base,
+                               Address offset);
 
   // Whether the buffer's backing store is on-heap or off-heap.
   inline bool is_on_heap() const;

@@ -90,6 +90,8 @@ e.warmExtract(0n);
 const memory = new DataView(new Sandbox.MemoryView(0, 0x100000000));
 const bufferOffset = Sandbox.getFieldOffset(
     Sandbox.getInstanceTypeIdFor('WASM_GLOBAL_OBJECT_TYPE'), 'buffer');
+const fixedArrayObjectsOffset = Sandbox.getFieldOffset(
+    Sandbox.getInstanceTypeIdFor('FIXED_ARRAY_TYPE'), 'objects');
 const internalOffset = Sandbox.getFieldOffset(
     Sandbox.getInstanceTypeIdFor('WASM_FUNC_REF_TYPE'), 'trusted_internal');
 
@@ -97,7 +99,7 @@ function refOf(fn) {
   const global = new WebAssembly.Global({value: 'anyfunc'}, fn);
   const buffer =
       memory.getUint32(Sandbox.getAddressOf(global) + bufferOffset, true) & ~1;
-  return memory.getUint32(buffer + 8, true) & ~1;
+  return memory.getUint32(buffer + fixedArrayObjectsOffset, true) & ~1;
 }
 
 function swap(target, source) {

@@ -69,10 +69,9 @@ RUNTIME_FUNCTION(Runtime_Float64ToStringSlow) {
   HandleScope scope(isolate);
   DCHECK_EQ(0, args.length());
 
-  // Don't try to canonicalize values. CSA::Float64ToString() machinery
-  // does not check the SmiStringCache, so returning values from there
-  // will not put an entry to DoubleStringCache.
-  const bool canonicalize = false;
+  // Canonicalize Smi-valued doubles to match CSA::Float64ToString(), which
+  // checks SmiStringCache via TryFloat64ToSmi() before DoubleStringCache.
+  const bool canonicalize = true;
   return *isolate->factory()->DoubleToString(
       isolate->isolate_data()->GetRawArgument<double>(0), canonicalize,
       NumberCacheMode::kSetOnly);

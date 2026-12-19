@@ -4,6 +4,8 @@
 
 #include "src/heap/factory-base.h"
 
+#include <iterator>
+
 #include "src/ast/ast-source-ranges.h"
 #include "src/ast/ast.h"
 #include "src/base/strong-alias.h"
@@ -34,7 +36,6 @@
 #include "src/objects/string-inl.h"
 #include "src/objects/string.h"
 #include "src/objects/struct-inl.h"
-#include "src/objects/swiss-name-dictionary-inl.h"
 #include "src/objects/template-objects-inl.h"
 #include "src/objects/templates-inl.h"
 #include "src/roots/roots.h"
@@ -189,6 +190,7 @@ template <typename Impl>
 Handle<FixedArray> FactoryBase<Impl>::NewFixedArrayWithFiller(
     DirectHandle<Map> map, uint32_t length, DirectHandle<HeapObject> filler,
     AllocationType allocation) {
+  DCHECK_LT(0, length);
   Tagged<HeapObject> result = AllocateRawFixedArray(length, allocation);
   DisallowGarbageCollection no_gc;
   DCHECK(ReadOnlyHeap::Contains(*map));
@@ -359,6 +361,9 @@ Handle<Script> FactoryBase<Impl>::NewScriptWithId(
     DirectHandle<UnionOf<String, Undefined>> source, int script_id,
     ScriptEventType script_event_type) {
   DCHECK(IsString(*source) || IsUndefined(*source));
+  if (IsString(*source)) {
+    source = String::Flatten(isolate(), Cast<String>(source));
+  }
   // Create and initialize script object.
   Handle<Script> script = indirect_handle(
       New<Script, AllocationType::kOld>(source, script_id), isolate());
@@ -369,8 +374,8 @@ Handle<Script> FactoryBase<Impl>::NewScriptWithId(
 template <typename Impl>
 DirectHandle<SloppyArgumentsElements>
 FactoryBase<Impl>::NewSloppyArgumentsElements(
-    uint32_t length, DirectHandle<Context> context,
-    DirectHandle<FixedArray> arguments, AllocationType allocation) {
+    uint32_t length, MaybeDirectHandle<Context> maybe_context,
+    MaybeDirectHandle<FixedArray> maybe_arguments, AllocationType allocation) {
   Tagged<SloppyArgumentsElements> result =
       Cast<SloppyArgumentsElements>(AllocateRawWithImmortalMap(
           SloppyArgumentsElements::SizeFor(length), allocation,
@@ -384,8 +389,20 @@ FactoryBase<Impl>::NewSloppyArgumentsElements(
 #if TAGGED_SIZE_8_BYTES
   result->clear_optional_padding();
 #endif  // TAGGED_SIZE_8_BYTES
-  result->set_context(*context, write_barrier_mode);
-  result->set_arguments(*arguments, write_barrier_mode);
+  static_assert(offsetof(SloppyArgumentsElements, arguments_) ==
+                offsetof(SloppyArgumentsElements, context_) + kTaggedSize);
+  MemsetTagged(result->RawField(offsetof(SloppyArgumentsElements, context_)),
+               read_only_roots().undefined_value(), 2);
+  DirectHandle<Context> context;
+  if (maybe_context.ToHandle(&context)) {
+    result->set_context(*context, write_barrier_mode);
+  }
+  DirectHandle<FixedArray> arguments;
+  if (maybe_arguments.ToHandle(&arguments)) {
+    result->set_arguments(*arguments, write_barrier_mode);
+  }
+  MemsetTagged(result->RawField(SloppyArgumentsElements::OffsetOfElementAt(0)),
+               read_only_roots().the_hole_value(), length);
   return direct_handle(result, isolate());
 }
 
@@ -415,7 +432,8 @@ template <typename Impl>
 Handle<SharedFunctionInfo> FactoryBase<Impl>::CloneSharedFunctionInfo(
     DirectHandle<SharedFunctionInfo> other) {
   return indirect_handle(
-      New<SharedFunctionInfo, AllocationType::kOld>(other, isolate()),
+      New<SharedFunctionInfo, AllocationType::kOld>(
+          other, isolate()->GetAndIncNextUniqueSfiId(), isolate()),
       isolate());
 }
 
@@ -616,8 +634,8 @@ FactoryBase<Impl>::NewTemplateObjectDescription(
     DirectHandle<FixedArray> raw_strings,
     DirectHandle<FixedArray> cooked_strings) {
 #ifdef DEBUG
-  const uint32_t raw_strings_len = raw_strings->ulength().value();
-  const uint32_t cooked_strings_len = cooked_strings->ulength().value();
+  const uint32_t raw_strings_len = raw_strings->length().value();
+  const uint32_t cooked_strings_len = cooked_strings->length().value();
   DCHECK_EQ(raw_strings_len, cooked_strings_len);
   DCHECK_LT(0, raw_strings_len);
 #endif
@@ -1028,7 +1046,7 @@ Handle<String> FactoryBase<Impl>::DoubleToString(double value,
     result = NaN_string();
   } else {
     char arr[kNumberToStringBufferSize];
-    base::Vector<char> buffer(arr, arraysize(arr));
+    base::Vector<char> buffer(arr, std::size(arr));
     std::string_view string = DoubleToStringView(value, buffer);
     result = StringViewToString(this, string, mode);
   }
@@ -1046,7 +1064,7 @@ inline Handle<String> FactoryBase<Impl>::SmiToString(Tagged<Smi> number,
   // LINT.IfChange(CheckPreallocatedNumberStrings)
   {
     DCHECK_EQ(kPreallocatedNumberStringTableSize,
-              preallocated_number_string_table()->ulength().value());
+              preallocated_number_string_table()->length().value());
     int index = number.value();
     if (static_cast<uint32_t>(index) < kPreallocatedNumberStringTableSize) {
       return handle(
@@ -1074,7 +1092,7 @@ inline Handle<String> FactoryBase<Impl>::SmiToString(Tagged<Smi> number,
   Handle<String> result;
   {
     char arr[kNumberToStringBufferSize];
-    base::Vector<char> buffer(arr, arraysize(arr));
+    base::Vector<char> buffer(arr, std::size(arr));
     std::string_view string = IntToStringView(number.value(), buffer);
     result = StringViewToString(this, string, mode);
   }
@@ -1324,46 +1342,6 @@ Tagged<HeapObject> FactoryBase<Impl>::AllocateRaw(int size,
 }
 
 template <typename Impl>
-Handle<SwissNameDictionary>
-FactoryBase<Impl>::NewSwissNameDictionaryWithCapacity(
-    uint32_t capacity, AllocationType allocation) {
-  if (capacity > SwissNameDictionary::MaxCapacity()) {
-    base::FatalNoSecurityImpact("Fatal JavaScript invalid size error %u",
-                                capacity);
-    UNREACHABLE();
-  }
-
-  DCHECK(SwissNameDictionary::IsValidCapacity(capacity));
-
-  if (capacity == 0) {
-    DCHECK_NE(
-        read_only_roots().address_at(RootIndex::kEmptySwissPropertyDictionary),
-        kNullAddress);
-
-    return empty_swiss_property_dictionary();
-  }
-
-  uint32_t meta_table_length = SwissNameDictionary::MetaTableSizeFor(capacity);
-  DirectHandle<ByteArray> meta_table =
-      impl()->NewByteArray(meta_table_length, allocation);
-
-  Tagged<Map> map = read_only_roots().swiss_name_dictionary_map();
-  int size = SwissNameDictionary::SizeFor(capacity);
-  Tagged<SwissNameDictionary> table = Cast<SwissNameDictionary>(
-      AllocateRawWithImmortalMap(size, allocation, map));
-  DisallowGarbageCollection no_gc;
-  table->Initialize(isolate(), *meta_table, capacity);
-  return handle(table, isolate());
-}
-
-template <typename Impl>
-Handle<SwissNameDictionary> FactoryBase<Impl>::NewSwissNameDictionary(
-    uint32_t at_least_space_for, AllocationType allocation) {
-  return NewSwissNameDictionaryWithCapacity(
-      SwissNameDictionary::CapacityFor(at_least_space_for), allocation);
-}
-
-template <typename Impl>
 DirectHandle<FunctionTemplateRareData>
 FactoryBase<Impl>::NewFunctionTemplateRareData() {
   return New<FunctionTemplateRareData, AllocationType::kOld>();
@@ -1383,11 +1361,9 @@ MaybeDirectHandle<Map> FactoryBase<Impl>::GetInPlaceInternalizedStringMap(
     case SHARED_SEQ_ONE_BYTE_STRING_TYPE:
       map = internalized_one_byte_string_map();
       break;
-    case SHARED_EXTERNAL_TWO_BYTE_STRING_TYPE:
     case EXTERNAL_TWO_BYTE_STRING_TYPE:
       map = external_internalized_two_byte_string_map();
       break;
-    case SHARED_EXTERNAL_ONE_BYTE_STRING_TYPE:
     case EXTERNAL_ONE_BYTE_STRING_TYPE:
       map = external_internalized_one_byte_string_map();
       break;

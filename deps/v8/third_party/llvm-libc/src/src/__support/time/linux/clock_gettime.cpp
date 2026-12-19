@@ -14,6 +14,7 @@
 #include "src/__support/common.h"
 #include "src/__support/error_or.h"
 #include "src/__support/macros/config.h"
+#include "src/__support/macros/sanitizer.h"
 #include <sys/syscall.h>
 
 #if defined(SYS_clock_gettime64)
@@ -53,10 +54,13 @@ ErrorOr<int> clock_gettime(clockid_t clockid, timespec *ts) {
   }
 #elif defined(SYS_clock_gettime)
   TypedSymbol<VDSOSym::ClockGetTime> clock_gettime;
-  if (LIBC_LIKELY(clock_gettime != nullptr))
+  if (LIBC_LIKELY(clock_gettime != nullptr)) {
+    LIBC_SANITIZER_SYSCALL_PRE(clock_gettime, clockid, ts);
     ret = clock_gettime(clockid, ts);
-  else
+    LIBC_SANITIZER_SYSCALL_POST(clock_gettime, ret, clockid, ts);
+  } else {
     return linux_syscalls::clock_gettime(clockid, ts);
+  }
 #else
 #error "SYS_clock_gettime and SYS_clock_gettime64 syscalls not available."
 #endif

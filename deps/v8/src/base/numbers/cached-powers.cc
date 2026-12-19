@@ -9,9 +9,9 @@
 #include <stdint.h>
 
 #include <cmath>
+#include <iterator>
 
 #include "src/base/logging.h"
-#include "src/base/macros.h"
 
 namespace v8 {
 namespace base {
@@ -70,7 +70,7 @@ static const CachedPower kCachedPowers[] = {
 };
 
 #ifdef DEBUG
-static const int kCachedPowersLength = arraysize(kCachedPowers);
+static const int kCachedPowersLength = std::size(kCachedPowers);
 #endif
 
 static const int kCachedPowersOffset = 348;  // -1 * the first decimal_exponent.

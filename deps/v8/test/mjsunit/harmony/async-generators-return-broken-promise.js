@@ -21,15 +21,7 @@ testAsync(test => {
 
   let gen = (async function* () { })();
 
-  gen.return(getBrokenPromise())
-    .then(
-      () => {
-        test.unreachable();
-      },
-      (err) => {
-        test.equals(err.message, 'broken promise');
-      }
-    );
+  test.throwsAsync(gen.return(getBrokenPromise()), Error, 'broken promise');
 }, "close suspendedStart async generator");
 
 testAsync(test => {
@@ -41,15 +33,7 @@ testAsync(test => {
   let gen = (async function* (){ await blocking; })();
   gen.next();
 
-  gen.return(getBrokenPromise())
-    .then(
-      () => {
-        test.unreachable();
-      },
-      (err) => {
-        test.equals(err.message, 'broken promise');
-      }
-    );
+  test.throwsAsync(gen.return(getBrokenPromise()), Error, 'broken promise');
 
   unblock();
 }, "close blocked suspendedStart async generator");

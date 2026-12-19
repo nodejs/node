@@ -136,7 +136,7 @@ bytecode array length: 6
 bytecodes: [
   /*   42 S> */ B(LdaSmi), I8(13),
                 B(Star0),
-  /*   53 S> */ B(ToNumber), FBV(0),
+  /*   53 S> */ B(ToNumber), EmbeddedFeedback(),
   /*   56 S> */ B(Return),
 ]
 constant pool: [

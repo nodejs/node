@@ -66,19 +66,62 @@ function addConvertCase(config, testAdd, arithmeticShift, lane) {
       .exportFunc();
 
   const wasm = builder.instantiate().exports;
-  testResults(config, testAdd, wasm.convert);
+  testResults(config, testAdd, (left, right, expected) => {
+    assertEquals(expected, wasm.convert(left, right, left, right));
+  });
 }
 
-function testResults(config, testAdd, func) {
+function addConvertCaseHalf(config, testAdd, arithmeticShift) {
+  const builder = new WasmModuleBuilder();
+  const {splat, laneBits} = config;
+  const binop = testAdd ? config.add : config.sub;
+  const shift = arithmeticShift ? config.shrS : config.shrU;
+  const narrowBits = laneBits / 2;
+  builder.addMemory(1, 1);
+  builder.exportMemoryAs('memory');
+  builder.addFunction('convert', kSig_v_ii)
+      .addBody([
+        ...wasmI32Const(0),
+        kExprLocalGet, 0,
+        ...SimdInstr(splat),
+        kExprLocalGet, 1,
+        ...SimdInstr(splat),
+        ...SimdInstr(binop),
+        ...wasmI32Const(narrowBits),
+        ...SimdInstr(shift),
+        ...wasmS128Const(new Array(16).fill(0)),
+        ...SimdInstr(arithmeticShift ? config.narrowS : config.narrowU),
+        ...SimdInstr(kExprS128StoreMem), 0, 0,
+      ])
+      .exportFunc();
+
+  const wasm = builder.instantiate().exports;
+  const lanesPerHalf = 128 / laneBits;
+  const view = new DataView(wasm.memory.buffer, 0, 16);
+  const bytes = new Uint8Array(wasm.memory.buffer, 0, 16);
+  const readLane = narrowBits === 8 ? i => view.getInt8(i)
+                                    : i => view.getInt16(i * 2, true);
+
+  testResults(config, testAdd, (left, right, expected) => {
+    bytes.fill(0xaa);
+    wasm.convert(left, right);
+    for (let i = 0; i < lanesPerHalf; ++i) {
+      assertEquals(expected, readLane(i));
+    }
+    assertEquals(0n, view.getBigUint64(8, true));  // Upper 64 bits.
+  });
+}
+
+function testResults(config, testAdd, checkResult) {
   const narrowBits = config.laneBits / 2;
   for (const left of config.values) {
     for (const right of config.values) {
-      const a = BigInt(left);
-      const b = BigInt(right);
-      const value = BigInt.asUintN(config.laneBits, testAdd ? a + b : a - b);
+      const result = testAdd ? BigInt(left) + BigInt(right)
+                             : BigInt(left) - BigInt(right);
+      const value = BigInt.asUintN(config.laneBits, result);
       const shifted = value >> BigInt(narrowBits);
       const expected = Number(BigInt.asIntN(narrowBits, shifted));
-      assertEquals(expected, func(left, right, left, right));
+      checkResult(left, right, expected);
     }
   }
 }
@@ -86,6 +129,7 @@ function testResults(config, testAdd, func) {
 for (const config of configs) {
   for (const testAdd of [false, true]) {
     for (const arithmeticShift of [false, true]) {
+      addConvertCaseHalf(config, testAdd, arithmeticShift);
       addConvertCase(config, testAdd, arithmeticShift, 0);
       addConvertCase(config, testAdd, arithmeticShift, 128 / config.laneBits);
     }

@@ -56,8 +56,8 @@ namespace heap {
 // Temporarily sets a given allocator in an isolate.
 class V8_NODISCARD TestMemoryAllocatorScope {
  public:
-  TestMemoryAllocatorScope(Isolate* isolate, size_t max_capacity,
-                           PageAllocator* page_allocator = nullptr)
+  explicit TestMemoryAllocatorScope(Isolate* isolate,
+                                    PageAllocator* page_allocator = nullptr)
       : isolate_(isolate),
         old_allocator_(std::move(isolate->heap()->memory_allocator_)) {
     // Save the code pages for restoring them later on because the constructor
@@ -67,7 +67,7 @@ class V8_NODISCARD TestMemoryAllocatorScope {
         page_allocator != nullptr ? page_allocator : isolate->page_allocator();
     isolate->heap()->memory_allocator_ = std::make_unique<MemoryAllocator>(
         isolate, effective_allocator, effective_allocator,
-        isolate->isolate_group()->memory_pool(), max_capacity);
+        isolate->isolate_group()->memory_pool());
     if (page_allocator != nullptr) {
       isolate->heap()->memory_allocator_->data_page_allocator_ = page_allocator;
     }
@@ -235,8 +235,7 @@ void TestAllocationObserver(Isolate* i_isolate, T* space, A* allocator) {
 void VerifyMemoryChunk(Isolate* isolate, v8::PageAllocator* code_page_allocator,
                        size_t area_size, Executability executable,
                        LargeObjectSpace* space) {
-  Heap* heap = isolate->heap();
-  TestMemoryAllocatorScope test_allocator_scope(isolate, heap->MaxReserved());
+  TestMemoryAllocatorScope test_allocator_scope(isolate);
   MemoryAllocator* memory_allocator = test_allocator_scope.allocator();
   TestCodePageAllocatorScope test_code_page_allocator_scope(
       isolate, code_page_allocator);
@@ -278,11 +277,9 @@ class WithSmallHeapFlagsMixin : public TMixin {
  public:
   WithSmallHeapFlagsMixin() {
     v8_flags.max_heap_size.Set(20);
-    // These tests use their own old/large object space, which confuses the
-    // incremental marker.
+    // Avoid incremental marking and concurrent background allocations
+    // triggering GCs while filling old / large object space up to the limit.
     v8_flags.incremental_marking.Set(false);
-    // These tests don't expect GCs caused by concurrent allocations in the
-    // background thread.
     v8_flags.stress_concurrent_allocation.Set(false);
   }
 
@@ -428,13 +425,6 @@ TEST_F(SpacesTest, WriteBarriers) {
     MemoryChunk* chunk = MemoryChunk::FromHeapObject(object);
     MutablePage* metadata = MutablePage::FromHeapObject(i_isolate(), object);
 
-    // Marking states.
-    EXPECT_FALSE(chunk->IsMarking());
-    metadata->SetFlagNonExecutable(MemoryChunk::INCREMENTAL_MARKING);
-    EXPECT_TRUE(chunk->IsMarking());
-    metadata->ClearFlagNonExecutable(MemoryChunk::INCREMENTAL_MARKING);
-    EXPECT_FALSE(chunk->IsMarking());
-
     // In young generation for TO space.
     EXPECT_FALSE(chunk->InYoungGeneration());
     metadata->SetFlagNonExecutable(MemoryChunk::TO_PAGE);
@@ -505,15 +495,15 @@ TEST_F(SpacesTest, FreeListSelectFreeListCategoryType) {
   for (int cat = kFirstCategory + 1; cat <= FreeList::kLastCategory; cat++) {
     std::vector<size_t> sizes;
     // Adding size less than this category's minimum
-    sizes.push_back(free_list.categories_min[cat] - 8);
+    sizes.push_back(FreeList::categories_min[cat] - 8);
     // Adding size equal to this category's minimum
-    sizes.push_back(free_list.categories_min[cat]);
+    sizes.push_back(FreeList::categories_min[cat]);
     // Adding size greater than this category's minimum
-    sizes.push_back(free_list.categories_min[cat] + 8);
+    sizes.push_back(FreeList::categories_min[cat] + 8);
     // Adding size between this category's minimum and the next category
     if (cat != FreeList::kLastCategory) {
       sizes.push_back(
-          (free_list.categories_min[cat] + free_list.categories_min[cat + 1]) /
+          (FreeList::categories_min[cat] + FreeList::categories_min[cat + 1]) /
           2);
     }
 
@@ -542,15 +532,15 @@ TEST_F(SpacesTest, FreeListSelectFastAllocationFreeListCategoryType) {
   for (int cat = kFirstCategory; cat <= FreeList::kLastCategory; cat++) {
     std::vector<size_t> sizes;
     // Adding size less than this category's minimum
-    sizes.push_back(free_list.categories_min[cat] - 8);
+    sizes.push_back(FreeList::categories_min[cat] - 8);
     // Adding size equal to this category's minimum
-    sizes.push_back(free_list.categories_min[cat]);
+    sizes.push_back(FreeList::categories_min[cat]);
     // Adding size greater than this category's minimum
-    sizes.push_back(free_list.categories_min[cat] + 8);
+    sizes.push_back(FreeList::categories_min[cat] + 8);
     // Adding size between this category's minimum and the next category
     if (cat != FreeList::kLastCategory) {
       sizes.push_back(
-          (free_list.categories_min[cat] + free_list.categories_min[cat + 1]) /
+          (FreeList::categories_min[cat] + FreeList::categories_min[cat + 1]) /
           2);
     }
 
@@ -561,7 +551,7 @@ TEST_F(SpacesTest, FreeListSelectFastAllocationFreeListCategoryType) {
         // For tiny objects, the first category of the fast path should be
         // chosen.
         EXPECT_TRUE(selected == FreeList::kFastPathFirstCategory);
-      } else if (size >= free_list.categories_min[FreeList::kLastCategory] -
+      } else if (size >= FreeList::categories_min[FreeList::kLastCategory] -
                              FreeList::kFastPathOffset) {
         // For objects close to the minimum of the last category, the last
         // category is chosen.
@@ -725,7 +715,7 @@ TEST_F(SpacesTest, MemoryAllocator) {
   Isolate* isolate = i_isolate();
   Heap* heap = isolate->heap();
 
-  TestMemoryAllocatorScope test_allocator_scope(isolate, heap->MaxReserved());
+  TestMemoryAllocatorScope test_allocator_scope(isolate);
   MemoryAllocator* memory_allocator = test_allocator_scope.allocator();
 
   int total_pages = 0;
@@ -804,19 +794,19 @@ TEST_F(SpacesTest, ComputeDiscardMemoryAreas) {
   CHECK_EQ(discard_area->size(), page_size * 2);
 }
 
-TEST_F(SpacesTest, SemiSpaceNewSpace) {
+TEST_F(SpacesTest, NewSpace) {
   if (v8_flags.single_generation) return;
   Isolate* isolate = i_isolate();
   Heap* heap = isolate->heap();
-  TestMemoryAllocatorScope test_allocator_scope(isolate, heap->MaxReserved());
+  TestMemoryAllocatorScope test_allocator_scope(isolate);
   MemoryAllocator* memory_allocator = test_allocator_scope.allocator();
   LinearAllocationArea allocation_info;
 
-  auto new_space = std::make_unique<SemiSpaceNewSpace>(
+  auto new_space = std::make_unique<NewSpace>(
       heap, heap->InitialSemiSpaceSize(), heap->InitialSemiSpaceSize(),
       heap->InitialSemiSpaceSize());
   MainAllocator allocator(heap->main_thread_local_heap(), new_space.get(),
-                          MainAllocator::kNewGeneration, &allocation_info);
+                          &allocation_info);
   CHECK(new_space->MaximumCapacity());
 
   size_t successful_allocations = 0;
@@ -836,61 +826,25 @@ TEST_F(SpacesTest, SemiSpaceNewSpace) {
   memory_allocator->ReleasePooledChunksImmediately();
 }
 
-TEST_F(SpacesTest, PagedNewSpace) {
-  if (v8_flags.single_generation) return;
-  ManualGCScope manual_gc_scope(i_isolate());
-  Isolate* isolate = i_isolate();
-  Heap* heap = isolate->heap();
-  TestMemoryAllocatorScope test_allocator_scope(isolate, heap->MaxReserved());
-  MemoryAllocator* memory_allocator = test_allocator_scope.allocator();
-  LinearAllocationArea allocation_info;
-
-  auto new_space = std::make_unique<PagedNewSpace>(
-      heap, heap->InitialSemiSpaceSize(), heap->InitialSemiSpaceSize(),
-      heap->InitialSemiSpaceSize());
-  MainAllocator allocator(heap->main_thread_local_heap(), new_space.get(),
-                          MainAllocator::kNewGeneration, &allocation_info);
-  GrowNewSpaceToMaximumCapacity();
-
-  size_t successful_allocations = 0;
-  while (true) {
-    AllocationResult allocation = allocator.AllocateRaw(
-        SafeHeapObjectSize(kMaxRegularHeapObjectSize), kTaggedAligned,
-        AllocationOrigin::kRuntime, AllocationHint());
-    if (allocation.IsFailure()) break;
-    successful_allocations++;
-    Tagged<Object> obj = allocation.ToObjectChecked();
-    Tagged<HeapObject> ho = Cast<HeapObject>(obj);
-    CHECK(new_space->Contains(ho));
-  }
-  CHECK_LT(0, successful_allocations);
-
-  new_space.reset();
-  memory_allocator->ReleasePooledChunksImmediately();
-}
-
 TEST_F(SpacesTestWithSmallHeap, OldSpace) {
   Isolate* isolate = i_isolate();
   Heap* heap = isolate->heap();
-  TestMemoryAllocatorScope test_allocator_scope(isolate, heap->MaxReserved());
-  LinearAllocationArea allocation_info;
-
-  auto old_space = std::make_unique<OldSpace>(heap);
-  MainAllocator allocator(heap->main_thread_local_heap(), old_space.get(),
-                          MainAllocator::kOldGeneration, &allocation_info);
+  OldSpace* old_space = heap->old_space();
+  MainAllocator* allocator = heap->allocator()->old_space_allocator();
   const int obj_size = kMaxRegularHeapObjectSize;
 
   size_t successful_allocations = 0;
 
   while (true) {
     AllocationResult allocation =
-        allocator.AllocateRaw(SafeHeapObjectSize(obj_size), kTaggedAligned,
-                              AllocationOrigin::kRuntime, AllocationHint());
+        allocator->AllocateRaw(SafeHeapObjectSize(obj_size), kTaggedAligned,
+                               AllocationOrigin::kRuntime, AllocationHint());
     if (allocation.IsFailure()) break;
     successful_allocations++;
     Tagged<Object> obj = allocation.ToObjectChecked();
     Tagged<HeapObject> ho = Cast<HeapObject>(obj);
     CHECK(old_space->Contains(ho));
+    heap->CreateFillerObjectAt(ho.address(), obj_size);
   }
   CHECK_LT(0, successful_allocations);
 }
@@ -898,10 +852,7 @@ TEST_F(SpacesTestWithSmallHeap, OldSpace) {
 TEST_F(SpacesTestWithSmallHeap, OldLargeObjectSpace) {
   Isolate* isolate = i_isolate();
   Heap* heap = isolate->heap();
-
-  auto lo = std::make_unique<OldLargeObjectSpace>(heap);
-  // Handles must not outlive the detached space they point into.
-  HandleScope handle_scope(isolate);
+  OldLargeObjectSpace* lo = heap->lo_space();
   const int lo_size = NormalPage::kPageSize;
 
   Tagged<Map> map = ReadOnlyRoots(isolate).fixed_double_array_map();
@@ -923,7 +874,7 @@ TEST_F(SpacesTestWithSmallHeap, OldLargeObjectSpace) {
     CHECK_EQ(0, MainAllocator::GetFillToAlign(
                     ho.address(),
                     HeapObject::RequiredAlignment(lo->identity(), map)));
-    DirectHandle<HeapObject> keep_alive(ho, isolate);
+    heap->CreateFillerObjectAt(ho.address(), lo_size);
   }
   CHECK_LT(0, successful_allocations);
 
@@ -1023,8 +974,7 @@ TEST_F(SpacesTest, Regress777177) {
     Tagged<HeapObject> obj = result.ToObjectChecked();
     // Simulate allocation folding moving the top pointer back.
     old_space_allocator->ResetLab(
-        obj.address(), heap->allocator()->old_space_allocator()->limit(),
-        heap->allocator()->old_space_allocator()->limit());
+        obj.address(), heap->allocator()->old_space_allocator()->limit());
   }
 
   {
@@ -1089,7 +1039,7 @@ TEST_F(SpacesTest, NoMemoryForNewPage) {
 
   // Memory allocator that will fail to allocate any pages.
   FailingPageAllocator failing_allocator;
-  TestMemoryAllocatorScope test_allocator_scope(isolate, 0, &failing_allocator);
+  TestMemoryAllocatorScope test_allocator_scope(isolate, &failing_allocator);
   MemoryAllocator* memory_allocator = test_allocator_scope.allocator();
   OldSpace faked_space(heap);
   NormalPage* page = memory_allocator->AllocatePage(

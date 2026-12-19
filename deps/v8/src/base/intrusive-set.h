@@ -50,6 +50,8 @@ class IntrusiveSet {
                                  IntrusiveSetIndex&>);
   }
 
+  bool empty() const { return elements_.empty(); }
+
   bool Contains(T x) const { return Index(x) != IntrusiveSetIndex::kNotInSet; }
 
   // Adding elements while iterating is allowed.

@@ -303,7 +303,6 @@ class V8_EXPORT_PRIVATE Debug {
                      int* source_position);
   void ClearBreakPoint(DirectHandle<BreakPoint> break_point);
   void ChangeBreakOnException(ExceptionBreakType type, bool enable);
-  bool IsBreakOnException(ExceptionBreakType type);
 
   void SetTerminateOnResume();
 
@@ -339,17 +338,18 @@ class V8_EXPORT_PRIVATE Debug {
   void PrepareStepInSuspendedGenerator();
   void PrepareStepOnThrow();
   void ClearStepping();
+  // `inlined_frame_index` is an index into `frame->Summarize().frames`
+  // (converted internally via `FrameSummaries::GetJSFrameIndex`).
   void PrepareRestartFrame(JavaScriptFrame* frame, int inlined_frame_index);
 
   void SetBreakOnNextFunctionCall();
   void ClearBreakOnNextFunctionCall();
 
-  void DiscardBaselineCode(Tagged<SharedFunctionInfo> shared);
+  void DiscardBaselineCode(DirectHandle<SharedFunctionInfo> shared);
   void DiscardAllBaselineCode();
 
   void DeoptimizeFunction(DirectHandle<SharedFunctionInfo> shared);
-  void PrepareFunctionForDebugExecution(
-      DirectHandle<SharedFunctionInfo> shared);
+  void PrepareFunctionForDebugExecution(DirectHandle<DebugInfo> debug_info);
   void InstallDebugBreakTrampoline();
   bool GetPossibleBreakpoints(Handle<Script> script, int start_position,
                               int end_position, bool restrict_to_function,
@@ -360,14 +360,18 @@ class V8_EXPORT_PRIVATE Debug {
   bool IsBlackboxed(DirectHandle<SharedFunctionInfo> shared);
   bool ShouldBeSkipped();
   bool ShouldEnterFunction(DirectHandle<SharedFunctionInfo> shared);
+  bool IsTargetStepFrame(int frame_count,
+                         DirectHandle<SharedFunctionInfo> shared);
 
   bool CanBreakAtEntry(DirectHandle<SharedFunctionInfo> shared);
 
   void SetDebugDelegate(debug::DebugDelegate* delegate);
 
-  // Returns whether the operation succeeded.
-  bool EnsureBreakInfo(Handle<SharedFunctionInfo> shared);
-  bool CreateBreakInfo(DirectHandle<SharedFunctionInfo> shared);
+  // Returns whether the operation succeeded and returns the debug info.
+  MaybeHandle<DebugInfo> EnsureBreakInfo(Handle<SharedFunctionInfo> shared);
+  MaybeHandle<DebugInfo> CreateBreakInfo(
+      DirectHandle<SharedFunctionInfo> shared,
+      MaybeHandle<DebugInfo> maybe_debug_info = {});
   Handle<DebugInfo> GetOrCreateDebugInfo(
       DirectHandle<SharedFunctionInfo> shared);
 
@@ -381,7 +385,8 @@ class V8_EXPORT_PRIVATE Debug {
 
   Handle<SharedFunctionInfo> FindClosestSharedFunctionInfoFromPosition(
       int position, Handle<Script> script,
-      Handle<SharedFunctionInfo> outer_shared);
+      Handle<SharedFunctionInfo> outer_shared,
+      Handle<DebugInfo> outer_debug_info);
 
   bool FindSharedFunctionInfosIntersectingRange(
       Handle<Script> script, int start_position, int end_position,
@@ -445,6 +450,7 @@ class V8_EXPORT_PRIVATE Debug {
   inline bool needs_check_on_function_call() const {
     return hook_on_function_call_;
   }
+  bool IsResumeGeneratorCheckFlagConsistent() const;
 
   void set_break_points_active(bool v) { break_points_active_ = v; }
   bool break_points_active() const { return break_points_active_; }
@@ -553,6 +559,7 @@ class V8_EXPORT_PRIVATE Debug {
   void UpdateDebugInfosForExecutionMode();
   void UpdateState();
   void UpdateHookOnFunctionCall();
+  void UpdateResumeGeneratorCheckFlag();
   void Unload();
 
   // Return the number of virtual frames below debugger entry.
@@ -563,9 +570,8 @@ class V8_EXPORT_PRIVATE Debug {
            isolate_->debug_execution_mode() == DebugInfo::kSideEffects;
   }
 
-  void clear_suspended_generator() {
-    thread_local_.suspended_generator_ = Smi::zero();
-  }
+  void set_suspended_generator(Tagged<JSGeneratorObject> generator);
+  void clear_suspended_generator();
 
   bool has_suspended_generator() const {
     return thread_local_.suspended_generator_ != Smi::zero();
@@ -641,7 +647,7 @@ class V8_EXPORT_PRIVATE Debug {
 
   // Debugger is active, i.e. there is a debug event listener attached.
   // This field is atomic because background compilation jobs can read it
-  // through Isolate::NeedsDetailedOptimizedCodeLineInfo.
+  // through Isolate::NeedsSourcePositionTables.
   std::atomic<bool> is_active_;
   // Debugger needs to be notified on every new function call.
   // Used for stepping and read-only checks
@@ -728,10 +734,10 @@ class V8_EXPORT_PRIVATE Debug {
     // instead of any potential catch handler.
     StackFrameId restart_frame_id_;
 
-    // If `restart_frame_id_` is an optimized frame, then this index denotes
-    // which of the inlined frames we actually want to restart. The
-    // deoptimizer uses the info to materialize and drop execution into the
-    // right frame.
+    // If `restart_frame_id_` is an optimized frame, then this JS-frame index
+    // (as returned by `FrameSummaries::GetJSFrameIndex`) denotes which of the
+    // inlined JavaScript frames we actually want to restart. The deoptimizer
+    // uses the info to materialize and drop execution into the right frame.
     int restart_inline_frame_index_;
 
     // If the most recent breakpoint did not result in a break because its

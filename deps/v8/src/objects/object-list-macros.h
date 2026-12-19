@@ -34,12 +34,14 @@ namespace internal {
 // TODO(jgruber): Extend this list. There's more we can move here from
 // HEAP_OBJECT_ORDINARY_TYPE_LIST.
 // TODO(jgruber): Consider merging this file with objects-definitions.h.
-#define SIMPLE_HEAP_OBJECT_LIST_GENERATOR(APPLY, V)                      \
+#define SIMPLE_DATA_ONLY_HEAP_OBJECT_LIST_GENERATOR(APPLY, V) \
+  APPLY(V, ByteArray, BYTE_ARRAY)                             \
+  APPLY(V, FixedDoubleArray, FIXED_DOUBLE_ARRAY)
+
+#define SIMPLE_POINTER_HEAP_OBJECT_LIST_GENERATOR(APPLY, V)              \
   APPLY(V, ArrayList, ARRAY_LIST)                                        \
-  APPLY(V, ByteArray, BYTE_ARRAY)                                        \
   APPLY(V, ClosureFeedbackCellArray, CLOSURE_FEEDBACK_CELL_ARRAY)        \
   APPLY(V, FixedArray, FIXED_ARRAY)                                      \
-  APPLY(V, FixedDoubleArray, FIXED_DOUBLE_ARRAY)                         \
   APPLY(V, ObjectBoilerplateDescription, OBJECT_BOILERPLATE_DESCRIPTION) \
   APPLY(V, RegExpMatchInfo, REG_EXP_MATCH_INFO)                          \
   APPLY(V, ScriptContextTable, SCRIPT_CONTEXT_TABLE)                     \
@@ -48,10 +50,19 @@ namespace internal {
   APPLY(V, WeakFixedArray, WEAK_FIXED_ARRAY)                             \
   APPLY(V, WeakHomomorphicFixedArray, WEAK_HOMOMORPHIC_FIXED_ARRAY)
 
+#define SIMPLE_HEAP_OBJECT_LIST_GENERATOR(APPLY, V)     \
+  SIMPLE_DATA_ONLY_HEAP_OBJECT_LIST_GENERATOR(APPLY, V) \
+  SIMPLE_POINTER_HEAP_OBJECT_LIST_GENERATOR(APPLY, V)
+
 // The SIMPLE_HEAP_OBJECT_LIST1 format is:
 //   V(TypeCamelCase)
 //
 #define SIMPLE_HEAP_OBJECT_LIST1_ADAPTER(V, Name, NAME) V(Name)
+#define SIMPLE_DATA_ONLY_HEAP_OBJECT_LIST1(V)  \
+  SIMPLE_DATA_ONLY_HEAP_OBJECT_LIST_GENERATOR( \
+      SIMPLE_HEAP_OBJECT_LIST1_ADAPTER, V)
+#define SIMPLE_POINTER_HEAP_OBJECT_LIST1(V) \
+  SIMPLE_POINTER_HEAP_OBJECT_LIST_GENERATOR(SIMPLE_HEAP_OBJECT_LIST1_ADAPTER, V)
 #define SIMPLE_HEAP_OBJECT_LIST1(V) \
   SIMPLE_HEAP_OBJECT_LIST_GENERATOR(SIMPLE_HEAP_OBJECT_LIST1_ADAPTER, V)
 
@@ -89,7 +100,6 @@ namespace internal {
   V(ScriptContextTable)                       \
   V(SeqString)                                \
   V(SloppyArgumentsElements)                  \
-  V(SwissNameDictionary)                      \
   V(ThinString)                               \
   V(TrustedByteArray)                         \
   V(TrustedFixedArray)                        \
@@ -127,7 +137,6 @@ namespace internal {
   V(DescriptorArray)                            \
   V(DictionaryTemplateInfo)                     \
   V(DoubleStringCache)                          \
-  V(EmbedderDataArray)                          \
   V(EphemeronHashTable)                         \
   V(ExternalOneByteString)                      \
   V(ExternalString)                             \
@@ -184,6 +193,8 @@ namespace internal {
   V(JSIteratorConcatHelper)                     \
   V(JSIteratorZipHelper)                        \
   V(JSIteratorZipKeyedHelper)                   \
+  V(JSIteratorChunksHelper)                     \
+  V(JSIteratorWindowsHelper)                    \
   V(JSMap)                                      \
   V(JSMapIterator)                              \
   V(JSMessageObject)                            \
@@ -215,7 +226,6 @@ namespace internal {
   V(JSWrappedFunction)                          \
   V(LoadHandler)                                \
   V(Map)                                        \
-  V(MegaDomHandler)                             \
   V(Module)                                     \
   V(Microtask)                                  \
   V(Name)                                       \
@@ -258,7 +268,6 @@ namespace internal {
   V(StringSet)                                  \
   V(RegisteredSymbolTable)                      \
   V(Struct)                                     \
-  V(SwissNameDictionary)                        \
   V(Symbol)                                     \
   V(SyntheticModule)                            \
   V(TemplateInfo)                               \

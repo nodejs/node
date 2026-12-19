@@ -80,7 +80,6 @@ int InstructionScheduler::GetTargetInstructionFlags(
     case kS390_Mod64:
     case kS390_ModU32:
     case kS390_ModU64:
-    case kS390_ModDouble:
     case kS390_Neg32:
     case kS390_Neg64:
     case kS390_NegDouble:
@@ -414,6 +413,7 @@ int InstructionScheduler::GetTargetInstructionFlags(
     case kS390_StoreFloat32:
     case kS390_StoreDouble:
     case kS390_StoreSimd128:
+    case kS390_ModDouble:
     case kS390_StoreCompressTagged:
     case kS390_Push:
     case kS390_PushFrame:

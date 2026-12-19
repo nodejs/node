@@ -205,6 +205,13 @@ class V8_EXPORT_PRIVATE BytecodeArrayIterator {
   // bytecode is not a switch.
   JumpTableTargetOffsets GetJumpTableTargetOffsets() const;
 
+  // Returns the bytecode offset of the ResumeGenerator bytecode corresponding
+  // to |suspend_id| by looking it up in the leading SwitchOnGeneratorState
+  // jump table. |bytecode_array| must be the uninstrumented original bytecode
+  // (SharedFunctionInfo::GetBytecodeArray), not DebugBytecodeArray.
+  static int GetGeneratorResumeOffset(Tagged<BytecodeArray> bytecode_array,
+                                      int suspend_id);
+
   // Returns the absolute offset of the bytecode at the given relative offset
   // from the current bytecode.
   int GetAbsoluteOffset(int relative_offset) const;

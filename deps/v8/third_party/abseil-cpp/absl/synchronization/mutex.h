@@ -76,6 +76,10 @@
 #include "absl/synchronization/internal/per_thread_sem.h"
 #include "absl/time/time.h"
 
+namespace rust_toolchain_internal {
+class MutexRwLockAccess;
+}  // namespace rust_toolchain_internal
+
 namespace absl {
 ABSL_NAMESPACE_BEGIN
 
@@ -83,6 +87,8 @@ class Condition;
 struct SynchWaitParams;
 
 namespace synchronization_internal {
+
+class MutexTestPeer;
 
 template <typename T, typename = void>
 struct HasConstMemberCallOperator : std::false_type {};
@@ -562,6 +568,7 @@ class ABSL_LOCKABLE ABSL_ATTRIBUTE_WARN_UNUSED Mutex {
   ABSL_ATTRIBUTE_COLD void LockSlow(MuHow absl_nonnull how,
                                     const Condition* absl_nullable cond,
                                     int flags);
+  void LockSlowWithSpinning();
   // slow path release
   ABSL_ATTRIBUTE_COLD void UnlockSlow(SynchWaitParams* absl_nullable waitp);
   // TryLock slow path.
@@ -586,6 +593,13 @@ class ABSL_LOCKABLE ABSL_ATTRIBUTE_WARN_UNUSED Mutex {
   void Trans(MuHow absl_nonnull how);  // used for CondVar->Mutex transfer
   void Fer(base_internal::PerThreadSynch* absl_nonnull
                w);  // used for CondVar->Mutex transfer
+
+  // Like `try_lock_shared()`, but retries unboundedly on reader-only CAS
+  // contention instead of failing after 5 attempts. Returns `false` only if a
+  // writer holds this mutex or threads are waiting on it.
+  [[nodiscard]] bool TryLockSharedLooping() ABSL_SHARED_TRYLOCK_FUNCTION(true);
+  friend class ::rust_toolchain_internal::MutexRwLockAccess;
+  friend class synchronization_internal::MutexTestPeer;
 
   // Catch the error of writing Mutex when intending MutexLock.
   explicit Mutex(const volatile Mutex* absl_nullable /*ignored*/) {}

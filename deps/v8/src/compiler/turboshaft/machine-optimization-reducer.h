@@ -1764,13 +1764,28 @@ class MachineOptimizationReducer : public Next {
           UNREACHABLE();
       }
     }
-    if (rep == RegisterRepresentation::Float64() &&
-        IsFloat32ConvertedToFloat64(left) &&
-        IsFloat32ConvertedToFloat64(right)) {
-      return __ Comparison(
-          UndoFloat32ToFloat64Conversion(V<Float64>::Cast(left)),
-          UndoFloat32ToFloat64Conversion(V<Float64>::Cast(right)), kind,
-          RegisterRepresentation::Float32());
+    if (rep == RegisterRepresentation::Float64()) {
+      if (IsFloat32ConvertedToFloat64(left) &&
+          IsFloat32ConvertedToFloat64(right)) {
+        return __ Comparison(
+            UndoFloat32ToFloat64Conversion(V<Float64>::Cast(left)),
+            UndoFloat32ToFloat64Conversion(V<Float64>::Cast(right)), kind,
+            RegisterRepresentation::Float32());
+      }
+      if (bool is_signed;
+          AreWord32ConvertedToFloat64(left, right, &is_signed)) {
+        V<Word32> left_w32 =
+            UndoWord32ToFloat64Conversion(V<Float64>::Cast(left));
+        V<Word32> right_w32 =
+            UndoWord32ToFloat64Conversion(V<Float64>::Cast(right));
+        if (kind == ComparisonOp::Kind::kSignedLessThan) {
+          return is_signed ? __ Int32LessThan(left_w32, right_w32)
+                           : __ Uint32LessThan(left_w32, right_w32);
+        }
+        DCHECK_EQ(kind, ComparisonOp::Kind::kSignedLessThanOrEqual);
+        return is_signed ? __ Int32LessThanOrEqual(left_w32, right_w32)
+                         : __ Uint32LessThanOrEqual(left_w32, right_w32);
+      }
     }
     if (rep.IsWord()) {
       WordRepresentation rep_w{rep};
@@ -1936,12 +1951,10 @@ class MachineOptimizationReducer : public Next {
         amount = amount & (rep.bit_width() - 1);
         switch (kind) {
           case Kind::kShiftRightArithmeticShiftOutZeros:
-            if (base::bits::CountTrailingZeros(c_signed) < amount) {
-              // This assumes that we never hoist operations to before their
-              // original place in the control flow.
-              __ Unreachable();
-              return V<Word>::Invalid();
-            }
+            // ShiftOp has pure OpEffects() and may be hoisted above the branch
+            // that established the zero-bits invariant (e.g., by
+            // IfElseCascadeToSwitchReducer), so shifting out non-zero bits here
+            // must fold as an arithmetic shift rather than Unreachable().
             [[fallthrough]];
           case Kind::kShiftRightArithmetic:
             switch (rep.value()) {
@@ -2233,20 +2246,19 @@ class MachineOptimizationReducer : public Next {
 
   V<None> REDUCE(Store)(OpIndex base_idx, OptionalOpIndex index, OpIndex value,
                         StoreOp::Kind kind, MemoryRepresentation stored_rep,
-                        WriteBarrierKind write_barrier,
-                        std::optional<AtomicMemoryOrder> memory_order,
-                        int32_t offset, uint8_t element_scale,
+                        WriteBarrierKind write_barrier, int32_t offset,
+                        uint8_t element_scale,
                         bool maybe_initializing_or_transitioning,
                         TrustedPointerTag maybe_trusted_pointer_tag) {
     LABEL_BLOCK(no_change) {
-      return Next::ReduceStore(
-          base_idx, index, value, kind, stored_rep, write_barrier, memory_order,
-          offset, element_scale, maybe_initializing_or_transitioning,
-          maybe_trusted_pointer_tag);
+      return Next::ReduceStore(base_idx, index, value, kind, stored_rep,
+                               write_barrier, offset, element_scale,
+                               maybe_initializing_or_transitioning,
+                               maybe_trusted_pointer_tag);
     }
     if (ShouldSkipOptimizationStep()) goto no_change;
 #if V8_TARGET_ARCH_32_BIT
-    if (kind.is_atomic && stored_rep.SizeInBytes() == 8) {
+    if (kind.is_atomic() && stored_rep.SizeInBytes() == 8) {
       // AtomicWord32PairOp (as used by Int64Lowering) cannot handle
       // element_scale != 0 currently.
       // TODO(jkummerow): Add support for element_scale in AtomicWord32PairOp.
@@ -2289,15 +2301,15 @@ class MachineOptimizationReducer : public Next {
       index = base.right();
       // We go through the Store stack again, which might merge {index} into
       // {offset}, or just do other optimizations on this Store.
-      __ Store(base_idx, index, value, kind, stored_rep, write_barrier,
-               memory_order, offset, element_scale,
-               maybe_initializing_or_transitioning, maybe_trusted_pointer_tag);
+      __ Store(base_idx, index, value, kind, stored_rep, write_barrier, offset,
+               element_scale, maybe_initializing_or_transitioning,
+               maybe_trusted_pointer_tag);
 
       return V<None>::Invalid();
     }
 
     return Next::ReduceStore(base_idx, index, value, kind, stored_rep,
-                             write_barrier, memory_order, offset, element_scale,
+                             write_barrier, offset, element_scale,
                              maybe_initializing_or_transitioning,
                              maybe_trusted_pointer_tag);
   }
@@ -2305,14 +2317,14 @@ class MachineOptimizationReducer : public Next {
   OpIndex REDUCE(Load)(OpIndex base_idx, OptionalOpIndex index,
                        LoadOp::Kind kind, MemoryRepresentation loaded_rep,
                        RegisterRepresentation result_rep, int32_t offset,
-                       uint8_t element_scale) {
+                       uint8_t element_scale, GCReordering gc_reordering) {
     LABEL_BLOCK(no_change) {
       return Next::ReduceLoad(base_idx, index, kind, loaded_rep, result_rep,
-                              offset, element_scale);
+                              offset, element_scale, gc_reordering);
     }
     if (ShouldSkipOptimizationStep()) goto no_change;
 #if V8_TARGET_ARCH_32_BIT
-    if (kind.is_atomic && loaded_rep.SizeInBytes() == 8) {
+    if (kind.is_atomic() && loaded_rep.SizeInBytes() == 8) {
       // AtomicWord32PairOp (as used by Int64Lowering) cannot handle
       // element_scale != 0 currently.
       // TODO(jkummerow): Add support for element_scale in AtomicWord32PairOp.
@@ -2335,7 +2347,7 @@ class MachineOptimizationReducer : public Next {
       break;
     }
 
-    if (kind.tagged_base && !kind.is_atomic && !index.valid()) {
+    if (kind.tagged_base && !kind.is_atomic() && !index.valid()) {
       if (const ConstantOp* base = matcher_.TryCast<ConstantOp>(base_idx);
           base != nullptr &&
           base->kind == any_of(ConstantOp::Kind::kHeapObject,
@@ -2348,7 +2360,7 @@ class MachineOptimizationReducer : public Next {
           // HeapObject, so unparking the JSHeapBroker here rather than before
           // the optimization pass itself it probably more efficient.
 
-          TurboshaftPipelineKind pkind = __ data() -> pipeline_kind();
+          TurboshaftPipelineKind pkind = __ data()->pipeline_kind();
           USE(pkind);
           DCHECK_IMPLIES(pkind != TurboshaftPipelineKind::kCSA &&
                              pkind != TurboshaftPipelineKind::kTSABuiltin,
@@ -2365,7 +2377,7 @@ class MachineOptimizationReducer : public Next {
         if (offset == offsetof(String, length_) &&
             loaded_rep == MemoryRepresentation::Uint32()) {
           DCHECK_EQ(result_rep, RegisterRepresentation::Word32());
-          TurboshaftPipelineKind pkind = __ data() -> pipeline_kind();
+          TurboshaftPipelineKind pkind = __ data()->pipeline_kind();
           USE(pkind);
           DCHECK_IMPLIES(pkind != TurboshaftPipelineKind::kCSA &&
                              pkind != TurboshaftPipelineKind::kTSABuiltin,
@@ -2399,11 +2411,11 @@ class MachineOptimizationReducer : public Next {
       // We go through the Load stack again, which might merge {index} into
       // {offset}, or just do other optimizations on this Load.
       return __ Load(base_idx, index, kind, loaded_rep, result_rep, offset,
-                     element_scale);
+                     element_scale, gc_reordering);
     }
 
     return Next::ReduceLoad(base_idx, index, kind, loaded_rep, result_rep,
-                            offset, element_scale);
+                            offset, element_scale, gc_reordering);
   }
 
 #if V8_ENABLE_WEBASSEMBLY
@@ -2496,6 +2508,11 @@ class MachineOptimizationReducer : public Next {
         break;
     }
 
+    // The extract instruction must use the same lane type as every add,
+    // otherwise we'll generate a mis-matched reduce.
+    MachineRepresentation rep = Simd128ExtractLaneOp::element_rep(kind);
+    if (binop->input_element_rep() != rep) goto no_change;
+
     auto MatchShuffle =
         [this](V<Simd128> maybe_shuffle) -> const Simd128ShuffleOp* {
       if (const Simd128ShuffleOp* shuffle =
@@ -2569,7 +2586,6 @@ class MachineOptimizationReducer : public Next {
     // Reverse so that they're in execution order, just for readability.
     std::reverse(shuffles.begin(), shuffles.end());
     V<Simd128> reduce_input = shuffles.front()->left();
-    MachineRepresentation rep = Simd128ExtractLaneOp::element_rep(kind);
     switch (rep) {
       default:
         goto no_change;
@@ -2676,6 +2692,39 @@ class MachineOptimizationReducer : public Next {
 #endif  // V8_ENABLE_WEBASSEMBLY
 
  private:
+  // Attempts to constant-fold equality between two HeapObject constants.
+  // Returns std::nullopt if the operands are not HeapConstants or if their
+  // runtime pointer equality is not yet fixed (e.g., non-internalized Strings
+  // that may be internalized and shortcutted by GC).
+  std::optional<bool> TryCompareEqualHeapConstants(V<Any> left, V<Any> right) {
+    Handle<HeapObject> o1, o2;
+    if (!matcher_.MatchHeapConstant(left, &o1) ||
+        !matcher_.MatchHeapConstant(right, &o2)) {
+      return std::nullopt;
+    }
+    if (o1.address() == o2.address()) return true;
+    UnparkedScopeIfNeeded unparked(broker);
+    AllowHandleDereference allow_handle_dereference;
+    DisallowGarbageCollection no_gc;
+    DCHECK_IMPLIES(broker, broker->IsCanonicalHandle(o1));
+    DCHECK_IMPLIES(broker, broker->IsCanonicalHandle(o2));
+    Tagged<HeapObject> obj1 = *o1;
+    Tagged<HeapObject> obj2 = *o2;
+    // Even with canonical handles, two distinct handle slots can refer to the
+    // same HeapObject if one started as a non-internalized String (or
+    // ConsString) and was later shortcutted by GC during a safepoint.
+    if (obj1 == obj2) return true;
+    if (IsString(obj1) && IsString(obj2)) {
+      // If both strings are already internalized, they are unique in the string
+      // table and can never become equal. Otherwise, at least one might be
+      // internalized into a ThinString and shortcutted by GC to the other.
+      if (!IsInternalizedString(obj1) || !IsInternalizedString(obj2)) {
+        return std::nullopt;
+      }
+    }
+    return false;
+  }
+
   V<Word32> ReduceCompareEqual(V<Any> left, V<Any> right,
                                RegisterRepresentation rep) {
     if (left == right && !rep.IsFloat()) {
@@ -2700,13 +2749,9 @@ class MachineOptimizationReducer : public Next {
                                      right, WordRepresentation(rep), &k2)) {
               return __ Word32Constant(k1 == k2);
             }
-            if (Handle<HeapObject> o1, o2;
-                matcher_.MatchHeapConstant(left, &o1) &&
-                matcher_.MatchHeapConstant(right, &o2)) {
-              UnparkedScopeIfNeeded unparked(broker);
-              DCHECK_IMPLIES(broker, broker->IsCanonicalHandle(o1));
-              DCHECK_IMPLIES(broker, broker->IsCanonicalHandle(o2));
-              return __ Word32Constant(o1.address() == o2.address());
+            if (std::optional<bool> result =
+                    TryCompareEqualHeapConstants(left, right)) {
+              return __ Word32Constant(*result);
             }
             break;
           }
@@ -2725,23 +2770,9 @@ class MachineOptimizationReducer : public Next {
             break;
           }
           case RegisterRepresentation::Tagged(): {
-            if (Handle<HeapObject> o1, o2;
-                matcher_.MatchHeapConstant(left, &o1) &&
-                matcher_.MatchHeapConstant(right, &o2)) {
-              UnparkedScopeIfNeeded unparked(broker);
-              DCHECK_IMPLIES(broker, broker->IsCanonicalHandle(o1));
-              DCHECK_IMPLIES(broker, broker->IsCanonicalHandle(o2));
-              if (IsString(*o1) && IsString(*o2)) {
-                // If handles refer to the same object, we can eliminate the
-                // check.
-                if (o1.address() == o2.address()) return __ Word32Constant(1);
-                // But if they are different, we cannot eliminate the
-                // comparison, because the objects might be different now, but
-                // if they contain the same content, they might be internalized
-                // to the same object eventually.
-                break;
-              }
-              return __ Word32Constant(o1.address() == o2.address());
+            if (std::optional<bool> result =
+                    TryCompareEqualHeapConstants(left, right)) {
+              return __ Word32Constant(*result);
             }
             if ((TryMatchHeapObject(left) &&
                  matcher_.Is<Opmask::kSmiConstant>(right)) ||
@@ -2758,6 +2789,14 @@ class MachineOptimizationReducer : public Next {
       }
       if (rep.IsWord()) {
         WordRepresentation rep_w{rep};
+        // (x == 0) == 0  =>  x  if x is 0 or 1
+        if (rep_w == WordRepresentation::Word32() &&
+            matcher_.MatchZero(right)) {
+          if (V<Word32> x, zero; matcher_.MatchEqual(left, &x, &zero) &&
+                                 matcher_.MatchZero(zero) && IsBit(x)) {
+            return x;
+          }
+        }
         // x - y == 0  =>  x == y
         if (V<Word> x, y; matcher_.MatchWordSub(left, &x, &y, rep_w) &&
                           matcher_.MatchZero(right)) {
@@ -2799,6 +2838,18 @@ class MachineOptimizationReducer : public Next {
                 rep_w);
           }
         }
+        {
+          // (x >> y) == 0  =>  x == 0   if shift only shifts out zeros.
+          // Only perform the transformation if the shift is not used yet, to
+          // avoid keeping both the shift and x alive.
+          if (const ShiftOp* shift =
+                  matcher_.TryCast<Opmask::kShiftRightArithmeticShiftOutZeros>(
+                      left);
+              shift && shift->rep == rep_w && matcher_.MatchZero(right) &&
+              shift->saturated_use_count.Is(0)) {
+            return __ Equal(shift->left(), right, rep_w);
+          }
+        }
         // Map 64bit to 32bit equals.
         if (rep_w == WordRepresentation::Word64()) {
           std::optional<bool> left_sign_extended;
@@ -2814,6 +2865,14 @@ class MachineOptimizationReducer : public Next {
           }
         }
       }
+    }
+    if (bool is_signed; rep == RegisterRepresentation::Float64() &&
+                        AreWord32ConvertedToFloat64(left, right, &is_signed)) {
+      V<Word32> left_w32 =
+          UndoWord32ToFloat64Conversion(V<Float64>::Cast(left));
+      V<Word32> right_w32 =
+          UndoWord32ToFloat64Conversion(V<Float64>::Cast(right));
+      return __ Word32Equal(left_w32, right_w32);
     }
     return Next::ReduceComparison(left, right, ComparisonOp::Kind::kEqual, rep);
   }
@@ -2951,7 +3010,78 @@ class MachineOptimizationReducer : public Next {
     UNREACHABLE();
   }
 
-  bool IsBit(V<Word> value) { return matcher_.Is<ComparisonOp>(value); }
+  // How a Word32 value converted to Float64 has to be compared. kEither is
+  // for constants that are both an int32 and a uint32.
+  enum class Word32Signedness { kSigned, kUnsigned, kEither };
+
+  bool IsWord32ConvertedToFloat64(V<Any> value,
+                                  Word32Signedness* signedness = nullptr) {
+    if (const ChangeOp* change_op = matcher_.TryCast<ChangeOp>(value)) {
+      if (change_op->from == RegisterRepresentation::Word32() &&
+          change_op->to == RegisterRepresentation::Float64()) {
+        if (change_op->kind == ChangeOp::Kind::kSignedToFloat) {
+          if (signedness) *signedness = Word32Signedness::kSigned;
+          return true;
+        } else if (change_op->kind == ChangeOp::Kind::kUnsignedToFloat) {
+          if (signedness) *signedness = Word32Signedness::kUnsigned;
+          return true;
+        }
+      }
+      return false;
+    }
+    if (double c; matcher_.MatchFloat64Constant(value, &c) && c >= kMinInt &&
+                  c <= kMaxUInt32 &&
+                  static_cast<double>(static_cast<int64_t>(c)) == c) {
+      if (signedness) {
+        *signedness = c < 0          ? Word32Signedness::kSigned
+                      : c <= kMaxInt ? Word32Signedness::kEither
+                                     : Word32Signedness::kUnsigned;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // Returns false if {left} and {right} need different comparisons.
+  bool AreWord32ConvertedToFloat64(V<Any> left, V<Any> right, bool* is_signed) {
+    Word32Signedness left_signedness, right_signedness;
+    if (!IsWord32ConvertedToFloat64(left, &left_signedness) ||
+        !IsWord32ConvertedToFloat64(right, &right_signedness)) {
+      return false;
+    }
+    Word32Signedness signedness = left_signedness == Word32Signedness::kEither
+                                      ? right_signedness
+                                      : left_signedness;
+    if (right_signedness != Word32Signedness::kEither &&
+        right_signedness != signedness) {
+      return false;
+    }
+    *is_signed = signedness != Word32Signedness::kUnsigned;
+    return true;
+  }
+
+  V<Word32> UndoWord32ToFloat64Conversion(V<Float64> value) {
+    DCHECK(IsWord32ConvertedToFloat64(value));
+    if (const ChangeOp* change_op = matcher_.TryCast<ChangeOp>(value)) {
+      return change_op->input<Word32>();
+    }
+    double c = matcher_.Cast<ConstantOp>(value).float64().get_scalar();
+    return __ Word32Constant(static_cast<uint32_t>(static_cast<int64_t>(c)));
+  }
+
+  bool IsBit(V<Word> value) {
+    if (matcher_.Is<ComparisonOp>(value) ||
+        matcher_.Is<Float64SameValueOp>(value) ||
+        matcher_.Is<FloatIsOp>(value)) {
+      return true;
+    }
+#if V8_ENABLE_WEBASSEMBLY
+    if (matcher_.Is<WasmTypeCheckOp>(value) || matcher_.Is<IsNullOp>(value)) {
+      return true;
+    }
+#endif
+    return false;
+  }
 
   bool IsInt8(V<Word> value) {
     if (auto* op = matcher_.TryCast<LoadOp>(value)) {
@@ -3060,15 +3190,13 @@ class MachineOptimizationReducer : public Next {
         if (left_shift_amount == right_shift_amount) {
           return left_shift_input;
         } else if (left_shift_amount < right_shift_amount) {
-          V<Word32> shift_amount =
-              __ Word32Constant(right_shift_amount - left_shift_amount);
-          return __ Shift(left_shift_input, shift_amount, right_shift_kind,
-                          value_rep);
+          return __ Shift(left_shift_input,
+                          right_shift_amount - left_shift_amount,
+                          right_shift_kind, value_rep);
         } else if (left_shift_amount > right_shift_amount) {
-          V<Word32> shift_amount =
-              __ Word32Constant(left_shift_amount - right_shift_amount);
-          return __ Shift(left_shift_input, shift_amount,
-                          ShiftOp::Kind::kShiftLeft, value_rep);
+          return __ ShiftLeft(left_shift_input,
+                              left_shift_amount - right_shift_amount,
+                              value_rep);
         }
       }
     }
@@ -3231,6 +3359,18 @@ class MachineOptimizationReducer : public Next {
           continue;
         }
       }
+      // (x >> y) != 0  =>  x != 0   if shift only shifts out zeros.
+      // Only perform the transformation if the shift is not used yet, to avoid
+      // keeping both the shift and x alive.
+      if (const ShiftOp* shift =
+              matcher_
+                  .TryCast<Opmask::kWord32ShiftRightArithmeticShiftOutZeros>(
+                      condition);
+          shift && shift->saturated_use_count.Is(0)) {
+        reduced = true;
+        condition = shift->left<Word32>();
+        continue;
+      }
       // (x >> k1) & k2   =>   x & (k2 << k1)
       {
         V<Word32> shift, k2_index, x;
@@ -3314,7 +3454,7 @@ class MachineOptimizationReducer : public Next {
     return base::bits::CountLeadingSignBits(c) - (64 - rep.bit_width());
   }
 
-  JSHeapBroker* broker = __ data() -> broker();
+  JSHeapBroker* broker = __ data()->broker();
   const OperationMatcher& matcher_ = __ matcher();
   // TODO(victorgomes): This also applies to JS. The bit patterns for `the_hole`
   // and `undefined` are signalling NaNs. Optimizing away an arithmetic
@@ -3325,7 +3465,7 @@ class MachineOptimizationReducer : public Next {
   static constexpr bool signalling_nan_possible = true;
 #if V8_ENABLE_WEBASSEMBLY
   // Only wasm needs NaNs to be deterministic.
-  const bool ensure_deterministic_nan = __ data() -> is_wasm();
+  const bool ensure_deterministic_nan = __ data()->is_wasm();
 #else
   static constexpr bool ensure_deterministic_nan = false;
 #endif  // V8_ENABLE_WEBASSEMBLY

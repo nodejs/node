@@ -123,6 +123,9 @@ REDLINE_TUNABLE(kClassMemberPrivateUseChance,
                 "generators.ClassDecl.private_use_chance", 0.5, 0, 1,
                 "probability that a getter returns, or a method or setter "
                 "stores to, a private field of this when the class has one");
+REDLINE_TUNABLE(kClassMemberMethodThisCtorChance,
+                "generators.ClassDecl.method_this_ctor_chance", 0.2, 0, 1,
+                "probability that a class method reads this.constructor");
 
 namespace {
 
@@ -289,8 +292,16 @@ Node* BuildMember(GenContext& ctx, CodeGen& cg,
       int np = static_cast<int>(r.Range(0, settings.method_max_params));
       std::vector<Expression*> params = cg.Parameters(nested, np);
       CodeGen inner(nested);
-      Statements body = inner.Body(
+      Statements body;
+      std::string_view this_ctor_var;
+      if (r.Chance(kClassMemberMethodThisCtorChance())) {
+        this_ctor_var = ctx.builder.FreshName("tc");
+        body.push_back(mk::Const(t, this_ctor_var,
+                                 mk::Member(t, mk::This(t), "constructor")));
+      }
+      Statements more = inner.Body(
           nested, 1 + r.SmallCount(settings.method_max_statements - 1));
+      body.insert(body.end(), more.begin(), more.end());
       if (r.Chance(settings.method_this_store_chance)) {
         if (Statement* s = ThisStore(ctx, inner, plan, m.is_static,
                                      inner.Value(JsType::kUnknown, 1))) {
@@ -300,9 +311,12 @@ Node* BuildMember(GenContext& ctx, CodeGen& cg,
       if (settings.has_super_class && r.Chance(settings.super_call_chance)) {
         SuperMethodCall(nested, inner, &body);
       }
-      body.push_back(mk::Return(t, r.Coin()
-                                       ? static_cast<Expression*>(mk::This(t))
-                                       : inner.Value(JsType::kUnknown, 1)));
+      Expression* ret_val =
+          !this_ctor_var.empty() && r.Coin()
+              ? static_cast<Expression*>(mk::Id(t, this_ctor_var))
+              : (r.Coin() ? static_cast<Expression*>(mk::This(t))
+                          : inner.Value(JsType::kUnknown, 1));
+      body.push_back(mk::Return(t, ret_val));
       FunctionExpression* fn =
           mk::Function(t, "", {}, std::move(body), nested.syntax.in_async,
                        nested.syntax.in_generator);
@@ -637,7 +651,10 @@ void RecordKeys(GenContext& ctx, std::string_view name,
   if (keys.empty()) {
     return;
   }
-  std::vector<KnownKey>& recorded = ctx.builder.RecordInfo(name).keys;
+  const Variable* v = ctx.FindVisible(name);
+  std::vector<KnownKey>& recorded =
+      (v != nullptr ? ctx.builder.RecordInfo(*v) : ctx.builder.RecordInfo(name))
+          .keys;
   for (const KnownKey& key : keys) {
     AddKnownKey(&recorded, key);
   }
@@ -653,13 +670,13 @@ void RecordDeclaredKeys(GenContext& ctx, std::string_view name,
   Tree* t = ctx.tree();
   std::vector<KnownKey> keys;
   if (const auto* object = init->As<ObjectExpression>()) {
-    AddObjectLiteralKeys(t, object, &keys);
+    AddObjectLiteralKeys(t, object, &keys, &ctx.env);
   } else if (const auto* cls = init->As<ClassExpression>()) {
-    AddClassKeys(t, cls->body, &keys);
+    AddClassKeys(t, cls->body, &keys, &ctx.env);
   } else if (const auto* construct = init->As<NewExpression>()) {
     std::string_view callee = VariableName(construct->callee);
     if (!callee.empty()) {
-      if (const BindingInfo* info = ctx.builder.InfoOf(callee)) {
+      if (const BindingInfo* info = ctx.InfoOf(callee)) {
         AddInstanceKeys(info->keys, &keys);
       }
     }
@@ -682,11 +699,11 @@ void RecordClassKeys(GenContext& ctx, std::string_view name,
     return;
   }
   std::vector<KnownKey> keys;
-  AddClassKeys(ctx.tree(), cls->body, &keys);
+  AddClassKeys(ctx.tree(), cls->body, &keys, &ctx.env);
   // The members of a known superclass, unless the class replaces them.
   std::string_view super_name = VariableName(cls->super_class);
   if (!super_name.empty()) {
-    if (const BindingInfo* info = ctx.builder.InfoOf(super_name)) {
+    if (const BindingInfo* info = ctx.InfoOf(super_name)) {
       for (const KnownKey& key : info->keys) {
         if (std::none_of(keys.begin(), keys.end(), [&](const KnownKey& own) {
               return own.name == key.name && own.on_instance == key.on_instance;
@@ -711,7 +728,8 @@ void RecordStore(GenContext& ctx, const Expression* target,
   if (object.empty() || key.empty()) {
     return;
   }
-  RecordKeys(ctx, object, {{key, Builder::GuessType(value), -1, false}});
+  RecordKeys(ctx, object,
+             {{key, ctx.builder.GuessExpressionType(value), -1, false}});
 }
 
 std::optional<KnownKey> RandomKnownKey(GenContext& ctx,
@@ -721,7 +739,7 @@ std::optional<KnownKey> RandomKnownKey(GenContext& ctx,
   if (name.empty()) {
     return std::nullopt;
   }
-  const BindingInfo* info = ctx.builder.InfoOf(name);
+  const BindingInfo* info = ctx.InfoOf(name);
   if (info == nullptr) {
     return std::nullopt;
   }
@@ -748,7 +766,7 @@ std::optional<KnownKey> KnownKeyOf(GenContext& ctx, const Expression* target) {
   if (object.empty() || key.empty()) {
     return std::nullopt;
   }
-  const BindingInfo* info = ctx.builder.InfoOf(object);
+  const BindingInfo* info = ctx.InfoOf(object);
   if (info == nullptr) {
     return std::nullopt;
   }
