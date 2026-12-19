@@ -25,6 +25,7 @@ which provides the same modules to versions of Node.js without them.
 | `node:collections/linkedlist`  | Doubly linked lists                        |
 | `node:collections/pool`        | Object pools                               |
 | `node:collections/multimap`    | Multimaps, bidirectional maps and counters |
+| `node:collections/bitset`      | Sets of small integers                     |
 
 The modules follow these conventions:
 
@@ -5716,6 +5717,505 @@ added: REPLACEME
 
 * Returns: {Iterator} The indices, in ascending order.
 
+## Bit sets
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/bitset.js -->
+
+The `node:collections/bitset` module provides a set of non-negative integers
+stored as bits. Adding, removing and looking up an integer take constant
+time, and the set operations, such as [`bitSet.union()`][], combine 32
+integers at a time. A bit set takes one bit for each integer up to the
+largest one it holds, so it uses much less memory than a {Set} of numbers
+when the integers are dense: flags indexed by an ID, free slots in a table,
+or IPv4 addresses.
+
+When the integers are sparse, or dense only in some places, a
+[`CompressedBitSet`][] takes less memory, and skips the empty parts in the set
+operations. It can also be serialized.
+
+```mjs
+import { BitSet } from 'node:collections/bitset';
+
+const online = new BitSet();
+online.add(3).add(17).add(42);
+const admins = BitSet.from([17, 99]);
+console.log(online.has(17)); // true
+console.log([...online.intersection(admins)]); // [ 17 ]
+console.log(online.nextSetBit(4)); // 17
+```
+
+```cjs
+const { BitSet } = require('node:collections/bitset');
+
+const online = new BitSet();
+online.add(3).add(17).add(42);
+const admins = BitSet.from([17, 99]);
+console.log(online.has(17)); // true
+console.log([...online.intersection(admins)]); // [ 17 ]
+console.log(online.nextSetBit(4)); // 17
+```
+
+### Class: `BitSet`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A set of integers from `0` to `2 ** 32 - 1`, stored in an {Int32Array} that
+grows as needed. It has the methods of {Set}, apart from the set operations
+taking only another `BitSet`.
+
+Members are visited in ascending order. Iterators are live: a member that
+is added after the iterator's position before the iterator reaches it is
+visited, and a member that is deleted before the iterator reaches it is not.
+Unlike a {Set} iterator, which visits items in insertion order, a `BitSet`
+iterator does not visit a member that is added behind its position.
+
+#### `new BitSet([capacity])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `capacity` {integer} The number of integers, from `0`, that the set can
+  hold before it needs to grow, from `0` to `2 ** 32`. **Default:** `0`.
+
+#### Static method: `BitSet.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} Integers from `0` to `2 ** 32 - 1`.
+* Returns: {BitSet}
+
+Creates a bit set and adds each integer of `iterable` to it.
+
+#### `bitSet.add(index)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {integer} An integer from `0` to `2 ** 32 - 1`.
+* Returns: {BitSet} The bit set.
+
+Adds `index` to the set. Throws [`ERR_OUT_OF_RANGE`][] for a number that is
+not an integer in range, and [`ERR_INVALID_ARG_TYPE`][] for a value that is
+not a number.
+
+#### `bitSet.addRange(start, end)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {integer} From `0` to `2 ** 32`.
+* `end` {integer} From `start` to `2 ** 32`.
+* Returns: {BitSet} The bit set.
+
+Adds the integers from `start` up to, but not including, `end`.
+
+#### `bitSet.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all members.
+
+#### `bitSet.delete(index)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {integer}
+* Returns: {boolean} `true` if `index` was in the set.
+
+Removes `index` from the set. Returns `false` for a value that cannot be a
+member.
+
+#### `bitSet.deleteRange(start, end)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {integer} From `0` to `2 ** 32`.
+* `end` {integer} From `start` to `2 ** 32`.
+* Returns: {BitSet} The bit set.
+
+Removes the integers from `start` up to, but not including, `end`.
+
+#### `bitSet.difference(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BitSet}
+* Returns: {BitSet} A new set with the members of this set that are not in
+  `other`.
+
+#### `bitSet.differenceWith(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BitSet}
+* Returns: {BitSet} This set.
+
+Removes the members of `other` from this set.
+
+#### `bitSet.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} `[member, member]` pairs, in ascending order, as
+  [`set.entries()`][] does.
+
+#### `bitSet.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {integer}
+  * `key` {integer} The same as `value`.
+  * `bitSet` {BitSet}
+* `thisArg` {any}
+
+Calls `callback` for each member, in ascending order.
+
+#### `bitSet.has(index)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {integer}
+* Returns: {boolean}
+
+Returns `false` for a value that cannot be a member.
+
+#### `bitSet.intersection(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BitSet}
+* Returns: {BitSet} A new set with the members that are in both sets.
+
+#### `bitSet.intersectionWith(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BitSet}
+* Returns: {BitSet} This set.
+
+Removes the members that are not in `other` from this set.
+
+#### `bitSet.isDisjointFrom(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BitSet}
+* Returns: {boolean} `true` if the sets have no members in common.
+
+#### `bitSet.isSubsetOf(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BitSet}
+* Returns: {boolean} `true` if every member of this set is in `other`.
+
+#### `bitSet.isSupersetOf(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BitSet}
+* Returns: {boolean} `true` if every member of `other` is in this set.
+
+#### `bitSet.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The members, in ascending order.
+
+`bitSet.keys` is the same function as [`bitSet.values()`][], as for {Set}.
+
+#### `bitSet.nextClearBit(from)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `from` {integer} An integer that is `0` or greater.
+* Returns: {integer} The smallest integer that is greater than or equal to
+  `from` and is not in the set, or `-1` if there is none up to
+  `2 ** 32 - 1`.
+
+#### `bitSet.nextSetBit(from)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `from` {integer} An integer that is `0` or greater.
+* Returns: {integer} The smallest member that is greater than or equal to
+  `from`, or `-1` if there is none.
+
+Iterate over the members without allocating with:
+
+```js
+for (let i = set.nextSetBit(0); i !== -1; i = set.nextSetBit(i + 1)) {
+  // ...
+}
+```
+
+#### `bitSet.previousSetBit(from)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `from` {integer} An integer that is `-1` or greater.
+* Returns: {integer} The largest member that is less than or equal to
+  `from`, or `-1` if there is none.
+
+#### `bitSet.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of members. Reading it takes constant time.
+
+#### `bitSet.symmetricDifference(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BitSet}
+* Returns: {BitSet} A new set with the members that are in exactly one of
+  the sets.
+
+#### `bitSet.symmetricDifferenceWith(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BitSet}
+* Returns: {BitSet} This set.
+
+Removes the members of `other` that are in this set, and adds the ones that
+are not.
+
+#### `bitSet.toggle(index)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {integer} An integer from `0` to `2 ** 32 - 1`.
+* Returns: {boolean} `true` if `index` is in the set afterwards.
+
+Adds `index` if it is not in the set, and removes it if it is. Throws as
+[`bitSet.add()`][] does.
+
+#### `bitSet.union(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BitSet}
+* Returns: {BitSet} A new set with the members of either set.
+
+#### `bitSet.unionWith(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BitSet}
+* Returns: {BitSet} This set.
+
+Adds the members of `other` to this set.
+
+#### `bitSet.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The members, in ascending order.
+
+`bitSet[Symbol.iterator]()` is the same function.
+
+### Class: `CompressedBitSet`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A set of integers from `0` to `2 ** 32 - 1`, stored as a [Roaring bitmap][]. A
+[`BitSet`][] takes memory for all integers up to its largest member. A
+`CompressedBitSet` divides them into blocks of 65,536, and stores each block
+that has members in the way that suits them:
+
+* An array of up to 4096 members, which takes 2 bytes for each member.
+* A bitmap, which takes 8 KiB.
+* The first and last members of ranges, which takes 4 bytes for each range.
+
+This makes it suitable for the document IDs in a search index, for the rows that
+a query selects, and for other sets of integers that are not dense everywhere.
+
+```mjs
+import { CompressedBitSet } from 'node:collections/bitset';
+
+// The ids of the documents that contain a word.
+const index = new Map([
+  ['bit', CompressedBitSet.from([12, 70_000, 4_000_000_000])],
+  ['set', CompressedBitSet.from([12, 13, 4_000_000_000])],
+]);
+const both = index.get('bit').intersection(index.get('set'));
+console.log([...both]); // [ 12, 4000000000 ]
+
+const bytes = both.toUint8Array(); // 28 bytes
+console.log(CompressedBitSet.fromUint8Array(bytes).has(12)); // true
+```
+
+```cjs
+const { CompressedBitSet } = require('node:collections/bitset');
+
+// The ids of the documents that contain a word.
+const index = new Map([
+  ['bit', CompressedBitSet.from([12, 70_000, 4_000_000_000])],
+  ['set', CompressedBitSet.from([12, 13, 4_000_000_000])],
+]);
+const both = index.get('bit').intersection(index.get('set'));
+console.log([...both]); // [ 12, 4000000000 ]
+
+const bytes = both.toUint8Array(); // 28 bytes
+console.log(CompressedBitSet.fromUint8Array(bytes).has(12)); // true
+```
+
+Each block takes about 300 bytes in addition to its members. So when a set has
+less than about one in 4000 of the integers in the blocks that it uses, such as
+random 32-bit identifiers, a {Set} takes less memory.
+
+It has the methods of [`BitSet`][], which take and return a `CompressedBitSet`
+instead, and members are visited in the same way. There are these differences:
+
+* The constructor takes no `capacity`.
+* `add()`, `delete()`, `has()` and `toggle()` search for the block and then in
+  it, so they are slower than those of a `BitSet`, and can be slower than those
+  of a {Set}. Adding a member before existing ones moves the ones after it in
+  its block. To create a set from many integers that are not in order, use
+  `CompressedBitSet.from()`, which sorts them first.
+* The set operations skip the blocks that only one of the sets has when these do
+  not matter, and combine arrays and ranges without expanding them.
+* The methods below are only available on a `CompressedBitSet`.
+
+#### `new CompressedBitSet()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty set.
+
+#### Static method: `CompressedBitSet.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} Integers from `0` to `2 ** 32 - 1`.
+* Returns: {CompressedBitSet}
+
+Creates a set that holds each integer of `iterable`.
+
+#### Static method: `CompressedBitSet.fromUint8Array(bytes)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `bytes` {Uint8Array} The result of [`compressedBitSet.toUint8Array()`][], or a
+  Roaring bitmap that another library has serialized in the same format.
+* Returns: {CompressedBitSet}
+
+Throws [`ERR_INVALID_ARG_VALUE`][] if `bytes` is not a valid Roaring bitmap. All
+of it is checked, so it can come from an untrusted source.
+
+#### `compressedBitSet.intersectionSize(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {CompressedBitSet}
+* Returns: {integer} The number of members that are in both sets.
+
+The same as `compressedBitSet.intersection(other).size`, without creating a set.
+
+#### `compressedBitSet.optimize()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {CompressedBitSet} The set.
+
+Stores each block in the way that takes the least memory, and releases memory
+that is reserved for more members. The set does the first on its own when a
+block no longer fits, and when it creates a block for the result of an
+operation, but it does not look for ranges in a bitmap. Call this after a set
+has been filled and before it is kept for a long time or serialized. The set can
+still be changed.
+
+#### `compressedBitSet.toUint8Array()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Uint8Array} A serialized copy of the set.
+
+The bytes are in the portable format of the [Roaring format specification][],
+which the Roaring libraries for C, C++, Go, Java, Python, Rust and other
+languages can read.
+
+[Roaring bitmap]: https://roaringbitmap.org/
+[Roaring format specification]: https://github.com/RoaringBitmap/RoaringFormatSpec
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
 [SameValueZero]: https://tc39.es/ecma262/#sec-samevaluezero
 [Sorted map ordering]: #sorted-map-ordering
@@ -5727,6 +6227,8 @@ added: REPLACEME
 [`BiMap`]: #class-bimap
 [`BigIntIntervalTree`]: #class-bigintintervaltree
 [`BigIntRangeSet`]: #class-bigintrangeset
+[`BitSet`]: #class-bitset
+[`CompressedBitSet`]: #class-compressedbitset
 [`Counter`]: #class-counter
 [`ERR_INVALID_ARG_TYPE`]: errors.md#err_invalid_arg_type
 [`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
@@ -5757,6 +6259,10 @@ added: REPLACEME
 [`SlidingWindow`]: #class-slidingwindow
 [`SortedMap`]: #class-sortedmap
 [`Symbol.for()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Symbol/for
+[`bitSet.add()`]: #bitsetaddindex
+[`bitSet.union()`]: #bitsetunionother
+[`bitSet.values()`]: #bitsetvalues
+[`compressedBitSet.toUint8Array()`]: #compressedbitsettouint8array
 [`fenwickTree.lowerBound()`]: #fenwicktreelowerboundtarget
 [`intervalTree.overlapping()`]: #intervaltreeoverlappinglow-high
 [`linkedList.has()`]: #linkedlisthashandle
@@ -5781,6 +6287,7 @@ added: REPLACEME
 [`rangeSet.count()`]: #rangesetcount
 [`rangeSet.ranges()`]: #rangesetrangesstart-end
 [`rangeSet.size`]: #rangesetsize
+[`set.entries()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Set/entries
 [`setMultiMap.count()`]: #setmultimapcountkey
 [`setMultiMap.get()`]: #setmultimapgetkey
 [`setMultiMap.has()`]: #setmultimaphaskey-value
