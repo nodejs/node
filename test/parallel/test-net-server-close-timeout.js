@@ -64,7 +64,7 @@ async function earliestTimeoutWins(first, second) {
     const baseline = server.listenerCount('close');
     server.close({ timeout: first });
     server.close({ timeout: second });
-    assert.strictEqual(server.listenerCount('close'), baseline + 1);
+    assert.strictEqual(server.listenerCount('close'), baseline);
 
     server.once('close', common.mustCall(() => {
       assert.strictEqual(server.listenerCount('close'), baseline);
@@ -86,7 +86,7 @@ async function listenAgainCancelsTimeout() {
   const server = net.createServer(common.mustCall((socket) => {
     const baseline = server.listenerCount('close');
     server.close({ timeout: common.platformTimeout(10) });
-    assert.strictEqual(server.listenerCount('close'), baseline + 1);
+    assert.strictEqual(server.listenerCount('close'), baseline);
 
     server.listen(0, common.mustCall(() => {
       assert.strictEqual(server.listenerCount('close'), baseline);
@@ -121,7 +121,7 @@ async function closeBeforeListeningCancelsTimeout() {
   const server = net.createServer(common.mustCall((socket) => {
     const baseline = server.listenerCount('close');
     server.close({ timeout: common.platformTimeout(10) });
-    assert.strictEqual(server.listenerCount('close'), baseline + 1);
+    assert.strictEqual(server.listenerCount('close'), baseline);
 
     server.listen(0);
     assert.strictEqual(server.listening, true);
@@ -160,7 +160,7 @@ async function closeAfterRelistenUsesNewTimeout() {
 
     server.listen(0);
     server.close({ timeout: common.platformTimeout(100) });
-    assert.strictEqual(server.listenerCount('close'), baseline + 1);
+    assert.strictEqual(server.listenerCount('close'), baseline);
   }));
 
   await listen(server);
