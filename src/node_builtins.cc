@@ -203,6 +203,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
       "internal/v8_prof_polyfill",
       // Experimental.
       "collections/cache",
+      "collections/heap",
       "collections/range",
       "collections/ringbuffer",
   };
