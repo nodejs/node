@@ -574,12 +574,8 @@ struct Connection {
   bool got_data = false;
 #endif
 
-  inline uv_stream_t* stream() {
-    return reinterpret_cast<uv_stream_t*>(&h);
-  }
-  inline uv_handle_t* handle() {
-    return reinterpret_cast<uv_handle_t*>(&h);
-  }
+  inline uv_stream_t* stream() { return reinterpret_cast<uv_stream_t*>(&h); }
+  inline uv_handle_t* handle() { return reinterpret_cast<uv_handle_t*>(&h); }
 
   Exchange* Find(uint32_t id) {
     for (Exchange& ex : exchanges) {
@@ -897,26 +893,16 @@ class BatchServer : public AsyncWrap {
         X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT);
   }
 
-  const std::string& alpn() const {
-    return alpn_;
-  }
+  const std::string& alpn() const { return alpn_; }
   int CallAlpnCallback(Connection* conn,
                        const unsigned char** out,
                        unsigned char* outlen,
                        const unsigned char* in,
                        unsigned int inlen);
-  bool allow_renegotiation() const {
-    return allow_renegotiation_;
-  }
-  uint32_t reneg_limit() const {
-    return reneg_limit_;
-  }
-  uint64_t reneg_window_ms() const {
-    return reneg_window_ms_;
-  }
-  uint64_t default_timeout() const {
-    return default_timeout_;
-  }
+  bool allow_renegotiation() const { return allow_renegotiation_; }
+  uint32_t reneg_limit() const { return reneg_limit_; }
+  uint64_t reneg_window_ms() const { return reneg_window_ms_; }
+  uint64_t default_timeout() const { return default_timeout_; }
   void InstallContextCallbacks(SSL_CTX* ctx);
 
  private:
