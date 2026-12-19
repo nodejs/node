@@ -1,0 +1,96 @@
+// Flags: --experimental-quic --no-warnings
+
+// Test: per-host limits are keyed by host, not by socket address.
+// Each client below uses its own endpoint, and so its own source port, on
+// 127.0.0.1. A per-host budget used up by the first client must also apply
+// to the second; changing the source port must not give a fresh budget.
+
+import { hasQuic, skip, mustCall } from '../common/index.mjs';
+import assert from 'node:assert';
+
+if (!hasQuic) {
+  skip('QUIC is not enabled');
+}
+
+const { listen, connect } = await import('../common/quic.mjs');
+
+// --- Session creation rate limit ---
+{
+  const serverEndpoint = await listen(mustCall(async (serverSession) => {
+    await serverSession.opened;
+    serverSession.close();
+  }), {
+    endpoint: { sessionCreationBurst: 1, sessionCreationRate: 0.001 },
+  });
+
+  const client1 = await connect(serverEndpoint.address, {
+    reuseEndpoint: false,
+  });
+  await client1.opened;
+  await client1.closed;
+
+  // The server drops this client's Initial packets, so it times out.
+  const client2 = await connect(serverEndpoint.address, {
+    reuseEndpoint: false,
+    handshakeTimeout: 500,
+    onerror: mustCall((err) => {
+      assert.strictEqual(err.code, 'ERR_QUIC_TRANSPORT_ERROR');
+    }),
+  });
+  await assert.rejects(client2.opened, { code: 'ERR_QUIC_TRANSPORT_ERROR' });
+
+  assert.ok(serverEndpoint.stats.sessionCreationRateLimited > 0n);
+
+  await serverEndpoint.close();
+}
+
+// --- A rate of 0 disables the session creation rate limit ---
+{
+  const serverEndpoint = await listen(mustCall(async (serverSession) => {
+    await serverSession.opened;
+    serverSession.close();
+  }, 2), {
+    endpoint: { sessionCreationBurst: 1, sessionCreationRate: 0 },
+  });
+
+  for (let n = 0; n < 2; n++) {
+    const client = await connect(serverEndpoint.address, {
+      reuseEndpoint: false,
+    });
+    await client.opened;
+    await client.closed;
+  }
+
+  assert.strictEqual(serverEndpoint.stats.sessionCreationRateLimited, 0n);
+
+  await serverEndpoint.close();
+}
+
+// --- Stateless responses are not limited per host ---
+// Stateless responses go to unvalidated, possibly spoofed, addresses, so a
+// per-host limit would let an attacker deny service to a client. Version
+// negotiation stands in for retry and immediate close: with the global
+// budget left at its default, each client gets its response.
+{
+  const bogusVersion = 0x1a1a1a1a;
+  const serverEndpoint = await listen(mustCall(0));
+
+  for (let n = 0; n < 2; n++) {
+    const client = await connect(serverEndpoint.address, {
+      reuseEndpoint: false,
+      version: bogusVersion,
+      onversionnegotiation: mustCall(),
+      onerror: mustCall((err) => {
+        assert.strictEqual(err.code, 'ERR_QUIC_VERSION_NEGOTIATION_ERROR');
+      }),
+    });
+    await assert.rejects(client.closed, {
+      code: 'ERR_QUIC_VERSION_NEGOTIATION_ERROR',
+    });
+  }
+
+  assert.strictEqual(serverEndpoint.stats.versionNegotiationCount, 2n);
+  assert.strictEqual(serverEndpoint.stats.versionNegotiationRateLimited, 0n);
+
+  await serverEndpoint.close();
+}

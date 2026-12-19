@@ -150,7 +150,12 @@ the client's certificate.
 ### Rate limiting
 
 QUIC endpoints include built-in rate limiting to protect against
-denial-of-service attacks. There are two layers of defense:
+denial-of-service attacks. Per-host limits apply to a remote host rather than
+to a single socket address: the IP address regardless of port and, for IPv6,
+the whole `/64` prefix the address belongs to (link-local and IPv4-mapped IPv6
+addresses are used in full). A single host or subscriber is normally assigned a
+whole IPv6 `/64` and could otherwise use a different address for every
+connection.
 
 **Global rate limits** cap the total rate of stateless responses that the
 endpoint will send, regardless of the source address. These protect against
@@ -174,20 +179,48 @@ responses are independently rate-limited:
 Each rate limit uses a token bucket: the endpoint can send up to the burst
 capacity instantly, and tokens refill at the configured rate per second. When
 the bucket is empty, additional responses of that type are silently dropped.
+Setting either the rate or the burst of a limit to `0` disables that limit.
 The defaults (100 per second, burst of 200) are suitable for most deployments.
+Retry packets have a much higher default limit (10000 per second, burst of
+20000): every client that has not been validated is sent a retry packet, so a
+low limit would let a flood of packets with spoofed source addresses stop all
+new clients from connecting. A retry packet is smaller than the packet that
+triggers it, so it cannot be used to amplify an attack.
 
-**Per-host session creation rate limits** cap how fast a single remote address
-can create new sessions. This is tracked per validated remote address and
-prevents a single client from churning through sessions (rapidly connecting and
-disconnecting) to consume server resources. Configurable via
+Stateless responses go to addresses that have not been validated, and the
+source address of a QUIC packet can be spoofed. Limiting them per remote
+address would let an attacker deny service to a client by sending packets that
+appear to come from it, so retry, version negotiation and immediate connection
+close packets are only limited globally. The exception is stateless reset: the
+endpoint sends at most one stateless reset per second to each remote address
+(IP address and port), as suggested by [RFC 9000 Section 10.3.3][]. A reset
+withheld this way only means that the peer's connection ends at its idle
+timeout instead of immediately.
+
+**Per-host session creation rate limits** cap how fast a single remote host
+can create new sessions. This prevents a single client from churning through
+sessions (rapidly connecting and disconnecting) to consume server resources. Configurable via
 [`endpointOptions.sessionCreationRate`][] and
 [`endpointOptions.sessionCreationBurst`][]. The defaults (50 per second, burst
 of 100) are generous enough for legitimate traffic patterns. For benchmarking
 scenarios where traffic comes from a single source, increase these values.
 
 In addition to rate limiting, the endpoint supports **concurrent connection
-limits** via `maxConnectionsPerHost` and `maxConnectionsTotal`, and a
-**busy mode** via [`endpoint.busy`][] that rejects all new connections.
+limits** via `maxConnectionsPerHost` (disabled by default) and
+`maxConnectionsTotal` (`10000` by default), and a **busy mode** via
+[`endpoint.busy`][] that rejects all new connections. Per-host connection
+limits are only useful when the endpoint receives traffic directly from
+clients; see [`endpointOptions.maxConnectionsPerHost`][].
+
+By default, every new client that has not been validated is sent a retry
+packet, so that the endpoint creates no session state for a spoofed source
+address. With [`endpointOptions.validateAddress`][] set to `'auto'`, retry
+packets are only sent while the endpoint has many handshakes in progress (see
+[`endpointOptions.retryThreshold`][]).
+
+Packets that would get a stateless response or create a session are dropped if
+they come from the source port of a UDP service commonly abused for reflection
+attacks, such as DNS or NTP. See [`endpointOptions.blockReflectionPorts`][].
 
 Rate limiting activity can be monitored through the endpoint's statistics
 object. Each rate limiter has a corresponding counter
@@ -759,14 +792,18 @@ True if the endpoint is actively listening for incoming connections. Read only.
 added:
  - v26.2.0
  - v24.20.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: The default changed from `100` to `0` (unlimited).
 -->
 
 * Type: {number}
 
-The maximum number of concurrent connections allowed per remote IP address.
-`0` means unlimited (default). Can be set at construction time via the
-`maxConnectionsPerHost` option and changed dynamically at any time.
-The valid range is `0` to `65535`.
+The maximum number of concurrent connections allowed per remote host (see
+[Rate limiting][] for how hosts are identified). `0` means unlimited
+(default). Can be set at construction time via the `maxConnectionsPerHost`
+option and changed dynamically at any time. The valid range is `0` to `65535`.
 
 ### `endpoint.maxConnectionsTotal`
 
@@ -779,9 +816,9 @@ added:
 * Type: {number}
 
 The maximum total number of concurrent connections across all remote
-addresses. `0` means unlimited (default). Can be set at construction time via
-the `maxConnectionsTotal` option and changed dynamically at any time.
-The valid range is `0` to `65535`.
+addresses. `0` means unlimited. The default is `10000`. Can be set at
+construction time via the `maxConnectionsTotal` option and changed dynamically
+at any time. The valid range is `0` to `65535`.
 
 ### `endpoint.setSNIContexts(entries[, options])`
 
@@ -979,6 +1016,16 @@ added: v23.8.0
 
 * Type: {bigint} The total number of incoming packets dropped by the
   block list filter. Read only.
+
+### `endpointStats.reflectionPacketsBlocked`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {bigint} The total number of incoming packets dropped because they
+  came from a reflection attack source port. See
+  [`endpointOptions.blockReflectionPorts`][]. Read only.
 
 ## Class: `QuicConnection`
 
@@ -2965,6 +3012,26 @@ Controls how the [`endpointOptions.blockList`][] is interpreted:
 
 If no block list is configured, this option has no effect.
 
+#### `endpointOptions.blockReflectionPorts`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {boolean}
+* **Default:** `true`
+
+When `true`, packets from the source ports of UDP services that are commonly
+abused for reflection attacks are dropped instead of being answered or creating
+a new session. The ports are 0, 17 (Quote of the Day), 19 (Chargen), 53 (DNS),
+111 (Portmap), 123 (NTP), 137 and 138 (NetBIOS), 161 (SNMP), 389 (CLDAP),
+500 (IKE), 1900 (SSDP), 3702 (WS-Discovery), 5353 (mDNS), 5355 (LLMNR) and
+11211 (memcached). QUIC clients do not send from these ports, but a packet with
+a spoofed source address could otherwise make the endpoint send a response to
+one of those services ([RFC 9308 Section 8.1][]). Packets for existing sessions
+are not affected. Dropped packets are counted in
+[`endpointStats.reflectionPacketsBlocked`][].
+
 #### `endpointOptions.addressLRUSize`
 
 <!-- YAML
@@ -2973,9 +3040,9 @@ added: v23.8.0
 
 * Type: {bigint|number}
 
-The endpoint maintains an internal cache of validated socket addresses as a
-performance optimization. This option sets the maximum number of addresses
-that are cached. The value must be greater than `0`. This is an advanced option
+The endpoint maintains two internal caches: one of validated socket addresses,
+and one of per-host rate limiting state. This option sets the maximum number of
+entries in each. The value must be greater than `0`. This is an advanced option
 that users typically won't have need to specify.
 
 #### `endpointOptions.disableStatelessReset`
@@ -3046,15 +3113,27 @@ bind will fail with an error.
 
 <!-- YAML
 added: v23.8.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: The default changed from `100` to `0` (unlimited).
 -->
 
 * Type: {number}
 * Default: `0` (unlimited)
 
-Specifies the maximum number of concurrent sessions allowed per remote IP
-address (ignoring port). When the limit is reached, new connections from the
-same IP are refused with `CONNECTION_REFUSED`. A value of `0` disables the
+Specifies the maximum number of concurrent sessions allowed per remote host:
+the IP address regardless of port and, for IPv6, the address's `/64` prefix
+(see [Rate limiting][]). When the limit is reached, new connections from the
+same host are refused with `CONNECTION_REFUSED`. A value of `0` disables the
 limit. The maximum value is `65535`.
+
+The limit is disabled by default because many clients can share one address.
+Behind a load balancer or proxy that does not preserve the client address,
+every connection appears to come from a few addresses, and carrier-grade NAT
+puts many users behind a single IPv4 address. Enable it only when the endpoint
+receives traffic directly from clients. To deny specific addresses or ranges,
+use [`endpointOptions.blockList`][], which can be updated at any time.
 
 This limit can also be changed dynamically after construction via
 [`endpoint.maxConnectionsPerHost`][].
@@ -3066,7 +3145,7 @@ added: v23.8.0
 -->
 
 * Type: {number}
-* Default: `0` (unlimited)
+* Default: `10000`
 
 Specifies the maximum total number of concurrent sessions across all remote
 addresses. When the limit is reached, new connections are refused with
@@ -3078,20 +3157,35 @@ This limit can also be changed dynamically after construction via
 
 #### `endpointOptions.retryRate`
 
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: The default changed from `100` to `10000`.
+-->
+
 * Type: {number}
-* **Default:** `100`
+* **Default:** `10000`
 
 The maximum number of QUIC retry packets the endpoint will send per second.
-This is a global rate limit (not per-host) that caps the total server-wide
-retry response rate, preventing spoofed-source floods from consuming unbounded
-resources.
+This is a global rate limit that caps the total server-wide retry response
+rate, preventing spoofed-source floods from consuming unbounded resources.
+Setting this or [`endpointOptions.retryBurst`][] to `0` disables the limit.
 
 #### `endpointOptions.retryBurst`
 
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: The default changed from `200` to `20000`.
+-->
+
 * Type: {number}
-* **Default:** `200`
+* **Default:** `20000`
 
 The maximum burst of retry packets allowed before rate limiting takes effect.
+Setting this or [`endpointOptions.retryRate`][] to `0` disables the limit.
 
 #### `endpointOptions.statelessResetRate`
 
@@ -3099,6 +3193,9 @@ The maximum burst of retry packets allowed before rate limiting takes effect.
 * **Default:** `100`
 
 The maximum number of stateless reset packets the endpoint will send per second.
+This is a global limit. Independently of it, the endpoint sends at most one
+stateless reset per second to each remote address (see [Rate limiting][]).
+Setting this or [`endpointOptions.statelessResetBurst`][] to `0` disables the limit.
 
 #### `endpointOptions.statelessResetBurst`
 
@@ -3107,6 +3204,7 @@ The maximum number of stateless reset packets the endpoint will send per second.
 
 The maximum burst of stateless reset packets allowed before rate limiting
 takes effect.
+Setting this or [`endpointOptions.statelessResetRate`][] to `0` disables the limit.
 
 #### `endpointOptions.versionNegotiationRate`
 
@@ -3115,6 +3213,7 @@ takes effect.
 
 The maximum number of version negotiation packets the endpoint will send per
 second.
+Setting this or [`endpointOptions.versionNegotiationBurst`][] to `0` disables the limit.
 
 #### `endpointOptions.versionNegotiationBurst`
 
@@ -3123,6 +3222,7 @@ second.
 
 The maximum burst of version negotiation packets allowed before rate limiting
 takes effect.
+Setting this or [`endpointOptions.versionNegotiationRate`][] to `0` disables the limit.
 
 #### `endpointOptions.immediateCloseRate`
 
@@ -3131,6 +3231,7 @@ takes effect.
 
 The maximum number of immediate connection close packets the endpoint will
 send per second.
+Setting this or [`endpointOptions.immediateCloseBurst`][] to `0` disables the limit.
 
 #### `endpointOptions.immediateCloseBurst`
 
@@ -3139,26 +3240,28 @@ send per second.
 
 The maximum burst of immediate connection close packets allowed before rate
 limiting takes effect.
+Setting this or [`endpointOptions.immediateCloseRate`][] to `0` disables the limit.
 
 #### `endpointOptions.sessionCreationRate`
 
 * Type: {number}
 * **Default:** `50`
 
-The maximum number of new sessions that a single remote address can create per
-second. This is a per-host rate limit tracked in the address validation LRU
-cache. It prevents a validated remote address from churning through sessions
-(rapidly opening and abandoning connections) faster than the server can handle.
-For benchmarking where traffic comes from a single source, set this to a high
-value.
+The maximum number of new sessions that a single remote host can create per
+second (see [Rate limiting][] for how hosts are identified). It prevents a host
+from churning through sessions (rapidly opening and abandoning connections)
+faster than the server can handle. For benchmarking where traffic comes from a
+single source, set this to a high value.
+Setting this or [`endpointOptions.sessionCreationBurst`][] to `0` disables the limit.
 
 #### `endpointOptions.sessionCreationBurst`
 
 * Type: {number}
 * **Default:** `100`
 
-The maximum burst of new session creations allowed from a single remote address
+The maximum burst of new session creations allowed from a single remote host
 before rate limiting takes effect.
+Setting this or [`endpointOptions.sessionCreationRate`][] to `0` disables the limit.
 
 #### `endpointOptions.retryTokenExpiration`
 
@@ -3228,12 +3331,42 @@ added: v23.8.0
 
 <!-- YAML
 added: v23.8.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: Added the `'auto'` value.
 -->
 
-* Type: {boolean}
+* Type: {boolean|string}
+* **Default:** `true`
 
-When `true`, requires that the endpoint validate peer addresses using retry packets
-while establishing a new connection.
+Whether the endpoint validates the address of a new client by sending it a
+retry packet before creating a session. A client that presents a valid token
+from an earlier connection is not sent a retry packet.
+
+* `true`: Every client that has not been validated is sent a retry packet.
+  This costs the client one extra round trip on its first connection, but means
+  that no session state is created for a spoofed source address.
+* `'auto'`: Retry packets are only sent while at least
+  [`endpointOptions.retryThreshold`][] server sessions have handshakes in
+  progress. Under normal load clients connect without the extra round trip;
+  under a flood of connection attempts the endpoint falls back to validating
+  every new client.
+* `false`: Clients are never sent retry packets. This should only be used in
+  trusted, closed environments.
+
+#### `endpointOptions.retryThreshold`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number|bigint}
+* **Default:** `100`
+
+When [`endpointOptions.validateAddress`][] is `'auto'`, the number of server
+sessions with handshakes in progress at which the endpoint starts sending retry
+packets to clients that have not been validated. It has no effect otherwise.
 
 ### Type: `SessionOptions`
 
@@ -5167,6 +5300,7 @@ throughput issues caused by flow control.
 [RFC 8879]: https://www.rfc-editor.org/rfc/rfc8879
 [RFC 8999]: https://www.rfc-editor.org/rfc/rfc8999
 [RFC 9000]: https://www.rfc-editor.org/rfc/rfc9000
+[RFC 9000 Section 10.3.3]: https://www.rfc-editor.org/rfc/rfc9000#section-10.3.3
 [RFC 9000 Section 8.1]: https://www.rfc-editor.org/rfc/rfc9000#section-8.1
 [RFC 9001]: https://www.rfc-editor.org/rfc/rfc9001
 [RFC 9002]: https://www.rfc-editor.org/rfc/rfc9002
@@ -5178,11 +5312,13 @@ throughput issues caused by flow control.
 [RFC 9287]: https://www.rfc-editor.org/rfc/rfc9287
 [RFC 9297]: https://www.rfc-editor.org/rfc/rfc9297
 [RFC 9308]: https://www.rfc-editor.org/rfc/rfc9308
+[RFC 9308 Section 8.1]: https://www.rfc-editor.org/rfc/rfc9308#section-8.1
 [RFC 9312]: https://www.rfc-editor.org/rfc/rfc9312
 [RFC 9368]: https://www.rfc-editor.org/rfc/rfc9368
 [RFC 9369]: https://www.rfc-editor.org/rfc/rfc9369
 [RFC 9412]: https://www.rfc-editor.org/rfc/rfc9412
 [RFC 9443]: https://www.rfc-editor.org/rfc/rfc9443
+[Rate limiting]: #rate-limiting
 [Starting a session]: #starting-a-session
 [`Http3Session.start()`]: #http3sessionstartconnection-options
 [`Http3Session`]: #class-http3session
@@ -5210,16 +5346,21 @@ throughput issues caused by flow control.
 [`endpoint.maxConnectionsTotal`]: #endpointmaxconnectionstotal
 [`endpointOptions.blockListPolicy`]: #endpointoptionsblocklistpolicy
 [`endpointOptions.blockList`]: #endpointoptionsblocklist
+[`endpointOptions.blockReflectionPorts`]: #endpointoptionsblockreflectionports
 [`endpointOptions.immediateCloseBurst`]: #endpointoptionsimmediatecloseburst
 [`endpointOptions.immediateCloseRate`]: #endpointoptionsimmediatecloserate
+[`endpointOptions.maxConnectionsPerHost`]: #endpointoptionsmaxconnectionsperhost
 [`endpointOptions.retryBurst`]: #endpointoptionsretryburst
 [`endpointOptions.retryRate`]: #endpointoptionsretryrate
+[`endpointOptions.retryThreshold`]: #endpointoptionsretrythreshold
 [`endpointOptions.sessionCreationBurst`]: #endpointoptionssessioncreationburst
 [`endpointOptions.sessionCreationRate`]: #endpointoptionssessioncreationrate
 [`endpointOptions.statelessResetBurst`]: #endpointoptionsstatelessresetburst
 [`endpointOptions.statelessResetRate`]: #endpointoptionsstatelessresetrate
+[`endpointOptions.validateAddress`]: #endpointoptionsvalidateaddress
 [`endpointOptions.versionNegotiationBurst`]: #endpointoptionsversionnegotiationburst
 [`endpointOptions.versionNegotiationRate`]: #endpointoptionsversionnegotiationrate
+[`endpointStats.reflectionPacketsBlocked`]: #endpointstatsreflectionpacketsblocked
 [`error.errorCode`]: #errorerrorcode
 [`fs.promises.open(path, 'r')`]: fs.md#fspromisesopenpath-flags-mode
 [`http3session.connection`]: #http3sessionconnection

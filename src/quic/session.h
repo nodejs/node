@@ -766,6 +766,9 @@ class Session final : public AsyncWrap, private SessionTicket::AppData::Source {
   Flags flags_;
 
   bool hello_processed_ = false;
+  // True while the endpoint counts this server session as having a
+  // handshake in progress. See Endpoint::ServerHandshakeEnded.
+  bool counted_as_handshaking_ = false;
 
   // Set once the encryption keys an application needs in order to start are
   // installed. An application attached before this point is started by the

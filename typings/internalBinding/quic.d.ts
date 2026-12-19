@@ -39,7 +39,9 @@ interface EndpointOptions {
   maxRetries?: number|bigint;
   maxPayloadSize?: number|bigint;
   unacknowledgedPacketThreshold?: number|bigint;
-  validateAddress?: boolean;
+  validateAddress?: boolean | 'auto';
+  retryThreshold?: bigint | number;
+  blockReflectionPorts?: boolean;
   disableStatelessReset?: boolean;
   ipv6Only?: boolean;
   udpReceiveBufferSize?: number;

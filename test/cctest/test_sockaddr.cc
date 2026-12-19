@@ -50,8 +50,9 @@ TEST(SocketAddress, HashAndEqualAgree) {
   // unequal, which for a session table means one peer with two sessions.
   //
   // Not a broken container: operator== is stricter than Hash, so equal keys
-  // still hash equal and unordered_map's invariant holds. Map keeps that
-  // pairing. PeerMap is for callers that need one peer to mean one entry.
+  // still hash equal and unordered_map's invariant holds. But a container
+  // keyed that way splits one peer, and lets a peer create distinct keys
+  // that all share one hash, so Map and PeerMap both use Equal.
   sockaddr_storage s1, s2;
   SocketAddress::ToSockAddr(AF_INET, "10.0.0.1", 443, &s1);
   SocketAddress::ToSockAddr(AF_INET, "10.0.0.1", 443, &s2);
@@ -72,15 +73,13 @@ TEST(SocketAddress, HashAndEqualAgree) {
   // Equal agrees with Hash.
   CHECK(equal(addr1, addr2));
 
-  // Map pairs Hash with the default std::equal_to, which splits this single
-  // peer across two entries of one bucket. Unchanged deliberately: it is what
-  // SocketAddressLRU uses, and QUIC counts entries in one of those.
-  SocketAddress::Map<size_t> split;
-  split[addr1]++;
-  split[addr2]++;
-  CHECK_EQ(split.size(), 2);
+  // Map (which SocketAddressLRU uses) treats them as the one peer they are.
+  SocketAddress::Map<size_t> peer;
+  peer[addr1]++;
+  peer[addr2]++;
+  CHECK_EQ(peer.size(), 1);
 
-  // PeerMap is the one that treats them as the peer they are.
+  // PeerMap is the same as Map.
   SocketAddress::PeerMap<size_t> map;
   map[addr1]++;
   map[addr2]++;
@@ -128,6 +127,32 @@ TEST(SocketAddress, HashAndEqualAgreeIPv6) {
   CHECK_NE(SocketAddress::Hash()(addr1), SocketAddress::Hash()(addr3));
   map[addr3]++;
   CHECK_EQ(map.size(), 2);
+}
+
+TEST(SocketAddress, MapKeyedOnPeerIdentity) {
+  // Map, and SocketAddressLRU which is built on it, must compare exactly
+  // what Hash covers. Addresses that differ only in sin6_flowinfo hash the
+  // same, so if they were distinct keys a peer could put any number of them
+  // in one bucket.
+  struct Traits {
+    struct Type {};
+    static bool CheckExpired(const SocketAddress&, const Type&, uint64_t) {
+      return false;
+    }
+    static void Touch(const SocketAddress&, Type*, uint64_t) {}
+  };
+  SocketAddress::Map<size_t> map;
+  SocketAddressLRU<Traits> lru(10);
+  for (uint32_t label = 0; label < 100; label++) {
+    sockaddr_storage storage;
+    SocketAddress::ToSockAddr(AF_INET6, "2001:db8::1", 443, &storage);
+    reinterpret_cast<sockaddr_in6*>(&storage)->sin6_flowinfo = htonl(label);
+    SocketAddress addr(reinterpret_cast<const sockaddr*>(&storage));
+    map[addr]++;
+    lru.Upsert(addr, 0);
+  }
+  CHECK_EQ(map.size(), 1);
+  CHECK_EQ(lru.size(), 1);
 }
 
 TEST(SocketAddress, IpHashAndIpEqual) {

@@ -41,7 +41,7 @@ const {
     isListening: false,
     isClosing: false,
     isBusy: false,
-    maxConnectionsPerHost: 100,
+    maxConnectionsPerHost: 0,
     maxConnectionsTotal: 10_000,
     pendingCallbacks: 0,
   });
@@ -95,6 +95,7 @@ const {
   assert.strictEqual(typeof endpoint.stats.immediateCloseRateLimited, 'bigint');
   assert.strictEqual(typeof endpoint.stats.sessionCreationRateLimited, 'bigint');
   assert.strictEqual(typeof endpoint.stats.packetsBlocked, 'bigint');
+  assert.strictEqual(typeof endpoint.stats.reflectionPacketsBlocked, 'bigint');
 
   assert.deepStrictEqual(Object.keys(endpoint.stats.toJSON()), [
     'connected',
@@ -117,6 +118,7 @@ const {
     'immediateCloseRateLimited',
     'sessionCreationRateLimited',
     'packetsBlocked',
+    'reflectionPacketsBlocked',
   ]);
   assert.strictEqual(typeof inspect(endpoint.stats), 'string');
 }
