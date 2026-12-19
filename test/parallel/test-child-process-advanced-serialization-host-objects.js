@@ -17,6 +17,7 @@ if (process.argv[2] === 'inspect') {
       isBuffer: Buffer.isBuffer(value),
       keys: Object.keys(value),
       visible: value?.visible,
+      index: value?.[0],
     });
   });
   return;
@@ -117,6 +118,23 @@ async function main() {
     const payload = ser.releaseBuffer();
 
     assert.throws(() => deserialize(payload), { code: 'ERR_INVALID_STATE' });
+  }
+
+  // 6) Index properties of a non-ArrayBufferView host object are copied like
+  //    any other own property instead of crashing the process.
+  //    Refs: https://github.com/nodejs/node/issues/67767
+  {
+    const { port1, port2 } = new MessageChannel();
+    port1[0] = 'x';
+    let message;
+    try {
+      message = await inspect(port1);
+    } finally {
+      port1.close();
+      port2.close();
+    }
+    assert.deepStrictEqual(message.keys, ['0']);
+    assert.strictEqual(message.index, 'x');
   }
 }
 

@@ -37,12 +37,14 @@ using v8::Int32Array;
 using v8::Int8Array;
 using v8::Isolate;
 using v8::Just;
+using v8::KeyConversionMode;
 using v8::Local;
 using v8::Maybe;
 using v8::MaybeLocal;
 using v8::Name;
 using v8::Nothing;
 using v8::Object;
+using v8::PropertyFilter;
 using v8::String;
 using v8::Uint16Array;
 using v8::Uint32Array;
@@ -214,7 +216,13 @@ class IPCSerializerDelegate : public ValueSerializer::Delegate {
     serializer_->WriteUint32(kNotArrayBufferViewTag);
     Local<Context> context = env_->context();
     Local<v8::Array> names;
-    if (!object->GetOwnPropertyNames(context).ToLocal(&names)) {
+    // Index keys must come back as strings so that they can be used as names.
+    if (!object
+             ->GetOwnPropertyNames(context,
+                                   static_cast<PropertyFilter>(
+                                       v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS),
+                                   KeyConversionMode::kConvertToString)
+             .ToLocal(&names)) {
       return Nothing<bool>();
     }
     Local<Object> copy = Object::New(isolate);
