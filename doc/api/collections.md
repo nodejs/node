@@ -20,6 +20,7 @@ which provides the same modules to versions of Node.js without them.
 | `node:collections/range`       | Range sums, interval trees and range sets |
 | `node:collections/heap`        | Priority queues                           |
 | `node:collections/disjointset` | Disjoint sets (union-find)                |
+| `node:collections/persistent`  | Persistent (immutable) maps, sets, lists  |
 
 The modules follow these conventions:
 
@@ -2927,6 +2928,682 @@ added: REPLACEME
 Merges the set that contains `a` with the set that contains `b`. Keys that
 have not been added are added first.
 
+## Persistent maps, sets and lists
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/persistent.js -->
+
+The `node:collections/persistent` module provides immutable maps, sets and lists.
+Instead of changing the map, `set()` and `delete()` return a new map, and the
+original map is left as it was. The new map shares almost all of its structure
+with the original, so an update takes time and memory proportional to the
+logarithm of the size of the map, rather than copying the whole map as `new
+Map(map).set(key, value)` or `{ ...object, [key]: value }` do. This makes it
+cheap to keep old versions, for example for undo history, for snapshots that
+other code can read safely, or for detecting changes by comparing references.
+
+```mjs
+import { PersistentMap } from 'node:collections/persistent';
+
+const v1 = new PersistentMap([['a', 1]]);
+const v2 = v1.set('b', 2);
+console.log(v1.has('b')); // false
+console.log(v2.get('b')); // 2
+console.log(v2.set('b', 2) === v2); // true
+```
+
+```cjs
+const { PersistentMap } = require('node:collections/persistent');
+
+const v1 = new PersistentMap([['a', 1]]);
+const v2 = v1.set('b', 2);
+console.log(v1.has('b')); // false
+console.log(v2.get('b')); // 2
+console.log(v2.set('b', 2) === v2); // true
+```
+
+The maps and sets are hash array mapped tries. Keys are compared with the
+[SameValueZero][] algorithm, as in {Map}. Strings, numbers, bigints, booleans,
+`null`, `undefined` and symbols registered with [`Symbol.for()`][] are hashed
+by value. Objects, functions and other symbols are hashed by identity, without
+holding a strong reference to them in addition to the reference in the map.
+
+To make many changes at once, use a builder. A builder is a mutable map that
+changes the parts of the trie that it created in place instead of copying
+them, so a batch of updates is much faster than the same updates on a
+`PersistentMap`. `freeze()` returns the result as a `PersistentMap`:
+
+```mjs
+import { PersistentMap } from 'node:collections/persistent';
+
+const base = new PersistentMap();
+const builder = base.asMutable();
+for (let i = 0; i < 1000; i++) builder.set(`key${i}`, i);
+const map = builder.freeze();
+console.log(map.size); // 1000
+
+const updated = map.withMutations((b) => {
+  b.delete('key0');
+  b.set('key1', 'one');
+});
+console.log(updated.size); // 999
+```
+
+```cjs
+const { PersistentMap } = require('node:collections/persistent');
+
+const base = new PersistentMap();
+const builder = base.asMutable();
+for (let i = 0; i < 1000; i++) builder.set(`key${i}`, i);
+const map = builder.freeze();
+console.log(map.size); // 1000
+
+const updated = map.withMutations((b) => {
+  b.delete('key0');
+  b.set('key1', 'one');
+});
+console.log(updated.size); // 999
+```
+
+Maps, sets and lists can't change, so their iterators are never affected by
+updates. Maps and sets iterate in an order that is determined by the hashes of
+the keys, not in insertion order. The order is the same for every iteration of a
+given map, but it is otherwise unspecified, and it can differ between processes,
+because hashes depend on random numbers. Two maps with the same keys usually,
+but not always, iterate in the same order. Builders can't be iterated; call
+`freeze()` first.
+
+### Class: `PersistentList`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+An immutable list. Items are found by their index, and can be replaced, inserted
+and removed anywhere in the list. As the versions of a list share their
+structure, each version in the undo history of a list of 10,000 items takes one or
+two kilobytes, instead of the 80 kilobytes that a copy of an array takes.
+
+```mjs
+import { PersistentList } from 'node:collections/persistent';
+
+const v1 = PersistentList.from(['title', 'text']);
+const v2 = v1.splice(1, 0, 'author', 'date');
+const v3 = v2.set(-1, 'new text');
+console.log([...v3]); // [ 'title', 'author', 'date', 'new text' ]
+console.log([...v2]); // [ 'title', 'author', 'date', 'text' ]
+console.log(v1.at(1)); // 'text'
+```
+
+```cjs
+const { PersistentList } = require('node:collections/persistent');
+
+const v1 = PersistentList.from(['title', 'text']);
+const v2 = v1.splice(1, 0, 'author', 'date');
+const v3 = v2.set(-1, 'new text');
+console.log([...v3]); // [ 'title', 'author', 'date', 'new text' ]
+console.log([...v2]); // [ 'title', 'author', 'date', 'text' ]
+console.log(v1.at(1)); // 'text'
+```
+
+The methods return a new list where those of an array with the same name change
+the array. To remove the last item, use `slice(0, -1)`.
+
+The items are in a tree in which each node has up to 32 children. All methods
+that read or change a part of the list take time proportional to the logarithm of
+its size. Reading an item takes the least time in a list that was created from
+an iterable and only had items replaced or added at the end. A list can hold up to
+`2 ** 30` items.
+
+For lists of up to a few hundred items, copying an array with `array.with()` or
+`array.toSpliced()` takes about as much time as changing a `PersistentList`.
+
+#### `new PersistentList([items])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `items` {Iterable}
+
+Takes linear time, unless `items` is a `PersistentList`.
+
+#### Static method: `PersistentList.from(items)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `items` {Iterable}
+* Returns: {PersistentList}
+
+The same as `new PersistentList(items)`.
+
+#### `persistentList.asMutable()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {PersistentListBuilder} A builder that starts with the items of
+  this list. Changing the builder doesn't change this list.
+
+#### `persistentList.at(index)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {number} A negative index counts back from the end of the list.
+* Returns: {any} The item, or `undefined` when `index` is out of range.
+
+#### `persistentList.concat(items)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `items` {Iterable} Not a single item, unlike for `array.concat()`.
+* Returns: {PersistentList} A list with `items` added at the end, or this list if
+  there are none.
+
+When `items` is a `PersistentList`, the result shares the structure of both lists,
+so this takes logarithmic time. Together with `slice()`, this can move or insert
+large parts of a list without copying them.
+
+#### `persistentList.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The `[index, item]` pairs.
+
+#### `persistentList.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `item` {any}
+  * `index` {number}
+  * `list` {PersistentList}
+* `thisArg` {any}
+
+Calls `callback` for each item, in order.
+
+#### `persistentList.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The indices.
+
+#### `persistentList.push(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {PersistentList} A list with `value` added at the end.
+
+#### `persistentList.set(index, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {number} A negative index counts back from the end of the list.
+* `value` {any}
+* Returns: {PersistentList} A list in which the item at `index` is `value`, or
+  this list if it already is, as compared by [`Object.is()`][].
+
+Throws [`ERR_OUT_OF_RANGE`][] when `index` is out of range.
+
+#### `persistentList.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The number of items.
+
+#### `persistentList.slice([start[, end]])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {number} **Default:** `0`.
+* `end` {number} **Default:** `size`.
+* Returns: {PersistentList} A list with the items from `start` up to but not
+  including `end`, or this list if that is all of them.
+
+The arguments are the same as for `array.slice()`.
+
+#### `persistentList.splice(start[, deleteCount[, ...items]])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {number} A negative number counts back from the end of the list.
+* `deleteCount` {number} **Default:** all items from `start`.
+* `...items` {any} Items to insert at `start`.
+* Returns: {PersistentList} A list in which `deleteCount` items from `start` are
+  replaced by `items`, or this list if nothing is removed or inserted.
+
+The arguments are the same as for `array.toSpliced()`. The result is the new list,
+and not the removed items.
+
+#### `persistentList.toArray()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {any\[]} A new array of the items.
+
+#### `persistentList.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The items.
+
+`persistentList[Symbol.iterator]()` is the same function.
+
+#### `persistentList.withMutations(fn)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `fn` {Function}
+  * `builder` {PersistentListBuilder}
+* Returns: {PersistentList} The list that `fn` built, or this list if `fn`
+  changed nothing.
+
+Calls `fn` with the builder returned by `asMutable()`, and returns the result
+of its `freeze()` method.
+
+### Class: `PersistentListBuilder`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A mutable list that builds a [`PersistentList`][]. Adding items at the end is
+much faster than for a `PersistentList`, and replacing many items is about twice
+as fast. `splice()` takes the same time for both.
+
+#### `new PersistentListBuilder()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty builder. Use [`persistentList.asMutable()`][] to start from
+the items of a list.
+
+#### `persistentListBuilder.at(index)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {number} A negative index counts back from the end of the list.
+* Returns: {any} The item, or `undefined` when `index` is out of range.
+
+#### `persistentListBuilder.freeze()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {PersistentList}
+
+Returns a list with the items of the builder. If nothing has changed since
+the builder was created by `asMutable()`, or since the last call to
+`freeze()`, the same list is returned. The builder can still be used
+afterwards, and changing it doesn't change the lists that it returned.
+
+#### `persistentListBuilder.push(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {PersistentListBuilder} The builder.
+
+#### `persistentListBuilder.set(index, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {number} A negative index counts back from the end of the list.
+* `value` {any}
+* Returns: {PersistentListBuilder} The builder.
+
+Throws [`ERR_OUT_OF_RANGE`][] when `index` is out of range.
+
+#### `persistentListBuilder.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+#### `persistentListBuilder.splice(start[, deleteCount[, ...items]])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `start` {number} A negative number counts back from the end of the list.
+* `deleteCount` {number} **Default:** all items from `start`.
+* `...items` {any} Items to insert at `start`.
+* Returns: {PersistentListBuilder} The builder.
+
+### Class: `PersistentMap`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+An immutable map.
+
+#### `new PersistentMap([entries])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `entries` {Iterable} `[key, value]` pairs. When a key appears more than
+  once, the last value is kept.
+
+#### Static method: `PersistentMap.from(entries)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `entries` {Iterable} `[key, value]` pairs.
+* Returns: {PersistentMap}
+
+The same as `new PersistentMap(entries)`.
+
+#### `persistentMap.asMutable()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {PersistentMapBuilder} A builder that starts with the entries of
+  this map. Changing the builder doesn't change this map.
+
+#### `persistentMap.delete(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {PersistentMap} A map without `key`, or this map if it doesn't
+  have `key`.
+
+#### `persistentMap.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The `[key, value]` pairs.
+
+`persistentMap[Symbol.iterator]()` is the same function.
+
+#### `persistentMap.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `key` {any}
+  * `map` {PersistentMap}
+* `thisArg` {any}
+
+Calls `callback` for each entry, in iteration order.
+
+#### `persistentMap.get(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {any} The value for `key`, or `undefined`.
+
+#### `persistentMap.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean}
+
+#### `persistentMap.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The keys.
+
+#### `persistentMap.set(key, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `value` {any}
+* Returns: {PersistentMap} A map in which `key` has `value`, or this map if
+  `key` already has `value`, as compared by [`Object.is()`][].
+
+As in {Map}, a key of `-0` is stored as `0`.
+
+#### `persistentMap.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The number of entries.
+
+#### `persistentMap.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values.
+
+#### `persistentMap.withMutations(fn)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `fn` {Function}
+  * `builder` {PersistentMapBuilder}
+* Returns: {PersistentMap} The map that `fn` built, or this map if `fn`
+  changed nothing.
+
+Calls `fn` with the builder returned by `asMutable()`, and returns the result
+of its `freeze()` method.
+
+### Class: `PersistentMapBuilder`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A mutable map that builds a [`PersistentMap`][]. Its `set()` and `delete()`
+methods change the builder, as in {Map}.
+
+#### `new PersistentMapBuilder()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty builder. Use [`persistentMap.asMutable()`][] to start from
+the entries of a map.
+
+#### `persistentMapBuilder.delete(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean} Whether `key` was in the builder.
+
+#### `persistentMapBuilder.freeze()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {PersistentMap}
+
+Returns a map with the entries of the builder. If nothing has changed since
+the builder was created by `asMutable()`, or since the last call to
+`freeze()`, the same map is returned. The builder can still be used
+afterwards, and changing it doesn't change the maps that it returned.
+
+#### `persistentMapBuilder.get(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {any}
+
+#### `persistentMapBuilder.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean}
+
+#### `persistentMapBuilder.set(key, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `value` {any}
+* Returns: {PersistentMapBuilder} The builder.
+
+#### `persistentMapBuilder.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+### Class: `PersistentSet`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+An immutable set. It is stored like a [`PersistentMap`][] without values,
+and has the same methods, with these differences:
+
+* `add(value)` takes the place of `set(key, value)`, and returns a set that
+  includes `value`, or this set if it already does.
+* `delete(value)` returns a set without `value`.
+* There is no `get()` method.
+* `keys()` is the same function as `values()` and `[Symbol.iterator]()`, and
+  `entries()` returns `[value, value]` pairs, as in {Set}.
+* `forEach()` calls `callback(value, value, set)`.
+* `asMutable()` returns a [`PersistentSetBuilder`][], and the callback of
+  `withMutations()` receives one.
+
+#### `new PersistentSet([values])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `values` {Iterable}
+
+#### Static method: `PersistentSet.from(values)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `values` {Iterable}
+* Returns: {PersistentSet}
+
+The same as `new PersistentSet(values)`.
+
+#### `persistentSet.add(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {PersistentSet}
+
+### Class: `PersistentSetBuilder`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A mutable set that builds a [`PersistentSet`][]. It has the same methods as
+[`PersistentMapBuilder`][], except that `add(value)` takes the place of
+`set(key, value)`, there is no `get()` method, and `freeze()` returns a
+[`PersistentSet`][].
+
+#### `persistentSetBuilder.add(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {PersistentSetBuilder} The builder.
+
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
 [SameValueZero]: https://tc39.es/ecma262/#sec-samevaluezero
 [`--experimental-collections`]: cli.md#--experimental-collections
@@ -2945,12 +3622,19 @@ have not been added are added first.
 [`IntervalTree`]: #class-intervaltree
 [`KeyedDisjointSet`]: #class-keyeddisjointset
 [`LRUCache`]: #class-lrucache
+[`Object.is()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Object/is
+[`PersistentList`]: #class-persistentlist
+[`PersistentMapBuilder`]: #class-persistentmapbuilder
+[`PersistentMap`]: #class-persistentmap
+[`PersistentSetBuilder`]: #class-persistentsetbuilder
+[`PersistentSet`]: #class-persistentset
 [`PriorityQueue`]: #class-priorityqueue
 [`RangeSet`]: #class-rangeset
 [`RingBuffer`]: #class-ringbuffer
 [`SegmentTree`]: #class-segmenttree
 [`SieveCache`]: #class-sievecache
 [`SlidingWindow`]: #class-slidingwindow
+[`Symbol.for()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Symbol/for
 [`fenwickTree.lowerBound()`]: #fenwicktreelowerboundtarget
 [`intervalTree.overlapping()`]: #intervaltreeoverlappinglow-high
 [`lruCache.set()`]: #lrucachesetkey-value-options
@@ -2961,6 +3645,8 @@ have not been added are added first.
 [`new PriorityQueue()`]: #new-priorityqueueoptions
 [`new RingBuffer()`]: #new-ringbufferoptions
 [`new SlidingWindow()`]: #new-slidingwindowoptions
+[`persistentList.asMutable()`]: #persistentlistasmutable
+[`persistentMap.asMutable()`]: #persistentmapasmutable
 [`rangeSet.count()`]: #rangesetcount
 [`rangeSet.ranges()`]: #rangesetrangesstart-end
 [`rangeSet.size`]: #rangesetsize
