@@ -865,6 +865,17 @@ Release\node -e "console.log('Hello from Node.js', process.version)"
 > running the command as Administrator. Tests that rely on creating symlinks
 > may fail with EPERM errors if symlink creation is not permitted.
 
+When cross-compiling, the embedded Node.js bootstrap snapshot is disabled by
+default: the build host cannot ordinarily execute the target `node_mksnapshot`.
+To include the default snapshot, set `config_flags` to
+`--node-snapshot-source=PATH`, where `PATH` is the destination `.cc` file.
+Generate the solution and build its `node_mksnapshot` target. Run that exact
+target executable on a trusted machine of the target architecture, with the
+output filename as its only argument. Transfer the resulting source to `PATH`
+before building `node` from the same solution. The file is not needed at
+configure time. Regenerate it when the generator or any build inputs change.
+Treat it as trusted build input as it is included in the shipping binary.
+
 ##### Using ccache:
 
 Follow <https://github.com/ccache/ccache/wiki/MS-Visual-Studio>, and you
