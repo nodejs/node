@@ -1,6 +1,7 @@
 #ifndef SRC_JS_NATIVE_API_V8_H_
 #define SRC_JS_NATIVE_API_V8_H_
 
+#include <atomic>
 #include "js_native_api_types.h"
 #include "js_native_api_v8_internals.h"
 
@@ -122,6 +123,12 @@ struct napi_env__ {
     pending_finalizers.erase(finalizer);
   }
 
+  // Like `EnqueueFinalizer`, but called while V8 disposes of an external
+  // resource. V8 may do that on a GC worker thread while the JS thread is
+  // blocked in a GC pause, or on the JS thread with garbage collection
+  // disallowed.
+  virtual void EnqueueFinalizerFromGC(v8impl::RefTracker* finalizer) = 0;
+
   virtual void DeleteMe() {
     // First we must finalize those references that have `napi_finalizer`
     // callbacks. The reason is that addons might store other references which
@@ -161,7 +168,9 @@ struct napi_env__ {
   napi_extended_error_info last_error;
   int open_handle_scopes = 0;
   int open_callback_scopes = 0;
-  int refs = 1;
+  // Atomic so that a GC thread can take a reference, see
+  // `node_napi_env__::EnqueueFinalizerFromGC`.
+  std::atomic<int> refs{1};
   void* instance_data = nullptr;
   int32_t module_api_version = NODE_API_DEFAULT_MODULE_API_VERSION;
   bool in_gc_finalizer = false;
