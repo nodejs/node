@@ -732,6 +732,26 @@ int FileHandle::ReadStop() {
   return 0;
 }
 
+int FileHandle::ReadSync(uv_buf_t buffer) {
+  if (!IsAlive() || IsClosing()) return UV_EBADF;
+  if (reading_ || current_read_) return UV_EBUSY;
+  if (read_length_ == 0) return 0;
+
+  if (read_length_ >= 0 && static_cast<uint64_t>(read_length_) < buffer.len) {
+    buffer.len = static_cast<decltype(buffer.len)>(read_length_);
+  }
+
+  uv_fs_t req = {};
+  auto cleanup = OnScopeLeave([&req] { uv_fs_req_cleanup(&req); });
+  const int result =
+      uv_fs_read(nullptr, &req, fd_, &buffer, 1, read_offset_, nullptr);
+  if (result > 0) {
+    if (read_length_ >= 0) read_length_ -= result;
+    if (read_offset_ >= 0) read_offset_ += result;
+  }
+  return result;
+}
+
 typedef SimpleShutdownWrap<ReqWrap<uv_fs_t>> FileHandleCloseWrap;
 
 ShutdownWrap* FileHandle::CreateShutdownWrap(Local<Object> object) {
