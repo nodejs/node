@@ -720,6 +720,11 @@ will update all the test runner output snapshots.
 
 If set, command line arguments passed to individual tests are not validated.
 
+### `NODE_SKIP_VARIANT_CHECK`
+
+If set, `// Variant:` lines declared in individual tests are not automatically
+re-spawned by `test/common`.
+
 ### `NODE_SKIP_CRYPTO`
 
 If set, crypto tests are skipped.
@@ -729,6 +734,12 @@ If set, crypto tests are skipped.
 A comma-separated list of variables names that are appended to the global
 variable allowlist. Alternatively, if `NODE_TEST_KNOWN_GLOBALS` is set to `'0'`,
 global leak detection is disabled.
+
+### `NODE_TEST_VARIANT_*`
+
+Environment variables populated from `// Variant: KEY=VAL` lines in a test's
+preamble. Each `KEY=VAL` pair is exposed to the test process as
+`NODE_TEST_VARIANT_<KEY>=<VAL>`.
 
 ## Fixtures module
 

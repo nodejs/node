@@ -3,6 +3,9 @@ prefix sequential
 # To mark a test as flaky, list the test name in the appropriate section
 # below, without ".js", followed by ": PASS,FLAKY". Example:
 # sample-test                       : PASS,FLAKY
+# To target a specific // Variant: subtest, append "/<variant>" with multiple
+# KEY=VAL pairs joined by commas. Example:
+# sample-test/MODE=a,EXTRA=1        : SKIP
 
 [true] # This section applies to all platforms
 
