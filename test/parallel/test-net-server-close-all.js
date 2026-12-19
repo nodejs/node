@@ -74,6 +74,11 @@ const net = require('net');
 
   assert.strictEqual(server._connections, 0);
 
+  // Writes are ignored, and reading it from the prototype does not throw.
+  server._connections = 5;
+  assert.strictEqual(server._connections, 0);
+  assert.strictEqual(net.Server.prototype._connections, 0);
+
   server.listen(0, common.mustCall(() => {
     const client = net.connect(server.address().port);
     client.resume();
