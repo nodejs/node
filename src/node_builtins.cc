@@ -205,6 +205,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
       "collections/bitset",
       "collections/cache",
       "collections/disjointset",
+      "collections/filter",
       "collections/heap",
       "collections/linkedlist",
       "collections/multimap",

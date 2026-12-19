@@ -10,6 +10,7 @@ const experimentalBuiltins = [
   ['collections/bitset', '--experimental-collections', true],
   ['collections/cache', '--experimental-collections', true],
   ['collections/disjointset', '--experimental-collections', true],
+  ['collections/filter', '--experimental-collections', true],
   ['collections/heap', '--experimental-collections', true],
   ['collections/linkedlist', '--experimental-collections', true],
   ['collections/multimap', '--experimental-collections', true],
