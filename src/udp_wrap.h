@@ -30,6 +30,9 @@
 #include "uv.h"
 #include "v8.h"
 
+#include <memory>
+#include <vector>
+
 namespace node {
 
 class ExternalReferenceRegistry;
@@ -217,6 +220,7 @@ class UDPWrap final : public HandleWrap,
   bool net_permission_granted_ = false;
   bool current_send_has_callback_;
   v8::Local<v8::Object> current_send_req_wrap_;
+  std::vector<std::shared_ptr<v8::BackingStore>> current_send_backing_stores_;
 };
 
 int sockaddr_for_family(int address_family,
