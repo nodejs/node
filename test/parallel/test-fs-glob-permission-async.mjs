@@ -1,4 +1,4 @@
-// Flags: --permission --allow-fs-read=* --allow-fs-write=*
+// Flags: --permission --allow-fs-read=* --allow-fs-write=* --allow-env=NODE_TEST_DIR,TEST_*
 
 // Under the permission model every path is checked on the main thread,
 // so the async glob APIs walk in short main-thread slices between which

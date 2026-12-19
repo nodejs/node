@@ -584,7 +584,7 @@ void StringSlice(const FunctionCallbackInfo<Value>& args) {
   size_t length = end - start;
 
   std::unique_ptr<char[]> data_copy;
-  if (view->GetBuffer()->IsSharedArrayBuffer()) {
+  if (view->HasBuffer() && view->GetBuffer()->IsSharedArrayBuffer()) {
     data_copy = std::make_unique_for_overwrite<char[]>(length);
     memcpy(data_copy.get(), data_ptr + start, length);
     data_ptr = data_copy.get();

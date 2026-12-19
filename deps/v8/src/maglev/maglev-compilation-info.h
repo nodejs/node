@@ -44,7 +44,6 @@ inline bool FlagsMightEnableMaglevTracing() {
          v8_flags.trace_maglev_escape_analysis ||
          v8_flags.trace_maglev_graph_building ||
          v8_flags.trace_maglev_inlining || v8_flags.trace_turbo_inlining ||
-         v8_flags.trace_maglev_object_tracking ||
          v8_flags.trace_maglev_phi_untagging ||
          v8_flags.trace_maglev_regalloc || v8_flags.trace_maglev_truncation ||
          v8_flags.trace_maglev_kna || v8_flags.trace_maglev_graph_optimizer ||
@@ -138,12 +137,14 @@ class MaglevCompilationInfo final {
  public:
   static std::unique_ptr<MaglevCompilationInfo> NewForTurbolev(
       Isolate* isolate, compiler::JSHeapBroker* broker,
-      IndirectHandle<JSFunction> function, BytecodeOffset osr_offset,
+      IndirectHandle<JSFunction> function,
+      IndirectHandle<SharedFunctionInfo> shared,
+      IndirectHandle<BytecodeArray> bytecode, BytecodeOffset osr_offset,
       bool specialize_to_function_context, std::string function_name) {
     // Doesn't use make_unique due to the private ctor.
     return std::unique_ptr<MaglevCompilationInfo>(new MaglevCompilationInfo(
         isolate, function, osr_offset, broker, specialize_to_function_context,
-        /*is_turbolev*/ true, std::move(function_name)));
+        /*is_turbolev=*/true, std::move(function_name), shared, bytecode));
   }
   static std::unique_ptr<MaglevCompilationInfo> New(
       Isolate* isolate, IndirectHandle<JSFunction> function,
@@ -154,7 +155,8 @@ class MaglevCompilationInfo final {
   }
   V8_EXPORT_PRIVATE ~MaglevCompilationInfo();
 
-  Zone* zone() { return &zone_; }
+  Zone* zone() { return zone_ptr_; }
+  void ReleaseBrokerAndZone();
   compiler::JSHeapBroker* broker() const { return broker_; }
   MaglevCompilationUnit* toplevel_compilation_unit() const {
     return toplevel_compilation_unit_;
@@ -229,7 +231,10 @@ class MaglevCompilationInfo final {
       BytecodeOffset osr_offset,
       std::optional<compiler::JSHeapBroker*> broker = std::nullopt,
       std::optional<bool> specialize_to_function_context = std::nullopt,
-      bool is_turbolev = false, std::string function_name = "");
+      bool is_turbolev = false,
+      std::optional<std::string> function_name = std::nullopt,
+      MaybeIndirectHandle<SharedFunctionInfo> shared = {},
+      MaybeIndirectHandle<BytecodeArray> bytecode = {});
 
   // Storing the raw pointer to the CanonicalHandlesMap is generally not safe.
   // Use DetachCanonicalHandles() to transfer ownership instead.
@@ -239,7 +244,8 @@ class MaglevCompilationInfo final {
   CanonicalHandlesMap* canonical_handles() { return canonical_handles_.get(); }
   friend compiler::JSHeapBroker;
 
-  Zone zone_;
+  std::optional<Zone> zone_;
+  Zone* zone_ptr_;
   compiler::JSHeapBroker* broker_;
   // Must be initialized late since it requires an initialized heap broker.
   MaglevCompilationUnit* toplevel_compilation_unit_ = nullptr;

@@ -33,7 +33,7 @@ class TestDepCatalog(unittest.TestCase):
         'version_fn for %r must be callable' % dep['name'])
 
   def test_scope_values(self):
-    valid_scopes = {'required', 'optional', 'excluded'}
+    valid_scopes = {'required', 'excluded'}
     for dep in sbom.DEP_CATALOG:
       scope = dep.get('scope', 'required')
       self.assertIn(scope, valid_scopes,
@@ -142,52 +142,46 @@ class TestVersionExtractors(unittest.TestCase):
     self.assertIn('no match', stderr.getvalue())
 
 
-class TestResolveScope(unittest.TestCase):
-  """Verify that resolve_scope() interprets config.gypi variables correctly."""
+class TestIsExcluded(unittest.TestCase):
+  """Verify that is_excluded() interprets config.gypi variables correctly."""
 
-  def test_dependency_without_flags_is_required(self):
-    self.assertEqual(sbom.resolve_scope({}, {}), 'required')
+  def test_dependency_without_flags_is_included(self):
+    self.assertFalse(sbom.is_excluded({}, {}))
 
   def test_disabled_use_flag_is_excluded(self):
     dep = {'use_flag': 'node_use_sqlite'}
-    self.assertEqual(
-      sbom.resolve_scope(dep, {'node_use_sqlite': 'false'}), 'excluded')
+    self.assertTrue(sbom.is_excluded(dep, {'node_use_sqlite': 'false'}))
 
-  def test_enabled_use_flag_keeps_scope(self):
-    dep = {'use_flag': 'node_use_sqlite', 'scope': 'optional'}
-    self.assertEqual(
-      sbom.resolve_scope(dep, {'node_use_sqlite': 'true'}), 'optional')
+  def test_enabled_use_flag_is_included(self):
+    dep = {'use_flag': 'node_use_sqlite'}
+    self.assertFalse(sbom.is_excluded(dep, {'node_use_sqlite': 'true'}))
 
   def test_shared_flag_is_excluded(self):
     dep = {'shared_flag': 'node_shared_zlib'}
-    self.assertEqual(
-      sbom.resolve_scope(dep, {'node_shared_zlib': 'true'}), 'excluded')
+    self.assertTrue(sbom.is_excluded(dep, {'node_shared_zlib': 'true'}))
 
-  def test_bundled_shared_flag_keeps_scope(self):
+  def test_bundled_shared_flag_is_included(self):
     dep = {'shared_flag': 'node_shared_zlib'}
-    self.assertEqual(
-      sbom.resolve_scope(dep, {'node_shared_zlib': 'false'}), 'required')
+    self.assertFalse(sbom.is_excluded(dep, {'node_shared_zlib': 'false'}))
 
   def test_excluded_scope_stays_excluded(self):
-    self.assertEqual(sbom.resolve_scope({'scope': 'excluded'}, {}), 'excluded')
+    self.assertTrue(sbom.is_excluded({'scope': 'excluded'}, {}))
 
   def test_excluded_when_matches(self):
     dep = {
-      'scope': 'optional',
       'use_flag': 'node_use_quic',
       'excluded_when': [('node_shared_openssl', 'true')],
     }
     config_vars = {'node_use_quic': 'true', 'node_shared_openssl': 'true'}
-    self.assertEqual(sbom.resolve_scope(dep, config_vars), 'excluded')
+    self.assertTrue(sbom.is_excluded(dep, config_vars))
 
   def test_excluded_when_does_not_match(self):
     dep = {
-      'scope': 'optional',
       'use_flag': 'node_use_quic',
       'excluded_when': [('node_shared_openssl', 'true')],
     }
     config_vars = {'node_use_quic': 'true', 'node_shared_openssl': 'false'}
-    self.assertEqual(sbom.resolve_scope(dep, config_vars), 'optional')
+    self.assertFalse(sbom.is_excluded(dep, config_vars))
 
 
 class TestBuildComponent(unittest.TestCase):
@@ -198,7 +192,7 @@ class TestBuildComponent(unittest.TestCase):
       'description': 'Compression library',
       'purl_base': 'pkg:github/madler/zlib',
     }
-    component = sbom.build_component(dep, '1.3.0', 'required')
+    component = sbom.build_component(dep, '1.3.0')
     self.assertEqual(component['bom-ref'], 'zlib@1.3.0')
     self.assertEqual(component['type'], 'library')
     self.assertEqual(component['version'], '1.3.0')
@@ -213,7 +207,7 @@ class TestBuildComponent(unittest.TestCase):
       'component_type': 'framework',
     }
     self.assertEqual(
-      sbom.build_component(dep, '13.0.0', 'required')['type'], 'framework')
+      sbom.build_component(dep, '13.0.0')['type'], 'framework')
 
 
 class TestBuildSbom(unittest.TestCase):
@@ -241,7 +235,7 @@ class TestBuildSbom(unittest.TestCase):
   def test_root_depends_on_all_given_components(self):
     components = [
       self._component('zlib', '1.3.0'),
-      self._component('openssl', '3.0.0', scope='optional'),
+      self._component('openssl', '3.0.0'),
     ]
     doc = sbom.build_sbom('27.0.0', components, [])
     root = doc['dependencies'][0]
@@ -468,10 +462,30 @@ class TestConfiguredProduct(unittest.TestCase):
 
 class TestBinaryPath(unittest.TestCase):
 
-  def test_resolves_first_token_of_wrapper(self):
-    with mock.patch('shutil.which', return_value='/usr/bin/ccache') as which:
-      self.assertEqual(sbom._binary_path('ccache gcc'), '/usr/bin/ccache')
-    which.assert_called_once_with('ccache')
+  def test_resolves_compiler_after_ccache_command(self):
+    def fake_which(binary, path=None):
+      if binary == 'ccache':
+        return '/usr/bin/ccache'
+      self.assertEqual(binary, 'clang')
+      return '/usr/bin/clang'
+    with mock.patch('shutil.which', side_effect=fake_which):
+      self.assertEqual(sbom._binary_path('ccache clang'), '/usr/bin/clang')
+
+  def test_resolves_compiler_after_ccache_symlink(self):
+    def fake_which(binary, path=None):
+      if path is None:
+        self.assertEqual(binary, '/usr/lib64/ccache/clang')
+        return '/usr/lib64/ccache/clang'
+      self.assertEqual(binary, 'clang')
+      self.assertNotIn('/usr/lib64/ccache', path.split(os.pathsep))
+      return '/usr/bin/clang'
+    with mock.patch.dict(os.environ, {'PATH': '/usr/lib64/ccache:/usr/bin'},
+                         clear=True), \
+         mock.patch('shutil.which', side_effect=fake_which), \
+         mock.patch('os.path.realpath', side_effect=lambda p:
+                    '/usr/bin/ccache' if p == '/usr/lib64/ccache/clang' else p):
+      self.assertEqual(sbom._binary_path('/usr/lib64/ccache/clang'),
+                       '/usr/bin/clang')
 
   def test_unbalanced_quotes_or_empty_is_none(self):
     self.assertIsNone(sbom._binary_path('gcc "unterminated'))

@@ -252,24 +252,23 @@ in a very awkward situation if a nomination they didn't ask for pops out of
 nowhere only to be rejected. Do not skip those steps unless you're absolutely
 certain the nominee is fine with the public scrutiny.
 
-Example of list of contributions:
+Example of a nomination:
 
-* Commits in the [nodejs/node][] repository.
-  * Use the link `https://github.com/nodejs/node/commits?author=GITHUB_ID`
-* Pull requests and issues opened in the [nodejs/node][] repository.
-  * Use the link `https://github.com/nodejs/node/issues?q=author:GITHUB_ID`
-* Comments on pull requests and issues in the [nodejs/node][] repository
-  * Use the link `https://github.com/nodejs/node/issues?q=commenter:GITHUB_ID`
-* Reviews on pull requests in the [nodejs/node][] repository
-  * Use the link `https://github.com/nodejs/node/pulls?q=reviewed-by:GITHUB_ID`
-* Help provided to end-users and novice contributors
-* Pull requests and issues opened throughout the Node.js organization
-  * Use the link  `https://github.com/search?q=author:GITHUB_ID+org:nodejs`
-* Comments on pull requests and issues throughout the Node.js organization
-  * Use the link `https://github.com/search?q=commenter:GITHUB_ID+org:nodejs`
-* Participation in other projects, teams, and working groups of the Node.js
-  organization
-* Other participation in the wider Node.js community
+```markdown
+@nodejs/collaborators
+
+<Sponsor's summary of the nominee's contributions>
+
+* Commits in the `nodejs/node` repository: https://github.com/nodejs/node/commits?author=<GITHUB_ID>
+* Pull requests and issues opened in the `nodejs/node` repository: https://github.com/nodejs/node/issues?q=author:<GITHUB_ID>
+* Comments on pull requests and issues in the `nodejs/node` repository: https://github.com/nodejs/node/issues?q=commenter:<GITHUB_ID>
+* Reviews on pull requests in the `nodejs/node` repository: https://github.com/nodejs/node/pulls?q=reviewed-by:<GITHUB_ID>
+* Pull requests and issues opened throughout the Node.js organization: https://github.com/search?q=org:nodejs+author:<GITHUB_ID>
+* Comments on pull requests and issues throughout the Node.js organization: https://github.com/search?q=org:nodejs+commenter:<GITHUB_ID>
+* <Help provided to end-users and novice contributors>
+* <Participation in other projects, teams, and working groups of the Node.js organization>
+* <Other participation in the wider Node.js community>
+```
 
 The nomination passes if no collaborators oppose it (as described in the
 following section) after one week. In the case of an objection, the TSC is

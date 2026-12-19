@@ -1,89 +1,97 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update GoogleTest in the source tree to the most recent version.
-# GoogleTest follows the Abseil Live at Head philosophy and rarely creates tags
-# or GitHub releases, so instead, we use the latest commit on the main branch.
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 DEPS_DIR="$BASE_DIR/deps"
-
-NEW_UPSTREAM_SHA1=$(git ls-remote "https://github.com/google/googletest.git" HEAD | awk '{print $1}')
-NEW_VERSION=$(echo "$NEW_UPSTREAM_SHA1" | head -c 7)
+[ -z "$NODE" ] && NODE="$BASE_DIR/out/Release/node"
+[ -x "$NODE" ] || NODE=$(command -v node)
 
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
-echo "Comparing $NEW_VERSION with current revision"
+CURRENT_VERSION=$(cat "$DEPS_DIR/googletest/VERSION.txt")
 
-git remote add googletest-upstream https://github.com/google/googletest.git
-git fetch googletest-upstream "$NEW_UPSTREAM_SHA1"
-git remote remove googletest-upstream
-
-DIFF_TREE=$(
-  git diff HEAD:deps/googletest/LICENSE "$NEW_UPSTREAM_SHA1:LICENSE"
-  git diff-tree HEAD:deps/googletest/include "$NEW_UPSTREAM_SHA1:googletest/include"
-  git diff-tree HEAD:deps/googletest/src "$NEW_UPSTREAM_SHA1:googletest/src"
+NODE_OUT=$("$NODE" --input-type=module <<'EOF'
+import assert from 'node:assert';
+const res = await fetch('https://api.github.com/repos/google/googletest/releases/latest',
+  process.env.GITHUB_TOKEN && {
+    headers: {
+      "Authorization": `Bearer ${process.env.GITHUB_TOKEN}`
+    },
+  });
+if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
+const { tag_name, assets } = await res.json();
+const { browser_download_url, digest } = assets.find(({ name }) => name.endsWith('.tar.gz'));
+assert.match(digest, /^sha256:/);
+console.log(tag_name.replace(/^v/, ''));
+console.log(browser_download_url);
+console.log(digest.slice('sha256:'.length));
+EOF
 )
+{
+  IFS= read -r NEW_VERSION
+  IFS= read -r TARBALL_URL
+  IFS= read -r TARBALL_SHA256
+} <<EOF
+$NODE_OUT
+EOF
 
-if [ -z "$DIFF_TREE" ]; then
-  echo "Skipped because googletest is on the latest version."
-  exit 0
-fi
-
-# This is a rather arbitrary restriction. This script is assumed to run on
-# Sunday, shortly after midnight UTC. This check thus prevents pulling in the
-# most recent commits if any changes were made on Friday or Saturday (UTC).
-# Because of Google's own "Live at Head" philosophy, new bugs that are likely to
-# affect Node.js tend to be fixed quickly, so we don't want to pull in a commit
-# that was just pushed, and instead rather wait for the next week's update. If
-# no commits have been pushed in the last two days, we assume that the most
-# recent commit is stable enough to be pulled in.
-LAST_CHANGE_DATE=$(git log -1 --format=%ct "$NEW_UPSTREAM_SHA1" -- LICENSE googletest/include googletest/src)
-TWO_DAYS_AGO=$(date -d 'now - 2 days' '+%s')
-if [ "$LAST_CHANGE_DATE" -gt "$TWO_DAYS_AGO" ]; then
-  echo "Skipped because the latest version is too recent."
-  exit 0
-fi
+# This function exit with 0 if new version and current version are the same
+compare_dependency_version "googletest" "$NEW_VERSION" "$CURRENT_VERSION"
 
 echo "Creating temporary work tree"
 
 WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
-WORKTREE="$WORKSPACE/googletest"
+LOCAL_TARBALL=$WORKSPACE/out.tgz
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKTREE" ] && git worktree remove -f "$WORKTREE"
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
-
 trap cleanup INT TERM EXIT
 
-git worktree add "$WORKTREE" "$NEW_UPSTREAM_SHA1"
+curl -fsSLo "$LOCAL_TARBALL" "$TARBALL_URL"
 
-echo "Copying LICENSE, include and src to deps/googletest"
-for p in LICENSE googletest/include googletest/src ; do
-  rm -rf "$DEPS_DIR/googletest/$(basename "$p")"
-  cp -R "$WORKTREE/$p" "$DEPS_DIR/googletest/$(basename "$p")"
-done
+log_and_verify_sha256sum "googletest" "$LOCAL_TARBALL" "$TARBALL_SHA256  $LOCAL_TARBALL"
 
-echo "Updating googletest.gyp"
-
-NEW_GYP=$(
-  sed "/'googletest_sources': \[/q" "$DEPS_DIR/googletest/googletest.gyp"
-  for f in $( (cd deps/googletest/ && find include src -type f \( -iname '*.h' -o -iname '*.cc' \) ) | LANG=C LC_ALL=C sort --stable ); do
-    if [ "$(basename "$f")" != "gtest_main.cc" ] &&
-       [ "$(basename "$f")" != "gtest-all.cc" ] &&
-       [ "$(basename "$f")" != "gtest_prod.h" ] ; then
-      echo "      '$f',"
-    fi
+FILES_TO_COPY="LICENSE googletest/include googletest/src"
+(
+  set --
+  for p in $FILES_TO_COPY; do
+    set -- "$@" "*/$p"
   done
-  sed -ne '/\]/,$ p' "$DEPS_DIR/googletest/googletest.gyp"
+  tar -C "$WORKSPACE" -xzf "$LOCAL_TARBALL" --wildcards "$@"
 )
+STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 
-echo "$NEW_GYP" >"$DEPS_DIR/googletest/googletest.gyp"
+echo "Generating googletest.gyp"
+
+GTEST_SOURCE=$(
+  cd "$STAGING_DIR/googletest" && \
+  find include src -type f \( -iname '*.h' -o -iname '*.cc' \) \
+  | LANG=C LC_ALL=C sort --stable
+)
+{
+  sed "/'googletest_sources': \[/q" "$DEPS_DIR/googletest/googletest.gyp"
+  while IFS= read -r f; do
+    case "$(basename "$f")" in
+      gtest_main.cc|gtest-all.cc|gtest_prod.h) ;;
+      *) echo "      '$f'," ;;
+    esac
+  done <<EOF
+$GTEST_SOURCE
+EOF
+  sed -ne '/\]/,$ p' "$DEPS_DIR/googletest/googletest.gyp"
+} > "$STAGING_DIR/googletest.gyp"
+
+for p in $FILES_TO_COPY googletest.gyp; do
+  replace_dir "$DEPS_DIR/googletest/$(basename "$p")" "$STAGING_DIR/$p"
+done
+echo "$NEW_VERSION" > "$DEPS_DIR/googletest/VERSION.txt"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need
 # to add it to $GITHUB_ENV variable
-finalize_version_update "googletest" "$NEW_UPSTREAM_SHA1"
+finalize_version_update "googletest" "$NEW_VERSION"

@@ -145,3 +145,50 @@ for (const [input, expected, parsed] of tests) {
     assert.deepStrictEqual(Array.from(m.searchParams), parsed);
   }
 }
+
+// Setting `search` or `href` to a trailing `?` after a `searchParams`
+// mutation that leaves the params empty must preserve the `?`.
+{
+  const u1 = new URL('https://example.org');
+  u1.searchParams.delete('a');
+  u1.search = '?';
+  assert.strictEqual(u1.href, 'https://example.org/?');
+  assert.strictEqual(u1.search, '');
+  assert.strictEqual(u1.searchParams.size, 0);
+
+  const u2 = new URL('https://example.org');
+  u2.searchParams.delete('a');
+  u2.href = 'https://example.org/?';
+  assert.strictEqual(u2.href, 'https://example.org/?');
+  assert.strictEqual(u2.search, '');
+  assert.strictEqual(u2.searchParams.size, 0);
+
+  const u3 = new URL('https://example.org/?a=1');
+  u3.searchParams.delete('a');
+  u3.search = '?';
+  assert.strictEqual(u3.href, 'https://example.org/?');
+  assert.strictEqual(u3.searchParams.size, 0);
+
+  const u4 = new URL('https://example.org/?a=1');
+  u4.searchParams.delete('a');
+  u4.search = '?a=1';
+  assert.strictEqual(u4.href, 'https://example.org/?a=1');
+  assert.strictEqual(u4.searchParams.get('a'), '1');
+}
+
+// Non-search setters after mutating `searchParams` on a URL that already
+// had a query must flush the pending `searchParams` changes.
+{
+  const u = new URL('https://example.org/old?a=1#old');
+  u.searchParams.set('b', '2');
+  u.pathname = '/new';
+  assert.strictEqual(u.href, 'https://example.org/new?a=1&b=2#old');
+
+  u.searchParams.delete('a');
+  u.hash = '#new';
+  assert.strictEqual(u.href, 'https://example.org/new?b=2#new');
+
+  u.searchParams.delete('b');
+  u.host = 'other.org:8080';
+  assert.strictEqual(u.href, 'https://other.org:8080/new#new');
+}

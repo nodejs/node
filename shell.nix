@@ -5,6 +5,7 @@
   ccache ? pkgs.ccache,
   loadJSBuiltinsDynamically ? true, # Load `lib/**.js` from disk instead of embedding
   ninja ? pkgs.ninja,
+  coverage ? false,
   extraConfigFlags ? [
     "--debug-node"
   ],
@@ -13,13 +14,14 @@
   # Build options
   icu ? pkgs.icu,
   withAmaro ? true,
+  withFFI ? true,
   withLief ? true,
+  withPerfetto ? true,
   withQuic ? false,
   withSQLite ? true,
-  withFFI ? true,
   withSSL ? true,
   withTemporal ? true,
-  withPerfetto ? false,
+  withYAML ? true,
   sharedLibDeps ? (
     import ./tools/nix/sharedLibDeps.nix {
       inherit
@@ -88,7 +90,8 @@ let
     "--v8-${if withTemporal then "enable" else "disable"}-temporal-support"
   ]
   ++ builtins.map (depName: "--shared-${depName}") sharedV8Deps
-  ++ pkgs.lib.optional withPerfetto "--with-perfetto";
+  ++ pkgs.lib.optional (builtins.elem "zlib" sharedV8Deps) "--shared-v8-zlib"
+  ++ pkgs.lib.optional (!withPerfetto) "--without-perfetto";
 
   v8Derivation =
     if useSeparateDerivationForV8 == true then
@@ -115,7 +118,11 @@ pkgs.mkShell {
     ++ buildInputs
     ++ pkgs.lib.optional (useSeparateDerivationForV8 != false) v8Derivation;
 
-  packages = devTools ++ benchmarkTools ++ pkgs.lib.optional (ccache != null) ccache;
+  packages =
+    devTools
+    ++ benchmarkTools
+    ++ pkgs.lib.optional (ccache != null) ccache
+    ++ pkgs.lib.optional coverage pkgs.gcovr;
 
   shellHook = pkgs.lib.optionalString (ccache != null) ''
     export CC="${pkgs.lib.getExe ccache} $CC"
@@ -133,11 +140,13 @@ pkgs.mkShell {
       configureFlags
       ++ extraConfigFlags
       ++ pkgs.lib.optional (ninja != null) "--ninja"
+      ++ pkgs.lib.optional coverage "--coverage"
       ++ pkgs.lib.optional (!withAmaro) "--without-amaro"
       ++ pkgs.lib.optional (!withLief) "--without-lief"
       ++ pkgs.lib.optional withQuic "--experimental-quic"
       ++ pkgs.lib.optional (!withSQLite) "--without-sqlite"
       ++ pkgs.lib.optional (!withFFI) "--without-ffi"
+      ++ pkgs.lib.optional (!withYAML) "--without-yaml"
       ++ pkgs.lib.optional (!withSSL) "--without-ssl"
       ++ pkgs.lib.optional loadJSBuiltinsDynamically "--node-builtin-modules-path=${builtins.toString ./.}"
       ++ pkgs.lib.optional (useSeparateDerivationForV8 != false) "--without-bundled-v8"

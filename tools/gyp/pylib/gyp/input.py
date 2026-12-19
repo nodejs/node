@@ -14,11 +14,10 @@ import sys
 import threading
 import traceback
 
-from packaging.version import Version
-
 import gyp.common
 import gyp.simple_copy
 from gyp.common import GypError, OrderedSet
+from gyp.simple_version import Version
 
 # A list of types that are treated as linkable.
 linkable_types = [

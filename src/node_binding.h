@@ -58,6 +58,12 @@ static_assert(static_cast<int>(NM_F_LINKED) ==
 #define NODE_BUILTIN_FFI_BINDINGS(V)
 #endif
 
+#if HAVE_YAML
+#define NODE_BUILTIN_YAML_BINDINGS(V) V(yaml)
+#else
+#define NODE_BUILTIN_YAML_BINDINGS(V)
+#endif
+
 #define NODE_BINDINGS_WITH_PER_ISOLATE_INIT(V)                                 \
   V(async_wrap)                                                                \
   V(blob)                                                                      \

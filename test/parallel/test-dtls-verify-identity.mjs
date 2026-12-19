@@ -62,10 +62,17 @@ for (const versions of [V12, V13]) {
 // Case 2: a servername that does not match the certificate is rejected during
 // the handshake, even though the certificate chain is otherwise valid.
 for (const versions of [V12, V13]) {
+  // The client aborts after verifying the certificate, so the server-side
+  // handshake never completes: it fails on the client's bad_certificate
+  // alert, which is waited for so that server.close() does not get there
+  // first.
+  const serverFailed = Promise.withResolvers();
   const server = listen(mustCall((session) => {
-    // The client aborts after verifying the certificate, so the server-side
-    // handshake never completes.
     session.onhandshake = mustNotCall();
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, /alert bad certificate/);
+      serverFailed.resolve();
+    });
   }), { cert, key, port: 0, host: '127.0.0.1', ...versions });
 
   const { port } = server.address;
@@ -80,6 +87,8 @@ for (const versions of [V12, V13]) {
   await assert.rejects(session.opened, /certificate verify failed/i);
 
   // Closing the session tears down the internally-owned client endpoint.
-  await session.close();
+  // close() returns closed, which rejects with the handshake's error.
+  await assert.rejects(session.close(), /certificate verify failed/i);
+  await serverFailed.promise;
   await server.close();
 }

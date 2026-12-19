@@ -20,9 +20,6 @@ namespace crypto {
 // Node.js doesn't, so pin the max to what we do support.
 constexpr int kMaxSupportedVersion = TLS1_3_VERSION;
 
-void GetRootCertificates(
-    const v8::FunctionCallbackInfo<v8::Value>& args);
-
 X509_STORE* NewRootCertStore(Environment* env);
 
 X509_STORE* GetOrCreateRootCertStore(Environment* env);
@@ -58,7 +55,6 @@ class SecureContext final : public BaseObject {
       Environment* env);
   static void Initialize(Environment* env, v8::Local<v8::Object> target);
   static void RegisterExternalReferences(ExternalReferenceRegistry* registry);
-  static SecureContext* Create(Environment* env);
 
   const ncrypto::SSLCtxPointer& ctx() const { return ctx_; }
   // True if CA certificates were added with addCACert(), as opposed to the
@@ -100,12 +96,8 @@ class SecureContext final : public BaseObject {
   void SetNewSessionCallback(NewSessionCb cb);
   void SetSelectSNIContextCallback(SelectSNIContextCb cb);
 
-  inline const ncrypto::X509Pointer& issuer() const { return issuer_; }
-  inline const ncrypto::X509Pointer& cert() const { return cert_; }
-
   v8::Maybe<void> AddCert(Environment* env, ncrypto::BIOPointer&& bio);
   v8::Maybe<void> SetCRL(Environment* env, const ncrypto::BIOPointer& bio);
-  v8::Maybe<void> UseKey(Environment* env, const KeyObjectData& key);
 
   void SetCACert(const ncrypto::BIOPointer& bio);
   void SetRootCerts();

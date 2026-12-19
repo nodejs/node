@@ -50,7 +50,7 @@ struct BuiltinInfo {
             "process",
             "internalBinding",
             "primordials"}},
-      };
+  };
 };
 
 std::string GetBuiltinSourceTypeName(BuiltinSourceType type);

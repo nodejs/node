@@ -803,12 +803,12 @@ async function testAsyncDispose() {
 // write() rejects values that cannot be converted to USVString
 // =============================================================================
 
-function testWriteInvalidChunkType() {
+async function testWriteInvalidChunkType() {
   const writable = new Writable({ write(chunk, enc, cb) { cb(); } });
   const writer = fromWritable(writable);
 
-  assert.throws(
-    () => writer.write(Symbol('invalid')),
+  await assert.rejects(
+    writer.write(Symbol('invalid')),
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
   writable.destroy();
@@ -818,16 +818,16 @@ function testWriteInvalidChunkType() {
 // writev() validates chunks is an array
 // =============================================================================
 
-function testWritevInvalidChunksType() {
+async function testWritevInvalidChunksType() {
   const writable = new Writable({ write(chunk, enc, cb) { cb(); } });
   const writer = fromWritable(writable);
 
-  assert.throws(
-    () => writer.writev('not an array'),
+  await assert.rejects(
+    writer.writev('not an array'),
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
-  assert.throws(
-    () => writer.writev(42),
+  await assert.rejects(
+    writer.writev(42),
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
 }
@@ -836,7 +836,7 @@ function testWritevInvalidChunksType() {
 // writev() uncorks when chunk validation throws
 // =============================================================================
 
-function testWritevInvalidChunkUncorks() {
+async function testWritevInvalidChunkUncorks() {
   let writes = 0;
   const writable = new Writable({
     write(chunk, enc, cb) {
@@ -846,8 +846,8 @@ function testWritevInvalidChunkUncorks() {
   });
   const writer = fromWritable(writable);
 
-  assert.throws(
-    () => writer.writev([new Uint8Array([1]), Symbol('invalid')]),
+  await assert.rejects(
+    writer.writev([new Uint8Array([1]), Symbol('invalid')]),
     { code: 'ERR_INVALID_ARG_TYPE' },
   );
   assert.strictEqual(writable.writableCorked, 0);
@@ -963,7 +963,8 @@ async function testDisposeRejectsPendingWaiters() {
 
   writer[Symbol.dispose]();
 
-  await assert.rejects(writePromise, (reason) => reason === undefined);
+  // Dispose fails the writer without a reason: an AbortError.
+  await assert.rejects(writePromise, { name: 'AbortError' });
 }
 
 // =============================================================================
@@ -995,8 +996,8 @@ testCanWriteNull();
 testDrainableNull();
 testDropOldestThrows();
 testInvalidBackpressureThrows();
-testWritevInvalidChunksType();
-testWritevInvalidChunkUncorks();
+testWritevInvalidChunksType().then(common.mustCall());
+testWritevInvalidChunkUncorks().then(common.mustCall());
 testCachedWriter();
 testObjectModeThrows();
 

@@ -7,6 +7,7 @@ const dgram = require('dgram');
 
 [
   -1,
+  2 ** 31,
   1.1,
   NaN,
   {},

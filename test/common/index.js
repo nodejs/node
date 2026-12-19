@@ -72,6 +72,7 @@ const hasCrypto = Boolean(process.versions.openssl) &&
 const hasInspector = Boolean(process.features.inspector);
 const hasSQLite = Boolean(process.versions.sqlite);
 const hasFFI = Boolean(process.config.variables.node_use_ffi);
+const hasYAML = Boolean(process.versions.igname);
 const hasPerfetto = Boolean(process.config.variables.v8_use_perfetto);
 
 const hasDtls = hasCrypto && !!process.features.dtls;
@@ -1028,6 +1029,7 @@ const common = {
   hasInspector,
   hasSQLite,
   hasFFI,
+  hasYAML,
   hasLocalStorage,
   hasPerfetto,
   invalidArgTypeHelper,

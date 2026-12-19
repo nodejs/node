@@ -15,7 +15,6 @@
 
 #include <algorithm>
 #include <climits>
-#include <cstdio>
 #include <string_view>
 #include <utility>
 
@@ -56,20 +55,15 @@ void Hash::MemoryInfo(MemoryTracker* tracker) const {
 }
 
 #if NCRYPTO_USE_BORINGSSL_EVP_DO_ALL_FALLBACK
-struct BoringSSLDigest {
-  const EVP_MD* (*get)();
-  const char* name;
-};
-
-constexpr BoringSSLDigest kBoringSSLDigests[] = {
-    {EVP_md4, "md4"},
-    {EVP_md5, "md5"},
-    {EVP_sha1, "sha1"},
-    {EVP_sha224, "sha224"},
-    {EVP_sha256, "sha256"},
-    {EVP_sha384, "sha384"},
-    {EVP_sha512, "sha512"},
-    {EVP_sha512_256, "sha512-256"},
+constexpr const char* kBoringSSLDigests[] = {
+    "md4",
+    "md5",
+    "sha1",
+    "sha224",
+    "sha256",
+    "sha384",
+    "sha512",
+    "sha512-256",
 };
 #endif
 
@@ -246,9 +240,8 @@ const std::vector<std::string>& GetSupportedHashAlgorithms(Environment* env) {
     if (env->supported_hash_algorithms.empty()) {
       MarkPopErrorOnReturn mark_pop_error_on_return;
 #if NCRYPTO_USE_BORINGSSL_EVP_DO_ALL_FALLBACK
-      for (const auto& digest : kBoringSSLDigests) {
-        static_cast<void>(digest.get);
-        env->supported_hash_algorithms.emplace_back(digest.name);
+      for (const char* digest : kBoringSSLDigests) {
+        env->supported_hash_algorithms.emplace_back(digest);
       }
 #elif NCRYPTO_USE_OPENSSL_PROVIDER
       // Since we'll fetch the EVP_MD*, cache them along the way to speed up

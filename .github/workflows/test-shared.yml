@@ -12,7 +12,6 @@ on:
       - android-configure.py
       - android-patches/**
       - benchmarks/**
-      - codecov.yml
       - deps/LIEF/**
       - deps/ada/**
       - deps/brotli/**
@@ -38,6 +37,8 @@ on:
       - deps/v8/third_party/abseil-cpp/**
       - deps/v8/third_party/highway/**
       - deps/v8/third_party/simdutf/**
+      - deps/v8/third_party/zlib/**
+      - '!deps/v8/third_party/zlib/google/compression_utils_portable.*'
       - deps/zlib/**
       - deps/zstd/**
       - doc/**
@@ -53,6 +54,7 @@ on:
       - typings/**
       - vcbuild.bat
       - .**
+      - '!.nycrc'
       - '!.github/workflows/test-shared.yml'
       - '!.github/workflows/build-shared.yml'
     types: [opened, synchronize, reopened, ready_for_review]
@@ -70,7 +72,6 @@ on:
       - android-configure.py
       - android-patches/**
       - benchmarks/**
-      - codecov.yml
       - deps/LIEF/**
       - deps/ada/**
       - deps/brotli/**
@@ -96,6 +97,8 @@ on:
       - deps/v8/third_party/abseil-cpp/**
       - deps/v8/third_party/highway/**
       - deps/v8/third_party/simdutf/**
+      - deps/v8/third_party/zlib/**
+      - '!deps/v8/third_party/zlib/google/compression_utils_portable.*'
       - deps/zlib/**
       - deps/zstd/**
       - doc/**
@@ -111,6 +114,7 @@ on:
       - typings/**
       - vcbuild.bat
       - .**
+      - '!.nycrc'
       - '!.github/workflows/test-shared.yml'
       - '!.github/workflows/build-shared.yml'
 
@@ -153,8 +157,6 @@ jobs:
         include:
           - runner: ubuntu-24.04
             system: x86_64-linux
-            # Exercise the trace-event code against a perfetto-enabled V8.
-            perfetto: true
           # built separately in build-aarch64-linux-v8
           # - runner: ubuntu-24.04-arm
           #   system: aarch64-linux
@@ -162,12 +164,11 @@ jobs:
             system: x86_64-darwin
           - runner: macos-latest
             system: aarch64-darwin
-    name: '${{ matrix.system }}: with shared libraries${{ matrix.perfetto && '' and perfetto'' || '''' }}'
+    name: '${{ matrix.system }}: with shared libraries'
     uses: $/.github/workflows/build-shared.yml
     with:
       runner: ${{ matrix.runner }}
       with-sccache: ${{ github.base_ref == 'main' || github.ref_name == 'main' }}
-      extra-nix-flags: ${{ matrix.perfetto && '--arg withPerfetto true' || '' }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
@@ -248,6 +249,7 @@ jobs:
     uses: $/.github/workflows/build-shared.yml
     with:
       runner: ubuntu-24.04-arm
+      with-sccache: ${{ github.base_ref == 'main' || github.ref_name == 'main' }}
       v8-nar: ${{ needs.build-aarch64-linux-v8.outputs.local-cache && 'libv8-aarch64-linux.nar' }}
       pkcs11-store-test: ${{ matrix.openssl.attr == 'openssl_3_5' }}
       # Override just the `openssl` attr of the default shared-lib set with
@@ -257,11 +259,22 @@ jobs:
       # release so EOL-with-extended-support cycles evaluate without relaxing
       # nixpkgs' meta check globally.
       extra-nix-flags: |
-        --arg useSeparateDerivationForV8 ${{ needs.build-aarch64-linux-v8.outputs.local-cache && '"$(nix-store --import < libv8-aarch64-linux.nar)"' || 'true' }} \
         --arg sharedLibDeps "(import $TAR_DIR/tools/nix/sharedLibDeps.nix {}) // {
             openssl = builtins.getAttr \"${{
               !contains(matrix.openssl.attr, '$') && !contains(matrix.openssl.attr, '\"') && !contains(matrix.openssl.attr, '\') && !contains(matrix.openssl.attr, '`') && matrix.openssl.attr
             }}\" (import $TAR_DIR/tools/nix/openssl-matrix.nix {});
           }" \
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  coverage:
+    needs: build-aarch64-linux-v8
+    name: 'aarch64-linux: coverage'
+    uses: $/.github/workflows/build-shared.yml
+    with:
+      runner: ubuntu-24.04-arm
+      coverage: true
+      with-sccache: ${{ github.base_ref == 'main' || github.ref_name == 'main' }}
+      v8-nar: ${{ needs.build-aarch64-linux-v8.outputs.local-cache && 'libv8-aarch64-linux.nar' }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}

@@ -48,6 +48,7 @@
     'node_use_dtls%': 'false',
     'node_use_sqlite%': 'true',
     'node_use_ffi%': 'false',
+    'node_use_yaml%': 'true',
     'node_use_v8_platform%': 'true',
     'node_enable_v8_vtunejit%': 'false',
     'node_v8_options%': '',
@@ -196,7 +197,6 @@
       'src/node_wasm_web_api.cc',
       'src/node_watchdog.cc',
       'src/node_worker.cc',
-      'src/node_yaml.cc',
       'src/node_zlib.cc',
       'src/path.cc',
       'src/permission/env_permission.cc',
@@ -520,6 +520,9 @@
       'src/node_sqlite_vfs.h',
       'src/node_webstorage.h',
     ],
+    'node_yaml_sources': [
+      'src/node_yaml.cc',
+    ],
     'node_ffi_sources': [
       'src/node_ffi.cc',
       'src/node_ffi.h',
@@ -674,6 +677,11 @@
         [ 'node_shared_hdr_histogram=="false"', {
           'dependencies': [
             'deps/histogram/histogram.gyp:histogram',
+          ],
+        }],
+        [ 'OS=="zos" and node_shared=="true"', {
+          'sources+': [
+            'src/zos_setlibpath.cc',
           ],
         }],
         [ 'error_on_warn=="true"', {
@@ -849,7 +857,6 @@
       ],
       'dependencies': [
         'node_js2c#host',
-        'deps/igname/igname.gyp:igname',
       ],
 
       'sources': [
@@ -936,6 +943,14 @@
             }],
           ],
         }],
+        [ 'node_use_yaml=="true"', {
+          'sources': [
+            '<@(node_yaml_sources)',
+          ],
+          'dependencies': [
+            'deps/igname/igname.gyp:igname',
+          ],
+        }],
         [ 'v8_use_perfetto==1', {
           'sources': [
             '<@(node_tracing_perfetto_sources)',
@@ -965,6 +980,17 @@
             'Ws2_32',
           ],
         }],
+        [ 'OS=="zos"', {
+          'sources+': [
+            'src/node_zos.h',
+            'src/node_zos.cc',
+          ],
+          'conditions': [
+            [ 'node_shared=="true"', {
+              'ldflags+': [ '-Wl,-bedit=no' ],
+            }],
+          ],
+        }],
         [ 'node_use_openssl=="true"', {
           'sources': [
             '<@(node_crypto_sources)',
@@ -988,9 +1014,6 @@
         [ 'node_use_dtls=="true"', {
           'sources': [
             '<@(node_dtls_sources)',
-          ],
-          'defines': [
-            'HAVE_DTLS=1',
           ],
         }],
         [ 'use_openssl_def==1', {
@@ -1497,6 +1520,11 @@
       ],
 
       'conditions': [
+        [ 'OS=="zos"', {
+          'sources+': [
+            'src/zos_setlibpath.cc',
+          ],
+        }],
         ['OS=="solaris"', {
           'ldflags': [ '-I<(SHARED_INTERMEDIATE_DIR)' ]
         }],
@@ -1664,6 +1692,12 @@
         }],
         [ 'OS in "linux mac openharmony"', {
           'defines': ['NODE_JS2C_USE_STRING_LITERALS'],
+        }],
+        [ 'OS=="zos"', {
+          'dependencies+': [
+            '<(static_zoslib_gyp):zoslib',
+            '<(static_zoslib_gyp):zoslib_alnewdel',
+          ],
         }],
         [ 'debug_node=="true"', {
           'cflags!': [ '-O3' ],

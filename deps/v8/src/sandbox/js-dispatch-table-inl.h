@@ -10,9 +10,9 @@
 
 #include <atomic>
 
+#include "src/base/synchronization-point-support.h"
 #include "src/builtins/builtins-inl.h"
 #include "src/common/code-memory-access-inl.h"
-#include "src/common/synchronization-point-support.h"
 #include "src/execution/isolate.h"
 #include "src/objects/objects-inl.h"
 #include "src/sandbox/external-entity-table-inl.h"

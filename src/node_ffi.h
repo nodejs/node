@@ -103,6 +103,7 @@ struct FFICallback {
   ffi_cif cif;
   std::vector<ffi_type*> args;
   ffi_type* return_type;
+  uint32_t active_calls = 0;
 
   ~FFICallback() {
     if (!fn.IsEmpty()) {

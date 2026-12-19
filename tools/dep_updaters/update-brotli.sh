@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update brotli in the source tree to a specific version
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
@@ -44,29 +44,25 @@ cleanup () {
 
 trap cleanup INT TERM EXIT
 
-cd "$WORKSPACE"
-
-BROTLI_TARBALL="brotli-v$NEW_VERSION.tar.gz"
+BROTLI_TARBALL="$WORKSPACE/out.tar.gz"
 
 echo "Fetching brotli source archive"
-curl -sL -o "$BROTLI_TARBALL" "https://github.com/google/brotli/archive/v$NEW_VERSION.tar.gz"
+curl -fsSLo "$BROTLI_TARBALL" "https://github.com/google/brotli/archive/v$NEW_VERSION.tar.gz"
 log_and_verify_sha256sum "brotli" "$BROTLI_TARBALL"
-gzip -dc "$BROTLI_TARBALL" | tar xf -
-rm "$BROTLI_TARBALL"
-mv "brotli-$NEW_VERSION" "brotli"
 
-echo "Copying existing gyp file"
-cp "$DEPS_DIR/brotli/brotli.gyp" "$WORKSPACE/brotli"
-
-echo "Copying existing GN files"
-cp "$DEPS_DIR/brotli/"*.gn "$DEPS_DIR/brotli/"*.gni "$WORKSPACE/brotli"
-
-echo "Deleting existing brotli"
-rm -rf "$DEPS_DIR/brotli"
-mkdir "$DEPS_DIR/brotli"
-
-echo "Update c and LICENSE"
-mv "$WORKSPACE/brotli/"*.gn "$WORKSPACE/brotli/"*.gni "$WORKSPACE/brotli/c" "$WORKSPACE/brotli/LICENSE" "$WORKSPACE/brotli/brotli.gyp" "$DEPS_DIR/brotli"
+FILES_TO_COPY="LICENSE c"
+(
+  set --
+  for p in $FILES_TO_COPY; do
+    set -- "$@" "*/$p"
+  done
+  tar -C "$WORKSPACE" -xzf "$BROTLI_TARBALL" --wildcards "$@"
+)
+LOCAL_COPY="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+for p in $FILES_TO_COPY; do
+  rm -rf "$DEPS_DIR/brotli/$p"
+  mv "$LOCAL_COPY/$p" "$DEPS_DIR/brotli/."
+done
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need

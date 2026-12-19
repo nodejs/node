@@ -5,12 +5,16 @@
 // preferred advertised. Client should automatically migrate
 // to the preferred address without interupting data flow.
 
-import { hasQuic, skip, mustCall } from '../common/index.mjs';
+import { hasQuic, hasIPv6, skip, mustCall } from '../common/index.mjs';
 import assert from 'node:assert';
 import * as fixtures from '../common/fixtures.mjs';
 
 if (!hasQuic) {
   skip('QUIC is not enabled');
+}
+
+if (!hasIPv6) {
+  skip('IPv6 is not supported');
 }
 
 const { listen, connect } = await import('../common/quic.mjs');
@@ -85,7 +89,7 @@ const clientSession = await connect(serverEndpoint.address, {
   }, 4),
   onpathvalidation: mustCall((result, newLocal, newRemote, oldLocal, oldRemote, preferred) => {
     assert.strictEqual(result, 'success');
-    assertEqualAddress(newLocal, clientSession.endpoint.address);
+    assertEqualAddress(newLocal, clientSession.connection.endpoint.address);
     assertEqualAddress(newRemote, preferredEndpoint.address);
     assert.strictEqual(oldLocal, null);
     assert.strictEqual(oldRemote, null);

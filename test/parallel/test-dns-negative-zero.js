@@ -12,3 +12,4 @@ new dns.Resolver({ timeout: -0 });
 new dns.Resolver({ maxTimeout: -0 });
 
 dns.promises.lookup('localhost', { family: -0 }).then(common.mustCall());
+dns.promises.lookupService('127.0.0.1', -0).then(common.mustCall());

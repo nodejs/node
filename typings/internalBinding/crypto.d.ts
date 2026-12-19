@@ -1095,7 +1095,6 @@ export interface CryptoBinding {
     bundle: InternalCryptoBinding.ByteSource,
     passphrase?: InternalCryptoBinding.ByteSource,
   ): InternalCryptoBinding.PKCS12ParseResult;
-  parseX509(data: InternalCryptoBinding.ByteSource): InternalCryptoBinding.X509CertificateHandle;
   parseX509CertificateRequest(
     data: InternalCryptoBinding.BufferSource,
   ): [

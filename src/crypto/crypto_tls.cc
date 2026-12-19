@@ -178,9 +178,9 @@ int NewSessionCallback(SSL* s, SSL_SESSION* sess) {
   if (!w->has_session_callbacks()) [[unlikely]]
     return 0;
 
-  // Check if session is small enough to be stored
+  // Check if session can be encoded and is small enough to be stored
   int size = i2d_SSL_SESSION(sess, nullptr);
-  if (size > SecureContext::kMaxSessionSize) [[unlikely]]
+  if (size <= 0 || size > SecureContext::kMaxSessionSize) [[unlikely]]
     return 0;
 
   // Serialize session
@@ -370,19 +370,17 @@ void ConfigureSecureContext(SecureContext* sc) {
   // TLSWrap.
 }
 
-inline bool Set(
-    Environment* env,
-    Local<Object> target,
-    Local<String> name,
-    const char* value,
-    bool ignore_null = true) {
-  if (value == nullptr)
-    return ignore_null;
-  return !target->Set(
-      env->context(),
-      name,
-      OneByteString(env->isolate(), value))
-          .IsNothing();
+// Defines an own data property on an error object, without running setters
+// for that name found on the prototype chain. A null value is skipped.
+inline bool DefineErrorProperty(Environment* env,
+                                Local<Object> error,
+                                Local<String> name,
+                                const char* value) {
+  if (value == nullptr) return true;
+  return error
+      ->CreateDataProperty(
+          env->context(), name, OneByteString(env->isolate(), value))
+      .FromMaybe(false);
 }
 
 inline bool Set(Environment* env,
@@ -419,7 +417,6 @@ TLSWrap::TLSWrap(Environment* env,
                  UnderlyingStreamWriteStatus under_stream_ws)
     : AsyncWrap(env, obj, AsyncWrap::PROVIDER_TLSWRAP),
       StreamBase(env),
-      env_(env),
       kind_(kind),
       sc_(sc) {
   flags_.has_active_write_issued_by_prev_listener =
@@ -436,7 +433,7 @@ TLSWrap::TLSWrap(Environment* env,
   StreamBase::AttachToObject(GetObject());
   stream->PushStreamListener(this);
 
-  env_->external_memory_accounter()->Increase(env_->isolate(), kExternalSize);
+  env->external_memory_accounter()->Increase(env->isolate(), kExternalSize);
 
   InitSSL();
   Debug(this, "Created new TLSWrap");
@@ -574,9 +571,7 @@ void TLSWrap::InitSSL() {
   // NOTE: This could be overridden in SetVerifyMode
   SSL_set_verify(ssl_.get(), SSL_VERIFY_NONE, VerifyCallback);
 
-#ifdef SSL_MODE_RELEASE_BUFFERS
   SSL_set_mode(ssl_.get(), SSL_MODE_RELEASE_BUFFERS);
-#endif  // SSL_MODE_RELEASE_BUFFERS
 
   // Set SSL_MODE_AUTO_RETRY explicitly because Cycle() doesn't currently
   // re-call ClearIn() if SSL_read() returns SSL_ERROR_WANT_READ, so data can
@@ -1016,9 +1011,12 @@ void TLSWrap::ClearOut() {
 #error "Unsupported crypto backend"
 #endif
           const char* rs = ERR_reason_error_string(ssl_err);
-          if (!Set(env(), obj, env()->library_string(), ls) ||
-              !Set(env(), obj, env()->function_string(), fs) ||
-              !Set(env(), obj, env()->reason_string(), rs, false)) return;
+          if (rs == nullptr ||
+              !DefineErrorProperty(env(), obj, env()->library_string(), ls) ||
+              !DefineErrorProperty(env(), obj, env()->function_string(), fs) ||
+              !DefineErrorProperty(env(), obj, env()->reason_string(), rs)) {
+            return;
+          }
           // SSL has no API to recover the error name from the number, so we
           // transform reason strings like "this error" to "ERR_SSL_THIS_ERROR",
           // which ends up being close to the original error macro name.
@@ -1027,8 +1025,12 @@ void TLSWrap::ClearOut() {
           // implemented in our supported compilers.
           std::transform(code.begin(), code.end(), code.begin(),
                          [](char c) { return c == ' ' ? '_' : ToUpper(c); });
-          if (!Set(env(), obj,
-                   env()->code_string(), ("ERR_SSL_" + code).c_str())) return;
+          if (!DefineErrorProperty(env(),
+                                   obj,
+                                   env()->code_string(),
+                                   ("ERR_SSL_" + code).c_str())) {
+            return;
+          }
         }
         break;
 
@@ -2190,7 +2192,7 @@ void TLSWrap::VerifyError(const FunctionCallbackInfo<Value>& args) {
                             .FromMaybe(Local<Object>());
 
   auto code = X509Pointer::ErrorCode(x509_verify_error);
-  if (Set(env, error, env->code_string(), code))
+  if (DefineErrorProperty(env, error, env->code_string(), code))
     args.GetReturnValue().Set(error);
 }
 
@@ -2421,26 +2423,10 @@ void TLSWrap::GetNegotiatedGroup(const FunctionCallbackInfo<Value>& args) {
   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
   CHECK(w->ssl_);
 
-  // Before the handshake there is no session. SSL_get0_group_name() before
-  // OpenSSL 4.1, and SSL_get_negotiated_group() in OpenSSL 3.0, read it
-  // without checking.
-  SSL* ssl = w->ssl_.get();
-  if (SSL_get_session(ssl) == nullptr) return;
-
-  if (auto group = w->ssl_.getNegotiatedGroup()) {
-    args.GetReturnValue().Set(OneByteString(
-        args.GetIsolate(), group.value().data(), group.value().length()));
-    return;
+  if (auto group = GetNegotiatedGroupName(w->ssl_)) {
+    args.GetReturnValue().Set(
+        OneByteString(args.GetIsolate(), group->data(), group->length()));
   }
-
-#if !NCRYPTO_USE_BORINGSSL
-  // SSL_get0_group_name() requires OpenSSL 3.2.
-  const int nid = SSL_get_negotiated_group(ssl);
-  if (nid == NID_undef) return;
-  if (const char* name = SSL_group_to_name(ssl, nid)) {
-    args.GetReturnValue().Set(OneByteString(args.GetIsolate(), name));
-  }
-#endif
 }
 
 void TLSWrap::GetProtocol(const FunctionCallbackInfo<Value>& args) {
@@ -2510,7 +2496,6 @@ void TLSWrap::Cycle() {
   }
 }
 
-#ifdef SSL_set_max_send_fragment
 void TLSWrap::SetMaxSendFragment(const FunctionCallbackInfo<Value>& args) {
   CHECK(args.Length() >= 1 && args[0]->IsNumber());
   Environment* env = Environment::GetCurrent(args);
@@ -2522,7 +2507,6 @@ void TLSWrap::SetMaxSendFragment(const FunctionCallbackInfo<Value>& args) {
     args.GetReturnValue().Set(ret);
   }
 }
-#endif  // SSL_set_max_send_fragment
 
 void TLSWrap::Initialize(
     Local<Object> target,
@@ -2615,9 +2599,7 @@ void TLSWrap::Initialize(
   SetProtoMethodNoSideEffect(isolate, t, "getTLSTicket", GetTLSTicket);
   SetProtoMethodNoSideEffect(isolate, t, "verifyError", VerifyError);
 
-#ifdef SSL_set_max_send_fragment
   SetProtoMethod(isolate, t, "setMaxSendFragment", SetMaxSendFragment);
-#endif  // SSL_set_max_send_fragment
 
 #ifndef OPENSSL_NO_PSK
   SetProtoMethod(isolate, t, "enablePskCallback", EnablePskCallback);
@@ -2655,6 +2637,7 @@ void TLSWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(Renegotiate);
   registry->Register(RequestOCSP);
   registry->Register(SetALPNProtocols);
+  registry->Register(SetKeyCert);
   registry->Register(SetOCSPResponse);
   registry->Register(SetServername);
   registry->Register(SetSession);
@@ -2680,9 +2663,7 @@ void TLSWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(VerifyError);
   registry->Register(WritesIssuedByPrevListenerDone);
 
-#ifdef SSL_set_max_send_fragment
   registry->Register(SetMaxSendFragment);
-#endif  // SSL_set_max_send_fragment
 
 #ifndef OPENSSL_NO_PSK
   registry->Register(EnablePskCallback);

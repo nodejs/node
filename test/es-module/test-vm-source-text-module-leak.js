@@ -7,6 +7,10 @@ const common = require('../common');
 const { checkIfCollectableByCounting } = require('../common/gc');
 const vm = require('vm');
 
+if (process.env.NODE_V8_COVERAGE) {
+  common.skip('Test does not work when collecting coverage');
+}
+
 const outer = 32;
 const inner = 128;
 

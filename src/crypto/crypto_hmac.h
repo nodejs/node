@@ -33,8 +33,6 @@ class Hmac : public BaseObject {
 
   Hmac(Environment* env, v8::Local<v8::Object> wrap);
 
-  static void Sign(const v8::FunctionCallbackInfo<v8::Value>& args);
-
  private:
   ncrypto::HMACCtxPointer ctx_;
 };
