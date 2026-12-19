@@ -96,6 +96,7 @@
       'deps/collections/lib/internal/validators.js',
       'deps/collections/lib/linkedlist.js',
       'deps/collections/lib/persistent.js',
+      'deps/collections/lib/pool.js',
       'deps/collections/lib/range.js',
       'deps/collections/lib/ringbuffer.js',
       'deps/collections/lib/sortedmap.js',
