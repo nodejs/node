@@ -28,22 +28,37 @@ const deniedFile = path.join(deniedDir, 'b.txt');
 fs.writeFileSync(allowedFile, 'allowed');
 fs.writeFileSync(deniedFile, 'denied');
 
-const { status, stderr } = spawnSync(
-  process.execPath,
-  [
-    '--permission',
-    '--allow-env=ALLOWED_DIR,ALLOWED_FILE,DENIED_FILE',
-    `--allow-fs-read=${allowedDir}`,
-    fixtures.path('permission', 'has-reference-types.js'),
-  ],
-  {
-    env: {
-      ...process.env,
-      ALLOWED_DIR: allowedDir,
-      ALLOWED_FILE: allowedFile,
-      DENIED_FILE: deniedFile,
+{
+  const { status, stderr } = spawnSync(
+    process.execPath,
+    [
+      '--permission',
+      '--allow-env=ALLOWED_DIR,ALLOWED_FILE,DENIED_FILE',
+      `--allow-fs-read=${allowedDir}`,
+      fixtures.path('permission', 'has-reference-types.js'),
+    ],
+    {
+      env: {
+        ...process.env,
+        ALLOWED_DIR: allowedDir,
+        ALLOWED_FILE: allowedFile,
+        DENIED_FILE: deniedFile,
+      },
     },
-  },
-);
+  );
 
-assert.strictEqual(status, 0, stderr.toString());
+  assert.strictEqual(status, 0, stderr.toString());
+}
+
+{
+  const { status, stderr } = spawnSync(process.execPath, [
+    '--permission',
+    '--allow-fs-read=*',
+    '-e',
+    `const assert = require('assert');
+    assert.strictEqual(process.permission.has('fs.read', null), true);
+    assert.strictEqual(process.permission.has('fs.read', undefined), true);
+    assert.strictEqual(process.permission.has('fs.write', null), false);`,
+  ]);
+  assert.strictEqual(status, 0, stderr.toString());
+}
