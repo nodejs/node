@@ -18,6 +18,7 @@ which provides the same modules to versions of Node.js without them.
 | `node:collections/ringbuffer` | Double-ended queues and bounded windows   |
 | `node:collections/cache`      | LRU and SIEVE caches                      |
 | `node:collections/range`      | Range sums, interval trees and range sets |
+| `node:collections/heap`       | Priority queues                           |
 
 The modules follow these conventions:
 
@@ -2135,11 +2136,502 @@ networks.addRange(0x20010db8n << 96n, 0x20010db9n << 96n); // 2001:db8::/32
 console.log(networks.has((0x20010db8n << 96n) + 1n)); // true
 ```
 
+## Priority queues
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/heap.js -->
+
+The `node:collections/heap` module provides priority queues stored in an
+implicit 4-ary heap. `pop()` removes the item that comes first in the order of
+the queue. Adding an item and removing the first item take time proportional
+to the logarithm of the size, and reading the first item takes constant time.
+Use a priority queue instead of an array that is kept sorted, where adding an
+item takes time proportional to the length of the array.
+
+```mjs
+import { PriorityQueue } from 'node:collections/heap';
+
+const tasks = new PriorityQueue({
+  compare: (a, b) => a.deadline - b.deadline,
+});
+tasks.push({ name: 'b', deadline: 20 });
+tasks.push({ name: 'a', deadline: 10 });
+console.log(tasks.pop().name); // 'a'
+```
+
+```cjs
+const { PriorityQueue } = require('node:collections/heap');
+
+const tasks = new PriorityQueue({
+  compare: (a, b) => a.deadline - b.deadline,
+});
+tasks.push({ name: 'b', deadline: 20 });
+tasks.push({ name: 'a', deadline: 10 });
+console.log(tasks.pop().name); // 'a'
+```
+
+An [`IndexedPriorityQueue`][] holds keys with numeric priorities that can be
+changed while the keys are queued, as in Dijkstra's shortest path algorithm:
+
+```mjs
+import { IndexedPriorityQueue } from 'node:collections/heap';
+
+const queue = new IndexedPriorityQueue();
+queue.set('a', 5).set('b', 3);
+queue.set('a', 1); // Decreases the priority of 'a'.
+console.log(queue.peekPriority()); // 1
+console.log(queue.pop()); // 'a'
+```
+
+```cjs
+const { IndexedPriorityQueue } = require('node:collections/heap');
+
+const queue = new IndexedPriorityQueue();
+queue.set('a', 5).set('b', 3);
+queue.set('a', 1); // Decreases the priority of 'a'.
+console.log(queue.peekPriority()); // 1
+console.log(queue.pop()); // 'a'
+```
+
+A heap keeps its items in an order that changes whenever an item is added or
+removed, so priority queues do not iterate as {Map} does:
+
+* `values()`, `forEach()` and `[Symbol.iterator]()`, and the `keys()` and
+  `entries()` methods of an [`IndexedPriorityQueue`][], visit the items in an
+  unspecified order, without removing them. If the queue
+  is modified before they are done, they throw [`ERR_INVALID_STATE`][]. An
+  iterator that has returned `done: true` stays done.
+* `drain()` returns an iterator that removes the items in priority order. It
+  is live: items added before it is done are visited in priority order.
+
+Items with equal priority come out in an unspecified order, unless a
+[`PriorityQueue`][] is created with `ties: 'fifo'`.
+
+### Class: `PriorityQueue`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A priority queue that can hold any value, ordered by a comparator.
+
+Without a `compare` option, the queue accepts numbers, bigints and strings,
+and orders them in ascending natural order: numbers and bigints are compared
+numerically with each other and come before all strings, and strings are
+compared by UTF-16 code units, as with the `<` operator. Adding `NaN` throws
+[`ERR_INVALID_ARG_VALUE`][], and adding any other value throws
+[`ERR_INVALID_ARG_TYPE`][].
+
+#### `new PriorityQueue([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `compare` {Function} A function that is called with two items `a` and
+    `b`, and returns a negative number when `a` comes before `b`, a positive
+    number when `b` comes before `a`, and zero otherwise, as for
+    [`Array.prototype.sort()`][]. With a comparator, the queue accepts any
+    value. **Default:** the natural order described above.
+  * `ties` {string} The order of items that compare equal: `'fifo'` to remove
+    the one that was added first, or `'unspecified'` to remove them in any
+    order. **Default:** `'unspecified'`.
+
+Use `ties: 'fifo'` when the order of equal items matters, such as for tasks
+with the same priority that have to run in the order in which they were added:
+
+```js
+const tasks = new PriorityQueue({
+  compare: (a, b) => a.priority - b.priority,
+  ties: 'fifo',
+});
+tasks.push({ name: 'a', priority: 1 });
+tasks.push({ name: 'b', priority: 1 });
+tasks.push({ name: 'c', priority: 0 });
+console.log([...tasks.drain()].map((task) => task.name)); // [ 'c', 'a', 'b' ]
+```
+
+`PriorityQueue.from()` adds items in the order of the iterable, and
+`replace()` and `pushPop()` add `value` after the items in the queue that it is
+equal to. Keeping this order takes memory for one more number per item, and
+makes most operations take 1.2 to 2 times as long, or more when most items are
+equal. Without a `compare` function, it makes no difference except between
+equal values that can be told apart, such as `1` and `1n`.
+
+If `compare` throws, the error is propagated, and the queue holds the items that
+it would hold if the operation had completed, but possibly in the wrong order.
+
+`compare` should not modify the queue. If it does, no items are lost or
+duplicated, and the queue is in order again after the operation, but an item
+that is removed in the meantime might not be the first one. If `compare` keeps
+modifying the queue, the operation throws [`ERR_INVALID_STATE`][], with the queue
+in the same state as if `compare` had thrown.
+
+#### Static method: `PriorityQueue.from(iterable[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable}
+* `options` {Object} As for [`new PriorityQueue()`][].
+* Returns: {PriorityQueue}
+
+Creates a priority queue that holds the items of `iterable`. This takes time
+proportional to the number of items, which is faster than pushing them one at
+a time.
+
+#### `priorityQueue.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all items.
+
+#### `priorityQueue.drain()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator}
+
+Returns an iterator that removes the first item and returns it on each call to
+`next()`, until the queue is empty.
+
+#### `priorityQueue.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `key` {any} The same as `value`, as for {Set}.
+  * `priorityQueue` {PriorityQueue}
+* `thisArg` {any}
+
+Calls `callback` for each item, in an unspecified order. Throws
+[`ERR_INVALID_STATE`][] if the queue is modified before it is done.
+
+#### `priorityQueue.peek()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {any} The first item, or `undefined` when the queue is empty.
+
+#### `priorityQueue.pop()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {any} The first item, or `undefined` when the queue is empty.
+
+Removes the first item and returns it.
+
+#### `priorityQueue.push(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {number} The new size.
+
+Adds `value`.
+
+#### `priorityQueue.pushPop(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {any} The item that was removed.
+
+Adds `value` and then removes the first item, which can be `value` itself.
+This is faster than `push()` followed by `pop()`, and does not modify the
+queue when `value` comes first.
+
+#### `priorityQueue.replace(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {any} The item that was removed, or `undefined` when the queue was
+  empty.
+
+Removes the first item and then adds `value`. This is faster than `pop()`
+followed by `push()`.
+
+#### `priorityQueue.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The number of items.
+
+#### `priorityQueue.toArray()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Array} The items, in an unspecified order.
+
+#### `priorityQueue.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The items, in an unspecified order.
+
+`priorityQueue[Symbol.iterator]()` is the same function.
+
+### Class: `Float64PriorityQueue`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A priority queue of numbers. The numbers are compared directly, without
+calling a comparator. It has the same methods as
+[`PriorityQueue`][], but `push()`, `pushPop()`, `replace()` and `from()`
+throw [`ERR_INVALID_ARG_TYPE`][] for a value that is not a number and
+[`ERR_INVALID_ARG_VALUE`][] for `NaN`, and it has a `toFloat64Array()`
+method. `0` and `-0` are equal, and either can come out first.
+
+#### `new Float64PriorityQueue([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `order` {string} `'ascending'` to remove the smallest number first, or
+    `'descending'` to remove the largest number first.
+    **Default:** `'ascending'`.
+
+#### Static method: `Float64PriorityQueue.from(iterable[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable}
+* `options` {Object} As for [`new Float64PriorityQueue()`][].
+* Returns: {Float64PriorityQueue}
+
+#### `float64PriorityQueue.toFloat64Array()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Float64Array} A copy of the items, in an unspecified order.
+
+### Class: `IndexedPriorityQueue`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A priority queue of unique keys, each with a numeric priority. Keys are
+compared with [SameValueZero][], as in {Map}. The priority of a key that is
+in the queue can be changed with `set()`, and a key can be removed with
+`delete()`, both in time proportional to the logarithm of the size.
+
+`pop()` returns the key. To also get its priority, call `peekPriority()`
+before `pop()`. `entries()` and `drain()` return `[key, priority]` pairs.
+
+#### `new IndexedPriorityQueue([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `order` {string} `'ascending'` to remove the key with the smallest
+    priority first, or `'descending'` to remove the key with the largest
+    priority first. **Default:** `'ascending'`.
+
+#### Static method: `IndexedPriorityQueue.from(entries[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `entries` {Iterable} `[key, priority]` pairs.
+* `options` {Object} As for [`new IndexedPriorityQueue()`][].
+* Returns: {IndexedPriorityQueue}
+
+Creates a queue that holds the keys of `entries`, in time proportional to the
+number of entries. When a key appears more than once, its last priority is
+used.
+
+#### `indexedPriorityQueue.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all keys.
+
+#### `indexedPriorityQueue.delete(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean} `true` if `key` was in the queue.
+
+Removes `key`.
+
+#### `indexedPriorityQueue.drain()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator}
+
+Returns an iterator that removes the first key on each call to `next()`, and
+returns it as a `[key, priority]` pair, until the queue is empty.
+
+#### `indexedPriorityQueue.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} `[key, priority]` pairs, in an unspecified order.
+
+`indexedPriorityQueue[Symbol.iterator]()` is the same function.
+
+#### `indexedPriorityQueue.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `priority` {number}
+  * `key` {any}
+  * `indexedPriorityQueue` {IndexedPriorityQueue}
+* `thisArg` {any}
+
+Calls `callback` for each key, in an unspecified order. Throws
+[`ERR_INVALID_STATE`][] if the queue is modified before it is done.
+
+#### `indexedPriorityQueue.get(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {number|undefined} The priority of `key`, or `undefined` when
+  `key` is not in the queue.
+
+#### `indexedPriorityQueue.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean}
+
+#### `indexedPriorityQueue.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The keys, in an unspecified order.
+
+#### `indexedPriorityQueue.peek()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {any} The first key, or `undefined` when the queue is empty.
+
+#### `indexedPriorityQueue.peekPriority()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {number|undefined} The priority of the first key, or `undefined`
+  when the queue is empty.
+
+#### `indexedPriorityQueue.pop()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {any} The first key, or `undefined` when the queue is empty.
+
+Removes the first key and returns it.
+
+#### `indexedPriorityQueue.set(key, priority)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `priority` {number} Any number other than `NaN`.
+* Returns: {IndexedPriorityQueue} The queue.
+
+Adds `key` with `priority`, or changes the priority of `key` when it is
+already in the queue. Throws [`ERR_INVALID_ARG_TYPE`][] when `priority` is not
+a number, and [`ERR_INVALID_ARG_VALUE`][] when it is `NaN`.
+
+#### `indexedPriorityQueue.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The number of keys.
+
+#### `indexedPriorityQueue.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The priorities, in an unspecified order.
+
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
 [SameValueZero]: https://tc39.es/ecma262/#sec-samevaluezero
 [`--experimental-collections`]: cli.md#--experimental-collections
 [`@nodejs/collections`]: https://github.com/jasnell/node-collections
 [`Array.prototype.at()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/at
+[`Array.prototype.sort()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort
 [`BigIntIntervalTree`]: #class-bigintintervaltree
 [`BigIntRangeSet`]: #class-bigintrangeset
 [`ERR_INVALID_ARG_TYPE`]: errors.md#err_invalid_arg_type
@@ -2148,8 +2640,10 @@ console.log(networks.has((0x20010db8n << 96n) + 1n)); // true
 [`ERR_OUT_OF_RANGE`]: errors.md#err_out_of_range
 [`FenwickTree`]: #class-fenwicktree
 [`Float64SegmentTree`]: #class-float64segmenttree
+[`IndexedPriorityQueue`]: #class-indexedpriorityqueue
 [`IntervalTree`]: #class-intervaltree
 [`LRUCache`]: #class-lrucache
+[`PriorityQueue`]: #class-priorityqueue
 [`RangeSet`]: #class-rangeset
 [`RingBuffer`]: #class-ringbuffer
 [`SegmentTree`]: #class-segmenttree
@@ -2158,8 +2652,11 @@ console.log(networks.has((0x20010db8n << 96n) + 1n)); // true
 [`fenwickTree.lowerBound()`]: #fenwicktreelowerboundtarget
 [`intervalTree.overlapping()`]: #intervaltreeoverlappinglow-high
 [`lruCache.set()`]: #lrucachesetkey-value-options
+[`new Float64PriorityQueue()`]: #new-float64priorityqueueoptions
+[`new IndexedPriorityQueue()`]: #new-indexedpriorityqueueoptions
 [`new IntervalTree()`]: #new-intervaltreeoptions
 [`new LRUCache()`]: #new-lrucacheoptions
+[`new PriorityQueue()`]: #new-priorityqueueoptions
 [`new RingBuffer()`]: #new-ringbufferoptions
 [`new SlidingWindow()`]: #new-slidingwindowoptions
 [`rangeSet.count()`]: #rangesetcount
