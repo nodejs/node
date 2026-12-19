@@ -740,6 +740,8 @@ void TLSWrap::SSLInfoCallback(const SSL* ssl_, int where, int ret) {
 void TLSWrap::EncOut() {
   Debug(this, "Trying to write encrypted output");
 
+  if (underlying_stream() == nullptr) return;
+
   // Write in progress
   if (write_size_ != 0) {
     Debug(this, "Returning from EncOut(), write currently in progress");
@@ -1169,6 +1171,8 @@ int TLSWrap::DoWrite(WriteWrap* w,
     return UV_EPROTO;
   }
 
+  if (underlying_stream() == nullptr) return UV_EPIPE;
+
   size_t length = 0;
   size_t i;
   size_t nonempty_i = 0;
@@ -1227,6 +1231,7 @@ int TLSWrap::DoWrite(WriteWrap* w,
     if (cycle_depth_ == 0) ClearOut();
     if (BIO_pending(enc_out_) == 0) {
       Debug(this, "No pending encrypted output, writing to underlying stream");
+      if (underlying_stream() == nullptr) return UV_EPIPE;
       CHECK(!current_empty_write_);
       current_empty_write_.reset(w->GetAsyncWrap());
       StreamWriteResult res =
@@ -1371,11 +1376,14 @@ void TLSWrap::OnStreamRead(ssize_t nread, const uv_buf_t& buf) {
 }
 
 ShutdownWrap* TLSWrap::CreateShutdownWrap(Local<Object> req_wrap_object) {
+  if (underlying_stream() == nullptr) return nullptr;
   return underlying_stream()->CreateShutdownWrap(req_wrap_object);
 }
 
 int TLSWrap::DoShutdown(ShutdownWrap* req_wrap) {
   Debug(this, "DoShutdown()");
+
+  if (underlying_stream() == nullptr) return UV_EPIPE;
 
   // We must not call SSL_shutdown from inside the TLS library stack, so
   // defer if required:
@@ -1397,6 +1405,7 @@ int TLSWrap::DoShutdown(ShutdownWrap* req_wrap) {
 
   flags_.shutdown = true;
   EncOut();
+  if (underlying_stream() == nullptr) return UV_EPIPE;
   return underlying_stream()->DoShutdown(req_wrap);
 }
 
