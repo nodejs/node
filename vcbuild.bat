@@ -33,6 +33,7 @@ set target_env=
 set noprojgen=
 set projgen=
 set clang_cl=
+set llvm_dir=
 set ccache_path=
 set nobuild=
 set sign=
@@ -88,6 +89,9 @@ set v8windbg=
 set with_perfetto=
 set exit_code=0
 
+set "only_arg="
+if "%~2"=="" set "only_arg=%1"
+
 :next-arg
 if "%1"=="" goto args-done
 if /i "%1"=="debug"         set config=Debug&goto arg-ok
@@ -103,6 +107,7 @@ if /i "%1"=="vs2026"        set target_env=vs2026&goto arg-ok
 if /i "%1"=="noprojgen"     set noprojgen=1&goto arg-ok
 if /i "%1"=="projgen"       set projgen=1&goto arg-ok
 if /i "%1"=="clang-cl"      set clang_cl=1&goto arg-ok
+if /i "%1"=="llvm-dir"      set "llvm_dir=%~2"&set clang_cl=1&goto arg-ok-2
 if /i "%1"=="ccache"        set "ccache_path=%2%"&goto arg-ok-2
 if /i "%1"=="nobuild"       set nobuild=1&goto arg-ok
 if /i "%1"=="nosign"        set "sign="&echo Note: vcbuild no longer signs by default. "nosign" is redundant.&goto arg-ok
@@ -245,10 +250,10 @@ if "%target_env%"=="vs2022" set "node_gyp_exe=%node_gyp_exe% --msvs_version=2022
 if "%target_env%"=="vs2026" set "node_gyp_exe=%node_gyp_exe% --msvs_version=2026"
 
 :: skip building if the only argument received was lint
-if "%*"=="lint" if exist "%node_exe%" goto lint-cpp
+if "%only_arg%"=="lint" if exist "%node_exe%" goto lint-cpp
 
 :: skip building if the only argument received was format-md
-if "%*"=="format-md" if exist "%node_exe%" goto lint-md-build
+if "%only_arg%"=="format-md" if exist "%node_exe%" goto lint-md-build
 
 if "%config%"=="Debug"      set configure_flags=%configure_flags% --debug
 if defined nosnapshot       set configure_flags=%configure_flags% --without-snapshot
@@ -349,6 +354,13 @@ set vcvarsall_arg=%msvs_host_arch%_%target_arch%
 if %target_arch%==x64 if %msvs_host_arch%==amd64 set vcvarsall_arg=amd64
 if %target_arch%==%msvs_host_arch% set vcvarsall_arg=%target_arch%
 
+@rem Clang requirement passed to vswhere_usability_wrapper.cmd:
+@rem 1 = require the VS-bundled Clang compiler and the MSBuild LLVM toolset,
+@rem 2 = require only the MSBuild LLVM toolset (a standalone LLVM installation
+@rem     provides the compiler).
+set "vswhere_clang=%clang_cl%"
+if defined llvm_dir set "vswhere_clang=2"
+
 @rem Look for Visual Studio 2026
 :vs-set-2026
 if defined target_env if "%target_env%" NEQ "vs2026" goto vs-set-2022
@@ -357,7 +369,7 @@ echo Looking for Visual Studio 2026
 @rem cleared first as vswhere_usability_wrapper.cmd doesn't when it fails to
 @rem detect the version searched for
 if not defined target_env set "VCINSTALLDIR="
-call tools\msvs\vswhere_usability_wrapper.cmd "[18.0,19.0)" %target_arch% "prerelease" %clang_cl%
+call tools\msvs\vswhere_usability_wrapper.cmd "[18.0,19.0)" %target_arch% "prerelease" %vswhere_clang%
 if "_%VCINSTALLDIR%_" == "__" goto vs-set-2022
 @rem check if VS2026 is already setup, and for the requested arch
 if "_%VisualStudioVersion%_" == "_18.0_" if "_%VSCMD_ARG_TGT_ARCH%_"=="_%target_arch%_" goto found_vs2026
@@ -384,7 +396,7 @@ echo Looking for Visual Studio 2022
 @rem cleared first as vswhere_usability_wrapper.cmd doesn't when it fails to
 @rem detect the version searched for
 if not defined target_env set "VCINSTALLDIR="
-call tools\msvs\vswhere_usability_wrapper.cmd "[17.6,18.0)" %target_arch% "prerelease" %clang_cl%
+call tools\msvs\vswhere_usability_wrapper.cmd "[17.6,18.0)" %target_arch% "prerelease" %vswhere_clang%
 if "_%VCINSTALLDIR%_" == "__" goto msbuild-not-found
 @rem check if VS2022 is already setup, and for the requested arch
 if "_%VisualStudioVersion%_" == "_17.0_" if "_%VSCMD_ARG_TGT_ARCH%_"=="_%target_arch%_" goto found_vs2022
@@ -423,8 +435,18 @@ if %errorlevel% neq 1  (
 
 @rem check if the clang-cl build is requested
 if not defined clang_cl goto clang-skip
+if not defined llvm_dir goto use-vs-clang
+@rem Use a standalone LLVM/Clang installation.
+@rem Strip a trailing backslash to avoid escaping the closing quote when the
+@rem path is passed in quoted arguments.
+if "%llvm_dir:~-1%"=="\" set "llvm_dir=%llvm_dir:~0,-1%"
+set "clang_path=%llvm_dir%\bin\clang-cl.exe"
+goto clang-detect
+:use-vs-clang
 @rem x64 is hard coded as it is used for both cross and native compilation.
-set "clang_path=%VCINSTALLDIR%\Tools\Llvm\x64\bin\clang.exe"
+set "clang_path=%VCINSTALLDIR%\Tools\Llvm\x64\bin\clang-cl.exe"
+:clang-detect
+if not exist "%clang_path%" goto clang-not-found
 for /F "tokens=3" %%i in ('"%clang_path%" --version') do (
     set clang_version=%%i
     goto clang-found
@@ -432,11 +454,15 @@ for /F "tokens=3" %%i in ('"%clang_path%" --version') do (
 
 :clang-not-found
 echo Failed to find Clang compiler in %clang_path%.
-goto exit
+exit /b 1
 
 :clang-found
-echo Found Clang version %clang_version%
+echo Found Clang version %clang_version% in %clang_path%
 set configure_flags=%configure_flags% --clang-cl=%clang_version%
+if not defined llvm_dir goto clang-skip
+@rem Point the ClangCL MSBuild toolset at the standalone LLVM installation.
+set configure_flags=%configure_flags% --llvm-dir="%llvm_dir%"
+set "extra_msbuild_args=%extra_msbuild_args% /p:LLVMInstallDir="%llvm_dir%" /p:LLVMToolsVersion=%clang_version%"
 
 :clang-skip
 
@@ -945,23 +971,24 @@ set exit_code=1
 goto exit
 
 :help
-echo vcbuild.bat [debug/release] [msi] [doc] [test/test-all/test-addons/test-doc/test-js-native-api/test-node-api/test-internet/test-tick-processor/test-known-issues/test-node-inspect/test-check-deopts/test-npm/test-v8/test-v8-intl/test-v8-benchmarks/test-v8-all] [build-addons/build-js-native-api-tests/build-node-api-tests/build-ffi-tests] [ignore-flaky] [static/dll] [noprojgen] [projgen] [clang-cl] [ccache path-to-ccache] [small-icu/full-icu/without-intl] [nobuild] [nosnapshot] [nonpm] [ltcg] [thin-lto] [lto] [lto-jobs number-of-jobs] [pgo-generate] [pgo-use] [licensetf] [sign] [x64/arm64] [vs2022/vs2026] [download-all] [enable-vtune] [lint/lint-ci/lint-js/lint-md] [lint-md-build] [format-md] [package] [build-release] [upload] [no-NODE-OPTIONS] [link-module path-to-module] [debug-http2] [debug-nghttp2] [clean] [cctest] [no-cctest] [openssl-no-asm]
+echo vcbuild.bat [debug/release] [msi] [doc] [test/test-all/test-addons/test-doc/test-js-native-api/test-node-api/test-internet/test-tick-processor/test-known-issues/test-node-inspect/test-check-deopts/test-npm/test-v8/test-v8-intl/test-v8-benchmarks/test-v8-all] [build-addons/build-js-native-api-tests/build-node-api-tests/build-ffi-tests] [ignore-flaky] [static/dll] [noprojgen] [projgen] [clang-cl] [llvm-dir path-to-llvm-dir] [ccache path-to-ccache] [small-icu/full-icu/without-intl] [nobuild] [nosnapshot] [nonpm] [ltcg] [thin-lto] [lto] [lto-jobs number-of-jobs] [pgo-generate] [pgo-use] [licensertf] [sign] [x64/arm64] [vs2022/vs2026] [download-all] [enable-vtune] [lint/lint-ci/lint-js/lint-md] [lint-md-build] [format-md] [package] [build-release] [upload] [no-NODE-OPTIONS] [link-module path-to-module] [debug-http2] [debug-nghttp2] [clean] [cctest] [no-cctest] [openssl-no-asm]
 echo Examples:
-echo   vcbuild.bat                          : builds release build
-echo   vcbuild.bat debug                    : builds debug build
-echo   vcbuild.bat release msi              : builds release build and MSI installer package
-echo   vcbuild.bat test                     : builds debug build and runs tests
-echo   vcbuild.bat build-release            : builds the release distribution as used by nodejs.org
-echo   vcbuild.bat enable-vtune             : builds Node.js with Intel VTune profiling support to profile JavaScript
-echo   vcbuild.bat link-module my_module.js : bundles my_module as built-in module
-echo   vcbuild.bat lint                     : runs the C++, documentation and JavaScript linter
-echo   vcbuild.bat no-cctest                : skip building cctest.exe
-echo   vcbuild.bat ccache c:\ccache\        : use ccache to speed build
-echo   vcbuild.bat thin-lto                 : builds with Thin LTO applied globally to all targets
-echo   vcbuild.bat lto                      : builds with Full LTO applied globally to all targets
-echo   vcbuild.bat thin-lto lto-jobs 2      : builds with Thin LTO applied globally to all targets and limits parallel LTO link jobs (reduces peak memory usage)
-echo   vcbuild.bat pgo-generate             : builds instrumented binary for PGO (profile first, then rebuild with pgo-use)
-echo   vcbuild.bat pgo-use                  : builds optimized binary using PGO profile data
+echo   vcbuild.bat                                  : builds release build
+echo   vcbuild.bat debug                            : builds debug build
+echo   vcbuild.bat release msi                      : builds release build and MSI installer package
+echo   vcbuild.bat test                             : builds debug build and runs tests
+echo   vcbuild.bat build-release                    : builds the release distribution as used by nodejs.org
+echo   vcbuild.bat enable-vtune                     : builds Node.js with Intel VTune profiling support to profile JavaScript
+echo   vcbuild.bat link-module my_module.js         : bundles my_module as built-in module
+echo   vcbuild.bat lint                             : runs the C++, documentation and JavaScript linter
+echo   vcbuild.bat no-cctest                        : skip building cctest.exe
+echo   vcbuild.bat ccache c:\ccache\                : use ccache to speed build
+echo   vcbuild.bat llvm-dir "c:\Program Files\LLVM" : use a standalone LLVM/Clang installation instead of the one bundled with Visual Studio
+echo   vcbuild.bat thin-lto                         : builds with Thin LTO applied globally to all targets
+echo   vcbuild.bat lto                              : builds with Full LTO applied globally to all targets
+echo   vcbuild.bat thin-lto lto-jobs 2              : builds with Thin LTO applied globally to all targets and limits parallel LTO link jobs (reduces peak memory usage)
+echo   vcbuild.bat pgo-generate                     : builds instrumented binary for PGO (profile first, then rebuild with pgo-use)
+echo   vcbuild.bat pgo-use                          : builds optimized binary using PGO profile data
 goto exit
 
 :exit
