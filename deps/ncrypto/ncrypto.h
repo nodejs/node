@@ -1957,9 +1957,13 @@ class EVPMDCtxPointer final {
   }
 #endif
   bool digestUpdate(const Buffer<const void>& in);
+  // Finalizes the digest, producing getExpectedSize() bytes. Fails if the
+  // output size is not known, e.g., for an XOF without an output length.
+  DataPointer digestFinal();
   DataPointer digestFinal(size_t length);
   bool digestFinalInto(Buffer<void>* buf);
-  size_t getExpectedSize();
+  // Returns the output size of the digest, or std::nullopt if it is not known.
+  std::optional<size_t> getExpectedSize() const;
 
   std::optional<EVP_PKEY_CTX*> signInit(
       const EVPKeyPointer& key,
