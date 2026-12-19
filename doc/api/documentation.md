@@ -1,8 +1,10 @@
+---
+introduced_in: v0.10.0
+type: misc
+mdx: true
+---
+
 # About this documentation
-
-<!--introduced_in=v0.10.0-->
-
-<!-- type=misc -->
 
 Welcome to the official API reference documentation for Node.js!
 
@@ -15,8 +17,6 @@ Report errors in this documentation in [the issue tracker][]. See
 
 ## Stability index
 
-<!--type=misc-->
-
 Throughout the documentation are indications of a section's stability. Some APIs
 are so proven and so relied upon that they are unlikely to ever change at all.
 Others are brand new and experimental, or known to be hazardous.
@@ -25,8 +25,6 @@ The stability indexes are as follows:
 
 > Stability: 0 - Deprecated. The feature may emit warnings. Backward
 > compatibility is not guaranteed.
-
-<!-- separator -->
 
 > Stability: 1 - Experimental. The feature is not subject to
 > [semantic versioning][] rules. Non-backward compatible changes or removal may
@@ -48,12 +46,8 @@ The stability indexes are as follows:
 > Experimental features leave the experimental status typically either by
 > graduating to stable, or are removed without a deprecation cycle.
 
-<!-- separator -->
-
 > Stability: 2 - Stable. Compatibility with the npm ecosystem is a high
 > priority.
-
-<!-- separator -->
 
 > Stability: 3 - Legacy. Although this feature is unlikely to be removed and is
 > still covered by semantic versioning guarantees, it is no longer actively
@@ -71,15 +65,9 @@ a command-line flag. Experimental features may also emit a [warning][].
 
 ## Stability overview
 
-<!-- STABILITY_OVERVIEW_SLOT_BEGIN -->
-
-<!-- STABILITY_OVERVIEW_SLOT_END -->
+<DocumentationIndex />
 
 ## JSON output
-
-<!-- YAML
-added: v0.6.12
--->
 
 Every `.html` document has a corresponding `.json` document. This is for IDEs
 and other utilities that consume the documentation.
