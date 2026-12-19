@@ -8,3 +8,5 @@ Error: message
     at async main (<project-root>/test/fixtures/source-map/output/source_map_throw_async_stack_trace.mts:17:3)
 
 Node.js <node-version>
+
+exit code: 1

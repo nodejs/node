@@ -18,3 +18,5 @@ AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
 }
 
 Node.js <node-version>
+
+exit code: 1

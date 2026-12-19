@@ -18,3 +18,5 @@ AggregateError: original
 }
 
 Node.js <node-version>
+
+exit code: 1

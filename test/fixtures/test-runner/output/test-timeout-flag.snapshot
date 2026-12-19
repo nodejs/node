@@ -72,3 +72,5 @@ not ok 2 - should inherit timeout options to children
 # skipped 0
 # todo 0
 # duration_ms *
+
+exit code: 1

@@ -7,3 +7,5 @@ Error: an error
     at Object.<anonymous> (<project-root>/test/fixtures/source-map/icu.jsx:9:5)
 
 Node.js <node-version>
+
+exit code: 1

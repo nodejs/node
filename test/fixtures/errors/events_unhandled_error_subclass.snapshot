@@ -8,3 +8,5 @@ Emitted 'error' event on Foo instance at:
     at Object.<anonymous> (<project-root>/test/fixtures/errors/events_unhandled_error_subclass.js:7:11)
 
 Node.js <node-version>
+
+exit code: 1

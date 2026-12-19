@@ -6,3 +6,5 @@ before
 { foo: 'bar' }
 
 Node.js <node-version>
+
+exit code: 1
