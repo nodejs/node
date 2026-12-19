@@ -11,6 +11,7 @@ const experimentalBuiltins = [
   ['collections/disjointset', '--experimental-collections', true],
   ['collections/heap', '--experimental-collections', true],
   ['collections/linkedlist', '--experimental-collections', true],
+  ['collections/multimap', '--experimental-collections', true],
   ['collections/persistent', '--experimental-collections', true],
   ['collections/pool', '--experimental-collections', true],
   ['collections/range', '--experimental-collections', true],
