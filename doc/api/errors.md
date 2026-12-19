@@ -1946,6 +1946,18 @@ Changing the socket encoding is not allowed per [RFC 7230 Section 3][].
 The `Trailer` header was set even though the transfer encoding does not support
 that.
 
+<a id="ERR_HTTP_UNSUPPORTED_FEATURE"></a>
+
+### `ERR_HTTP_UNSUPPORTED_FEATURE`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+An HTTP feature was requested that is not supported by the current
+implementation, such as listening over QUIC or accepting a WebTransport
+session with the experimental Fetch Server API.
+
 <a id="ERR_ILLEGAL_CONSTRUCTOR"></a>
 
 ### `ERR_ILLEGAL_CONSTRUCTOR`
