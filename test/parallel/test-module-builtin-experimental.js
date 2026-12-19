@@ -10,6 +10,7 @@ const experimentalBuiltins = [
   ['collections/cache', '--experimental-collections', true],
   ['collections/disjointset', '--experimental-collections', true],
   ['collections/heap', '--experimental-collections', true],
+  ['collections/persistent', '--experimental-collections', true],
   ['collections/range', '--experimental-collections', true],
   ['collections/ringbuffer', '--experimental-collections', true],
   ['dtls', '--experimental-dtls', common.hasDtls],
