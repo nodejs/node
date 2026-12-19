@@ -12,6 +12,7 @@ const experimentalBuiltins = [
   ['collections/heap', '--experimental-collections', true],
   ['collections/linkedlist', '--experimental-collections', true],
   ['collections/persistent', '--experimental-collections', true],
+  ['collections/pool', '--experimental-collections', true],
   ['collections/range', '--experimental-collections', true],
   ['collections/ringbuffer', '--experimental-collections', true],
   ['collections/sortedmap', '--experimental-collections', true],

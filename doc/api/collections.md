@@ -23,6 +23,7 @@ which provides the same modules to versions of Node.js without them.
 | `node:collections/persistent`  | Persistent (immutable) maps, sets, lists  |
 | `node:collections/sortedmap`   | Sorted maps and sets                      |
 | `node:collections/linkedlist`  | Doubly linked lists                       |
+| `node:collections/pool`        | Object pools                              |
 
 The modules follow these conventions:
 
@@ -4544,6 +4545,216 @@ added: REPLACEME
 
 `linkedList[Symbol.iterator]()` is the same function.
 
+## Object pools
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/pool.js -->
+
+The `node:collections/pool` module provides a pool of reusable objects.
+`acquire()` takes an idle object from the pool, or creates one when the pool
+is empty, and `release()` resets an object and returns it to the pool. Use a
+pool for objects that are expensive to create, such as large typed arrays.
+Small plain objects are usually cheaper to allocate than to pool, because the
+garbage collector handles short-lived objects efficiently.
+
+```mjs
+import { ObjectPool } from 'node:collections/pool';
+
+const buffers = new ObjectPool({
+  create: () => new Float64Array(4096),
+  reset: (array) => array.fill(0),
+  max: 8,
+});
+
+const samples = buffers.acquire();
+// ... use samples ...
+buffers.release(samples);
+```
+
+```cjs
+const { ObjectPool } = require('node:collections/pool');
+
+const buffers = new ObjectPool({
+  create: () => new Float64Array(4096),
+  reset: (array) => array.fill(0),
+  max: 8,
+});
+
+const samples = buffers.acquire();
+// ... use samples ...
+buffers.release(samples);
+```
+
+`acquireDisposable()` returns a [`PooledObject`][] that releases the object
+when it is disposed of, as at the end of the block of a `using` declaration:
+
+```mjs
+import { ObjectPool } from 'node:collections/pool';
+
+const pool = new ObjectPool({ create: () => new Float64Array(4096) });
+{
+  using pooled = pool.acquireDisposable();
+  pooled.value.fill(1);
+} // The array is released here.
+console.log(pool.size); // 1
+```
+
+```cjs
+const { ObjectPool } = require('node:collections/pool');
+
+const pool = new ObjectPool({ create: () => new Float64Array(4096) });
+{
+  using pooled = pool.acquireDisposable();
+  pooled.value.fill(1);
+} // The array is released here.
+console.log(pool.size); // 1
+```
+
+The most recently released object is acquired first, since it is the most
+likely to still be in the CPU caches. A pool is not iterable: it does not
+track the objects that are in use, and the idle objects are an
+implementation detail.
+
+### Class: `ObjectPool`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+#### `new ObjectPool(options)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `create` {Function} Called with no arguments to create an object when the
+    pool is empty. It returns the object.
+  * `reset` {Function} Called with an object that is released, when the pool
+    keeps it. If it throws, the object is not kept and the error is thrown
+    from `release()`. **Default:** `undefined`, which means that objects are
+    kept as they are.
+  * `max` {number} The maximum number of idle objects the pool keeps, an
+    integer `>= 0`. **Default:** `Infinity`.
+  * `checks` {string} With `'release'`, `release()` throws
+    [`ERR_INVALID_STATE`][] for an object that is already idle in the pool,
+    and [`ERR_INVALID_ARG_TYPE`][] for a value that is not an object. This
+    costs a {WeakSet} lookup, insertion and removal per acquired and released
+    object. With `'none'`, nothing is checked, and releasing an object twice
+    puts it in the pool twice, so that two callers could later acquire it.
+    **Default:** `'none'`.
+
+#### `objectPool.acquire()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {any}
+
+Removes the most recently released object from the pool and returns it. When
+the pool is empty, calls `create()` and returns the new object.
+
+#### `objectPool.acquireDisposable()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {PooledObject}
+
+Acquires an object as [`objectPool.acquire()`][] does, wrapped in a
+[`PooledObject`][] that releases it when it is disposed of. Each call
+allocates a new `PooledObject`.
+
+#### `objectPool.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Drops all idle objects.
+
+#### `objectPool.max`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The maximum number of idle objects the pool keeps.
+
+#### `objectPool.release(object)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `object` {any}
+* Returns: {boolean} Whether the pool kept the object.
+
+Returns `object` to the pool. When the pool holds fewer than `max` idle
+objects, calls `reset(object)` and keeps the object. Otherwise drops the
+object without calling `reset`. `reset` can use the pool, for example to release
+objects that `object` holds. If that fills the pool, `object` is dropped.
+
+The pool does not check that `object` was acquired from it.
+
+#### `objectPool.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The number of idle objects in the pool.
+
+#### `objectPool.trim([count])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `count` {integer} **Default:** the number of idle objects.
+* Returns: {integer} The number of objects dropped.
+
+Drops up to `count` idle objects, the ones released longest ago first.
+
+### Class: `PooledObject`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+An object acquired with [`objectPool.acquireDisposable()`][]. The class is not
+exported, and its instances are only created by `acquireDisposable()`.
+
+#### `pooledObject.value`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {any}
+
+The acquired object, or `undefined` once it has been released.
+
+#### `pooledObject[Symbol.dispose]()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Releases the object to the pool, as [`objectPool.release()`][] does. Calling
+it again does nothing.
+
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
 [SameValueZero]: https://tc39.es/ecma262/#sec-samevaluezero
 [Sorted map ordering]: #sorted-map-ordering
@@ -4570,6 +4781,7 @@ added: REPLACEME
 [`PersistentMap`]: #class-persistentmap
 [`PersistentSetBuilder`]: #class-persistentsetbuilder
 [`PersistentSet`]: #class-persistentset
+[`PooledObject`]: #class-pooledobject
 [`PriorityQueue`]: #class-priorityqueue
 [`RangeSet`]: #class-rangeset
 [`RingBuffer`]: #class-ringbuffer
@@ -4590,6 +4802,9 @@ added: REPLACEME
 [`new RingBuffer()`]: #new-ringbufferoptions
 [`new SlidingWindow()`]: #new-slidingwindowoptions
 [`new SortedMap()`]: #new-sortedmapiterable-options
+[`objectPool.acquire()`]: #objectpoolacquire
+[`objectPool.acquireDisposable()`]: #objectpoolacquiredisposable
+[`objectPool.release()`]: #objectpoolreleaseobject
 [`persistentList.asMutable()`]: #persistentlistasmutable
 [`persistentMap.asMutable()`]: #persistentmapasmutable
 [`rangeSet.count()`]: #rangesetcount
