@@ -701,9 +701,7 @@
             'cflags!': [ '-pthread' ],
             'ldflags!': [ '-pthread' ],
           }],
-          # The V8 static libraries get linked into libv8_debug_helper, so they
-          # have to be position independent too.
-          [ 'node_shared=="true" or node_enable_v8debughelper=="true"', {
+          [ 'node_shared=="true"', {
             'cflags': [ '-fPIC' ],
             'ldflags': [ '-fPIC' ],
           }],
@@ -719,7 +717,7 @@
             ],
             'conditions': [
               # Use `-fPIE` unless the condition above uses `-fPIC`.
-              [ 'node_shared!="true" and node_enable_v8debughelper!="true"', {
+              [ 'node_shared!="true"', {
                 'cflags': [ '-fPIE' ],
               }],
             ],
