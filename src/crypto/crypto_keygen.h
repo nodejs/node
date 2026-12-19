@@ -354,7 +354,10 @@ struct KeyPairGenConfig final : public MemoryRetainer {
 
 struct NamedKeyPairParams final : public MemoryRetainer {
   const ncrypto::KeyAlgorithm* algorithm = nullptr;
-  SET_NO_MEMORY_INFO()
+  std::string paramset;
+  void MemoryInfo(MemoryTracker* tracker) const override {
+    tracker->TrackField("paramset", paramset);
+  }
   SET_MEMORY_INFO_NAME(NamedKeyPairParams)
   SET_SELF_SIZE(NamedKeyPairParams)
 };
