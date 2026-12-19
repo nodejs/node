@@ -104,6 +104,7 @@
       'deps/collections/lib/pool.js',
       'deps/collections/lib/range.js',
       'deps/collections/lib/ringbuffer.js',
+      'deps/collections/lib/sketch.js',
       'deps/collections/lib/sortedmap.js',
       'deps/logger/lib/internal/errors.js',
       'deps/logger/lib/internal/logger/dispatch.js',

@@ -27,6 +27,7 @@ which provides the same modules to versions of Node.js without them.
 | `node:collections/multimap`    | Multimaps, bidirectional maps and counters |
 | `node:collections/bitset`      | Sets of small integers                     |
 | `node:collections/filter`      | Bloom and binary fuse filters              |
+| `node:collections/sketch`      | Distinct counts, key counts, top keys      |
 
 The modules follow these conventions:
 
@@ -6663,6 +6664,716 @@ added: REPLACEME
 
 * Returns: {Uint8Array} A serialized copy of the filter.
 
+## Sketches
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/sketch.js -->
+
+The `node:collections/sketch` module provides sketches: fixed-size summaries
+of a stream of keys that answer questions about it approximately. A
+[`HyperLogLog`][] and a [`ProgressiveSketch`][] estimate how many distinct keys
+there are, a [`CountMinSketch`][] estimates how often each key occurs, and a
+[`TopK`][] finds the keys that occur most often. Their memory use has a fixed
+limit, unlike that of a {Set} or a {Map} of counters, and sketches of different
+streams can be merged.
+
+Except for a [`TopK`][], which stores some of the keys and accepts any, sketches
+only use hashes of the keys, and can be serialized to merge those that were
+built in different threads or processes. Their keys are strings, numbers,
+bigints or {ArrayBufferView}s, and are hashed as by the
+[`node:collections/filter`][] module: numbers are compared with the
+[SameValueZero][] algorithm, keys of different types are different keys, and any
+other key throws [`ERR_INVALID_ARG_TYPE`][].
+
+```mjs
+import { CountMinSketch, HyperLogLog } from 'node:collections/sketch';
+
+const visitors = new HyperLogLog();
+const hits = new CountMinSketch({ epsilon: 0.001, delta: 0.01 });
+for (const ip of ['10.0.0.1', '10.0.0.2', '10.0.0.1']) {
+  visitors.add(ip);
+  hits.add(ip);
+}
+console.log(visitors.count()); // 2
+console.log(hits.estimate('10.0.0.1')); // 2
+```
+
+```cjs
+const { CountMinSketch, HyperLogLog } = require('node:collections/sketch');
+
+const visitors = new HyperLogLog();
+const hits = new CountMinSketch({ epsilon: 0.001, delta: 0.01 });
+for (const ip of ['10.0.0.1', '10.0.0.2', '10.0.0.1']) {
+  visitors.add(ip);
+  hits.add(ip);
+}
+console.log(visitors.count()); // 2
+console.log(hits.estimate('10.0.0.1')); // 2
+```
+
+Sketches are not iterable, because they do not store all keys.
+
+### Class: `CountMinSketch`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A Count-Min sketch, as described by Graham Cormode and S. Muthukrishnan: a
+table of `depth` rows of `width` counters, stored in a {Float64Array}. Each
+key adds to one counter in each row, and the estimate for a key is its
+smallest counter. An estimate is never less than the true count. With
+probability 1 - `delta`, it is at most `epsilon` × `total` more.
+
+#### `new CountMinSketch(options)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `epsilon` {number} The error bound, as a fraction of the total count,
+    greater than `0` and less than `1`. **Default:** `0.001`, when `delta` is
+    given.
+  * `delta` {number} The probability that an estimate exceeds the error
+    bound, greater than `0` and less than `1`. **Default:** `0.01`, when
+    `epsilon` is given.
+  * `width` {integer} The number of counters in each row. Instead of
+    `epsilon` and `delta`.
+  * `depth` {integer} The number of rows, from `1` to `32`. **Default:** `4`,
+    with `width`.
+  * `update` {string} How [`countMinSketch.add()`][] updates the counters.
+    With `'standard'`, it adds the count to the key's counter in each row.
+    With `'conservative'`, it raises each of them only as far as the key's
+    new estimate, which makes estimates more accurate, especially for rare
+    keys. **Default:** `'standard'`.
+  * `seed` {integer} A seed for the hash functions, from `0` to
+    `2 ** 32 - 1`. **Default:** `0`.
+  * `secret` {Buffer | ArrayBuffer | TypedArray} A secret key of 16 bytes for the
+    hash functions. Instead of `seed`.
+
+Give either `epsilon` and `delta`, or `width` and `depth`. The sketch uses
+_e_ / `epsilon` counters per row and ln(1 / `delta`) rows. The table has at
+most `2 ** 28` counters.
+
+#### Static method: `CountMinSketch.fromUint8Array(bytes[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `bytes` {Uint8Array} The result of [`countMinSketch.toUint8Array()`][].
+* `options` {Object}
+  * `secret` {Buffer | ArrayBuffer | TypedArray} The secret of the sketch.
+    Required if it was created with one.
+* Returns: {CountMinSketch}
+
+Throws [`ERR_INVALID_ARG_VALUE`][] if `bytes` is not a serialized
+`CountMinSketch`, or if it was created with another `secret`.
+
+#### `countMinSketch.add(key[, count])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string|number|bigint|ArrayBufferView}
+* `count` {number} A finite number that is `0` or greater. **Default:** `1`.
+* Returns: {number} The new estimate for `key`.
+
+Adds `count` to the count of `key`. The returned estimate makes it cheap to
+find frequent keys, for example by keeping the keys whose estimate exceeds a
+threshold. A [`TopK`][] finds the most frequent ones without a threshold.
+
+#### `countMinSketch.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Resets all counts and `total` to `0`.
+
+#### `countMinSketch.depth`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of rows.
+
+#### `countMinSketch.estimate(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string|number|bigint|ArrayBufferView}
+* Returns: {number} The estimated count of `key`, which is never less than
+  its true count.
+
+#### `countMinSketch.merge(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {CountMinSketch} A sketch with the same `width`, `depth` and
+  `seed`.
+* Returns: {CountMinSketch} The sketch.
+
+Adds the counts of `other`. Throws [`ERR_INVALID_ARG_VALUE`][] if `other`
+has a different `width`, `depth`, `seed` or `secret`.
+
+#### `countMinSketch.seed`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer|undefined}
+
+`undefined` if the sketch was created with a `secret`.
+
+#### `countMinSketch.toUint8Array()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Uint8Array} A serialized copy of the sketch.
+
+#### `countMinSketch.total`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The sum of all counts that have been added.
+
+#### `countMinSketch.update`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {string} `'standard'` or `'conservative'`.
+
+#### `countMinSketch.width`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of counters in each row.
+
+### Class: `HyperLogLog`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A HyperLogLog sketch, with `2 ** precision` one-byte registers and a 64-bit
+hash. Its estimates have a relative standard error of about
+1.04 / √(`2 ** precision`): 0.81% with the default precision of 14, which
+takes 16 KiB. Estimates use the improved estimator described in "New
+cardinality estimation algorithms for HyperLogLog sketches" by Otmar Ertl,
+which is accurate from small to very large counts without bias correction
+tables.
+
+#### `new HyperLogLog([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `precision` {integer} From `4` to `18`. **Default:** `14`.
+  * `seed` {integer} A seed for the hash function, from `0` to
+    `2 ** 32 - 1`. **Default:** `0`.
+  * `secret` {Buffer | ArrayBuffer | TypedArray} A secret key of 16 bytes for the
+    hash function. Instead of `seed`.
+
+#### Static method: `HyperLogLog.fromUint8Array(bytes[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `bytes` {Uint8Array} The result of [`hyperLogLog.toUint8Array()`][].
+* `options` {Object}
+  * `secret` {Buffer | ArrayBuffer | TypedArray} The secret of the sketch.
+    Required if it was created with one.
+* Returns: {HyperLogLog}
+
+Throws [`ERR_INVALID_ARG_VALUE`][] if `bytes` is not a serialized
+`HyperLogLog`, or if it was created with another `secret`.
+
+#### `hyperLogLog.add(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string|number|bigint|ArrayBufferView}
+* Returns: {HyperLogLog} The sketch.
+
+#### `hyperLogLog.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all keys.
+
+#### `hyperLogLog.count()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {integer} The estimated number of distinct keys that have been
+  added.
+
+This takes time proportional to `2 ** precision`.
+
+#### `hyperLogLog.merge(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {HyperLogLog} A sketch with the same `precision` and `seed` or
+  `secret`.
+* Returns: {HyperLogLog} The sketch.
+
+Adds the keys of `other`. Afterwards, the sketch is the same as if every key
+added to either sketch had been added to it, so keys added to both are
+counted once. Throws [`ERR_INVALID_ARG_VALUE`][] if `other` has a different
+`precision`, `seed` or `secret`.
+
+#### `hyperLogLog.precision`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+#### `hyperLogLog.reduce(precision)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `precision` {integer} From `4` to the `precision` of the sketch.
+* Returns: {HyperLogLog} A new sketch.
+
+Returns a smaller sketch with a lower precision. It is the same as if every key
+had been added to a sketch with that precision, so it can be merged with one:
+
+```js
+const small = new HyperLogLog({ precision: 10 });
+const large = new HyperLogLog({ precision: 14 });
+small.add('a').add('b');
+large.add('b').add('c');
+small.merge(large.reduce(small.precision));
+console.log(small.count()); // 3
+```
+
+#### `hyperLogLog.seed`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer|undefined}
+
+`undefined` if the sketch was created with a `secret`.
+
+#### `hyperLogLog.toUint8Array()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Uint8Array} A serialized copy of the sketch.
+
+### Class: `ProgressiveSketch`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A sketch that estimates the number of distinct keys, and whose serialized form
+can be cut short and still be used, with a larger error. For example, it can be
+stored once and read only as far as the accuracy that is needed:
+
+```js
+const sketch = new ProgressiveSketch({ capacity: 1024 });
+for (let i = 0; i < 20_000; i++) sketch.add(i);
+
+const bytes = sketch.toUint8Array(); // 8208 bytes
+const small = ProgressiveSketch.fromUint8Array(bytes.subarray(0, 1024));
+console.log(small.size); // 126
+console.log(sketch.count(), small.count()); // Both are close to 20,000
+```
+
+The sketch keeps the `capacity` smallest 64-bit hashes of the keys. As long as
+no hash has been left out, the count is exact. After that, it is an estimate
+from the largest hash that is kept, with a relative standard error of about
+1 / √(`capacity` - 2):
+
+| Hashes | Serialized size | Error |
+| ------ | --------------- | ----- |
+| 64     | 528 bytes       | 12.7% |
+| 256    | 2,064 bytes     | 6.3%  |
+| 1,024  | 8,208 bytes     | 3.1%  |
+| 4,096  | 32,784 bytes    | 1.6%  |
+
+A [`HyperLogLog`][] takes far less memory for the same error. Its serialized
+form can't be cut short, but [`hyperLogLog.reduce()`][] makes it smaller.
+
+#### `new ProgressiveSketch([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `capacity` {integer} The maximum number of hashes to keep, from `2` to
+    `2 ** 24`. **Default:** `1024`.
+  * `seed` {integer} A seed for the hash function, from `0` to
+    `2 ** 32 - 1`. **Default:** `0`.
+  * `secret` {Buffer | ArrayBuffer | TypedArray} A secret key of 16 bytes for the
+    hash function. Instead of `seed`.
+
+#### Static method: `ProgressiveSketch.fromUint8Array(bytes[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `bytes` {Uint8Array} The result of [`progressiveSketch.toUint8Array()`][], or
+  the start of it.
+* `options` {Object}
+  * `secret` {Buffer | ArrayBuffer | TypedArray} The secret of the sketch.
+    Required if it was created with one.
+* Returns: {ProgressiveSketch}
+
+If `bytes` has been cut short, the result is the same as a sketch whose
+`capacity` is the number of complete hashes in `bytes`, to which the same keys
+were added. An incomplete hash at the end is ignored.
+
+Throws [`ERR_INVALID_ARG_VALUE`][] if `bytes` is not a serialized
+`ProgressiveSketch`, if it has been cut to fewer than 2 hashes, or if the sketch
+was created with another `secret`.
+
+#### `progressiveSketch.add(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string|number|bigint|ArrayBufferView}
+* Returns: {ProgressiveSketch} The sketch.
+
+#### `progressiveSketch.capacity`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The maximum number of hashes to keep. [`progressiveSketch.merge()`][] can reduce
+it.
+
+#### `progressiveSketch.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all keys. The `capacity` does not change.
+
+#### `progressiveSketch.count()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {integer} The number of distinct keys that have been added. This is
+  an estimate, unless [`progressiveSketch.exact`][] is `true`.
+
+#### `progressiveSketch.exact`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {boolean}
+
+Whether the sketch has the hash of every key that was added. This is `false`
+once there have been more than `capacity` distinct keys, and for a sketch that
+was created from bytes that had been cut short.
+
+#### `progressiveSketch.merge(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {ProgressiveSketch} A sketch with the same `seed` or `secret`.
+* Returns: {ProgressiveSketch} The sketch.
+
+Adds the keys of `other`. Keys added to both sketches are counted once. Throws
+[`ERR_INVALID_ARG_VALUE`][] if `other` has a different `seed` or `secret`.
+
+The sketches can have different capacities. If `other` is not exact and has a
+smaller `capacity`, the `capacity` of the sketch is reduced to it, because
+`other` has left out hashes that the larger sketch would need.
+
+#### `progressiveSketch.seed`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer|undefined}
+
+`undefined` if the sketch was created with a `secret`.
+
+#### `progressiveSketch.similarity(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {ProgressiveSketch} A sketch with the same `seed` or `secret`.
+* Returns: {number} An estimate of the Jaccard similarity of the keys of the two
+  sketches, from `0` to `1`: the number of keys in both, divided by the number
+  of keys in either. If both are empty, `1`.
+
+The result is exact if both sketches are. Otherwise, it is estimated from as
+many hashes as the smallest sketch that is not exact has. Throws
+[`ERR_INVALID_ARG_VALUE`][] if `other` has a different `seed` or `secret`.
+
+#### `progressiveSketch.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of hashes that are kept, at most `capacity`.
+
+#### `progressiveSketch.toUint8Array()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Uint8Array} A serialized copy of the sketch.
+
+The result has a header of 16 bytes, and then 8 bytes for each hash, starting
+with the smallest. It can be cut short after any number of bytes that leaves at
+least 2 hashes.
+
+### Class: `TopK`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Finds the most frequent keys of a stream while storing at most `capacity` keys,
+with the Space-Saving algorithm of Metwally, Agrawal and El Abbadi. A
+[`CountMinSketch`][] estimates the count of a key that is already known, and a
+[`Counter`][] finds the most frequent keys by storing every key.
+
+```mjs
+import { TopK } from 'node:collections/sketch';
+
+const hot = new TopK({ capacity: 100 });
+for (let i = 0; i < 10_000; i++) {
+  hot.add('client-a').add(`client-${i}`);
+  if (i % 4 === 0) hot.add('client-b');
+}
+for (const { key, count, error } of hot.top(2)) {
+  console.log(`${key}: from ${count - error} to ${count} requests`);
+}
+// client-a: from 10000 to 10000 requests
+// client-b: from 2500 to 2500 requests
+```
+
+```cjs
+const { TopK } = require('node:collections/sketch');
+
+const hot = new TopK({ capacity: 100 });
+for (let i = 0; i < 10_000; i++) {
+  hot.add('client-a').add(`client-${i}`);
+  if (i % 4 === 0) hot.add('client-b');
+}
+for (const { key, count, error } of hot.top(2)) {
+  console.log(`${key}: from ${count - error} to ${count} requests`);
+}
+// client-a: from 10000 to 10000 requests
+// client-b: from 2500 to 2500 requests
+```
+
+When `capacity` keys are stored and another one is added, it replaces the key
+with the lowest count. It could have been added before and been replaced since,
+so it takes over that count, which is also returned as its `error`. A count is
+therefore an upper bound:
+
+* The true count of a key is at least `count - error` and at most `count`. It is
+  exact when `error` is `0`.
+* No `error` is greater than [`topK.maxError`][], which is at most
+  `total / capacity`.
+* A key that is not stored has a true count of at most `topK.maxError`. So every
+  key whose true count is greater than `total / capacity` is stored.
+
+These are guarantees and not probabilities, for any order of the keys. To find
+the keys with more than 1% of the total, `capacity` must be at least 100. A larger
+one makes the errors smaller: for most streams, in which some keys are much more
+frequent than others, they are far below the limit. When all keys are about as
+frequent as each other, no key stands out, and the counts are mostly error.
+
+The first `n` items of `topK.top()` are certain to be the most frequent keys, in
+some order, when `count - error` of each of them is at least the `count` of the
+item after them.
+
+Keys can be of any type, and are compared with the [SameValueZero][] algorithm. A
+`TopK` keeps the keys that it stores alive.
+
+#### `new TopK(options)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `capacity` {integer} The maximum number of keys to store, from `1` to
+    `2 ** 23`.
+
+The memory for the counts is allocated at once, and takes 24 bytes for each key.
+
+#### `topK.add(key[, count])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `count` {number} A finite number that is `0` or greater, such as a number of
+  bytes. **Default:** `1`.
+* Returns: {TopK} The sketch.
+
+Adds `count` to the count of `key`, in at most logarithmic time. Adding `0` has no
+effect.
+
+#### `topK.capacity`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The maximum number of keys that are stored.
+
+#### `topK.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all keys and resets `total` to `0`.
+
+#### `topK.get(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {Object|undefined} The `key`, `count` and `error`, as in
+  [`topK.top()`][], or `undefined` when the key is not stored. Its true count is
+  then at most [`topK.maxError`][].
+
+#### `topK.maxError`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The greatest possible `error`, and the greatest possible count of a key that is
+not stored. It is the lowest count when `capacity` keys are stored. Before that, no
+key has been replaced, and it is `0`.
+
+#### `topK.merge(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {TopK} One with the same `capacity`.
+* Returns: {TopK} The sketch.
+
+Adds the counts of `other`, and keeps the keys with the highest counts. A key that
+is not stored by one of them could have been added to it, so the `maxError` of that
+one is added to its `count` and `error`. All guarantees hold for the result, with
+the sum of both totals.
+
+Throws [`ERR_INVALID_ARG_VALUE`][] if `other` has a different `capacity`.
+
+#### `topK.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of keys that are stored.
+
+#### `topK.top([n])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `n` {integer} The maximum number of items. **Default:** all of them.
+* Returns: {Object\[]} The keys with the highest counts, from the highest to the
+  lowest. Of keys with the same count, those with a smaller `error` come first.
+  * `key` {any}
+  * `count` {number} The most times that the key can have been added, or the
+    greatest sum of the counts that were given for it.
+  * `error` {number} How much lower than `count` the true count can be.
+
+#### `topK.total`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The sum of all counts that have been added.
+
 [Roaring bitmap]: https://roaringbitmap.org/
 [Roaring format specification]: https://github.com/RoaringBitmap/RoaringFormatSpec
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
@@ -6681,6 +7392,7 @@ added: REPLACEME
 [`BitSet`]: #class-bitset
 [`BloomFilter`]: #class-bloomfilter
 [`CompressedBitSet`]: #class-compressedbitset
+[`CountMinSketch`]: #class-countminsketch
 [`Counter`]: #class-counter
 [`ERR_INVALID_ARG_TYPE`]: errors.md#err_invalid_arg_type
 [`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
@@ -6688,6 +7400,7 @@ added: REPLACEME
 [`ERR_OUT_OF_RANGE`]: errors.md#err_out_of_range
 [`FenwickTree`]: #class-fenwicktree
 [`Float64SegmentTree`]: #class-float64segmenttree
+[`HyperLogLog`]: #class-hyperloglog
 [`IndexedPriorityQueue`]: #class-indexedpriorityqueue
 [`IntervalTree`]: #class-intervaltree
 [`KeyIndex`]: #class-keyindex
@@ -6703,6 +7416,7 @@ added: REPLACEME
 [`PersistentSet`]: #class-persistentset
 [`PooledObject`]: #class-pooledobject
 [`PriorityQueue`]: #class-priorityqueue
+[`ProgressiveSketch`]: #class-progressivesketch
 [`RangeSet`]: #class-rangeset
 [`RingBuffer`]: #class-ringbuffer
 [`SegmentTree`]: #class-segmenttree
@@ -6711,6 +7425,7 @@ added: REPLACEME
 [`SlidingWindow`]: #class-slidingwindow
 [`SortedMap`]: #class-sortedmap
 [`Symbol.for()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Symbol/for
+[`TopK`]: #class-topk
 [`binaryFuseFilter.toUint8Array()`]: #binaryfusefiltertouint8array
 [`bitSet.add()`]: #bitsetaddindex
 [`bitSet.union()`]: #bitsetunionother
@@ -6718,8 +7433,12 @@ added: REPLACEME
 [`bloomFilter.estimateSize()`]: #bloomfilterestimatesize
 [`bloomFilter.toUint8Array()`]: #bloomfiltertouint8array
 [`compressedBitSet.toUint8Array()`]: #compressedbitsettouint8array
+[`countMinSketch.add()`]: #countminsketchaddkey-count
+[`countMinSketch.toUint8Array()`]: #countminsketchtouint8array
 [`countingBloomFilter.toUint8Array()`]: #countingbloomfiltertouint8array
 [`fenwickTree.lowerBound()`]: #fenwicktreelowerboundtarget
+[`hyperLogLog.reduce()`]: #hyperloglogreduceprecision
+[`hyperLogLog.toUint8Array()`]: #hyperloglogtouint8array
 [`intervalTree.overlapping()`]: #intervaltreeoverlappinglow-high
 [`linkedList.has()`]: #linkedlisthashandle
 [`lruCache.set()`]: #lrucachesetkey-value-options
@@ -6736,11 +7455,15 @@ added: REPLACEME
 [`new RingBuffer()`]: #new-ringbufferoptions
 [`new SlidingWindow()`]: #new-slidingwindowoptions
 [`new SortedMap()`]: #new-sortedmapiterable-options
+[`node:collections/filter`]: #membership-filters
 [`objectPool.acquire()`]: #objectpoolacquire
 [`objectPool.acquireDisposable()`]: #objectpoolacquiredisposable
 [`objectPool.release()`]: #objectpoolreleaseobject
 [`persistentList.asMutable()`]: #persistentlistasmutable
 [`persistentMap.asMutable()`]: #persistentmapasmutable
+[`progressiveSketch.exact`]: #progressivesketchexact
+[`progressiveSketch.merge()`]: #progressivesketchmergeother
+[`progressiveSketch.toUint8Array()`]: #progressivesketchtouint8array
 [`rangeSet.count()`]: #rangesetcount
 [`rangeSet.ranges()`]: #rangesetrangesstart-end
 [`rangeSet.size`]: #rangesetsize
@@ -6751,4 +7474,6 @@ added: REPLACEME
 [`setMultiMap.valuesOf()`]: #setmultimapvaluesofkey
 [`sortedMap.keysBetween()`]: #sortedmapkeysbetweenlow-high-options
 [`sortedSet.values()`]: #sortedsetvalues
+[`topK.maxError`]: #topkmaxerror
+[`topK.top()`]: #topktopn
 [safe integers]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/isSafeInteger
