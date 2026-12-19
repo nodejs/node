@@ -197,6 +197,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
       "internal/test/binding",
       "internal/v8_prof_polyfill",
       // Experimental.
+      "collections/cache",
       "collections/ringbuffer",
   };
 

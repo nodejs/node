@@ -79,6 +79,7 @@
       'deps/v8/tools/tickprocessor-driver.mjs',
       'deps/acorn/acorn/dist/acorn.js',
       'deps/acorn/acorn-walk/dist/walk.js',
+      'deps/collections/lib/cache.js',
       'deps/collections/lib/internal/collections.js',
       'deps/collections/lib/internal/errors.js',
       'deps/collections/lib/internal/primordials.js',
