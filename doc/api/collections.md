@@ -26,6 +26,7 @@ which provides the same modules to versions of Node.js without them.
 | `node:collections/pool`        | Object pools                               |
 | `node:collections/multimap`    | Multimaps, bidirectional maps and counters |
 | `node:collections/bitset`      | Sets of small integers                     |
+| `node:collections/filter`      | Bloom and binary fuse filters              |
 
 The modules follow these conventions:
 
@@ -6214,6 +6215,454 @@ The bytes are in the portable format of the [Roaring format specification][],
 which the Roaring libraries for C, C++, Go, Java, Python, Rust and other
 languages can read.
 
+## Membership filters
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/filter.js -->
+
+The `node:collections/filter` module provides probabilistic sets of keys.
+A filter answers whether a key is in the set with either "definitely not" or
+"probably": it can report false positives, at a rate that depends on its
+size, but never false negatives. In exchange, it takes a small fixed number
+of bits per key whatever the size of the keys. Use a filter in front of an
+expensive lookup, such as a disk read, a network request or a database
+query, to skip the lookup for most keys that are not there.
+
+Keys are strings, numbers, bigints or {ArrayBufferView}s. Views are hashed by
+their bytes. Numbers are compared with the [SameValueZero][] algorithm, so `-0`
+and `0` are the same key and `NaN` is one key. Keys of different types are
+different keys, so `1`, `1n`, `'1'` and `new Uint8Array([1])` are four keys. Any
+other key throws [`ERR_INVALID_ARG_TYPE`][].
+
+Filters are not iterable and have no `size` property for the number of
+keys added, because they do not store the keys, only bits derived from
+their hashes. [`bloomFilter.estimateSize()`][] estimates the number of keys,
+and a [`BinaryFuseFilter`][], which is built from a known set of keys, has
+a `size`.
+
+```mjs
+import { BloomFilter } from 'node:collections/filter';
+
+const seen = new BloomFilter({ expectedItems: 1e6, falsePositiveRate: 0.01 });
+seen.add('https://example.com/');
+console.log(seen.has('https://example.com/')); // true
+console.log(seen.has('https://example.org/')); // false, probably
+```
+
+```cjs
+const { BloomFilter } = require('node:collections/filter');
+
+const seen = new BloomFilter({ expectedItems: 1e6, falsePositiveRate: 0.01 });
+seen.add('https://example.com/');
+console.log(seen.has('https://example.com/')); // true
+console.log(seen.has('https://example.org/')); // false, probably
+```
+
+When the keys are known in advance, a [`BinaryFuseFilter`][] is smaller and
+faster than a Bloom filter. Filters can be serialized with
+`toUint8Array()`, for example to send them to a worker or to store them,
+and recreated with the static `fromUint8Array()` method:
+
+```mjs
+import { BinaryFuseFilter } from 'node:collections/filter';
+
+const blocked = BinaryFuseFilter.from(['10.0.0.1', '10.0.0.7']);
+const bytes = blocked.toUint8Array();
+// ... later, or in another thread:
+const copy = BinaryFuseFilter.fromUint8Array(bytes);
+console.log(copy.has('10.0.0.7')); // true
+```
+
+```cjs
+const { BinaryFuseFilter } = require('node:collections/filter');
+
+const blocked = BinaryFuseFilter.from(['10.0.0.1', '10.0.0.7']);
+const bytes = blocked.toUint8Array();
+// ... later, or in another thread:
+const copy = BinaryFuseFilter.fromUint8Array(bytes);
+console.log(copy.has('10.0.0.7')); // true
+```
+
+With the default seed, anyone who knows the keys can predict which bits they
+set, so someone who controls the keys can choose keys that are false
+positives. Use a random `secret` instead of a `seed` to prevent that.
+
+### Class: `BinaryFuseFilter`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+An immutable filter, built from a set of keys with
+[`BinaryFuseFilter.from()`][]. It is a binary fuse filter with 8-bit
+fingerprints, as described in "Binary Fuse Filters: Fast and Smaller Than
+Xor Filters" by Thomas Mueller Graf and Daniel Lemire. It takes about 9 bits
+per key for large sets (a little more for small ones), its false positive
+rate is about 0.39% (1/256), and a lookup reads three bytes. A
+[`BloomFilter`][] with the same false positive rate takes about 11.5 bits
+per key and reads 8 bits.
+
+The constructor cannot be called directly.
+
+#### Static method: `BinaryFuseFilter.from(iterable[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} The keys. Duplicate keys are allowed.
+* `options` {Object}
+  * `seed` {integer} A seed for the hash functions, from `0` to
+    `2 ** 32 - 1`. **Default:** `0`.
+  * `secret` {Buffer | ArrayBuffer | TypedArray} A secret key of 16 bytes for the
+    hash functions. Instead of `seed`.
+* Returns: {BinaryFuseFilter}
+
+Builds a filter. Construction takes time proportional to the number of keys,
+and temporarily needs about 50 bytes of memory per key. Building the same
+keys with the same `seed` or `secret` gives the same filter.
+
+#### Static method: `BinaryFuseFilter.fromUint8Array(bytes[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `bytes` {Uint8Array} The result of [`binaryFuseFilter.toUint8Array()`][].
+* `options` {Object}
+  * `secret` {Buffer | ArrayBuffer | TypedArray} The secret of the filter.
+    Required if it was created with one.
+* Returns: {BinaryFuseFilter}
+
+Throws [`ERR_INVALID_ARG_VALUE`][] if `bytes` is not a serialized
+`BinaryFuseFilter`, or if it was created with another `secret`.
+
+#### `binaryFuseFilter.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string|number|bigint|ArrayBufferView}
+* Returns: {boolean} `false` if `key` is definitely not in the filter, and
+  `true` if it probably is.
+
+#### `binaryFuseFilter.seed`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer|undefined}
+
+`undefined` if the filter was created with a `secret`.
+
+#### `binaryFuseFilter.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of distinct keys the filter was built from.
+
+#### `binaryFuseFilter.toUint8Array()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Uint8Array} A serialized copy of the filter.
+
+### Class: `BloomFilter`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A Bloom filter: an array of bits, of which each key sets `hashes` bits. The
+bits for a key are chosen by double hashing from a 64-bit hash.
+
+#### `new BloomFilter(options)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `expectedItems` {integer} The number of keys the filter is sized for.
+    The filter works with more keys, but its false positive rate goes up.
+  * `falsePositiveRate` {number} The false positive rate with
+    `expectedItems` keys, greater than `0` and less than `1`.
+    **Default:** `0.01`.
+  * `bits` {integer} The number of bits, from `1` to `2 ** 32`, rounded up
+    to a multiple of 32. Instead of `expectedItems` and `falsePositiveRate`.
+  * `hashes` {integer} The number of bits each key sets, from `1` to `64`.
+    Required with `bits`.
+  * `seed` {integer} A seed for the hash functions, from `0` to
+    `2 ** 32 - 1`. **Default:** `0`.
+  * `secret` {Buffer | ArrayBuffer | TypedArray} A secret key of 16 bytes for the
+    hash functions. Instead of `seed`.
+
+Give either `expectedItems`, with an optional `falsePositiveRate`, or `bits`
+and `hashes`. From `expectedItems` _n_ and `falsePositiveRate` _p_, the
+filter uses the optimal number of bits, _-n_ ln(_p_) / ln(2)², and of
+hashes, (_bits_ / _n_) ln(2). For a 1% false positive rate, that is about
+9.6 bits and 7 hashes per key.
+
+#### Static method: `BloomFilter.fromUint8Array(bytes[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `bytes` {Uint8Array} The result of [`bloomFilter.toUint8Array()`][].
+* `options` {Object}
+  * `secret` {Buffer | ArrayBuffer | TypedArray} The secret of the filter.
+    Required if it was created with one.
+* Returns: {BloomFilter}
+
+Throws [`ERR_INVALID_ARG_VALUE`][] if `bytes` is not a serialized
+`BloomFilter`, or if it was created with another `secret`.
+
+#### `bloomFilter.add(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string|number|bigint|ArrayBufferView}
+* Returns: {BloomFilter} The filter.
+
+#### `bloomFilter.bits`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of bits.
+
+#### `bloomFilter.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all keys.
+
+#### `bloomFilter.estimateSize()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {integer} An estimate of the number of distinct keys that have
+  been added, or `Infinity` if every bit is set.
+
+The estimate is computed from the number of bits that are set, which takes
+time proportional to the size of the filter.
+
+#### `bloomFilter.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string|number|bigint|ArrayBufferView}
+* Returns: {boolean} `false` if `key` was definitely not added, and `true`
+  if it probably was.
+
+#### `bloomFilter.hashes`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of bits each key sets.
+
+#### `bloomFilter.merge(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {BloomFilter} A filter with the same `bits`, `hashes` and `seed` or
+  `secret`.
+* Returns: {BloomFilter} The filter.
+
+Adds the keys of `other`. Afterwards, the filter is the same as if every key
+added to either filter had been added to it. Throws
+[`ERR_INVALID_ARG_VALUE`][] if `other` has different `bits`, `hashes`,
+`seed` or `secret`.
+
+#### `bloomFilter.seed`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer|undefined}
+
+`undefined` if the filter was created with a `secret`.
+
+#### `bloomFilter.toUint8Array()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Uint8Array} A serialized copy of the filter.
+
+### Class: `CountingBloomFilter`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A Bloom filter with a 4-bit counter in place of each bit, so that keys can
+be deleted. It takes four times the memory of a [`BloomFilter`][] with the
+same false positive rate. A counter that reaches 15 stays at 15, because it
+no longer knows how many keys share it.
+
+#### `new CountingBloomFilter(options)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `expectedItems` {integer}
+  * `falsePositiveRate` {number} **Default:** `0.01`.
+  * `counters` {integer} The number of counters, from `1` to `2 ** 32`,
+    rounded up to a multiple of 2. Instead of `expectedItems` and
+    `falsePositiveRate`.
+  * `hashes` {integer} Required with `counters`.
+  * `seed` {integer} **Default:** `0`.
+  * `secret` {Buffer | ArrayBuffer | TypedArray} Instead of `seed`.
+
+The options are as for [`new BloomFilter()`][], with `counters` in place of
+`bits`.
+
+#### Static method: `CountingBloomFilter.fromUint8Array(bytes[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `bytes` {Uint8Array} The result of
+  [`countingBloomFilter.toUint8Array()`][].
+* `options` {Object}
+  * `secret` {Buffer | ArrayBuffer | TypedArray} The secret of the filter.
+    Required if it was created with one.
+* Returns: {CountingBloomFilter}
+
+Throws [`ERR_INVALID_ARG_VALUE`][] if `bytes` is not a serialized
+`CountingBloomFilter`, or if it was created with another `secret`.
+
+#### `countingBloomFilter.add(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string|number|bigint|ArrayBufferView}
+* Returns: {CountingBloomFilter} The filter.
+
+A key that is added more than once must be deleted as many times.
+
+#### `countingBloomFilter.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all keys.
+
+#### `countingBloomFilter.counters`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of counters.
+
+#### `countingBloomFilter.delete(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string|number|bigint|ArrayBufferView}
+* Returns: {boolean} `false` if `key` was definitely not in the filter, in
+  which case nothing changes.
+
+Removes `key`. Only delete keys that were added: deleting a key that was not
+added, but that the filter reports as a false positive, decrements counters
+of other keys, and can make the filter report false negatives for them.
+
+#### `countingBloomFilter.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {string|number|bigint|ArrayBufferView}
+* Returns: {boolean} `false` if `key` is definitely not in the filter, and
+  `true` if it probably is.
+
+#### `countingBloomFilter.hashes`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of counters each key increments.
+
+#### `countingBloomFilter.merge(other)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `other` {CountingBloomFilter} A filter with the same `counters`, `hashes`
+  and `seed` or `secret`.
+* Returns: {CountingBloomFilter} The filter.
+
+Adds the counters of `other` to the counters of this filter. Counters
+saturate at 15.
+
+#### `countingBloomFilter.seed`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer|undefined}
+
+`undefined` if the filter was created with a `secret`.
+
+#### `countingBloomFilter.toUint8Array()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Uint8Array} A serialized copy of the filter.
+
 [Roaring bitmap]: https://roaringbitmap.org/
 [Roaring format specification]: https://github.com/RoaringBitmap/RoaringFormatSpec
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
@@ -6227,7 +6676,10 @@ languages can read.
 [`BiMap`]: #class-bimap
 [`BigIntIntervalTree`]: #class-bigintintervaltree
 [`BigIntRangeSet`]: #class-bigintrangeset
+[`BinaryFuseFilter.from()`]: #static-method-binaryfusefilterfromiterable-options
+[`BinaryFuseFilter`]: #class-binaryfusefilter
 [`BitSet`]: #class-bitset
+[`BloomFilter`]: #class-bloomfilter
 [`CompressedBitSet`]: #class-compressedbitset
 [`Counter`]: #class-counter
 [`ERR_INVALID_ARG_TYPE`]: errors.md#err_invalid_arg_type
@@ -6259,10 +6711,14 @@ languages can read.
 [`SlidingWindow`]: #class-slidingwindow
 [`SortedMap`]: #class-sortedmap
 [`Symbol.for()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Symbol/for
+[`binaryFuseFilter.toUint8Array()`]: #binaryfusefiltertouint8array
 [`bitSet.add()`]: #bitsetaddindex
 [`bitSet.union()`]: #bitsetunionother
 [`bitSet.values()`]: #bitsetvalues
+[`bloomFilter.estimateSize()`]: #bloomfilterestimatesize
+[`bloomFilter.toUint8Array()`]: #bloomfiltertouint8array
 [`compressedBitSet.toUint8Array()`]: #compressedbitsettouint8array
+[`countingBloomFilter.toUint8Array()`]: #countingbloomfiltertouint8array
 [`fenwickTree.lowerBound()`]: #fenwicktreelowerboundtarget
 [`intervalTree.overlapping()`]: #intervaltreeoverlappinglow-high
 [`linkedList.has()`]: #linkedlisthashandle
@@ -6271,6 +6727,7 @@ languages can read.
 [`multiMap.get()`]: #multimapgetkey
 [`multiMap.has()`]: #multimaphaskey-value
 [`multiMap.valuesOf()`]: #multimapvaluesofkey
+[`new BloomFilter()`]: #new-bloomfilteroptions
 [`new Float64PriorityQueue()`]: #new-float64priorityqueueoptions
 [`new IndexedPriorityQueue()`]: #new-indexedpriorityqueueoptions
 [`new IntervalTree()`]: #new-intervaltreeoptions

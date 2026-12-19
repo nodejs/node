@@ -82,6 +82,7 @@
       'deps/collections/lib/bitset.js',
       'deps/collections/lib/cache.js',
       'deps/collections/lib/disjointset.js',
+      'deps/collections/lib/filter.js',
       'deps/collections/lib/heap.js',
       'deps/collections/lib/internal/bits.js',
       'deps/collections/lib/internal/collections.js',
