@@ -13,11 +13,15 @@ const { SourceTextModule, SyntheticModule, createContext } = require('vm');
 
   new SourceTextModule('const a = 1', { cachedData });
 
-  assert.throws(() => {
-    new SourceTextModule('differentSource', { cachedData });
-  }, {
-    code: 'ERR_VM_MODULE_CACHED_DATA_REJECTED',
-  });
+  // V8 does not consume code caches while collecting coverage, so it does not
+  // reject them either.
+  if (!process.env.NODE_V8_COVERAGE) {
+    assert.throws(() => {
+      new SourceTextModule('differentSource', { cachedData });
+    }, {
+      code: 'ERR_VM_MODULE_CACHED_DATA_REJECTED',
+    });
+  }
 }
 
 // A code cache that is created after evaluation is accepted by a new module
