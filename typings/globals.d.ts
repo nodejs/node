@@ -20,6 +20,7 @@ import { ICUBinding } from './internalBinding/icu';
 import { InspectorBinding } from './internalBinding/inspector';
 import { InternalOnlyV8Binding } from './internalBinding/internal_only_v8';
 import { IPCSerdesBinding } from './internalBinding/ipc_serdes';
+import { JSON5Binding } from './internalBinding/json5';
 import { LocksBinding } from './internalBinding/locks';
 import { MessagingBinding } from './internalBinding/messaging';
 import { MksnapshotBinding } from './internalBinding/mksnapshot';
@@ -75,6 +76,7 @@ interface InternalBindingMap {
   inspector: InspectorBinding;
   internal_only_v8: InternalOnlyV8Binding;
   ipc_serdes: IPCSerdesBinding;
+  json5: JSON5Binding;
   locks: LocksBinding;
   messaging: MessagingBinding;
   mksnapshot: MksnapshotBinding;
