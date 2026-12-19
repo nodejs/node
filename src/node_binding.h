@@ -58,6 +58,12 @@ static_assert(static_cast<int>(NM_F_LINKED) ==
 #define NODE_BUILTIN_FFI_BINDINGS(V)
 #endif
 
+#if HAVE_TOML
+#define NODE_BUILTIN_TOML_BINDINGS(V) V(toml)
+#else
+#define NODE_BUILTIN_TOML_BINDINGS(V)
+#endif
+
 #if HAVE_YAML
 #define NODE_BUILTIN_YAML_BINDINGS(V) V(yaml)
 #else
