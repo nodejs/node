@@ -38,12 +38,14 @@ const constants = fs.constants;
 const {
   createExternalizableString,
   createExternalizableTwoByteString,
+  createUncachedExternalString,
   externalizeString,
   isOneByteString,
 } = globalThis;
 
 assert.notStrictEqual(createExternalizableString, undefined);
 assert.notStrictEqual(createExternalizableTwoByteString, undefined);
+assert.notStrictEqual(createUncachedExternalString, undefined);
 assert.notStrictEqual(externalizeString, undefined);
 assert.notStrictEqual(isOneByteString, undefined);
 
@@ -51,6 +53,7 @@ assert.notStrictEqual(isOneByteString, undefined);
 common.allowGlobals(
   createExternalizableString,
   createExternalizableTwoByteString,
+  createUncachedExternalString,
   externalizeString,
   isOneByteString,
   globalThis.x,

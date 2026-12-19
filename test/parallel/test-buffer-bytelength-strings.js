@@ -7,6 +7,7 @@ const assert = require('assert');
 const {
   createExternalizableString,
   createExternalizableTwoByteString,
+  createUncachedExternalString,
   externalizeString,
   isOneByteString,
 } = globalThis;
@@ -14,6 +15,7 @@ const {
 common.allowGlobals(
   createExternalizableString,
   createExternalizableTwoByteString,
+  createUncachedExternalString,
   externalizeString,
   isOneByteString,
   globalThis.x,
