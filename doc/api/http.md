@@ -5107,7 +5107,7 @@ const agent2 = new http.Agent({ proxyEnv: process.env });
 [`message.rawHeaders`]: #messagerawheaders
 [`message.socket`]: #messagesocket
 [`message.trailers`]: #messagetrailers
-[`net.Server.close()`]: net.md#serverclosecallback
+[`net.Server.close()`]: net.md#servercloseoptions-callback
 [`net.Server`]: net.md#class-netserver
 [`net.Socket`]: net.md#class-netsocket
 [`net.createConnection()`]: net.md#netcreateconnectionoptions-connectlistener

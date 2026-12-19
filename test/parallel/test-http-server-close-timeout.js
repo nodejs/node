@@ -68,14 +68,14 @@ async function closeAgainAfterTimeout() {
   server.on('upgrade', common.mustCall((req, socket) => {
     const baseline = server.listenerCount('close');
     server.close({ timeout: common.platformTimeout(10) });
-    assert.strictEqual(server.listenerCount('close'), baseline + 1);
+    assert.strictEqual(server.listenerCount('close'), baseline);
 
     setTimeout(common.mustCall(() => {
       assert.strictEqual(server.listening, false);
       assert.strictEqual(server.listenerCount('close'), baseline);
 
       server.close({ timeout: common.platformTimeout(60_000) });
-      assert.strictEqual(server.listenerCount('close'), baseline + 1);
+      assert.strictEqual(server.listenerCount('close'), baseline);
 
       server.once('close', common.mustCall(() => {
         assert.strictEqual(server.listenerCount('close'), baseline);
@@ -109,7 +109,7 @@ async function earliestTimeoutWins(first, second) {
     const baseline = server.listenerCount('close');
     server.close({ timeout: first });
     server.close({ timeout: second });
-    assert.strictEqual(server.listenerCount('close'), baseline + 1);
+    assert.strictEqual(server.listenerCount('close'), baseline);
   }));
 
   await listen(server);
@@ -130,7 +130,7 @@ async function listenAgainCancelsTimeout() {
   const server = createServer(common.mustCall((req, res) => {
     const baseline = server.listenerCount('close');
     server.close({ timeout: common.platformTimeout(10) });
-    assert.strictEqual(server.listenerCount('close'), baseline + 1);
+    assert.strictEqual(server.listenerCount('close'), baseline);
 
     server.listen(0, common.mustCall(() => {
       assert.strictEqual(server.listenerCount('close'), baseline);

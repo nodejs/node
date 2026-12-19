@@ -887,12 +887,20 @@ Returns the bound address, the address family name, and port of the
 server as reported by the operating system. See [`net.Server.address()`][] for
 more information.
 
-### `server.close([callback])`
+### `server.close([options][, callback])`
 
 <!-- YAML
 added: v0.3.2
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68217
+    description: Added the `options` argument with the `timeout` option.
 -->
 
+* `options` {Object}
+  * `timeout` {integer} The number of milliseconds to wait for the remaining
+    connections to end before destroying them. Must be greater than `0`.
+    **Default:** no timeout.
 * `callback` {Function} A listener callback that will be registered to listen
   for the server instance's `'close'` event.
 * Returns: {tls.Server}
@@ -900,7 +908,8 @@ added: v0.3.2
 The `server.close()` method stops the server from accepting new connections.
 
 This function operates asynchronously. The `'close'` event will be emitted
-when the server has no more open connections.
+when the server has no more open connections. See [`net.Server.close()`][] for
+more information.
 
 ### `server.getTicketKeys()`
 
@@ -2807,6 +2816,7 @@ added: v0.11.3
 [`crypto.getCurves()`]: crypto.md#cryptogetcurves
 [`import()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/import
 [`net.Server.address()`]: net.md#serveraddress
+[`net.Server.close()`]: net.md#servercloseoptions-callback
 [`net.Server`]: net.md#class-netserver
 [`net.Socket`]: net.md#class-netsocket
 [`net.createServer()`]: net.md#netcreateserveroptions-connectionlistener
