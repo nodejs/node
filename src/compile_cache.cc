@@ -11,7 +11,7 @@
 #include "zlib.h"
 
 #ifdef NODE_IMPLEMENTS_POSIX_CREDENTIALS
-#include <unistd.h>  // getuid
+#include <unistd.h>  // getuid, geteuid
 #endif
 
 #ifdef _WIN32
@@ -74,6 +74,33 @@ uint32_t GetCacheKey(std::string_view filename, CachedCodeType type) {
       crc, reinterpret_cast<const Bytef*>(filename.data()), filename.length());
   return crc;
 }
+
+#ifdef NODE_IMPLEMENTS_POSIX_CREDENTIALS
+std::string CheckCacheDirectoryOwner(const std::string& path) {
+  uv_fs_t req;
+  auto cleanup = OnScopeLeave([&req]() { uv_fs_req_cleanup(&req); });
+  const uint64_t euid = geteuid();
+  auto is_trusted_owner = [&req, euid]() {
+    return req.statbuf.st_uid == euid || req.statbuf.st_uid == 0;
+  };
+
+  int err = uv_fs_lstat(nullptr, &req, path.c_str(), nullptr);
+  if (err == 0 && (req.statbuf.st_mode & S_IFMT) == S_IFLNK) {
+    if (!is_trusted_owner()) {
+      return "is a symbolic link owned by another user";
+    }
+    uv_fs_req_cleanup(&req);
+    err = uv_fs_stat(nullptr, &req, path.c_str(), nullptr);
+  }
+  if (err < 0) {
+    return std::string("cannot be inspected: ") + uv_strerror(err);
+  }
+  if (!is_trusted_owner()) {
+    return "is owned by another user";
+  }
+  return "";
+}
+#endif  // NODE_IMPLEMENTS_POSIX_CREDENTIALS
 }  // namespace
 
 template <typename... Args>
@@ -637,6 +664,7 @@ CompileCacheEnableResult CompileCacheHandler::Enable(
         cache_dir_with_tag);
 
   const bool read_only = HasOption(option, EnableOption::READ_ONLY);
+  const bool per_user = !HasOption(option, EnableOption::PORTABLE);
   if (!read_only && !env->permission()->is_granted(
                         env,
                         permission::PermissionScope::kFileSystemWrite,
@@ -676,9 +704,20 @@ CompileCacheEnableResult CompileCacheHandler::Enable(
       return result;
     }
   } else {
+    // A per-user cache directory is only accessible to its owner, while the
+    // base directory may be shared between users. A portable cache is shared
+    // between users, see GetCacheVersionTag().
     fs::FSReqWrapSync req_wrap;
     int err = fs::MKDirpSync(
-        nullptr, &(req_wrap.req), cache_dir_with_tag, 0777, nullptr);
+        nullptr, &(req_wrap.req), absolute_cache_dir_base, 0777, nullptr);
+    if (err == 0 || err == UV_EEXIST) {
+      fs::FSReqWrapSync tag_req_wrap;
+      err = fs::MKDirpSync(nullptr,
+                           &(tag_req_wrap.req),
+                           cache_dir_with_tag,
+                           per_user ? 0700 : 0777,
+                           nullptr);
+    }
     if (is_debug_) {
       Debug("[compile cache] creating cache directory %s...%s\n",
             cache_dir_with_tag,
@@ -691,6 +730,18 @@ CompileCacheEnableResult CompileCacheHandler::Enable(
       return result;
     }
   }
+
+#ifdef NODE_IMPLEMENTS_POSIX_CREDENTIALS
+  if (per_user) {
+    std::string reason = CheckCacheDirectoryOwner(cache_dir_with_tag);
+    if (!reason.empty()) {
+      result.message =
+          "Skipping compile cache because " + cache_dir_with_tag + " " + reason;
+      result.status = CompileCacheEnableStatus::FAILED;
+      return result;
+    }
+  }
+#endif  // NODE_IMPLEMENTS_POSIX_CREDENTIALS
 
   result.cache_directory = absolute_cache_dir_base;
   compile_cache_dir_ = cache_dir_with_tag;

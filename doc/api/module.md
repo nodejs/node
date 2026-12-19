@@ -339,6 +339,10 @@ the [`NODE_COMPILE_CACHE=dir`][] environment variable if it's set, or defaults
 to `path.join(os.tmpdir(), 'node-compile-cache')` otherwise. To locate the compile cache
 directory used by a running Node.js instance, use [`module.getCompileCacheDir()`][].
 
+On platforms with uids, the subdirectory holding the cache of each user is only
+accessible to its owner, and the compile cache is not enabled if that subdirectory
+is owned by another user.
+
 The enabled module compile cache can be disabled by the [`NODE_DISABLE_COMPILE_CACHE=1`][]
 environment variable. This can be useful when the compile cache leads to unexpected or
 undesired behaviors (e.g. less precise test coverage).
@@ -471,7 +475,8 @@ The following constants are returned as the `status` field in the object returne
     <td><code>FAILED</code></td>
     <td>
       Node.js fails to enable the compile cache. This can be caused by the lack of
-      permission to use the specified directory, or various kinds of file system errors.
+      permission to use the specified directory, the directory being owned by another
+      user, or various kinds of file system errors.
       The detail of the failure will be returned in the <code>message</code> field in the
       returned object.
     </td>
