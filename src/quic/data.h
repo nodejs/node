@@ -81,9 +81,6 @@ class Store final : public MemoryRetainer {
  public:
   Store() = default;
 
-  Store(std::shared_ptr<v8::BackingStore> store,
-        size_t length,
-        size_t offset = 0);
   Store(std::unique_ptr<v8::BackingStore> store,
         size_t length,
         size_t offset = 0);
@@ -101,16 +98,6 @@ class Store final : public MemoryRetainer {
   // case an `ERR_MEMORY_ALLOCATION_FAILED` exception will have been
   // scheduled on the isolate.
   static v8::Maybe<Store> From(v8::Local<v8::ArrayBufferView> view);
-
-  // Creates a Store from the contents of an ArrayBuffer, always copying the
-  // content. Equivalent to `From()` but returns a Store directly without
-  // surfacing allocation failure.
-  static Store CopyFrom(v8::Local<v8::ArrayBuffer> buffer);
-
-  // Creates a Store from the contents of an ArrayBufferView, always copying
-  // the content. Equivalent to `From()` but returns a Store directly without
-  // surfacing allocation failure.
-  static Store CopyFrom(v8::Local<v8::ArrayBufferView> view);
 
   v8::Local<v8::Uint8Array> ToUint8Array(Environment* env) const;
   inline v8::Local<v8::Uint8Array> ToUint8Array(Realm* realm) const {
