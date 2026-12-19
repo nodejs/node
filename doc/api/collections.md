@@ -13,12 +13,13 @@ emits an `ExperimentalWarning`.
 The implementation is shared with the [`@nodejs/collections`][] package,
 which provides the same modules to versions of Node.js without them.
 
-| Module                        | Data structures                           |
-| ----------------------------- | ----------------------------------------- |
-| `node:collections/ringbuffer` | Double-ended queues and bounded windows   |
-| `node:collections/cache`      | LRU and SIEVE caches                      |
-| `node:collections/range`      | Range sums, interval trees and range sets |
-| `node:collections/heap`       | Priority queues                           |
+| Module                         | Data structures                           |
+| ------------------------------ | ----------------------------------------- |
+| `node:collections/ringbuffer`  | Double-ended queues and bounded windows   |
+| `node:collections/cache`       | LRU and SIEVE caches                      |
+| `node:collections/range`       | Range sums, interval trees and range sets |
+| `node:collections/heap`        | Priority queues                           |
+| `node:collections/disjointset` | Disjoint sets (union-find)                |
 
 The modules follow these conventions:
 
@@ -2626,6 +2627,306 @@ added: REPLACEME
 
 * Returns: {Iterator} The priorities, in an unspecified order.
 
+## Disjoint sets
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/disjointset.js -->
+
+The `node:collections/disjointset` module provides disjoint-set forests, also
+known as union-find. A disjoint set partitions its elements into sets that
+do not overlap. Merging two sets and finding the set of an element take
+nearly constant amortized time. Use a disjoint set to find connected
+components, to detect cycles in a graph, or to group items that are
+transitively equivalent.
+
+```mjs
+import { DisjointSet } from 'node:collections/disjointset';
+
+const set = new DisjointSet(4);
+set.union(0, 1);
+set.union(2, 3);
+console.log(set.connected(0, 1)); // true
+console.log(set.connected(1, 2)); // false
+console.log(set.count); // 2
+```
+
+```cjs
+const { DisjointSet } = require('node:collections/disjointset');
+
+const set = new DisjointSet(4);
+set.union(0, 1);
+set.union(2, 3);
+console.log(set.connected(0, 1)); // true
+console.log(set.connected(1, 2)); // false
+console.log(set.count); // 2
+```
+
+A [`KeyedDisjointSet`][] holds any values instead of integers:
+
+```mjs
+import { KeyedDisjointSet } from 'node:collections/disjointset';
+
+const accounts = new KeyedDisjointSet();
+accounts.union('alice@example.com', 'alice@example.org');
+accounts.union('bob@example.com', 'bob@example.net');
+console.log([...accounts.groups()]);
+// [
+//   [ 'alice@example.com', 'alice@example.org' ],
+//   [ 'bob@example.com', 'bob@example.net' ]
+// ]
+```
+
+```cjs
+const { KeyedDisjointSet } = require('node:collections/disjointset');
+
+const accounts = new KeyedDisjointSet();
+accounts.union('alice@example.com', 'alice@example.org');
+accounts.union('bob@example.com', 'bob@example.net');
+console.log([...accounts.groups()]);
+// [
+//   [ 'alice@example.com', 'alice@example.org' ],
+//   [ 'bob@example.com', 'bob@example.net' ]
+// ]
+```
+
+Elements cannot be removed, and sets cannot be split.
+
+`groups()` does not iterate as {Map} does: it takes a snapshot of the sets
+when it is called, and later changes do not affect the iterator. Each call to
+`next()` returns a new {Array}.
+
+### Class: `DisjointSet`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A disjoint set of the integers from `0` to `size - 1`, stored in an
+{Int32Array}. Methods that take an element throw [`ERR_INVALID_ARG_TYPE`][]
+when it is not a number, and [`ERR_OUT_OF_RANGE`][] when it is not an integer
+from `0` to `size - 1`.
+
+#### `new DisjointSet([size])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `size` {integer} The number of elements, from `0` to `2 ** 30`. Each element
+  starts in a set of its own. **Default:** `0`.
+
+#### `disjointSet.add()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {integer} The new element, which is the previous `size`.
+
+Adds an element in a set of its own.
+
+#### `disjointSet.connected(a, b)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `a` {integer}
+* `b` {integer}
+* Returns: {boolean} `true` if `a` and `b` are in the same set.
+
+#### `disjointSet.count`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of sets.
+
+#### `disjointSet.find(x)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `x` {integer}
+* Returns: {integer} The representative of the set that contains `x`.
+
+Two elements are in the same set when they have the same representative. The
+representative of a set can change when the set is merged with another set.
+
+#### `disjointSet.groups()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} An {Array} of elements for each set.
+
+The sets are ordered by their smallest element, and the elements of each set
+are in ascending order. Takes time proportional to `size` when called.
+
+#### `disjointSet.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of elements.
+
+#### `disjointSet.sizeOf(x)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `x` {integer}
+* Returns: {integer} The number of elements in the set that contains `x`.
+
+#### `disjointSet.union(a, b)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `a` {integer}
+* `b` {integer}
+* Returns: {boolean} `false` if `a` and `b` were already in the same set.
+
+Merges the set that contains `a` with the set that contains `b`.
+
+### Class: `KeyedDisjointSet`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A disjoint set of any values. Keys are compared with [SameValueZero][], as in
+{Map}.
+
+#### `new KeyedDisjointSet([iterable])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} Keys to add, each in a set of its own.
+
+#### `keyedDisjointSet.add(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {KeyedDisjointSet} The disjoint set.
+
+Adds `key` in a set of its own, unless it has already been added.
+
+#### `keyedDisjointSet.connected(a, b)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `a` {any}
+* `b` {any}
+* Returns: {boolean} `true` if `a` and `b` have been added and are in the
+  same set.
+
+#### `keyedDisjointSet.count`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of sets.
+
+#### `keyedDisjointSet.find(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {any} The representative key of the set that contains `key`, or
+  `undefined` if `key` has not been added.
+
+#### `keyedDisjointSet.groups()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} An {Array} of keys for each set.
+
+The sets are ordered by the key of each set that was added first, and the keys
+of each set are in insertion order.
+
+#### `keyedDisjointSet.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean}
+
+#### `keyedDisjointSet.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The keys, in insertion order.
+
+The iterator is live, as for {Map}: keys added before it is done are visited.
+`keyedDisjointSet[Symbol.iterator]()` is the same function.
+
+#### `keyedDisjointSet.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {integer}
+
+The number of keys.
+
+#### `keyedDisjointSet.sizeOf(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {integer} The number of keys in the set that contains `key`, or `0`
+  if `key` has not been added.
+
+#### `keyedDisjointSet.union(a, b)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `a` {any}
+* `b` {any}
+* Returns: {boolean} `false` if `a` and `b` were already in the same set.
+
+Merges the set that contains `a` with the set that contains `b`. Keys that
+have not been added are added first.
+
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
 [SameValueZero]: https://tc39.es/ecma262/#sec-samevaluezero
 [`--experimental-collections`]: cli.md#--experimental-collections
@@ -2642,6 +2943,7 @@ added: REPLACEME
 [`Float64SegmentTree`]: #class-float64segmenttree
 [`IndexedPriorityQueue`]: #class-indexedpriorityqueue
 [`IntervalTree`]: #class-intervaltree
+[`KeyedDisjointSet`]: #class-keyeddisjointset
 [`LRUCache`]: #class-lrucache
 [`PriorityQueue`]: #class-priorityqueue
 [`RangeSet`]: #class-rangeset
