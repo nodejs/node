@@ -94,6 +94,7 @@
       'deps/collections/lib/internal/sort.js',
       'deps/collections/lib/internal/util.js',
       'deps/collections/lib/internal/validators.js',
+      'deps/collections/lib/linkedlist.js',
       'deps/collections/lib/persistent.js',
       'deps/collections/lib/range.js',
       'deps/collections/lib/ringbuffer.js',

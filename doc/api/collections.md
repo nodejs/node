@@ -22,6 +22,7 @@ which provides the same modules to versions of Node.js without them.
 | `node:collections/disjointset` | Disjoint sets (union-find)                |
 | `node:collections/persistent`  | Persistent (immutable) maps, sets, lists  |
 | `node:collections/sortedmap`   | Sorted maps and sets                      |
+| `node:collections/linkedlist`  | Doubly linked lists                       |
 
 The modules follow these conventions:
 
@@ -4207,6 +4208,342 @@ added: REPLACEME
 * `options` {Object} As for [`sortedMap.keysBetween()`][].
 * Returns: {Iterator} The values in the range.
 
+## Linked lists
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/linkedlist.js -->
+
+The `node:collections/linkedlist` module provides a doubly linked list.
+Inserting a value returns a _handle_, a number that names the new node.
+Removing a node, moving it to either end, reading or replacing its value, and
+inserting a value next to it, all by handle, take constant time. Use a linked
+list instead of an array when items are removed from the middle, where
+`array.splice()` takes time proportional to the length of the array, or
+instead of a linked list of objects, which allocates an object per node.
+
+```mjs
+import { LinkedList } from 'node:collections/linkedlist';
+
+const list = new LinkedList();
+const a = list.push('a');
+list.push('b');
+list.push('c');
+list.moveToBack(a);
+console.log(list.toArray()); // [ 'b', 'c', 'a' ]
+console.log(list.remove(a)); // 'a'
+```
+
+```cjs
+const { LinkedList } = require('node:collections/linkedlist');
+
+const list = new LinkedList();
+const a = list.push('a');
+list.push('b');
+list.push('c');
+list.moveToBack(a);
+console.log(list.toArray()); // [ 'b', 'c', 'a' ]
+console.log(list.remove(a)); // 'a'
+```
+
+The nodes are stored in typed arrays rather than as objects, so the garbage
+collector only needs to visit the values.
+
+A handle is a non-negative safe integer. It stays valid while its node is in
+the list, including when the node is moved. When a node is removed, its
+handle becomes invalid, and it does not name the node that later reuses the
+storage of the removed node: a handle includes a generation number that
+changes each time the storage is reused. Generations wrap around after
+2<sup>27</sup> reuses of the same storage, so a stale handle could become
+valid again only after that many reuses. A handle of one list must not be
+used with another list; it is not detected.
+
+Methods that read through a handle (`get()`, `has()` and `remove()`) treat an
+invalid handle as missing, as `Map` treats a missing key. Methods that need a
+node (`set()`, `insertBefore()`, `insertAfter()`, `next()`, `previous()`,
+`moveToFront()` and `moveToBack()`) throw [`ERR_INVALID_ARG_VALUE`][] for an
+invalid handle.
+
+Iteration follows the rules for `Map` iterators. Removing the node that an
+iterator returned last, or any other node, while iterating is allowed: the
+iterator continues with the node that followed it. Nodes inserted after the
+iterator's position are visited, and nodes removed before the iterator
+reaches them are not. Moving a node counts as removing it and inserting it
+again: a node moved to the back is visited again, as a `Map` key that is
+deleted and set again is. An iterator that is paused while more than 8192
+nodes are removed or moved can no longer find its position, and its `next()`
+method throws [`ERR_INVALID_STATE`][]. An iterator that is not run to the end
+should be closed with `return()`, as `for...of` does on `break`; until it is,
+the list does a little extra work for each removal.
+
+### Class: `LinkedList`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A doubly linked list that can hold any value.
+
+#### `new LinkedList()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty list.
+
+#### Static method: `LinkedList.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable}
+* Returns: {LinkedList}
+
+Creates a list and pushes each item of `iterable` into it.
+
+#### `linkedList.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all nodes. Their handles become invalid.
+
+#### `linkedList.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} `[handle, value]` pairs, from front to back.
+
+#### `linkedList.first`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number|undefined}
+
+The handle of the node at the front, or `undefined` when the list is empty.
+
+#### `linkedList.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `handle` {number}
+  * `linkedList` {LinkedList}
+* `thisArg` {any}
+
+Calls `callback` for each node, from front to back.
+
+#### `linkedList.get(handle)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `handle` {number}
+* Returns: {any} The value of the node, or `undefined` when `handle` is not
+  valid.
+
+#### `linkedList.has(handle)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `handle` {any}
+* Returns: {boolean} Whether `handle` names a node in the list.
+
+#### `linkedList.insertAfter(handle, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `handle` {number}
+* `value` {any}
+* Returns: {number} The handle of the new node.
+
+Inserts `value` after the node that `handle` names.
+
+#### `linkedList.insertBefore(handle, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `handle` {number}
+* `value` {any}
+* Returns: {number} The handle of the new node.
+
+Inserts `value` before the node that `handle` names.
+
+#### `linkedList.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The handles of the nodes, from front to back.
+
+#### `linkedList.last`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number|undefined}
+
+The handle of the node at the back, or `undefined` when the list is empty.
+
+#### `linkedList.moveToBack(handle)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `handle` {number}
+
+Moves the node that `handle` names to the back. Its handle does not change.
+
+#### `linkedList.moveToFront(handle)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `handle` {number}
+
+Moves the node that `handle` names to the front. Its handle does not change.
+
+#### `linkedList.next(handle)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `handle` {number}
+* Returns: {number|undefined} The handle of the node after the node that
+  `handle` names, or `undefined` when that node is at the back.
+
+#### `linkedList.pop()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {any} The value of the node at the back, or `undefined` when the
+  list is empty.
+
+Removes the node at the back and returns its value.
+
+#### `linkedList.previous(handle)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `handle` {number}
+* Returns: {number|undefined} The handle of the node before the node that
+  `handle` names, or `undefined` when that node is at the front.
+
+#### `linkedList.push(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {number} The handle of the new node.
+
+Adds `value` at the back.
+
+#### `linkedList.remove(handle)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `handle` {number}
+* Returns: {any} The value of the removed node, or `undefined` when `handle`
+  is not valid.
+
+Removes the node that `handle` names. Use [`linkedList.has()`][] to tell a
+removed `undefined` value from an invalid handle.
+
+#### `linkedList.set(handle, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `handle` {number}
+* `value` {any}
+
+Replaces the value of the node that `handle` names.
+
+#### `linkedList.shift()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {any} The value of the node at the front, or `undefined` when the
+  list is empty.
+
+Removes the node at the front and returns its value.
+
+#### `linkedList.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The number of nodes.
+
+#### `linkedList.toArray()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Array} The values, from front to back.
+
+#### `linkedList.unshift(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {number} The handle of the new node.
+
+Adds `value` at the front.
+
+#### `linkedList.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, from front to back.
+
+`linkedList[Symbol.iterator]()` is the same function.
+
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
 [SameValueZero]: https://tc39.es/ecma262/#sec-samevaluezero
 [Sorted map ordering]: #sorted-map-ordering
@@ -4243,6 +4580,7 @@ added: REPLACEME
 [`Symbol.for()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Symbol/for
 [`fenwickTree.lowerBound()`]: #fenwicktreelowerboundtarget
 [`intervalTree.overlapping()`]: #intervaltreeoverlappinglow-high
+[`linkedList.has()`]: #linkedlisthashandle
 [`lruCache.set()`]: #lrucachesetkey-value-options
 [`new Float64PriorityQueue()`]: #new-float64priorityqueueoptions
 [`new IndexedPriorityQueue()`]: #new-indexedpriorityqueueoptions
