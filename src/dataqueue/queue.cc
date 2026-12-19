@@ -295,7 +295,10 @@ class IdempotentDataQueueReader final
     CHECK(!pull_pending_);
     pull_pending_ = true;
     int status = current_reader->Pull(
-        [this, next = std::move(next)](
+        // The entry reader may complete the pull asynchronously (an FdEntry
+        // does), after the consumer has released this reader. Keep it alive
+        // until the callback has run.
+        [this, self, next = std::move(next)](
             int status, const DataQueue::Vec* vecs, uint64_t count, Done done) {
           pull_pending_ = false;
           // In each of these cases, we do not expect that the source will
@@ -471,11 +474,18 @@ class NonIdempotentDataQueueReader final
     CHECK(!pull_pending_);
     pull_pending_ = true;
     int status = current_reader->Pull(
-        [this, next = std::move(next), options, data, count, max_count_hint](
-            int status,
-            const DataQueue::Vec* vecs,
-            uint64_t vcount,
-            Done done) mutable {
+        // See IdempotentDataQueueReader::Pull: keep this reader alive until an
+        // asynchronous completion has run.
+        [this,
+         self,
+         next = std::move(next),
+         options,
+         data,
+         count,
+         max_count_hint](int status,
+                         const DataQueue::Vec* vecs,
+                         uint64_t vcount,
+                         Done done) mutable {
           pull_pending_ = false;
 
           // In each of these cases, we do not expect that the source will

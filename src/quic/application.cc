@@ -424,6 +424,9 @@ class DefaultApplication final : public Session::Application {
     // it so SendPendingData will resume writing.
     DCHECK_NOT_NULL(stream);
     stream->UpdateWriteDesiredSize();  // the stream might be blocked on js side
+    // UpdateWriteDesiredSize() can emit drain; JavaScript run from there may
+    // destroy the stream (the caller keeps the object alive).
+    if (stream->is_destroyed()) return;
     stream->Schedule(&stream_queue_);
   }
 

@@ -382,6 +382,19 @@ class Session final : public AsyncWrap, private SessionTicket::AppData::Source {
     DISALLOW_COPY_AND_MOVE(SendPendingDataScope)
   };
 
+  // Defers Session::Destroy() until the outermost scope exits, as the
+  // ngtcp2/nghttp3 callback scopes do. Used around code that calls into
+  // ngtcp2 write functions: ngtcp2 can emit qlog (which calls into
+  // JavaScript) from inside those calls, and the code after them still uses
+  // objects owned by Impl. While destruction is deferred is_destroyed()
+  // already reports true.
+  struct DeferDestroyScope final {
+    BaseObjectPtr<Session> session;
+    explicit DeferDestroyScope(Session* session);
+    ~DeferDestroyScope();
+    DISALLOW_COPY_AND_MOVE(DeferDestroyScope)
+  };
+
   struct State;
   struct Stats;
 
@@ -466,7 +479,21 @@ class Session final : public AsyncWrap, private SessionTicket::AppData::Source {
   // layer via GetStreamData/StreamCommit) and pending datagrams,
   // generating packets until there is no more data to send or the
   // packet budget for this call is exhausted.
+  //
+  // JavaScript called from the loop (want-trailers, blocked, datagram
+  // status, qlog) can request another send. ngtcp2 forbids starting a new
+  // write while a packet is being built, so such a nested call only marks
+  // that another pass is needed, and the outermost call loops.
   void SendPendingData();
+  void SendPendingDataPass();
+
+  // True while ngtcp2 must not be entered and Destroy() must be deferred.
+  bool in_deferral_scope() const;
+  // Called when an ngtcp2/nghttp3 callback scope or a DeferDestroyScope
+  // exits: performs a deferred connection close and destroy once no such
+  // scope remains.
+  void RunDeferredActions();
+  void SendConnectionCloseNow();
 
   Packet::Ptr CreateStreamDataPacket();
 
@@ -762,8 +789,18 @@ class Session final : public AsyncWrap, private SessionTicket::AppData::Source {
     // Set if no application was started in time, which closes the session
     // with that as its error.
     uint8_t application_missing : 1 = 0;
+    // Set while SendPendingData() is running; see SendPendingData().
+    uint8_t in_send_pending_data : 1 = 0;
+    uint8_t send_pending_again : 1 = 0;
+    // Set when SendConnectionClose() is called while ngtcp2 must not be
+    // entered (inside an ngtcp2/nghttp3 callback or a DeferDestroyScope).
+    // The CONNECTION_CLOSE is written once those scopes exit, before any
+    // deferred destroy.
+    uint8_t connection_close_deferred : 1 = 0;
   };
   Flags flags_;
+  // Nesting depth of DeferDestroyScope.
+  uint8_t defer_destroy_depth_ = 0;
 
   bool hello_processed_ = false;
 
@@ -789,6 +826,7 @@ class Session final : public AsyncWrap, private SessionTicket::AppData::Source {
   friend class TransportParams;
   friend struct Impl;
   friend struct SendPendingDataScope;
+  friend struct DeferDestroyScope;
 };
 
 }  // namespace node::quic

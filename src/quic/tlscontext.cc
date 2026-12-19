@@ -97,83 +97,70 @@ void EnableTrace(Environment* env, BIOPointer* bio, SSL* ssl) {
 #endif
 }
 
+// Appends |item| to |out| if it has the type T expects. Does not throw (it
+// runs inside v8::Array::Iterate for array values); returns false on a type
+// mismatch so the caller can report it.
+template <typename T>
+bool TryAppendOptionItem(Environment* env,
+                         Local<Value> item,
+                         std::vector<T>* out) {
+  if constexpr (std::is_same<T, crypto::KeyObjectData>::value) {
+    if (!crypto::KeyObjectHandle::HasInstance(env, item)) return false;
+    crypto::KeyObjectHandle* handle;
+    ASSIGN_OR_RETURN_UNWRAP(&handle, item, false);
+    out->push_back(handle->Data().addRef());
+    return true;
+  } else if constexpr (std::is_same<T, Store>::value) {
+    if (item->IsArrayBufferView()) {
+      out->push_back(Store::CopyFrom(item.As<ArrayBufferView>()));
+      return true;
+    }
+    if (item->IsArrayBuffer()) {
+      out->push_back(Store::CopyFrom(item.As<ArrayBuffer>()));
+      return true;
+    }
+    return false;
+  }
+}
+
 template <typename T, typename Opt, std::vector<T> Opt::*member>
 bool SetOption(Environment* env,
                Opt* options,
                const Local<Object>& object,
                const Local<String>& name) {
   Local<Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
 
   if (value->IsUndefined()) return true;
 
   // The value can be either a single item or an array of items.
-
+  Utf8Value namestr(env->isolate(), name);
+  bool ok = true;
   if (value->IsArray()) {
-    auto context = env->context();
-    auto values = value.As<Array>();
-    uint32_t count = values->Length();
-    for (uint32_t n = 0; n < count; n++) {
-      Local<Value> item;
-      if (!values->Get(context, n).ToLocal(&item)) {
-        return false;
-      }
-      if constexpr (std::is_same<T, crypto::KeyObjectData>::value) {
-        if (crypto::KeyObjectHandle::HasInstance(env, item)) {
-          crypto::KeyObjectHandle* handle;
-          ASSIGN_OR_RETURN_UNWRAP(&handle, item, false);
-          (options->*member).push_back(handle->Data().addRef());
-        } else {
-          Utf8Value namestr(env->isolate(), name);
-          THROW_ERR_INVALID_ARG_TYPE(
-              env, "%s value must be a key object", namestr);
-          return false;
-        }
-      } else if constexpr (std::is_same<T, Store>::value) {
-        if (item->IsArrayBufferView()) {
-          Store store = Store::CopyFrom(item.As<ArrayBufferView>());
-          (options->*member).push_back(std::move(store));
-        } else if (item->IsArrayBuffer()) {
-          Store store = Store::CopyFrom(item.As<ArrayBuffer>());
-          (options->*member).push_back(std::move(store));
-        } else {
-          Utf8Value namestr(env->isolate(), name);
-          THROW_ERR_INVALID_ARG_TYPE(
-              env,
-              "%s value must be an array buffer or array buffer view",
-              *namestr);
-          return false;
-        }
-      }
+    auto* out = &(options->*member);
+    if (!ForEachOwnArrayElement(env,
+                                value.As<Array>(),
+                                namestr.ToStringView(),
+                                [&](uint32_t, Local<Value> item) {
+                                  return TryAppendOptionItem(env, item, out);
+                                })
+             .To(&ok)) {
+      return false;
     }
   } else {
+    ok = TryAppendOptionItem(env, value, &(options->*member));
+  }
+
+  if (!ok) {
     if constexpr (std::is_same<T, crypto::KeyObjectData>::value) {
-      if (crypto::KeyObjectHandle::HasInstance(env, value)) {
-        crypto::KeyObjectHandle* handle;
-        ASSIGN_OR_RETURN_UNWRAP(&handle, value, false);
-        (options->*member).push_back(handle->Data().addRef());
-      } else {
-        Utf8Value namestr(env->isolate(), name);
-        THROW_ERR_INVALID_ARG_TYPE(
-            env, "%s value must be a key object", namestr);
-        return false;
-      }
-    } else if constexpr (std::is_same<T, Store>::value) {
-      if (value->IsArrayBufferView()) {
-        Store store = Store::CopyFrom(value.As<ArrayBufferView>());
-        (options->*member).push_back(std::move(store));
-      } else if (value->IsArrayBuffer()) {
-        Store store = Store::CopyFrom(value.As<ArrayBuffer>());
-        (options->*member).push_back(std::move(store));
-      } else {
-        Utf8Value namestr(env->isolate(), name);
-        THROW_ERR_INVALID_ARG_TYPE(
-            env,
-            "%s value must be an array buffer or array buffer view",
-            *namestr);
-        return false;
-      }
+      THROW_ERR_INVALID_ARG_TYPE(env, "%s value must be a key object", namestr);
+    } else {
+      THROW_ERR_INVALID_ARG_TYPE(
+          env,
+          "%s value must be an array buffer or array buffer view",
+          namestr);
     }
+    return false;
   }
   return true;
 }
