@@ -28,6 +28,20 @@ function oneTo5Async() {
 }
 
 {
+  // Falsy chunks can fail the predicate.
+  for (const chunk of [0, '', false, NaN, 0n, undefined]) {
+    const stream = Readable.from([chunk, 1]);
+    assert.strictEqual(await stream.every(common.mustCall((x) => x === 1)), false);
+  }
+
+  const someStream = Readable.from([undefined, 1]);
+  assert.strictEqual(await someStream.some(common.mustCall((x) => x === undefined)), true);
+
+  const findStream = Readable.from([undefined, 1]);
+  assert.strictEqual(await findStream.find(common.mustCall((x) => x === undefined)), undefined);
+}
+
+{
   // Some, find, and every work with an asynchronous stream and synchronous predicate
   assert.strictEqual(await oneTo5Async().some((x) => x > 3), true);
   assert.strictEqual(await oneTo5Async().every((x) => x > 3), false);
@@ -45,6 +59,43 @@ function oneTo5Async() {
   assert.strictEqual(await oneTo5().some(async (x) => x > 6), false);
   assert.strictEqual(await oneTo5().every(async (x) => x < 6), true);
   assert.strictEqual(await oneTo5().find(async (x) => x > 6), undefined);
+}
+
+{
+  // Some, find, and every await thenable predicates.
+  const expected = new Map([
+    ['some', false],
+    ['every', false],
+    ['find', undefined],
+  ]);
+
+  for (const op of expected.keys()) {
+    const thenable = {
+      then(resolve) {
+        thenable.receiver = this;
+        resolve(false);
+      },
+    };
+    assert.strictEqual(
+      await Readable.from([1])[op](() => thenable),
+      expected.get(op),
+    );
+    assert.strictEqual(thenable.receiver, thenable);
+  }
+}
+
+{
+  // Predicates receive an options object containing an AbortSignal.
+  for (const op of ['some', 'every', 'find']) {
+    let predicateSignal;
+    await Readable.from([1])[op](common.mustCall((value, { signal }) => {
+      assert.strictEqual(value, 1);
+      assert.ok(signal instanceof AbortSignal);
+      predicateSignal = signal;
+      return true;
+    }));
+    assert.strictEqual(predicateSignal.aborted, true);
+  }
 }
 
 {
@@ -146,6 +197,64 @@ function oneTo5Async() {
 }
 
 {
+  // Errors from any active predicate take precedence over a concurrent match.
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const error = new Error('boom');
+  const result = Readable.from([1, 2]).find(common.mustCall((val) => {
+    return val === 1 ? first.promise : second.promise;
+  }, 2), { concurrency: 2 });
+
+  second.resolve(true);
+  await setTimeout();
+  first.reject(error);
+  await assert.rejects(result, error);
+}
+
+{
+  // Synchronous throws and rejected promises from predicates are propagated.
+  for (const op of ['some', 'every', 'find']) {
+    const syncError = new Error(`${op} sync`);
+    const syncStream = oneTo5();
+    await assert.rejects(syncStream[op](common.mustCall(() => {
+      throw syncError;
+    }, 1)), syncError);
+    assert.strictEqual(syncStream.destroyed, true);
+
+    const asyncError = new Error(`${op} async`);
+    const asyncStream = oneTo5();
+    await assert.rejects(asyncStream[op](common.mustCall(async () => {
+      throw asyncError;
+    }, 1)), asyncError);
+    assert.strictEqual(asyncStream.destroyed, true);
+  }
+}
+
+{
+  // Find can leave the source open after a match.
+  const stream = oneTo5();
+  const found = await stream.find((x) => x === 2, {
+    destroyOnReturn: false,
+  });
+  assert.strictEqual(found, 2);
+  assert.strictEqual(stream.destroyed, false);
+  assert.strictEqual(stream.read(), 3);
+  stream.destroy();
+}
+
+{
+  for (const op of ['find', 'some', 'every', 'forEach']) {
+    const stream = oneTo5();
+    await assert.rejects(stream[op](common.mustNotCall(), {
+      concurrency: 2,
+      destroyOnReturn: false,
+    }), { code: 'ERR_INCOMPATIBLE_OPTION_PAIR' });
+    assert.strictEqual(stream.read(), 1);
+    stream.destroy();
+  }
+}
+
+{
   // Support for AbortSignal
   for (const op of ['some', 'every', 'find']) {
     {
@@ -179,6 +288,9 @@ function oneTo5Async() {
   }
 }
 {
+  // Invalid arguments reject the promise returned by find.
+  await assert.rejects(oneTo5().find(1), { code: 'ERR_INVALID_ARG_TYPE' });
+
   // Error cases
   for (const op of ['some', 'every', 'find']) {
     assert.rejects(async () => {
@@ -197,6 +309,11 @@ function oneTo5Async() {
         signal: true
       });
     }, /ERR_INVALID_ARG_TYPE/, `${op} should throw for invalid signal`).then(common.mustCall());
+    assert.rejects(async () => {
+      await Readable.from([1])[op]((x) => x, {
+        destroyOnReturn: 'false'
+      });
+    }, /ERR_INVALID_ARG_TYPE/, `${op} should throw for invalid destroyOnReturn`).then(common.mustCall());
   }
 }
 {
