@@ -3620,6 +3620,11 @@ bool Session::wants_session_ticket() const {
                          SessionListenerFlags::SESSION_TICKET);
 }
 
+bool Session::wants_origins() const {
+  return !is_destroyed() && HasListenerFlag(impl_->state()->listener_flags,
+                                            SessionListenerFlags::ORIGIN);
+}
+
 void Session::SetStreamOpenAllowed() {
   DCHECK(!is_destroyed());
   impl_->state()->stream_open_allowed = 1;

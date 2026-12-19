@@ -372,6 +372,9 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   // * We're not listening for new initial packets.
   void MaybeDestroy();
 
+  // Called when Connect() fails without adding a session.
+  void OnConnectFailed();
+
   // Specifies the general reason the endpoint is being destroyed.
   enum class CloseContext : uint8_t {
     CLOSE,
