@@ -21,6 +21,7 @@ which provides the same modules to versions of Node.js without them.
 | `node:collections/heap`        | Priority queues                           |
 | `node:collections/disjointset` | Disjoint sets (union-find)                |
 | `node:collections/persistent`  | Persistent (immutable) maps, sets, lists  |
+| `node:collections/sortedmap`   | Sorted maps and sets                      |
 
 The modules follow these conventions:
 
@@ -3604,8 +3605,612 @@ added: REPLACEME
 * `value` {any}
 * Returns: {PersistentSetBuilder} The builder.
 
+## Sorted maps and sets
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/sortedmap.js -->
+
+The `node:collections/sortedmap` module provides a map and a set that keep
+their keys in sorted order. Adding, removing and finding a key take
+logarithmic time, as do finding the nearest key to a given key, the position
+of a key in sorted order (its rank), and the key at a given position.
+Iterating in order takes constant time for each key, and a range of keys can
+be iterated without visiting the others. Use a sorted map instead of a
+{Map} whose keys are sorted each time they are needed in order, or of a
+sorted array that is kept in order with `array.splice()`, which takes time
+proportional to the length of the array.
+
+```mjs
+import { SortedMap } from 'node:collections/sortedmap';
+
+const prices = new SortedMap([[30, 'c'], [10, 'a'], [20, 'b']]);
+console.log([...prices.keys()]); // [ 10, 20, 30 ]
+console.log(prices.floor(25)); // [ 20, 'b' ]
+console.log([...prices.keysBetween(10, 30)]); // [ 10, 20 ]
+```
+
+```cjs
+const { SortedMap } = require('node:collections/sortedmap');
+
+const prices = new SortedMap([[30, 'c'], [10, 'a'], [20, 'b']]);
+console.log([...prices.keys()]); // [ 10, 20, 30 ]
+console.log(prices.floor(25)); // [ 20, 'b' ]
+console.log([...prices.keysBetween(10, 30)]); // [ 10, 20 ]
+```
+
+The structures are B+trees whose nodes hold up to 64 keys in arrays, so they
+use little memory for each key and iterate quickly.
+
+### Sorted map ordering
+
+Keys are ordered by a `compare` function that is passed as an option. It is
+called as `compare(a, b)` and returns a negative number when `a` comes before
+`b`, a positive number when `a` comes after `b`, and otherwise (including
+`NaN`) the keys are equal, as for [`Array.prototype.sort()`][]. Keys that are
+equal are the same key, so these structures do not use [SameValueZero][].
+The comparator must define a consistent total order, and must not change the
+structure it orders: doing so throws [`ERR_INVALID_STATE`][]. When the
+comparator throws while a key is added or removed, the structure is left
+unchanged.
+
+Without a `compare` function, keys are ordered by the `<` and `>` operators,
+and every key must be a number, a string or a bigint. Strings are ordered by
+their UTF-16 code units. All of the keys in a structure must have the same
+type: a key of another type, or a key that is not a number, string or bigint,
+throws [`ERR_INVALID_ARG_TYPE`][], and `NaN` throws
+[`ERR_INVALID_ARG_VALUE`][]. This applies to every method that takes a key,
+including lookups such as `has()`, so a mistake such as looking up the string
+`'1'` in a map of numbers is reported instead of silently not found. Once a
+structure is empty, a key of any of the three types can be added. With the
+default ordering, `-0` and `0` are the same key, and `-0` is stored as `0`, as
+{Map} does.
+
+```mjs
+import { SortedSet } from 'node:collections/sortedmap';
+
+const byLength = new SortedSet(['ccc', 'a', 'bb'], {
+  compare: (a, b) => a.length - b.length,
+});
+console.log([...byLength]); // [ 'a', 'bb', 'ccc' ]
+```
+
+```cjs
+const { SortedSet } = require('node:collections/sortedmap');
+
+const byLength = new SortedSet(['ccc', 'a', 'bb'], {
+  compare: (a, b) => a.length - b.length,
+});
+console.log([...byLength]); // [ 'a', 'bb', 'ccc' ]
+```
+
+### Sorted map ranges and iteration
+
+Methods that iterate over a range, such as [`sortedMap.keysBetween()`][],
+take a lower bound, an upper bound and an `options` object:
+
+* `low` {any} The lower bound, or `undefined` for none.
+* `high` {any} The upper bound, or `undefined` for none.
+* `options` {Object}
+  * `bounds` {string} Whether each bound is included in the range: `'[)'`
+    includes `low` and excludes `high`, `'[]'` includes both, `'()'` excludes
+    both and `'(]'` excludes `low` and includes `high`. **Default:** `'[)'`.
+  * `order` {string} `'ascending'` or `'descending'`. **Default:**
+    `'ascending'`.
+
+A range whose lower bound comes after its upper bound is empty. Because
+`undefined` means no bound, a range cannot have the key `undefined` as a
+bound when a custom comparator allows that key.
+
+Iterators are live, as for {Map}, and visit keys in order. An iterator
+remembers the last key it returned. When keys have been added or removed
+since, it continues from the first key after that key (before it, in
+descending order). So a key that is added during iteration is visited if and
+only if it comes after the last key returned, a key that is removed before
+the iterator reaches it is not visited, and removing the last key returned is
+allowed. An iterator finds its first key when its `next()` method is first
+called, so keys added before then are visited. Changing the value of an
+existing key does not affect iterators. `forEach()` follows the same rules.
+
+### Class: `SortedMap`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A map that keeps its entries sorted by key.
+
+#### `new SortedMap([iterable[, options]])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} `[key, value]` entries to add. **Default:**
+  `undefined`.
+* `options` {Object}
+  * `compare` {Function} The comparator. See [Sorted map ordering][]. **Default:** the
+    default ordering of numbers, strings and bigints.
+
+When `iterable` is given, its entries are sorted and the tree is built from
+them at once, which is faster than adding them one at a time. When a key
+appears more than once, the first key and the last value are kept, as if
+they had been added in turn with `set()`.
+
+#### `sortedMap.at(index)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {number} A negative index counts back from the largest key.
+* Returns: {Array|undefined} The `[key, value]` entry at `index` in key order,
+  or `undefined` when `index` is out of range.
+
+The index is converted as by [`Array.prototype.at()`][].
+
+#### `sortedMap.ceiling(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {Array|undefined} The `[key, value]` entry with the smallest key
+  that is greater than or equal to `key`, or `undefined` when there is none.
+
+#### `sortedMap.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all entries.
+
+#### `sortedMap.delete(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean} `true` when `key` was in the map.
+
+#### `sortedMap.deleteBetween(low, high[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `low` {any} The lower bound, or `undefined` for none.
+* `high` {any} The upper bound, or `undefined` for none.
+* `options` {Object}
+  * `bounds` {string} As for [`sortedMap.keysBetween()`][]. **Default:**
+    `'[)'`.
+* Returns: {integer} The number of entries removed.
+
+Removes the entries whose keys are in the range.
+
+#### `sortedMap.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The `[key, value]` entries, in ascending order of key.
+
+`sortedMap[Symbol.iterator]()` is the same function.
+
+#### `sortedMap.entriesBetween(low, high[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `low` {any}
+* `high` {any}
+* `options` {Object} As for [`sortedMap.keysBetween()`][].
+* Returns: {Iterator} The `[key, value]` entries whose keys are in the range.
+
+#### `sortedMap.first()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Array|undefined} The `[key, value]` entry with the smallest key,
+  or `undefined` when the map is empty.
+
+#### `sortedMap.floor(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {Array|undefined} The `[key, value]` entry with the largest key
+  that is less than or equal to `key`, or `undefined` when there is none.
+
+#### `sortedMap.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `key` {any}
+  * `sortedMap` {SortedMap}
+* `thisArg` {any}
+
+Calls `callback` for each entry, in ascending order of key.
+
+#### `sortedMap.get(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {any} The value of `key`, or `undefined` when `key` is not in the
+  map.
+
+#### `sortedMap.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean}
+
+#### `sortedMap.higher(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {Array|undefined} The `[key, value]` entry with the smallest key
+  that is greater than `key`, or `undefined` when there is none.
+
+#### `sortedMap.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The keys, in ascending order.
+
+#### `sortedMap.keysBetween(low, high[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `low` {any} The lower bound, or `undefined` for none.
+* `high` {any} The upper bound, or `undefined` for none.
+* `options` {Object}
+  * `bounds` {string} `'[)'`, `'[]'`, `'()'` or `'(]'`. See
+    [Sorted map ranges and iteration][]. **Default:** `'[)'`.
+  * `order` {string} `'ascending'` or `'descending'`. **Default:**
+    `'ascending'`.
+* Returns: {Iterator} The keys in the range.
+
+```mjs
+import { SortedMap } from 'node:collections/sortedmap';
+
+const map = new SortedMap([[1, 'a'], [2, 'b'], [3, 'c'], [4, 'd']]);
+console.log([...map.keysBetween(2, 4)]); // [ 2, 3 ]
+console.log([...map.keysBetween(2, 4, { bounds: '(]' })]); // [ 3, 4 ]
+console.log([...map.keysBetween(undefined, 3, { order: 'descending' })]);
+// [ 2, 1 ]
+```
+
+```cjs
+const { SortedMap } = require('node:collections/sortedmap');
+
+const map = new SortedMap([[1, 'a'], [2, 'b'], [3, 'c'], [4, 'd']]);
+console.log([...map.keysBetween(2, 4)]); // [ 2, 3 ]
+console.log([...map.keysBetween(2, 4, { bounds: '(]' })]); // [ 3, 4 ]
+console.log([...map.keysBetween(undefined, 3, { order: 'descending' })]);
+// [ 2, 1 ]
+```
+
+#### `sortedMap.last()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Array|undefined} The `[key, value]` entry with the largest key, or
+  `undefined` when the map is empty.
+
+#### `sortedMap.lower(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {Array|undefined} The `[key, value]` entry with the largest key
+  that is less than `key`, or `undefined` when there is none.
+
+#### `sortedMap.rank(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {integer} The number of keys in the map that are less than `key`.
+
+When `key` is in the map, this is its index in key order, so
+`sortedMap.at(sortedMap.rank(key))[0]` is `key`.
+
+#### `sortedMap.set(key, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `value` {any}
+* Returns: {SortedMap} The map.
+
+Adds `key` with `value`, or replaces the value of `key` when it is already in
+the map. The key itself is not replaced.
+
+#### `sortedMap.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The number of entries.
+
+#### `sortedMap.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, in ascending order of key.
+
+#### `sortedMap.valuesBetween(low, high[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `low` {any}
+* `high` {any}
+* `options` {Object} As for [`sortedMap.keysBetween()`][].
+* Returns: {Iterator} The values of the keys in the range.
+
+### Class: `SortedSet`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A set that keeps its values sorted. Methods that return an entry of a
+[`SortedMap`][] return a value of a `SortedSet` instead.
+
+#### `new SortedSet([iterable[, options]])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} Values to add. **Default:** `undefined`.
+* `options` {Object} As for [`new SortedMap()`][].
+
+When `iterable` is given, its values are sorted and the tree is built from
+them at once. When a value appears more than once, the first is kept.
+
+#### `sortedSet.add(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {SortedSet} The set.
+
+Adds `value` when it is not already in the set.
+
+#### `sortedSet.at(index)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `index` {number} A negative index counts back from the largest value.
+* Returns: {any} The value at `index` in sorted order, or `undefined` when
+  `index` is out of range.
+
+The index is converted as by [`Array.prototype.at()`][].
+
+#### `sortedSet.ceiling(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {any} The smallest value that is greater than or equal to `value`,
+  or `undefined` when there is none.
+
+#### `sortedSet.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all values.
+
+#### `sortedSet.delete(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {boolean} `true` when `value` was in the set.
+
+#### `sortedSet.deleteBetween(low, high[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `low` {any} The lower bound, or `undefined` for none.
+* `high` {any} The upper bound, or `undefined` for none.
+* `options` {Object}
+  * `bounds` {string} As for [`sortedMap.keysBetween()`][]. **Default:**
+    `'[)'`.
+* Returns: {integer} The number of values removed.
+
+Removes the values in the range.
+
+#### `sortedSet.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} `[value, value]` pairs, in ascending order, as for
+  {Set}.
+
+#### `sortedSet.first()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {any} The smallest value, or `undefined` when the set is empty.
+
+#### `sortedSet.floor(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {any} The largest value that is less than or equal to `value`, or
+  `undefined` when there is none.
+
+#### `sortedSet.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {any}
+  * `key` {any} The same as `value`, as for {Set}.
+  * `sortedSet` {SortedSet}
+* `thisArg` {any}
+
+Calls `callback` for each value, in ascending order.
+
+#### `sortedSet.has(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {boolean}
+
+#### `sortedSet.higher(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {any} The smallest value that is greater than `value`, or
+  `undefined` when there is none.
+
+#### `sortedSet.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+The same function as [`sortedSet.values()`][], as for {Set}.
+
+#### `sortedSet.last()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {any} The largest value, or `undefined` when the set is empty.
+
+#### `sortedSet.lower(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {any} The largest value that is less than `value`, or `undefined`
+  when there is none.
+
+#### `sortedSet.rank(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {integer} The number of values in the set that are less than
+  `value`.
+
+#### `sortedSet.size`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number}
+
+The number of values.
+
+#### `sortedSet.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, in ascending order.
+
+`sortedSet[Symbol.iterator]()` is the same function.
+
+#### `sortedSet.valuesBetween(low, high[, options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `low` {any}
+* `high` {any}
+* `options` {Object} As for [`sortedMap.keysBetween()`][].
+* Returns: {Iterator} The values in the range.
+
 [SIEVE]: https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo
 [SameValueZero]: https://tc39.es/ecma262/#sec-samevaluezero
+[Sorted map ordering]: #sorted-map-ordering
+[Sorted map ranges and iteration]: #sorted-map-ranges-and-iteration
 [`--experimental-collections`]: cli.md#--experimental-collections
 [`@nodejs/collections`]: https://github.com/jasnell/node-collections
 [`Array.prototype.at()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/at
@@ -3634,6 +4239,7 @@ added: REPLACEME
 [`SegmentTree`]: #class-segmenttree
 [`SieveCache`]: #class-sievecache
 [`SlidingWindow`]: #class-slidingwindow
+[`SortedMap`]: #class-sortedmap
 [`Symbol.for()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Symbol/for
 [`fenwickTree.lowerBound()`]: #fenwicktreelowerboundtarget
 [`intervalTree.overlapping()`]: #intervaltreeoverlappinglow-high
@@ -3645,9 +4251,12 @@ added: REPLACEME
 [`new PriorityQueue()`]: #new-priorityqueueoptions
 [`new RingBuffer()`]: #new-ringbufferoptions
 [`new SlidingWindow()`]: #new-slidingwindowoptions
+[`new SortedMap()`]: #new-sortedmapiterable-options
 [`persistentList.asMutable()`]: #persistentlistasmutable
 [`persistentMap.asMutable()`]: #persistentmapasmutable
 [`rangeSet.count()`]: #rangesetcount
 [`rangeSet.ranges()`]: #rangesetrangesstart-end
 [`rangeSet.size`]: #rangesetsize
+[`sortedMap.keysBetween()`]: #sortedmapkeysbetweenlow-high-options
+[`sortedSet.values()`]: #sortedsetvalues
 [safe integers]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/isSafeInteger
