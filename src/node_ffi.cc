@@ -15,6 +15,7 @@
 #include "node_binding.h"
 #include "node_errors.h"
 #include "node_internals.h"
+#include "util.h"
 
 namespace node {
 
@@ -657,8 +658,13 @@ void DynamicLibrary::New(const FunctionCallbackInfo<Value>& args) {
 
 void DynamicLibrary::Close(const FunctionCallbackInfo<Value>& args) {
   DynamicLibrary* lib = Unwrap<DynamicLibrary>(args.This());
-  // Closing a library from one of its active callbacks is unsupported and
-  // dangerous. Callbacks must return before the owning library is closed.
+  for (const auto& [ptr, callback] : lib->callbacks_) {
+    if (callback->active_calls != 0) {
+      THROW_ERR_INVALID_STATE(
+          lib->env(), "Cannot close a library with an executing callback");
+      return;
+    }
+  }
   lib->Close();
 }
 
@@ -807,9 +813,6 @@ void DynamicLibrary::InvokeCallback(ffi_cif* cif,
                                     void* user_data) {
   FFICallback* cb = static_cast<FFICallback*>(user_data);
 
-  // It is unsupported and dangerous for a callback to unregister itself or
-  // close its owning library while executing. The current invocation must
-  // return before teardown APIs are used.
   if (cb->owner->is_closed() || cb->ptr == nullptr) {
     if (ret != nullptr && cb->return_type->size > 0) {
       std::memset(ret, 0, GetFFIReturnValueStorageSize(cb->return_type));
@@ -823,6 +826,9 @@ void DynamicLibrary::InvokeCallback(ffi_cif* cif,
             "created on\n");
     ABORT();
   }
+
+  cb->active_calls++;
+  auto decrement_active_calls = OnScopeLeave([cb]() { cb->active_calls--; });
 
   Environment* env = cb->env;
   Isolate* isolate = env->isolate();
@@ -1395,11 +1401,16 @@ void DynamicLibrary::UnregisterCallback(
     return;
   }
 
+  if (existing->second->active_calls != 0) {
+    THROW_ERR_INVALID_STATE(lib->env(),
+                            "Cannot unregister an executing callback");
+    return;
+  }
+
   // This releases the callback trampoline immediately. If foreign code still
   // retains and invokes the pointer afterwards, the behavior is undefined, not
   // allowed, and dangerous: it can crash the process, produce incorrect
-  // output, or corrupt memory. Unregistering a callback while it is currently
-  // executing is also unsupported and dangerous.
+  // output, or corrupt memory.
   lib->callbacks_.erase(existing);
 }
 
