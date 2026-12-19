@@ -108,15 +108,16 @@ async function pair(serverOptions, clientOptions, onsession = () => {}) {
 }
 
 // PSK, from a map and from callbacks. DTLS 1.3 PSK authenticates without a
-// certificate, and the session reports it as authorized. The server
-// callback is asked for each ClientHello: the answer for the first steers
-// the cipher suite the HelloRetryRequest commits to. The client's is too,
-// since it builds a second ClientHello in answer to the HelloRetryRequest.
+// certificate, and the session reports it as authorized. A server without a
+// certificate needs the key for the first ClientHello, and keeps the answer
+// for the second, so its callback is asked once. The client's is asked for
+// each, since it builds a second ClientHello in answer to the
+// HelloRetryRequest.
 {
   const KEY = Buffer.from('0123456789abcdef0123456789abcdef', 'hex');
   for (const [serverPsk, clientPsk] of [
     [{ device: KEY }, { identity: 'device', key: KEY }],
-    [mustCall((identity) => (identity === 'device' ? KEY : undefined), 2),
+    [mustCall((identity) => (identity === 'device' ? KEY : undefined)),
      mustCall(() => ({ identity: 'device', key: KEY }), 2)],
   ]) {
     const { endpoint, client, server } = await pair(

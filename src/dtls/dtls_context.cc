@@ -59,6 +59,8 @@ constexpr size_t kCookieSecretLen = 32;
 // giving ~30-60s of validity -- ample for the cookie exchange while bounding
 // how long a captured cookie can be replayed.
 constexpr uint64_t kCookieWindowNs = 30ull * 1000 * 1000 * 1000;
+// What ComputeCookie() produces: an HMAC-SHA256.
+constexpr size_t kCookieLen = SHA256_DIGEST_LENGTH;
 }  // namespace
 
 DTLSContext::DTLSContext(Environment* env,
@@ -100,10 +102,10 @@ void DTLSContext::MemoryInfo(MemoryTracker* tracker) const {
   tracker->TrackFieldWithSize("alpn_protos", alpn_protos_.size());
   size_t psk_size = 0;
   for (const auto& [identity, key] : psk_identities_) {
-    psk_size += identity.size() + key.size();
+    psk_size += identity.size() + key.key.size();
   }
   tracker->TrackFieldWithSize("psk_identities", psk_size);
-  tracker->TrackFieldWithSize("psk_client_key", psk_client_key_.size());
+  tracker->TrackFieldWithSize("psk_client_key", psk_client_key_.key.size());
   // Strong references to JavaScript functions held by a weak object. A
   // callback that closes over the server, which is the usual way to write
   // one, is a cycle through C++ that a heap snapshot cannot otherwise show.
@@ -194,7 +196,390 @@ int DTLSContext::ClientHelloCallback(SSL* ssl, int* al, void* arg) {
       SSL_get_app_data(ssl) == nullptr) {
     return SSL_CLIENT_HELLO_RETRY;
   }
+  // After the suspension above, so that a ClientHello is resolved once, on
+  // the pass that goes on to process it.
+  ResolvePSKOffer(ssl);
   return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+// SSL ex_data slot holding the DTLS 1.3 pre-shared key of the ClientHello
+// being processed (server) or the identity just offered (client). Freed with
+// the SSL.
+struct PSKOffer {
+  std::string identity;
+  ncrypto::SSLSessionPointer session;
+  // A server's key the psk callback gave, and the random of the ClientHello
+  // it was given for; see ResolvePSKOffer().
+  bool from_callback = false;
+  unsigned char client_random[SSL3_RANDOM_SIZE] = {};
+};
+
+static void FreePSKOffer(void* parent,
+                         void* ptr,
+                         CRYPTO_EX_DATA* ad,
+                         int idx,
+                         long argl,  // NOLINT(runtime/int) -- OpenSSL's type
+                         void* argp) {
+  delete static_cast<PSKOffer*>(ptr);
+}
+
+static int PSKOfferIndex() {
+  static const int index =
+      SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, FreePSKOffer);
+  return index;
+}
+
+static PSKOffer* GetPSKOffer(SSL* ssl, bool create) {
+  auto* offer = static_cast<PSKOffer*>(SSL_get_ex_data(ssl, PSKOfferIndex()));
+  if (offer == nullptr && create) {
+    offer = new PSKOffer();
+    if (SSL_set_ex_data(ssl, PSKOfferIndex(), offer) != 1) {
+      delete offer;
+      return nullptr;
+    }
+  }
+  return offer;
+}
+
+static int PSKHashNid(PSKHash hash) {
+  return hash == PSKHash::kSHA384 ? NID_sha384 : NID_sha256;
+}
+
+// (D)TLS 1.3 suites name no key exchange; every earlier one does.
+static bool IsDTLS13Suite(const SSL_CIPHER* cipher) {
+  return SSL_CIPHER_get_kx_nid(cipher) == NID_kx_any;
+}
+
+static int SuiteHashNid(const SSL_CIPHER* cipher) {
+  const EVP_MD* md = SSL_CIPHER_get_handshake_digest(cipher);
+  return md != nullptr ? EVP_MD_get_type(md) : NID_undef;
+}
+
+// An external PSK as OpenSSL's DTLS 1.3 code wants it: a session whose
+// cipher fixes the key's hash. Which suite of that hash does not matter;
+// OpenSSL only compares hashes, and the legacy callbacks' SHA-256 key is the
+// same session with TLS_AES_128_GCM_SHA256.
+static SSL_SESSION* NewPSKSession(SSL* ssl, const PSKKey& key) {
+  const unsigned char id[2] = {
+      0x13, static_cast<unsigned char>(key.hash == PSKHash::kSHA384 ? 2 : 1)};
+  const SSL_CIPHER* cipher = SSL_CIPHER_find(ssl, id);
+  ncrypto::SSLSessionPointer session(SSL_SESSION_new());
+  if (cipher == nullptr || !session ||
+      SSL_SESSION_set1_master_key(
+          session.get(), key.key.data(), key.key.size()) != 1 ||
+      SSL_SESSION_set_cipher(session.get(), cipher) != 1 ||
+      SSL_SESSION_set_protocol_version(session.get(), DTLS1_3_VERSION) != 1) {
+    return nullptr;
+  }
+  return session.release();
+}
+
+// Narrow the server's DTLS 1.3 suites to those using |nid|, provided the
+// client offered at least one of them. Without this a server holding a
+// certificate commits -- in the HelloRetryRequest, before it has looked at
+// the key -- to whichever suite the client listed first, and a key bound to
+// another hash is then ignored. A client offering no suite the key can be
+// used with is left alone: it may still be served with the certificate.
+static void PreferSuitesForHash(SSL* ssl, int nid) {
+  const unsigned char* offered = nullptr;
+  size_t offered_len = SSL_client_hello_get0_ciphers(ssl, &offered);
+
+  auto client_offered = [&](const SSL_CIPHER* cipher) {
+    uint16_t id = SSL_CIPHER_get_protocol_id(cipher);
+    for (size_t i = 0; i + 1 < offered_len; i += 2) {
+      if (((offered[i] << 8) | offered[i + 1]) == id) return true;
+    }
+    return false;
+  };
+
+  std::string names;
+  STACK_OF(SSL_CIPHER)* ciphers = SSL_get_ciphers(ssl);
+  for (int i = 0; i < sk_SSL_CIPHER_num(ciphers); i++) {
+    const SSL_CIPHER* cipher = sk_SSL_CIPHER_value(ciphers, i);
+    if (!IsDTLS13Suite(cipher) || SuiteHashNid(cipher) != nid ||
+        !client_offered(cipher)) {
+      continue;
+    }
+    if (!names.empty()) names += ':';
+    names += SSL_CIPHER_get_name(cipher);
+  }
+  if (!names.empty()) SSL_set_ciphersuites(ssl, names.c_str());
+}
+
+// A server that can choose DTLS 1.3. Only a DTLS 1.3 ClientHello carries a
+// pre_shared_key extension, but the version has not been chosen yet when it
+// is read. A server that cannot choose 1.3 would otherwise run the callback
+// for a key it then asks for again under 1.2.
+static bool MayChooseDTLS13(SSL* ssl) {
+  int max = SSL_get_max_proto_version(ssl);
+  return max == 0 || max <= DTLS1_3_VERSION;
+}
+
+// The identities a DTLS 1.3 ClientHello's pre_shared_key extension offers
+// that could be the application's, in order.
+static std::vector<std::string_view> OfferedPSKIdentities(SSL* ssl) {
+  std::vector<std::string_view> identities;
+  const unsigned char* ext = nullptr;
+  size_t ext_len = 0;
+  if (SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_psk, &ext, &ext_len) != 1) {
+    return identities;
+  }
+
+  // struct { opaque identity<1..2^16-1>; uint32 obfuscated_ticket_age; }
+  // PskIdentity; preceded by the length of the list (RFC 8446 4.2.11).
+  // A malformed extension is left for OpenSSL to reject.
+  if (ext_len < 2) return identities;
+  size_t list_len = (ext[0] << 8) | ext[1];
+  if (list_len > ext_len - 2) return identities;
+  const unsigned char* p = ext + 2;
+  const unsigned char* end = p + list_len;
+
+  // The same bound OpenSSL applies when it walks the list itself.
+  constexpr int kMaxIdentities = 16;
+  for (int n = 0; n < kMaxIdentities && end - p >= 2; n++) {
+    size_t id_len = (p[0] << 8) | p[1];
+    p += 2;
+    if (static_cast<size_t>(end - p) < id_len + 4) break;
+    std::string_view identity(reinterpret_cast<const char*>(p), id_len);
+    p += id_len + 4;
+
+    // Resumption tickets share the list. They are opaque binary, usually
+    // longer than any identity the legacy callback could be given, and are
+    // not the application's to look up.
+    if (id_len == 0 || id_len > PSK_MAX_IDENTITY_LEN) continue;
+    identities.push_back(identity);
+  }
+  return identities;
+}
+
+// The hash the client bound |identity| to, read from the length of its
+// binder: an HMAC with the key's hash (RFC 8446 section 4.2.11.2). The client
+// commits to it before the server has said anything, so it can steer the
+// server's choice of cipher suite without the server knowing the key.
+// |identity| is one OfferedPSKIdentities() returned, a view into the
+// extension. NID_undef if the binder cannot be found or has another length.
+static int OfferedBinderHashNid(SSL* ssl, std::string_view identity) {
+  const unsigned char* ext = nullptr;
+  size_t ext_len = 0;
+  if (SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_psk, &ext, &ext_len) != 1 ||
+      ext_len < 2) {
+    return NID_undef;
+  }
+  size_t list_len = (ext[0] << 8) | ext[1];
+  if (list_len > ext_len - 2) return NID_undef;
+  const unsigned char* p = ext + 2;
+  const unsigned char* end = p + list_len;
+
+  // Its position in the list, counting the tickets OfferedPSKIdentities()
+  // leaves out: there is a binder for every identity.
+  size_t index = 0;
+  for (;; index++) {
+    if (end - p < 2) return NID_undef;
+    size_t id_len = (p[0] << 8) | p[1];
+    p += 2;
+    if (static_cast<size_t>(end - p) < id_len + 4) return NID_undef;
+    if (reinterpret_cast<const char*>(p) == identity.data()) break;
+    p += id_len + 4;
+  }
+
+  // PskBinderEntry binders<33..2^16-1>, each opaque binder<32..255>.
+  p = end;
+  end = ext + ext_len;
+  if (end - p < 2) return NID_undef;
+  size_t binders_len = (p[0] << 8) | p[1];
+  p += 2;
+  if (binders_len > static_cast<size_t>(end - p)) return NID_undef;
+  end = p + binders_len;
+  for (size_t i = 0;; i++) {
+    if (p >= end) return NID_undef;
+    size_t binder_len = *p++;
+    if (binder_len > static_cast<size_t>(end - p)) return NID_undef;
+    if (i == index) {
+      if (binder_len == SHA256_DIGEST_LENGTH) return NID_sha256;
+      if (binder_len == SHA384_DIGEST_LENGTH) return NID_sha384;
+      return NID_undef;
+    }
+    p += binder_len;
+  }
+}
+
+// Narrow the suites as PreferSuitesForHash() does, unless a HelloRetryRequest
+// has already committed to one. OpenSSL refuses a second ClientHello whose
+// suite differs from it as an illegal parameter; left alone, a key of the
+// wrong hash is ignored instead, as it would be without a retry.
+static void SteerSuites(SSL* ssl, int nid) {
+  if (SSL_get_pending_cipher(ssl) == nullptr) PreferSuitesForHash(ssl, nid);
+}
+
+void DTLSContext::InstallPSKOffer(SSL* ssl,
+                                  std::string_view identity,
+                                  const PSKKey& key) {
+  SSL_SESSION* session = NewPSKSession(ssl, key);
+  if (session == nullptr) return;
+  PSKOffer* offer = GetPSKOffer(ssl, true);
+  if (offer == nullptr) {
+    SSL_SESSION_free(session);
+    return;
+  }
+  offer->identity.assign(identity);
+  offer->session.reset(session);
+  SteerSuites(ssl, PSKHashNid(key.hash));
+}
+
+void DTLSContext::ResolvePSKOffer(SSL* ssl) {
+  // Each ClientHello is answered afresh, except that an answer the callback
+  // gave for an unvalidated one is kept for the next ClientHello of the same
+  // handshake, below.
+  PSKOffer* offer = GetPSKOffer(ssl, false);
+  PSKOffer previous;
+  if (offer != nullptr) {
+    previous = std::move(*offer);
+    *offer = PSKOffer();
+  }
+
+  DTLSContext* ctx = FromSSL(ssl);
+  if (ctx == nullptr || !ctx->is_server_) return;
+  if (ctx->psk_identities_.empty() && ctx->psk_callback_.IsEmpty()) return;
+  if (!MayChooseDTLS13(ssl)) return;
+
+  std::vector<std::string_view> identities = OfferedPSKIdentities(ssl);
+  if (identities.empty()) return;
+
+  // The map first, for every identity offered: it runs no JavaScript.
+  for (std::string_view identity : identities) {
+    auto it = ctx->psk_identities_.find(std::string(identity));
+    if (it != ctx->psk_identities_.end()) {
+      InstallPSKOffer(ssl, identity, it->second);
+      return;
+    }
+  }
+  if (ctx->psk_callback_.IsEmpty()) return;
+
+  // The callback is application code, possibly costly, and a ClientHello
+  // from a peer that has not shown it receives at its address can come from
+  // anyone who can reach the port, as often as they like. So it is asked
+  // only once the cookie has come back -- under DTLS 1.3 the second
+  // ClientHello, with the cookie in it checked here, before OpenSSL checks
+  // it after this callback. A retransmitted first ClientHello reaching a
+  // session promoted from a pending handshake is still unvalidated.
+  PendingHandshakeState* pending = GetPendingState(ssl);
+  bool unvalidated = IsUnvalidatedPeer(ssl) && !HelloCookieMatches(ssl);
+  if (unvalidated) {
+    // OpenSSL processes the first ClientHello in full to produce the
+    // HelloRetryRequest, and with no key for its pre-shared key falls back
+    // to the certificate -- or, without one, refuses the client
+    // (tls_parse_ctos_psk(), following RFC 9846 Appendix F.6). With a
+    // certificate the key is not needed until the cookie comes back. The
+    // HelloRetryRequest commits to a cipher suite, so that is chosen for the
+    // hash the client's binder says its key has.
+    //
+    // Falling back to the certificate also means choosing a signature
+    // algorithm for it, which fails if the client offers none it can use --
+    // as a client that wants only a pre-shared key need not. The endpoint
+    // knows that from the failure and processes the ClientHello again with
+    // psk_now set, asking the callback here after all, as for a server
+    // without a certificate.
+    bool retry = pending != nullptr && pending->psk_now;
+    if (SSL_get_privatekey(ssl) != nullptr && !retry) {
+      if (pending != nullptr) pending->psk_deferred = true;
+      SteerSuites(ssl, OfferedBinderHashNid(ssl, identities[0]));
+      return;
+    }
+    // Asked about the first identity alone: what a peer that has not shown
+    // it holds its address can make the server run is one call per
+    // ClientHello, not one per identity it lists.
+    identities.resize(1);
+  }
+
+  // The answer given for the first ClientHello is reused for the second,
+  // which repeats the client's random (RFC 8446 section 4.1.2), rather than
+  // asking again: the callback then runs once per handshake, and the key
+  // whose binder was checked in the first is the one checked in the second.
+  const unsigned char* random = nullptr;
+  bool have_random =
+      SSL_client_hello_get0_random(ssl, &random) == SSL3_RANDOM_SIZE;
+
+  for (std::string_view identity : identities) {
+    if (previous.session && previous.from_callback && have_random &&
+        previous.identity == identity &&
+        memcmp(previous.client_random, random, SSL3_RANDOM_SIZE) == 0) {
+      offer = GetPSKOffer(ssl, true);
+      if (offer == nullptr) return;
+      *offer = std::move(previous);
+      SteerSuites(ssl,
+                  SuiteHashNid(SSL_SESSION_get0_cipher(offer->session.get())));
+      return;
+    }
+
+    bool threw = false;
+    std::optional<PSKKey> key = ctx->LookupServerPSK(ssl, identity, &threw);
+    // A throw declines, as it does under DTLS 1.2. A server with a
+    // certificate can still go on without a key.
+    if (threw) return;
+    if (!key.has_value()) continue;
+
+    InstallPSKOffer(ssl, identity, *key);
+    offer = GetPSKOffer(ssl, false);
+    if (offer != nullptr && offer->session && have_random) {
+      offer->from_callback = true;
+      memcpy(offer->client_random, random, SSL3_RANDOM_SIZE);
+    }
+    return;
+  }
+}
+
+int DTLSContext::PSKFindSessionCallback(SSL* ssl,
+                                        const unsigned char* identity,
+                                        size_t identity_len,
+                                        SSL_SESSION** session) {
+  *session = nullptr;
+  PSKOffer* offer = GetPSKOffer(ssl, false);
+  if (offer != nullptr && offer->session &&
+      offer->identity ==
+          std::string_view(reinterpret_cast<const char*>(identity),
+                           identity_len)) {
+    // OpenSSL takes a reference and duplicates it.
+    SSL_SESSION_up_ref(offer->session.get());
+    *session = offer->session.get();
+  }
+  // No session is not an error: OpenSSL goes on to try the identity as a
+  // resumption ticket.
+  return 1;
+}
+
+int DTLSContext::PSKUseSessionCallback(SSL* ssl,
+                                       const EVP_MD* md,
+                                       const unsigned char** id,
+                                       size_t* id_len,
+                                       SSL_SESSION** session) {
+  *session = nullptr;
+  DTLSContext* ctx = FromSSL(ssl);
+  if (ctx == nullptr) return 1;
+
+  std::optional<ClientPSK> psk = ctx->LookupClientPSK(ssl, nullptr);
+  if (!psk.has_value()) return 1;
+
+  // |md| is set for the ClientHello answering a HelloRetryRequest, which
+  // fixed the cipher suite and so the hash. A key bound to another hash
+  // cannot be offered: OpenSSL fails the handshake as an application error
+  // if it is (extensions_clnt.c). Offer nothing instead, as RFC 8446 section
+  // 4.1.4 asks, and let the server decide whether it can go on without.
+  if (md != nullptr && EVP_MD_get_type(md) != PSKHashNid(psk->key.hash)) {
+    return 1;
+  }
+
+  SSL_SESSION* sess = NewPSKSession(ssl, psk->key);
+  PSKOffer* offer = sess != nullptr ? GetPSKOffer(ssl, true) : nullptr;
+  if (offer == nullptr) {
+    SSL_SESSION_free(sess);
+    return 0;
+  }
+  // OpenSSL copies the identity once this returns, so it is kept here.
+  offer->identity = std::move(psk->identity);
+  *id = reinterpret_cast<const unsigned char*>(offer->identity.data());
+  *id_len = offer->identity.size();
+  *session = sess;
+  return 1;
 }
 
 DTLSContext* DTLSContext::FromSSL(SSL* ssl) {
@@ -642,7 +1027,7 @@ DTLSContext* DTLSContext::SelectSNIContextFromCallback(SSL* ssl,
   // Called rather than MakeCallback'd: this runs inside SSL_do_handshake(),
   // and MakeCallback drains the tick queue as its scope exits, which would
   // run user code in the middle of OpenSSL's state machine. See
-  // PSKServerCallback.
+  // LookupServerPSK().
   TryCatch try_catch(env()->isolate());
 
   // A client that sent no SNI extension still reaches here, and the callback
@@ -804,20 +1189,35 @@ void DTLSContext::SetSNIContexts(const FunctionCallbackInfo<Value>& args) {
 // control returns to OpenSSL, which goes on to build an alert and unwind
 // through Cycle()'s error path.
 void DTLSContext::ReportPSKError(SSL* ssl, std::string_view message) {
-  DTLSSession* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
-  if (session == nullptr) return;
+  DTLSContext* ctx = FromSSL(ssl);
+  if (ctx == nullptr) return;
 
-  Environment* env = session->env();
+  Environment* env = ctx->env();
   HandleScope scope(env->isolate());
   Local<Value> str;
   if (!ToV8Value(env->context(), message).ToLocal(&str)) return;
-  session->SetPendingError(Exception::TypeError(str.As<String>()));
+  ReportHandshakeError(ssl, Exception::TypeError(str.As<String>()));
+}
+
+void DTLSContext::ReportHandshakeError(SSL* ssl, Local<Value> error) {
+  DTLSSession* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
+  if (session != nullptr) {
+    session->SetPendingError(error);
+    return;
+  }
+  // A DTLS 1.3 first ClientHello is processed before the peer's address has
+  // been validated, by a pending handshake with no session behind it. Keep
+  // the first error for the endpoint to report.
+  PendingHandshakeState* pending = GetPendingState(ssl);
+  DTLSContext* ctx = FromSSL(ssl);
+  if (pending != nullptr && ctx != nullptr && pending->error.IsEmpty()) {
+    pending->error.Reset(ctx->env()->isolate(), error);
+  }
 }
 
 void DTLSContext::ReportCallbackError(SSL* ssl, TryCatch* try_catch) {
   if (!try_catch->HasCaught() || try_catch->HasTerminated()) return;
 
-  DTLSSession* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
   Local<Value> exception = try_catch->Exception();
 
   // Clear before reporting: EmitCallback runs JavaScript, which cannot be
@@ -825,48 +1225,53 @@ void DTLSContext::ReportCallbackError(SSL* ssl, TryCatch* try_catch) {
   try_catch->Reset();
 
   if (exception.IsEmpty()) return;
-  if (session != nullptr) {
-    session->SetPendingError(exception);
-    return;
-  }
-  // A DTLS 1.3 first ClientHello is processed before the peer's address has
-  // been validated, by a pending handshake with no session behind it. Keep
-  // the first exception for the endpoint to report.
-  PendingHandshakeState* pending = GetPendingState(ssl);
-  DTLSContext* ctx = FromSSL(ssl);
-  if (pending != nullptr && ctx != nullptr && pending->error.IsEmpty()) {
-    pending->error.Reset(ctx->env()->isolate(), exception);
-  }
+  ReportHandshakeError(ssl, exception);
 }
 
-unsigned int DTLSContext::PSKServerCallback(SSL* ssl,
-                                            const char* identity,
-                                            unsigned char* psk,
-                                            unsigned int max_psk_len) {
-  DTLSContext* ctx = FromSSL(ssl);
-  if (ctx == nullptr || identity == nullptr) return 0;
+// The hash a key names, as JavaScript gave it. JavaScript validates the
+// option forms; this is for what a callback returns.
+static bool ParsePSKHash(Environment* env, Local<Value> value, PSKHash* out) {
+  if (value->IsUndefined()) {
+    *out = PSKHash::kSHA256;
+    return true;
+  }
+  if (!value->IsString()) return false;
+  Utf8Value name(env->isolate(), value);
+  if (name == "sha256") {
+    *out = PSKHash::kSHA256;
+    return true;
+  }
+  if (name == "sha384") {
+    *out = PSKHash::kSHA384;
+    return true;
+  }
+  return false;
+}
+
+static PSKHash PSKHashFromOption(Environment* env, Local<Value> value) {
+  PSKHash hash = PSKHash::kSHA256;
+  CHECK(ParsePSKHash(env, value, &hash));
+  return hash;
+}
+
+std::optional<PSKKey> DTLSContext::LookupServerPSK(SSL* ssl,
+                                                   std::string_view identity,
+                                                   bool* threw) {
+  *threw = false;
 
   // The map first, so a configuration that uses only the map never runs
   // JavaScript inside the handshake.
-  auto it = ctx->psk_identities_.find(identity);
-  if (it != ctx->psk_identities_.end()) {
-    if (it->second.size() > max_psk_len) return 0;
-    memcpy(psk, it->second.data(), it->second.size());
-    return static_cast<unsigned int>(it->second.size());
-  }
+  auto it = psk_identities_.find(std::string(identity));
+  if (it != psk_identities_.end()) return it->second;
 
-  if (ctx->psk_callback_.IsEmpty()) return 0;
+  if (psk_callback_.IsEmpty()) return std::nullopt;
 
-  // Unlike the SNI callback, this one runs for a peer that has not completed
-  // the cookie exchange. A DTLS 1.3 first ClientHello carries its PSK offer
-  // and is processed in full to produce the HelloRetryRequest, and the answer
-  // has to be the same both times: whether a PSK is available steers the
-  // choice of cipher suite toward one whose hash matches it, the
-  // HelloRetryRequest cookie records that choice, and the second
-  // ClientHello's binder is checked against a transcript built with it. So
-  // under DTLS 1.3 the callback is asked once per ClientHello.
+  // Under DTLS 1.3 this is reached from ResolvePSKOffer(), which decides
+  // whether a ClientHello from a peer that has not completed the cookie
+  // exchange may run it at all; under DTLS 1.2 only once the exchange is
+  // done, from the ClientKeyExchange.
 
-  Environment* env = ctx->env();
+  Environment* env = this->env();
   HandleScope scope(env->isolate());
   Context::Scope context_scope(env->context());
 
@@ -883,10 +1288,16 @@ unsigned int DTLSContext::PSKServerCallback(SSL* ssl,
   // uncaughtException, killing the process over one bad callback.
   TryCatch try_catch(env->isolate());
 
+  // An identity is opaque bytes on the wire. One with a NUL in it was
+  // truncated at the NUL when OpenSSL passed it as a C string; it is refused
+  // instead, so it cannot be mistaken for the shorter identity.
+  if (identity.find('\0') != std::string_view::npos) return std::nullopt;
+
   Local<Value> identity_str;
   if (!ToV8Value(env->context(), identity).ToLocal(&identity_str)) {
-    ctx->ReportCallbackError(ssl, &try_catch);
-    return 0;
+    ReportCallbackError(ssl, &try_catch);
+    *threw = true;
+    return std::nullopt;
   }
 
   // Reject an identity that did not survive the round trip through UTF-8:
@@ -894,23 +1305,162 @@ unsigned int DTLSContext::PSKServerCallback(SSL* ssl,
   // characters and match an identity it was never given. node:tls does the
   // same check.
   Utf8Value round_trip(env->isolate(), identity_str);
-  if (round_trip != identity) return 0;
+  if (round_trip.ToStringView() != identity) return std::nullopt;
 
   Local<Value> argv[] = {identity_str};
   Local<Value> ret;
-  if (!ctx->psk_callback_.Get(env->isolate())
-           ->Call(env->context(), ctx->object(), 1, argv)
+  if (!psk_callback_.Get(env->isolate())
+           ->Call(env->context(), object(), 1, argv)
            .ToLocal(&ret)) {
-    ctx->ReportCallbackError(ssl, &try_catch);
-    return 0;
+    ReportCallbackError(ssl, &try_catch);
+    *threw = true;
+    return std::nullopt;
   }
 
-  if (!ret->IsArrayBufferView()) return 0;
-  ArrayBufferViewContents<unsigned char> key(ret.As<ArrayBufferView>());
-  if (key.length() > max_psk_len) return 0;  // measurement: allow empty
+  PSKKey result;
+  Local<Value> key_val = ret;
+  if (!ret->IsArrayBufferView()) {
+    // Anything that is not an object, such as undefined, refuses.
+    if (!ret->IsObject()) return std::nullopt;
+    // { key, hash }. Reading them can run a getter or a Proxy trap.
+    Local<Object> obj = ret.As<Object>();
+    Local<Value> hash_val;
+    if (!obj->Get(env->context(), FIXED_ONE_BYTE_STRING(env->isolate(), "key"))
+             .ToLocal(&key_val) ||
+        !obj->Get(env->context(), FIXED_ONE_BYTE_STRING(env->isolate(), "hash"))
+             .ToLocal(&hash_val)) {
+      ReportCallbackError(ssl, &try_catch);
+      *threw = true;
+      return std::nullopt;
+    }
+    if (!key_val->IsArrayBufferView()) {
+      ReportPSKError(ssl,
+                     "The psk callback must return a TypedArray, a DataView, "
+                     "or an object with a TypedArray or DataView 'key'");
+      *threw = true;
+      return std::nullopt;
+    }
+    if (!ParsePSKHash(env, hash_val, &result.hash)) {
+      ReportPSKError(ssl,
+                     "The psk callback's 'hash' must be 'sha256' or 'sha384'");
+      *threw = true;
+      return std::nullopt;
+    }
+  }
 
-  memcpy(psk, key.data(), key.length());
-  return static_cast<unsigned int>(key.length());
+  ArrayBufferViewContents<unsigned char> key(key_val.As<ArrayBufferView>());
+  // An empty key is "no key"; one too long for OpenSSL is refused as before.
+  if (key.length() == 0 || key.length() > PSK_MAX_PSK_LEN) return std::nullopt;
+  result.key.assign(key.data(), key.data() + key.length());
+  return result;
+}
+
+unsigned int DTLSContext::PSKServerCallback(SSL* ssl,
+                                            const char* identity,
+                                            unsigned char* psk,
+                                            unsigned int max_psk_len) {
+  DTLSContext* ctx = FromSSL(ssl);
+  if (ctx == nullptr || identity == nullptr) return 0;
+
+  // Under DTLS 1.3 OpenSSL falls back to this callback for an identity
+  // PSKFindSessionCallback() gave no session for. That identity has already
+  // been looked up, by ResolvePSKOffer(); asking again would run JavaScript
+  // twice for one ClientHello and bind the answer to SHA-256.
+  if (SSL_get_state(ssl) == TLS_ST_SR_CLNT_HELLO) return 0;
+
+  bool threw = false;
+  std::optional<PSKKey> key = ctx->LookupServerPSK(ssl, identity, &threw);
+  // The hash is DTLS 1.3's alone and is ignored here.
+  if (!key.has_value() || key->key.size() > max_psk_len) return 0;
+
+  memcpy(psk, key->key.data(), key->key.size());
+  return static_cast<unsigned int>(key->key.size());
+}
+
+std::optional<ClientPSK> DTLSContext::LookupClientPSK(SSL* ssl,
+                                                      const char* hint) {
+  ClientPSK result{psk_client_identity_, psk_client_key_};
+
+  if (!psk_callback_.IsEmpty()) {
+    Environment* env = this->env();
+    HandleScope scope(env->isolate());
+    Context::Scope context_scope(env->context());
+    // See LookupServerPSK for why this is Call() and not MakeCallback().
+    TryCatch try_catch(env->isolate());
+
+    // The hint is optional and frequently absent (RFC 4279 section 5.2).
+    Local<Value> hint_value = Undefined(env->isolate());
+    if (hint != nullptr) {
+      if (!ToV8Value(env->context(), hint).ToLocal(&hint_value)) {
+        ReportCallbackError(ssl, &try_catch);
+        return std::nullopt;
+      }
+    }
+
+    Local<Value> argv[] = {hint_value};
+    Local<Value> ret;
+    if (!psk_callback_.Get(env->isolate())
+             ->Call(env->context(), object(), 1, argv)
+             .ToLocal(&ret)) {
+      ReportCallbackError(ssl, &try_catch);
+      return std::nullopt;
+    }
+    if (!ret->IsObject()) {
+      ReportPSKError(ssl, "The psk callback must return an object");
+      return std::nullopt;
+    }
+
+    // Reading these can throw: the object is whatever the callback returned,
+    // so a getter or a Proxy trap runs here. Report it rather than returning
+    // with it caught but unreported, which loses the error the caller threw
+    // and leaves it to unwind into OpenSSL when the TryCatch is destroyed.
+    Local<Object> obj = ret.As<Object>();
+    Local<Value> id_val;
+    Local<Value> key_val;
+    Local<Value> hash_val;
+    if (!obj->Get(env->context(),
+                  FIXED_ONE_BYTE_STRING(env->isolate(), "identity"))
+             .ToLocal(&id_val) ||
+        !obj->Get(env->context(), FIXED_ONE_BYTE_STRING(env->isolate(), "key"))
+             .ToLocal(&key_val) ||
+        !obj->Get(env->context(), FIXED_ONE_BYTE_STRING(env->isolate(), "hash"))
+             .ToLocal(&hash_val)) {
+      ReportCallbackError(ssl, &try_catch);
+      return std::nullopt;
+    }
+    if (!id_val->IsString() || !key_val->IsArrayBufferView()) {
+      ReportPSKError(ssl,
+                     "The psk callback must return an object with a string "
+                     "'identity' and a TypedArray or DataView 'key'");
+      return std::nullopt;
+    }
+    if (!ParsePSKHash(env, hash_val, &result.key.hash)) {
+      ReportPSKError(ssl,
+                     "The psk callback's 'hash' must be 'sha256' or 'sha384'");
+      return std::nullopt;
+    }
+
+    Utf8Value id(env->isolate(), id_val);
+    ArrayBufferViewContents<unsigned char> key(key_val.As<ArrayBufferView>());
+    result.identity.assign(*id, id.length());
+    result.key.key.assign(key.data(), key.data() + key.length());
+  }
+
+  // Giving OpenSSL no key is how it is told there is no PSK, so each of
+  // these would otherwise reach the caller as a handshake that failed for no
+  // stated reason. An empty identity or key is the one case that really is
+  // "no PSK". The limits are OpenSSL's, for either version: the identity is
+  // written as a C string, so it needs room for the terminator.
+  if (result.identity.empty() || result.key.key.empty()) return std::nullopt;
+  if (result.identity.size() + 1 > PSK_MAX_IDENTITY_LEN) {
+    ReportPSKError(ssl, "The psk identity is too long for this handshake");
+    return std::nullopt;
+  }
+  if (result.key.key.size() > PSK_MAX_PSK_LEN) {
+    ReportPSKError(ssl, "The psk key is too long for this handshake");
+    return std::nullopt;
+  }
+  return result;
 }
 
 unsigned int DTLSContext::PSKClientCallback(SSL* ssl,
@@ -922,72 +1472,17 @@ unsigned int DTLSContext::PSKClientCallback(SSL* ssl,
   DTLSContext* ctx = FromSSL(ssl);
   if (ctx == nullptr) return 0;
 
-  std::string use_identity = ctx->psk_client_identity_;
-  std::vector<unsigned char> use_key = ctx->psk_client_key_;
+  // A DTLS 1.3 ClientHello's key comes from PSKUseSessionCallback(). OpenSSL
+  // falls back to this callback when that one offers none, which would run
+  // JavaScript twice for one ClientHello and offer the key bound to SHA-256.
+  if (SSL_get_state(ssl) == TLS_ST_CW_CLNT_HELLO) return 0;
 
-  if (!ctx->psk_callback_.IsEmpty()) {
-    Environment* env = ctx->env();
-    HandleScope scope(env->isolate());
-    Context::Scope context_scope(env->context());
-    // See PSKServerCallback for why this is Call() and not MakeCallback().
-    TryCatch try_catch(env->isolate());
+  std::optional<ClientPSK> psk_value = ctx->LookupClientPSK(ssl, hint);
+  if (!psk_value.has_value()) return 0;
+  // The hash is DTLS 1.3's alone and is ignored here.
+  const std::string& use_identity = psk_value->identity;
+  const std::vector<unsigned char>& use_key = psk_value->key.key;
 
-    // The hint is optional and frequently absent (RFC 4279 section 5.2).
-    Local<Value> hint_value = Undefined(env->isolate());
-    if (hint != nullptr) {
-      if (!ToV8Value(env->context(), hint).ToLocal(&hint_value)) {
-        ctx->ReportCallbackError(ssl, &try_catch);
-        return 0;
-      }
-    }
-
-    Local<Value> argv[] = {hint_value};
-    Local<Value> ret;
-    if (!ctx->psk_callback_.Get(env->isolate())
-             ->Call(env->context(), ctx->object(), 1, argv)
-             .ToLocal(&ret)) {
-      ctx->ReportCallbackError(ssl, &try_catch);
-      return 0;
-    }
-    if (!ret->IsObject()) {
-      ReportPSKError(ssl, "The psk callback must return an object");
-      return 0;
-    }
-
-    // Reading these can throw: the object is whatever the callback returned,
-    // so a getter or a Proxy trap runs here. Report it rather than returning
-    // with it caught but unreported, which loses the error the caller threw
-    // and leaves it to unwind into OpenSSL when the TryCatch is destroyed.
-    Local<Object> obj = ret.As<Object>();
-    Local<Value> id_val;
-    Local<Value> key_val;
-    if (!obj->Get(env->context(),
-                  FIXED_ONE_BYTE_STRING(env->isolate(), "identity"))
-             .ToLocal(&id_val) ||
-        !obj->Get(env->context(), FIXED_ONE_BYTE_STRING(env->isolate(), "key"))
-             .ToLocal(&key_val)) {
-      ctx->ReportCallbackError(ssl, &try_catch);
-      return 0;
-    }
-    if (!id_val->IsString() || !key_val->IsArrayBufferView()) {
-      ReportPSKError(ssl,
-                     "The psk callback must return an object with a string "
-                     "'identity' and a TypedArray or DataView 'key'");
-      return 0;
-    }
-
-    Utf8Value id(env->isolate(), id_val);
-    ArrayBufferViewContents<unsigned char> key(key_val.As<ArrayBufferView>());
-    use_identity.assign(*id, id.length());
-    use_key.assign(key.data(), key.data() + key.length());
-  }
-
-  // Returning 0 is how OpenSSL is told there is no PSK, so each of these
-  // would otherwise reach the caller as a handshake that failed for no stated
-  // reason. An empty identity or key is the one case that really is "no PSK".
-  if (use_identity.empty() || use_key.empty()) return 0;
-  // The identity is written as a C string, so it needs room for the
-  // terminator OpenSSL expects.
   if (use_identity.size() + 1 > max_identity_len) {
     ReportPSKError(ssl, "The psk identity is too long for this handshake");
     return 0;
@@ -1030,10 +1525,11 @@ void DTLSContext::SetTicketKeys(const FunctionCallbackInfo<Value>& args) {
   }
 }
 
-// setPSK(entries, hint, clientIdentity, clientKey, callback)
+// setPSK(entries, hint, clientIdentity, clientKey, callback, clientHash)
 //
-// |entries| is a flattened [identity, key, ...] array for a server; the
-// client fields carry the single identity a client presents. Any of them may
+// |entries| is a flattened [identity, key, hash, ...] array for a server; the
+// client fields carry the single identity a client presents. A hash is
+// 'sha256', 'sha384' or undefined, as validated by JavaScript. Any of them may
 // be absent: a server may rely entirely on the callback, and a client may
 // rely on it too.
 void DTLSContext::SetPSK(const FunctionCallbackInfo<Value>& args) {
@@ -1043,21 +1539,24 @@ void DTLSContext::SetPSK(const FunctionCallbackInfo<Value>& args) {
 
   if (args[0]->IsArray()) {
     Local<Array> entries = args[0].As<Array>();
-    std::unordered_map<std::string, std::vector<unsigned char>> next;
+    std::unordered_map<std::string, PSKKey> next;
     uint32_t length = entries->Length();
-    for (uint32_t i = 0; i < length; i += 2) {
+    for (uint32_t i = 0; i + 2 < length; i += 3) {
       Local<Value> identity;
       Local<Value> key;
+      Local<Value> hash;
       if (!entries->Get(env->context(), i).ToLocal(&identity) ||
-          !entries->Get(env->context(), i + 1).ToLocal(&key)) {
+          !entries->Get(env->context(), i + 1).ToLocal(&key) ||
+          !entries->Get(env->context(), i + 2).ToLocal(&hash)) {
         return;
       }
       CHECK(identity->IsString());
       CHECK(key->IsArrayBufferView());
       Utf8Value id(env->isolate(), identity);
       ArrayBufferViewContents<unsigned char> buf(key.As<ArrayBufferView>());
-      next[std::string(*id, id.length())] =
-          std::vector<unsigned char>(buf.data(), buf.data() + buf.length());
+      next[std::string(*id, id.length())] = PSKKey{
+          std::vector<unsigned char>(buf.data(), buf.data() + buf.length()),
+          PSKHashFromOption(env, hash)};
     }
     ctx->psk_identities_ = std::move(next);
   }
@@ -1074,7 +1573,8 @@ void DTLSContext::SetPSK(const FunctionCallbackInfo<Value>& args) {
 
   if (args[3]->IsArrayBufferView()) {
     ArrayBufferViewContents<unsigned char> key(args[3].As<ArrayBufferView>());
-    ctx->psk_client_key_.assign(key.data(), key.data() + key.length());
+    ctx->psk_client_key_.key.assign(key.data(), key.data() + key.length());
+    ctx->psk_client_key_.hash = PSKHashFromOption(env, args[5]);
   }
 
   if (args[4]->IsFunction()) {
@@ -1083,8 +1583,14 @@ void DTLSContext::SetPSK(const FunctionCallbackInfo<Value>& args) {
     ctx->psk_callback_.Reset();
   }
 
+  // Both pairs of callbacks: the legacy ones for DTLS 1.2, which has no
+  // other, and the session ones for DTLS 1.3, which can carry a key's hash.
+  // Each legacy callback stands aside when OpenSSL reaches it from a DTLS 1.3
+  // ClientHello.
   if (ctx->is_server_) {
     SSL_CTX_set_psk_server_callback(ctx->ctx_.get(), PSKServerCallback);
+    SSL_CTX_set_psk_find_session_callback(ctx->ctx_.get(),
+                                          PSKFindSessionCallback);
     if (!ctx->psk_identity_hint_.empty() &&
         SSL_CTX_use_psk_identity_hint(ctx->ctx_.get(),
                                       ctx->psk_identity_hint_.c_str()) != 1) {
@@ -1092,6 +1598,8 @@ void DTLSContext::SetPSK(const FunctionCallbackInfo<Value>& args) {
     }
   } else {
     SSL_CTX_set_psk_client_callback(ctx->ctx_.get(), PSKClientCallback);
+    SSL_CTX_set_psk_use_session_callback(ctx->ctx_.get(),
+                                         PSKUseSessionCallback);
   }
 }
 
@@ -1228,9 +1736,9 @@ int DTLSContext::CookieGenerateCallback(SSL* ssl,
   return 1;
 }
 
-int DTLSContext::CookieVerifyCallback(SSL* ssl,
-                                      const unsigned char* cookie,
-                                      unsigned int cookie_len) {
+bool DTLSContext::CookieMatches(SSL* ssl,
+                                const unsigned char* cookie,
+                                size_t cookie_len) {
   const uint64_t window = uv_hrtime() / kCookieWindowNs;
 
   // Accept a cookie minted in the current window or the immediately preceding
@@ -1242,15 +1750,47 @@ int DTLSContext::CookieVerifyCallback(SSL* ssl,
     if (ComputeCookie(ssl, window - i, expected, &expected_len) &&
         cookie_len == expected_len &&
         CRYPTO_memcmp(cookie, expected, expected_len) == 0) {
-      // The peer has shown it receives at the address it sends from. A
-      // session promoted from a pending handshake waits on this before it
-      // is announced to JavaScript.
-      auto* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
-      if (session != nullptr) session->OnAddressValidated();
-      return 1;
+      return true;
     }
   }
-  return 0;
+  return false;
+}
+
+bool DTLSContext::HelloCookieMatches(SSL* ssl) {
+  const unsigned char* ext = nullptr;
+  size_t len = 0;
+  if (SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_cookie, &ext, &len) != 1 ||
+      len < 2) {
+    return false;
+  }
+  size_t cookie_len = (ext[0] << 8) | ext[1];
+  if (cookie_len != len - 2) return false;
+  const unsigned char* cookie = ext + 2;
+
+  // OpenSSL's HelloRetryRequest cookie ends with the application cookie,
+  // preceded by its one-byte length, and then an HMAC-SHA256 of everything
+  // before it (tls_construct_stoc_cookie(), extensions_srvr.c). Only that
+  // tail is read, so nothing depends on how OpenSSL lays out the state it
+  // keeps in front of it. The application cookie is ComputeCookie()'s, which
+  // binds the peer's address; OpenSSL's own HMAC is checked when it parses
+  // the extension, after this callback.
+  constexpr size_t kTrailer = SHA256_DIGEST_LENGTH;
+  if (cookie_len < kTrailer + kCookieLen + 1) return false;
+  const unsigned char* app = cookie + cookie_len - kTrailer - kCookieLen;
+  if (app[-1] != kCookieLen) return false;
+  return CookieMatches(ssl, app, kCookieLen);
+}
+
+int DTLSContext::CookieVerifyCallback(SSL* ssl,
+                                      const unsigned char* cookie,
+                                      unsigned int cookie_len) {
+  if (!CookieMatches(ssl, cookie, cookie_len)) return 0;
+  // The peer has shown it receives at the address it sends from. A session
+  // promoted from a pending handshake waits on this before it is announced
+  // to JavaScript.
+  auto* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
+  if (session != nullptr) session->OnAddressValidated();
+  return 1;
 }
 
 int DTLSContext::ALPNSelectCallback(SSL* ssl,

@@ -65,16 +65,18 @@ for (const versions of VERSIONS) {
 
 // A callback on either side, for keys that are looked up or derived rather
 // than known up front. Under DTLS 1.3 the client offers its key in each
-// ClientHello, and the server is asked about each, so both are called twice:
-// once for the first ClientHello and once for the one answering the
-// HelloRetryRequest.
+// ClientHello, so its callback is called twice: once for the first
+// ClientHello and once for the one answering the HelloRetryRequest. The
+// server's is called once a handshake: this server has no certificate, so
+// it needs the key for the first ClientHello, and keeps the answer for the
+// second.
 for (const versions of VERSIONS) {
   const calls = versions === V13 ? 2 : 1;
   const endpoint = listen(() => {}, {
     psk: mustCall((identity) => {
       assert.strictEqual(identity, 'device-42');
       return KEY;
-    }, calls),
+    }),
     host: HOST, port: 0, ...versions,
   });
 
@@ -277,9 +279,9 @@ for (const versions of VERSIONS) {
 }
 
 // A certificate still works alongside PSK, because DEFAULT stays on the end
-// of the implicit cipher list. Under DTLS 1.3 a server holding a certificate
-// does not prefer the SHA-256 suites a PSK is bound to, so this also pins
-// that a PSK client offers only those.
+// of the implicit cipher list. Under DTLS 1.3 this also pins that a server
+// holding a certificate still chooses a suite the client's key can be used
+// with; test-dtls-psk-hash.mjs covers that for both hashes.
 for (const versions of VERSIONS) {
   const endpoint = listen(() => {}, {
     cert: readKey('agent1-cert.pem'),
