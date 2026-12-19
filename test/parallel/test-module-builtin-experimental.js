@@ -13,6 +13,7 @@ const experimentalBuiltins = [
   ['collections/persistent', '--experimental-collections', true],
   ['collections/range', '--experimental-collections', true],
   ['collections/ringbuffer', '--experimental-collections', true],
+  ['collections/sortedmap', '--experimental-collections', true],
   ['dtls', '--experimental-dtls', common.hasDtls],
   ['formats/jsonc', '--experimental-jsonc', true],
   ['formats/yaml', '--experimental-yaml', common.hasYAML],

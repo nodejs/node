@@ -203,6 +203,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
       "collections/persistent",
       "collections/range",
       "collections/ringbuffer",
+      "collections/sortedmap",
   };
 
   auto source = source_.read();

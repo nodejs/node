@@ -150,6 +150,8 @@
   "SieveCache": "collections.html#class-sievecache",
   "Sign": "crypto.html#class-sign",
   "SlidingWindow": "collections.html#class-slidingwindow",
+  "SortedMap": "collections.html#class-sortedmap",
+  "SortedSet": "collections.html#class-sortedset",
   "SQLTagStore": "sqlite.html#class-sqltagstore",
   "Statement": "sqlite.html#class-statement",
   "Stream": "stream.html#stream",
