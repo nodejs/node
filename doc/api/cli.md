@@ -1538,6 +1538,16 @@ added:
 
 Enable experimental support for inspector network resources.
 
+### `--experimental-json5`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:formats/json5`][] module.
+
 ### `--experimental-jsonc`
 
 <!-- YAML
@@ -4473,6 +4483,7 @@ one is included in the list below.
 * `--experimental-eventsource`
 * `--experimental-import-meta-resolve`
 * `--experimental-json-modules`
+* `--experimental-json5`
 * `--experimental-jsonc`
 * `--experimental-logger`
 * `--experimental-modules`
@@ -5169,6 +5180,7 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`module.setSourceMapsSupport()`]: module.md#modulesetsourcemapssupportenabled-options
 [`net.getDefaultAutoSelectFamilyAttemptTimeout()`]: net.md#netgetdefaultautoselectfamilyattempttimeout
 [`node:ffi`]: ffi.md
+[`node:formats/json5`]: formats.md#json5
 [`node:formats/jsonc`]: formats.md#jsonc
 [`node:formats/yaml`]: formats.md#yaml
 [`node:logger`]: logger.md

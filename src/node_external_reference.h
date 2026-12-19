@@ -78,6 +78,7 @@ class ExternalReferenceRegistry {
   V(fs_dir)                                                                    \
   V(fs_event_wrap)                                                             \
   V(glob)                                                                      \
+  V(json5)                                                                     \
   V(handle_wrap)                                                               \
   V(heap_utils)                                                                \
   V(http_parser)                                                               \

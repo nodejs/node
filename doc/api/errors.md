@@ -2166,6 +2166,17 @@ An invalid HTTP token was supplied.
 
 An IP address is not valid.
 
+<a id="ERR_INVALID_JSON5"></a>
+
+### `ERR_INVALID_JSON5`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+The text passed to [`json5.parse()`][] is not valid JSON5. The message names
+the problem and its line and column.
+
 <a id="ERR_INVALID_MIME_SYNTAX"></a>
 
 ### `ERR_INVALID_MIME_SYNTAX`
@@ -4909,6 +4920,7 @@ An error occurred trying to allocate memory. This should never happen.
 [`hash.update()`]: crypto.md#hashupdatedata-inputencoding
 [`http`]: http.md
 [`https`]: https.md
+[`json5.parse()`]: formats.md#json5parsetext-reviver
 [`libuv Error handling`]: https://docs.libuv.org/en/v1.x/errors.html
 [`mac.update()`]: crypto.md#macupdatedata-inputencoding
 [`net.Server`]: net.md#class-netserver
