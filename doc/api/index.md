@@ -16,6 +16,7 @@
 * [C++ embedder API](embedding.md)
 * [Child processes](child_process.md)
 * [Cluster](cluster.md)
+* [Collections](collections.md)
 * [Command-line options](cli.md)
 * [Console](console.md)
 * [Crypto](crypto.md)
