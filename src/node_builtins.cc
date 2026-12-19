@@ -205,6 +205,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
       "collections/cache",
       "collections/disjointset",
       "collections/heap",
+      "collections/linkedlist",
       "collections/persistent",
       "collections/range",
       "collections/ringbuffer",
