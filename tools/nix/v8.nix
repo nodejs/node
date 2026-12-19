@@ -1,6 +1,7 @@
 # Derivation for Node.js CI (not officially supported for regular applications)
 {
   stdenv,
+  ccacheStdenv,
   lib,
   patchutils,
   validatePkgConfig,
@@ -110,8 +111,28 @@ let
       fileset = fileset.difference trackedFiles (fileset.unions potentiallyAlreadyRemovedFiles);
     };
   v8Dir = "${src}/deps/v8";
+  v8Stdenv =
+    if stdenv.hostPlatform.isDarwin then
+      ccacheStdenv.override {
+        inherit stdenv;
+        extraConfig = ''
+          export CCACHE_DIR=/nix/var/cache/v8-ccache
+          # Other CI jobs can reuse the same V8 from Cachix without a writable cache.
+          if [ -w "$CCACHE_DIR" ]; then
+            export CCACHE_BASEDIR="$NIX_BUILD_TOP"
+            export CCACHE_UMASK=002
+            export CCACHE_MAXSIZE=1G
+            # Nix derives -frandom-seed from the output path, which varies across builds.
+            export CCACHE_SLOPPINESS=random_seed
+          else
+            export CCACHE_DISABLE=1
+          fi
+        '';
+      }
+    else
+      stdenv;
 in
-stdenv.mkDerivation (finalAttrs: {
+v8Stdenv.mkDerivation (finalAttrs: {
   pname = "v8";
   version =
     let
@@ -199,6 +220,12 @@ stdenv.mkDerivation (finalAttrs: {
     configureFlags
     buildInputs
     ;
+
+  # GYP adds -gdwarf-2 even in Release builds on macOS. With debug info,
+  # ccache includes the per-build sandbox directory in the cache key.
+  env = lib.optionalAttrs stdenv.hostPlatform.isDarwin {
+    NIX_CFLAGS_COMPILE = "-g0";
+  };
 
   nativeBuildInputs = nativeBuildInputs ++ [
     patchutils
