@@ -10,7 +10,7 @@ common.skipIfEslintMissing();
 const RuleTester = require('../../tools/eslint/node_modules/eslint').RuleTester;
 const rule = require('../../tools/eslint-rules/prefer-proto');
 
-new RuleTester().run('prefer-common-mustsucceed', rule, {
+new RuleTester().run('prefer-proto', rule, {
   valid: [
     '({ __proto__: null })',
     'const x = { __proto__: null };',
@@ -31,6 +31,10 @@ new RuleTester().run('prefer-common-mustsucceed', rule, {
     'Object.create(null, undefined, undefined)',
     'ObjectCreate(null, descriptors)',
     'Object.create(null, descriptors)',
+    'ObjectCreate(Foo)',
+    'Object.create(Foo)',
+    'ObjectCreate(Foo.prototype)',
+    'Object.create(Foo.prototype)',
     'ObjectCreate(Foo.prototype, descriptors)',
     'Object.create(Foo.prototype, descriptors)',
   ],
@@ -55,15 +59,5 @@ new RuleTester().run('prefer-common-mustsucceed', rule, {
       output: '{ __proto__: null }',
       errors: [{ messageId: 'error', data: { value: 'null' } }],
     },
-    {
-      code: 'ObjectCreate(Foo)',
-      output: '{ __proto__: Foo }',
-      errors: [{ messageId: 'error', data: { value: 'Foo' } }],
-    },
-    {
-      code: 'Object.create(Foo)',
-      output: '{ __proto__: Foo }',
-      errors: [{ messageId: 'error', data: { value: 'Foo' } }],
-    },
-  ]
+  ],
 });
