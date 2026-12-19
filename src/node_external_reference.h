@@ -20,13 +20,13 @@ class ExternalReferenceRegistry {
 #define ALLOWED_EXTERNAL_REFERENCE_TYPES(V)                                    \
   V(v8::FunctionCallback)                                                      \
   V(v8::AccessorNameGetterCallback)                                            \
-  V(v8::AccessorNameSetterCallbackV2)                                          \
+  V(v8::AccessorNameSetterCallback)                                            \
   V(v8::NamedPropertyGetterCallback)                                           \
-  V(v8::NamedPropertyDefinerCallbackV2)                                        \
+  V(v8::NamedPropertyDefinerCallback)                                          \
   V(v8::NamedPropertyDeleterCallback)                                          \
   V(v8::NamedPropertyEnumeratorCallback)                                       \
   V(v8::NamedPropertyQueryCallback)                                            \
-  V(v8::NamedPropertySetterCallbackV2)                                         \
+  V(v8::NamedPropertySetterCallback)                                           \
   V(v8::IndexedPropertyGetterCallback)                                         \
   V(v8::IndexedPropertySetterCallback)                                         \
   V(v8::IndexedPropertyDefinerCallback)                                        \
