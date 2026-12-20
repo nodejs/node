@@ -110,8 +110,11 @@ void node_napi_env__::EnqueueFinalizer(v8impl::RefTracker* finalizer) {
     Ref();
     node_env()->SetImmediate([this](node::Environment* node_env) {
       finalization_scheduled = false;
-      Unref();
       DrainFinalizerQueue();
+      // This may release the last reference to the env and delete it, e.g.
+      // when the env's cleanup hook has already run. Do not use `this` after
+      // this point.
+      Unref();
     });
   }
 }
