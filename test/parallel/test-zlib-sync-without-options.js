@@ -134,3 +134,62 @@ for (const [compress] of pairs) {
   assert.deepStrictEqual(nested, text);
   assert.deepStrictEqual(zlib.inflateSync(compressed), text);
 }
+
+// Reusing the UNZIP handle alternates cleanly between gzip and deflate inputs.
+{
+  const gzipped = zlib.gzipSync('gzip payload');
+  const deflated = zlib.deflateSync('deflate payload');
+  const gzipped2 = zlib.gzipSync(text);
+  const deflated2 = zlib.deflateSync(text);
+
+  assert.strictEqual(zlib.unzipSync(gzipped).toString(), 'gzip payload');
+  assert.strictEqual(zlib.unzipSync(deflated).toString(), 'deflate payload');
+  assert.deepStrictEqual(zlib.unzipSync(gzipped2), text);
+  assert.deepStrictEqual(zlib.unzipSync(deflated2), text);
+  assert.strictEqual(zlib.unzipSync(gzipped).toString(), 'gzip payload');
+}
+
+// Errors discard the handle so subsequent valid calls still succeed.
+for (const [compress, decompress] of pairs) {
+  const valid = zlib[compress](text);
+  assert.deepStrictEqual(zlib[decompress](valid), text);
+  assert.throws(() => zlib[decompress](Buffer.from('not compressed')), Error);
+  assert.deepStrictEqual(zlib[decompress](valid), text);
+  assert.throws(() => zlib[decompress](valid.subarray(0, 10)), Error);
+  assert.deepStrictEqual(zlib[decompress](valid), text);
+}
+
+// Zstd handles inputs and outputs larger than the reuse threshold interleaved
+// with small buffers.
+{
+  const large = Buffer.alloc(300 * 1024, 'z');
+  const small = Buffer.from('small zstd payload');
+
+  const smallCompressed = zlib.zstdCompressSync(small);
+  const largeCompressed = zlib.zstdCompressSync(large);
+  assert.deepStrictEqual(largeCompressed, zlib.zstdCompressSync(large, {}));
+  assert.deepStrictEqual(zlib.zstdDecompressSync(largeCompressed), large);
+  assert.deepStrictEqual(zlib.zstdCompressSync(small), smallCompressed);
+  assert.deepStrictEqual(zlib.zstdDecompressSync(smallCompressed), small);
+}
+
+// Cached handles clean up cleanly when a Worker exits.
+{
+  const { Worker } = require('worker_threads');
+  const worker = new Worker(`
+    const assert = require('assert');
+    const zlib = require('zlib');
+    const data = Buffer.from('worker payload'.repeat(16));
+    assert.deepStrictEqual(zlib.inflateSync(zlib.deflateSync(data)), data);
+    assert.deepStrictEqual(zlib.gunzipSync(zlib.gzipSync(data)), data);
+    assert.deepStrictEqual(zlib.unzipSync(zlib.gzipSync(data)), data);
+    assert.deepStrictEqual(zlib.unzipSync(zlib.deflateSync(data)), data);
+    assert.deepStrictEqual(
+      zlib.zstdDecompressSync(zlib.zstdCompressSync(data)),
+      data,
+    );
+  `, { eval: true });
+  worker.on('exit', common.mustCall((code) => {
+    assert.strictEqual(code, 0);
+  }));
+}
