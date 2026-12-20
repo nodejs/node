@@ -278,18 +278,19 @@ added: REPLACEME
 Always `null` for capsule sessions (provided for interface compatibility with
 [`QuicStream`][] control streams). Read only.
 
-### `session.remoteTransportParams`
+### `session.connection`
 
 <!-- YAML
 added: REPLACEME
 -->
 
 * Type: {Object}
-  * `maxDatagramFrameSize` {bigint} Maximum datagram payload size in bytes
-    supported by this capsule session (`16384n`).
+  * `remoteTransportParams` {Object}
+    * `maxDatagramFrameSize` {bigint} Maximum datagram payload size in bytes
+      supported by this capsule session (`16384n`).
 
-Exposes transport-like parameters for interface compatibility with
-[`QuicSession`][]. Read only.
+Exposes connection-like transport parameters for interface compatibility with
+[`Http3Session`][]. Read only.
 
 ### `session.stats`
 
@@ -454,7 +455,7 @@ added: REPLACEME
 
 * `datagram` {Uint8Array} Payload to send inside a `DATAGRAM` capsule.
 * Returns: {Promise} Fulfills with the {bigint} datagram ID, or `0n` if the
-  payload exceeds `remoteTransportParams.maxDatagramFrameSize`.
+  payload exceeds `connection.remoteTransportParams.maxDatagramFrameSize`.
 
 Sends a datagram encapsulated as a `DATAGRAM` capsule on the session stream. If
 the underlying stream is currently backpressured, the datagram is queued and
