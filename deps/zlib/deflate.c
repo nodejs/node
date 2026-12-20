@@ -766,6 +766,13 @@ local void lm_init(deflate_state *s) {
     s->match_length = s->prev_length = MIN_MATCH-1;
     s->match_available = 0;
     s->ins_h = 0;
+#if !defined(USE_ZLIB_RABIN_KARP_ROLLING_HASH)
+    /* The 4-byte hash reads one byte past the input inside s->window (within
+     * the zero-padded window buffer). Reset high_water so fill_window()
+     * re-zeroes past the new stream instead of hashing stale bytes after
+     * deflateReset(). */
+    s->high_water = 0;
+#endif
 }
 
 /* ========================================================================= */

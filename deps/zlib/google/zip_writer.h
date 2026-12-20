@@ -17,8 +17,8 @@
 #include <minizip/unzip.h>
 #include <minizip/zip.h>
 #else
-#include "third_party/zlib/contrib/minizip/unzip.h"
-#include "third_party/zlib/contrib/minizip/zip.h"
+#include "third_party/minizip/src/unzip.h"
+#include "third_party/minizip/src/zip.h"
 #endif
 
 namespace zip {
