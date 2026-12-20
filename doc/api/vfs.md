@@ -384,6 +384,10 @@ signatures as their [`node:fs`][] counterparts:
 * Streams: `createReadStream`, `createWriteStream`
 * Watchers: `watch`, `watchFile`, `unwatchFile`
 
+The `atime` and `mtime` arguments of `utimesSync()` and `lutimesSync()` can be
+`fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`, as with
+[`fs.utimes()`][].
+
 #### Callback API
 
 `readFile`, `writeFile`, `stat`, `lstat`, `readdir`, `realpath`, `readlink`,
@@ -826,6 +830,7 @@ fields use synthetic but stable values:
 [`fs.rename()`]: fs.md#fsrenameoldpath-newpath-callback
 [`fs.rm()`]: fs.md#fsrmpath-options-callback
 [`fs.rmdir()`]: fs.md#fsrmdirpath-options-callback
+[`fs.utimes()`]: fs.md#fsutimespath-atime-mtime-callback
 [`import.meta.resolve()`]: esm.md#importmetaresolvespecifier
 [`new ffi.DynamicLibrary()`]: ffi.md#new-dynamiclibrarypath
 [`node:fs`]: fs.md
