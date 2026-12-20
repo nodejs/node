@@ -201,11 +201,11 @@ timeout instead of immediately.
 
 **Per-host session creation rate limits** cap how fast a single remote host
 can create new sessions. This prevents a single client from churning through
-sessions (rapidly connecting and disconnecting) to consume server resources. Configurable via
-[`endpointOptions.sessionCreationRate`][] and
-[`endpointOptions.sessionCreationBurst`][]. The defaults (50 per second, burst
-of 100) are generous enough for legitimate traffic patterns. For benchmarking
-scenarios where traffic comes from a single source, increase these values.
+sessions (rapidly connecting and disconnecting) to consume server resources.
+The limit is disabled by default, for the same reasons as per-host connection
+limits (see [`endpointOptions.maxConnectionsPerHost`][]). Enable it by setting
+[`endpointOptions.sessionCreationRate`][]; the burst is configurable via
+[`endpointOptions.sessionCreationBurst`][].
 
 In addition to rate limiting, the endpoint supports **concurrent connection
 limits** via `maxConnectionsPerHost` (disabled by default) and
@@ -3255,15 +3255,29 @@ Setting this or [`endpointOptions.immediateCloseRate`][] to `0` disables the lim
 
 #### `endpointOptions.sessionCreationRate`
 
+<!-- YAML
+added:
+  - v26.3.0
+  - v24.20.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68226
+    description: The default changed from `50` to `0` (disabled).
+-->
+
 * Type: {number}
-* **Default:** `50`
+* **Default:** `0`
 
 The maximum number of new sessions that a single remote host can create per
 second (see [Rate limiting][] for how hosts are identified). It prevents a host
 from churning through sessions (rapidly opening and abandoning connections)
-faster than the server can handle. For benchmarking where traffic comes from a
-single source, set this to a high value.
+faster than the server can handle.
 Setting this or [`endpointOptions.sessionCreationBurst`][] to `0` disables the limit.
+
+The limit is disabled by default because many clients can share one address,
+for example behind a load balancer or proxy that does not preserve the client
+address, or behind carrier-grade NAT. Every new session from those clients
+would count against the same limit.
 
 #### `endpointOptions.sessionCreationBurst`
 
