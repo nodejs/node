@@ -2675,8 +2675,6 @@ size_t Environment::HeapProfileNearHeapLimitCallback(
   env->is_in_heap_profile_near_heap_limit_callback_ = true;
   auto reset_in_callback = OnScopeLeave(
       [env]() { env->is_in_heap_profile_near_heap_limit_callback_ = false; });
-  auto restore_initial_limit = OnScopeLeave(
-      [env]() { env->isolate()->AutomaticallyRestoreInitialHeapLimit(0.95); });
   auto uninstall_callback = [env]() {
     env->RemoveHeapProfileNearHeapLimitCallback(0);
   };
@@ -2698,11 +2696,16 @@ size_t Environment::HeapProfileNearHeapLimitCallback(
     // Defer throwing to avoid interfering with V8's heap-limit handling.
     env->SetImmediate([filename = std::move(filename)](Environment* env) {
       HandleScope handle_scope(env->isolate());
+      // Keep the extra headroom until the deferred exception can be thrown.
+      env->isolate()->AutomaticallyRestoreInitialHeapLimit(0.95);
       permission::Permission::ThrowAccessDenied(
           env, permission::PermissionScope::kFileSystemWrite, filename);
     });
     return new_limit;
   }
+
+  auto restore_initial_limit = OnScopeLeave(
+      [env]() { env->isolate()->AutomaticallyRestoreInitialHeapLimit(0.95); });
 
   Debug(env, DebugCategory::DIAGNOSTICS, "Writing %s...\n", *name);
 
