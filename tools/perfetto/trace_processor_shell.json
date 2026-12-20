@@ -1,0 +1,14 @@
+{
+  "linux-aarch64": {
+    "crossSystem": "aarch64-multiplatform-musl",
+    "storePath": "/nix/store/2akn2ks0mi0kfi841g60ppdiig3c9lxn-perfetto-static-aarch64-unknown-linux-musl-59.2-tools/bin/trace_processor_shell"
+  },
+  "linux-ppc64le": {
+    "crossSystem": "musl-power",
+    "storePath": "/nix/store/bg8w7d9hp0b2sq2j4z88gk1iv6n6nb0m-perfetto-static-powerpc64le-unknown-linux-musl-59.2-tools/bin/trace_processor_shell"
+  },
+  "linux-x86_64": {
+    "crossSystem": "musl64",
+    "storePath": "/nix/store/syxwgp0ph3y9jc4zbk41wfm2l4bhfnrf-perfetto-static-x86_64-unknown-linux-musl-59.2-tools/bin/trace_processor_shell"
+  }
+}

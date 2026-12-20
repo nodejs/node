@@ -398,9 +398,9 @@ behavior, is not allowed, and is dangerous: it can crash the process, produce
 incorrect output, or corrupt memory. Native code must stop using callback
 addresses before the library is closed or before the callback is unregistered.
 
-Calling `library.close()` from one of the library's active callbacks is
-unsupported and dangerous. The callback must return before the library is
-closed.
+Calling `library.close()` while the library has an active callback throws
+[`ERR_INVALID_STATE`](errors.md#err_invalid_state) without closing the library.
+The callback must return before the library can be closed.
 
 ### `library[Symbol.dispose]()`
 
@@ -563,12 +563,6 @@ Callbacks are subject to the following restrictions:
 * They must not throw exceptions.
 * They must not return promises.
 * They must return a value compatible with the declared return type.
-* They must not call `library.close()` on their owning library while running.
-* They must not unregister themselves while running.
-
-Closing the owning library or unregistering the currently executing callback
-from inside the callback is unsupported and dangerous. Doing so may crash the
-process, produce incorrect output, or corrupt memory.
 
 If the thread running a callback is stopped while the callback executes, for
 example by `worker.terminate()`, by `process.exit()` in a Worker, or by the
@@ -585,8 +579,8 @@ crash the process.
 Releases a callback previously created with `library.registerCallback()`.
 
 Calling `library.unregisterCallback(pointer)` for a callback that is currently
-executing is unsupported and dangerous. The callback must return before it is
-unregistered.
+executing throws [`ERR_INVALID_STATE`](errors.md#err_invalid_state) without
+releasing the callback. The callback must return before it can be unregistered.
 
 After `library.unregisterCallback(pointer)` returns, invoking that callback
 pointer from native code has undefined behavior, is not allowed, and is

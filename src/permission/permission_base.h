@@ -60,6 +60,13 @@ enum class PermissionScope {
 };
 #undef V
 
+// A permission removed at runtime, e.g. with process.permission.drop().
+struct DroppedPermission {
+  PermissionScope scope;
+  // The resource that was dropped, or empty when the whole scope was dropped.
+  std::string reference;
+};
+
 class PermissionBase {
  public:
   virtual ~PermissionBase() = default;

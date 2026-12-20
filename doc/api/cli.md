@@ -173,7 +173,7 @@ $ node --permission --allow-fs-read=* index.js
 node:internal/child_process:388
   const err = this._handle.spawn(options);
                            ^
-Error: Access to this API has been restricted
+Error: Access to this API has been restricted. Use --allow-child-process to manage permissions.
     at ChildProcess.spawn (node:internal/child_process:388:28)
     at node:internal/main/run_main_module:17:47 {
   code: 'ERR_ACCESS_DENIED',
@@ -411,6 +411,9 @@ network by default.
 Attempts to do so will throw an `ERR_ACCESS_DENIED` unless the
 user explicitly passes the `--allow-net` flag when starting Node.js.
 
+This includes Unix domain sockets and Windows named pipes. Their paths are not
+checked against [`--allow-fs-read`][] or [`--allow-fs-write`][].
+
 Example:
 
 ```js
@@ -488,7 +491,7 @@ new WASI({
 ```console
 $ node --permission --allow-fs-read=* index.js
 
-Error: Access to this API has been restricted
+Error: Access to this API has been restricted. Use --allow-wasi to manage permissions.
     at node:internal/main/run_main_module:30:49 {
   code: 'ERR_ACCESS_DENIED',
   permission: 'WASI',
@@ -519,7 +522,7 @@ new Worker(__filename);
 ```console
 $ node --permission --allow-fs-read=* index.js
 
-Error: Access to this API has been restricted
+Error: Access to this API has been restricted. Use --allow-worker to manage permissions.
     at node:internal/main/run_main_module:17:47 {
   code: 'ERR_ACCESS_DENIED',
   permission: 'WorkerThreads'
@@ -1377,6 +1380,9 @@ variables which configure Node.js][environment_variables], such as `NODE_OPTIONS
 are parsed and applied. If the same variable is defined in the environment and
 in the file, the value from the environment takes precedence.
 
+The flag is only recognized before the script. Arguments after the script name
+or after `--` are passed to the script and are not read as Node.js options.
+
 You can pass multiple `--env-file` arguments. Subsequent files override
 pre-existing variables defined in previous files.
 
@@ -1531,6 +1537,26 @@ added:
 > Stability: 1.1 - Active Development
 
 Enable experimental support for inspector network resources.
+
+### `--experimental-jsonc`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:formats/jsonc`][] module.
+
+### `--experimental-logger`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:logger`][] module.
 
 ### `--experimental-network-inspection`
 
@@ -1760,6 +1786,16 @@ added:
 
 Enable experimental support for the worker inspection with Chrome DevTools.
 
+### `--experimental-yaml`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:formats/yaml`][] module.
+
 ### `--force-context-aware`
 
 <!-- YAML
@@ -1988,7 +2024,7 @@ The output of this option is less detailed than this document.
 ### `--hide-internal-stack-frames`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 Collapse stack frames that originate from Node.js internal modules (those
@@ -2358,7 +2394,7 @@ added:
   - v26.5.0
   - v24.19.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67778
     description: Text imports are unflagged but still experimental.
 -->
@@ -3081,7 +3117,7 @@ forked processes, or clustered processes.
 <!-- YAML
 added: v22.0.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67736
     description: Forwards signals to the script and propagates its exit status.
   - version:
@@ -3619,6 +3655,15 @@ added: v4.0.0
 
 Specify an alternative default TLS cipher list. Requires Node.js to be built
 with crypto support (default).
+
+### `--tls-groups=list`
+
+<!-- YAML
+added: v27.0.0-alpha.0.3.0
+-->
+
+Set [`tls.DEFAULT_ECDH_CURVE`][], the default colon-separated list of TLS
+groups used for key agreement. **Default:** `'auto'`.
 
 ### `--tls-keylog=file`
 
@@ -4410,6 +4455,8 @@ one is included in the list below.
 * `--experimental-eventsource`
 * `--experimental-import-meta-resolve`
 * `--experimental-json-modules`
+* `--experimental-jsonc`
+* `--experimental-logger`
 * `--experimental-modules`
 * `--experimental-package-map`
 * `--experimental-print-required-tla`
@@ -4425,6 +4472,7 @@ one is included in the list below.
 * `--experimental-vm-modules`
 * `--experimental-wasi-unstable-preview1`
 * `--experimental-websocket`
+* `--experimental-yaml`
 * `--force-context-aware`
 * `--force-fips`
 * `--force-node-api-uncaught-exceptions-policy`
@@ -4513,6 +4561,7 @@ one is included in the list below.
 * `--throw-deprecation`
 * `--title`
 * `--tls-cipher-list`
+* `--tls-groups`
 * `--tls-keylog`
 * `--tls-max-v1.2`
 * `--tls-max-v1.3`
@@ -5102,11 +5151,15 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`module.setSourceMapsSupport()`]: module.md#modulesetsourcemapssupportenabled-options
 [`net.getDefaultAutoSelectFamilyAttemptTimeout()`]: net.md#netgetdefaultautoselectfamilyattempttimeout
 [`node:ffi`]: ffi.md
+[`node:formats/jsonc`]: formats.md#jsonc
+[`node:formats/yaml`]: formats.md#yaml
+[`node:logger`]: logger.md
 [`node:stream/iter`]: stream_iter.md
 [`node:vfs`]: vfs.md
 [`permission.drop()`]: permissions.md#permissiondropscope-reference
 [`process.setUncaughtExceptionCaptureCallback()`]: process.md#processsetuncaughtexceptioncapturecallbackfn
 [`session.connectToMainThread()`]: inspector.md#sessionconnecttomainthread
+[`tls.DEFAULT_ECDH_CURVE`]: tls.md#tlsdefault_ecdh_curve
 [`tls.DEFAULT_MAX_VERSION`]: tls.md#tlsdefault_max_version
 [`tls.DEFAULT_MIN_VERSION`]: tls.md#tlsdefault_min_version
 [`unhandledRejection`]: process.md#event-unhandledrejection

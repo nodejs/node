@@ -9,11 +9,7 @@
 #include "threadpoolwork-inl.h"
 #include "v8.h"
 
-#include <openssl/bn.h>
 #include <openssl/ec.h>
-#include <openssl/ecdh.h>
-
-#include <algorithm>
 
 namespace node {
 
@@ -609,21 +605,6 @@ bool GetEcKeyDetail(Environment* env,
             env->named_curve_string(),
             OneByteString(env->isolate(), name.value()))
       .IsJust();
-}
-
-// WebCrypto requires a different format for ECDSA signatures than
-// what OpenSSL produces, so we need to convert between them. The
-// implementation here is a adapted from Chromium's impl here:
-// https://github.com/chromium/chromium/blob/7af6cfd/components/webcrypto/algorithms/ecdsa.cc
-
-size_t GroupOrderSize(const EVPKeyPointer& key) {
-  ECKeyPointer ec(key);
-  if (!ec) return 0;
-  auto order = BignumPointer::New();
-  if (!order || !EC_GROUP_get_order(ec.getGroup(), order.get(), nullptr)) {
-    return 0;
-  }
-  return order.byteLength();
 }
 }  // namespace crypto
 }  // namespace node

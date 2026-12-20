@@ -1907,10 +1907,7 @@ void OnStackReplacement(MacroAssembler* masm, OsrSourceTier source,
                         Register expected_param_count) {
   Label jump_to_optimized_code;
   {
-    // If maybe_target_code is not null, no need to call into runtime. A
-    // precondition here is: if maybe_target_code is an InstructionStream
-    // object, it must NOT be marked_for_deoptimization (callers must ensure
-    // this).
+    // If maybe_target_code is not null, no need to call into runtime.
     __ cmp(maybe_target_code, Operand(Smi::zero()));
     __ b(ne, &jump_to_optimized_code);
   }
@@ -1945,6 +1942,17 @@ void OnStackReplacement(MacroAssembler* masm, OsrSourceTier source,
     }
 
     __ bind(&next);
+  }
+
+  // The code may have been marked for deoptimization since the caller loaded
+  // it, e.g. by a GC during the budget interrupt. Return to the caller in that
+  // case. There are no further runtime calls between here and OSR entry.
+  {
+    Label not_marked;
+    __ TestCodeIsMarkedForDeoptimization(r0, r1);
+    __ b(eq, &not_marked);
+    __ Ret();
+    __ bind(&not_marked);
   }
 
   if (source == OsrSourceTier::kInterpreter) {
@@ -5043,6 +5051,8 @@ void Builtins::Generate_DeoptimizationEntry_LazyAfterFastCall(
   __ PopAll(kCalleeSaveRegisters);
   __ PopAll(kCalleeSaveFPRegisters);
   __ LeaveFrame(StackFrame::BUILTIN);
+  __ TailCallBuiltin(Builtin::kDeoptimizationEntry_Lazy);
+
   __ bind(&no_exception);
   // Deoptimization expects that the return value of the API call is in the
   // return register. As we only allow deoptimization if the return type is

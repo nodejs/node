@@ -1,7 +1,8 @@
-// Flags: --experimental-stream-iter
+// Flags: --expose-internals --experimental-stream-iter
 'use strict';
 
 const common = require('../common');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 const assert = require('assert');
 const {
   array,
@@ -19,7 +20,6 @@ const {
 
 const { setImmediate } = require('timers/promises');
 const { inspect } = require('util');
-const { getEventListeners } = require('events');
 
 async function testPullIdentity() {
   const data = await text(pull(from('hello-async')));
@@ -306,7 +306,7 @@ async function testPullReturnWhileSourceNextPending() {
   };
 
   const iter = pull(source)[Symbol.asyncIterator]();
-  const next = assert.rejects(iter.next(), { name: 'AbortError' });
+  const next = iter.next();
   await nextStarted;
 
   const timeout = {};
@@ -317,7 +317,7 @@ async function testPullReturnWhileSourceNextPending() {
 
   assert.notStrictEqual(result, timeout);
   assert.deepStrictEqual({ ...result }, { value: undefined, done: true });
-  await next;
+  assert.deepStrictEqual({ ...await next }, { value: undefined, done: true });
 }
 
 async function testTransformedConsumerReturnBeforeNext() {
@@ -409,23 +409,23 @@ async function testPullSignalListenerRemoved() {
   const ac = new AbortController();
   const { signal } = ac;
   await text(pull(from(['a', 'b']), identity, { signal }));
-  assert.strictEqual(getEventListeners(signal, 'abort').length, 0);
+  assert.strictEqual(getAbortAlgorithmCount(signal), 0);
 
   let iter = pull(from(['a', 'b']), identity, { signal })[Symbol.asyncIterator]();
   await iter.next();
-  assert.strictEqual(getEventListeners(signal, 'abort').length, 1);
+  assert.strictEqual(getAbortAlgorithmCount(signal), 1);
   await iter.return();
-  assert.strictEqual(getEventListeners(signal, 'abort').length, 0);
+  assert.strictEqual(getAbortAlgorithmCount(signal), 0);
 
   iter = pull(from(['a', 'b']), () => { throw new Error('failed'); },
               { signal })[Symbol.asyncIterator]();
   await assert.rejects(iter.next(), /failed/);
-  assert.strictEqual(getEventListeners(signal, 'abort').length, 0);
+  assert.strictEqual(getAbortAlgorithmCount(signal), 0);
 
   iter = pull(from(['a', 'b']), identity, { signal })[Symbol.asyncIterator]();
   await iter.next();
   ac.abort();
-  assert.strictEqual(getEventListeners(signal, 'abort').length, 0);
+  assert.strictEqual(getAbortAlgorithmCount(signal), 0);
   await assert.rejects(iter.next(), { name: 'AbortError' });
 }
 

@@ -1,11 +1,12 @@
+// Flags: --expose-internals
 'use strict';
 
 const common = require('../common');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 const { mustCall } = common;
 const assert = require('assert');
 const fixtures = require('../common/fixtures');
 const { spawn } = require('child_process');
-const { listenerCount } = require('events');
 
 const aliveForeverFile = 'child-process-stay-alive-forever.js';
 {
@@ -98,8 +99,8 @@ const aliveForeverFile = 'child-process-stay-alive-forever.js';
     timeout: 6,
     signal,
   });
-  assert.strictEqual(listenerCount(signal, 'abort'), 1);
+  assert.strictEqual(getAbortAlgorithmCount(signal), 1);
   cp.on('exit', mustCall(() => {
-    assert.strictEqual(listenerCount(signal, 'abort'), 0);
+    assert.strictEqual(getAbortAlgorithmCount(signal), 0);
   }));
 }

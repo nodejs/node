@@ -561,7 +561,12 @@ KeyObjectData::GetPrivateKeyEncodingFromJs(
         THROW_ERR_OUT_OF_RANGE(env, "passphrase is too big");
         return Nothing<EVPKeyPointer::PrivateKeyEncodingConfig>();
       }
-      config.passphrase = passphrase.ToDataPointer();
+      auto copy = passphrase.ToDataPointer();
+      if (!copy && !passphrase.empty()) [[unlikely]] {
+        THROW_ERR_MEMORY_ALLOCATION_FAILED(env);
+        return Nothing<EVPKeyPointer::PrivateKeyEncodingConfig>();
+      }
+      config.passphrase = std::move(copy);
     } else {
       CHECK(args[*offset]->IsNullOrUndefined() && !needs_passphrase);
     }
@@ -880,7 +885,7 @@ KeyObjectData KeyObjectData::GetPrivateKeyFromJs(
 
     EVPKeyPointer::PrivateKeyEncodingConfig config;
     if (!GetPrivateKeyEncodingFromJs(args, offset, kKeyContextInput)
-             .To(&config)) {
+             .MoveTo(&config)) {
       return {};
     }
 
@@ -954,7 +959,7 @@ KeyObjectData KeyObjectData::GetPublicOrPrivateKeyFromJs(
     EVPKeyPointer::PrivateKeyEncodingConfig config;
     if (!KeyObjectData::GetPrivateKeyEncodingFromJs(
              args, offset, kKeyContextInput)
-             .To(&config)) {
+             .MoveTo(&config)) {
       return {};
     }
 
@@ -1021,28 +1026,6 @@ KeyObjectData KeyObjectData::GetPublicOrPrivateKeyFromJs(
   CHECK_NE(key->Data().GetKeyType(), kKeyTypeSecret);
   (*offset) += 5;
   return key->Data().addRef();
-}
-
-KeyObjectData KeyObjectData::GetParsedKey(KeyType type,
-                                          Environment* env,
-                                          EVPKeyPointer&& pkey,
-                                          ParseKeyResult ret,
-                                          const char* default_msg) {
-  MarkPopErrorOnReturn mark_pop_error_on_return;
-  switch (ret) {
-    case ParseKeyResult::kParseKeyOk: {
-      return CreateAsymmetric(type, std::move(pkey));
-    }
-    case ParseKeyResult::kParseKeyNeedPassphrase: {
-      THROW_ERR_MISSING_PASSPHRASE(env,
-                                   "Passphrase required for encrypted key");
-      return {};
-    }
-    default: {
-      ThrowCryptoError(env, mark_pop_error_on_return.peekError(), default_msg);
-      return {};
-    }
-  }
 }
 
 KeyObjectData::KeyObjectData(std::nullptr_t)
@@ -1427,7 +1410,7 @@ void KeyObjectHandle::Export(const FunctionCallbackInfo<Value>& args) {
   EVPKeyPointer::PrivateKeyEncodingConfig config;
   if (!KeyObjectData::GetPrivateKeyEncodingFromJs(
            args, &offset, kKeyContextExport)
-           .To(&config)) {
+           .MoveTo(&config)) {
     return;
   }
   CHECK_EQ(offset, static_cast<unsigned int>(args.Length()));
@@ -2195,7 +2178,6 @@ void Initialize(Environment* env, Local<Object> target) {
   NODE_DEFINE_CONSTANT(target, kWebCryptoKeyFormatRaw);
   NODE_DEFINE_CONSTANT(target, kWebCryptoKeyFormatPKCS8);
   NODE_DEFINE_CONSTANT(target, kWebCryptoKeyFormatSPKI);
-  NODE_DEFINE_CONSTANT(target, kWebCryptoKeyFormatJWK);
   SetMethodNoSideEffect(
       context, target, "isKeyAlgorithmAvailable", IsKeyAlgorithmAvailable);
   NODE_DEFINE_CONSTANT(target, kKeyEncodingPKCS1);

@@ -7,6 +7,11 @@ on:
         description: The runner to use for the job.
         required: true
         type: string
+      coverage:
+        description: Whether to run coverage
+        type: boolean
+        required: false
+        default: false
       extra-nix-flags:
         description: Additional CLI arguments appended to the nix-shell invocation.
         required: false
@@ -92,16 +97,99 @@ jobs:
             core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
             core.exportVariable('NIX_SCCACHE', '(import <nixpkgs> {}).sccache');
 
-      - name: Build Node.js and run tests
+      # Using `nix-instantiate` here to skip re-evaluating the Nix expression at each step.
+      # It also avoids repeating the `--arg` flags.
+      - name: Instantiate CI shell
+        id: nix-shell
+        run: |
+          {
+            printf "CI_SHELL_DRV="
+            nix-instantiate \
+              -I "nixpkgs=$TAR_DIR/tools/nix/pkgs.nix" \
+              --arg ccache "${NIX_SCCACHE:-null}" \
+              --arg coverage ${{ inputs.coverage }} \
+              --arg pkcs11 ${{ inputs.pkcs11-store-test }} \
+              ${{ inputs.v8-nar && format('--arg useSeparateDerivationForV8 "$(nix-store --import < {0})"', inputs.v8-nar) || '' }} \
+              ${{ inputs.extra-nix-flags }} \
+              "$TAR_DIR/tools/nix/ci-shell.nix"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build Node.js
         shell: bash
         run: |
           nix-shell \
             -I "nixpkgs=$TAR_DIR/tools/nix/pkgs.nix" \
-            --pure --keep TAR_DIR --keep FLAKY_TESTS \
+            --pure --keep TAR_DIR \
             --keep SCCACHE_GHA_ENABLED --keep ACTIONS_CACHE_SERVICE_V2 --keep ACTIONS_RESULTS_URL --keep ACTIONS_RUNTIME_TOKEN \
-            --arg ccache "${NIX_SCCACHE:-null}" \
-            --arg pkcs11 ${{ inputs.pkcs11-store-test }} \
-            ${{ inputs.extra-nix-flags }} \
             --run '
-                make -C "$TAR_DIR" run-ci -j4 V=1 TEST_CI_ARGS="-p actions --measure-flakiness 9 --skip-tests=$CI_SKIP_TESTS"
-            ' "$TAR_DIR/tools/nix/ci-shell.nix"
+                make -C "$TAR_DIR" build-ci -j4 V=1
+            ' "$CI_SHELL"
+        env:
+          CI_SHELL: ${{ steps.nix-shell.outputs.CI_SHELL_DRV }}
+
+      - name: Get cache stats
+        if: inputs.with-sccache
+        run: |
+          nix-shell \
+            -I "nixpkgs=$TAR_DIR/tools/nix/pkgs.nix" \
+            --pure \
+            --keep SCCACHE_GHA_ENABLED --keep ACTIONS_CACHE_SERVICE_V2 --keep ACTIONS_RESULTS_URL --keep ACTIONS_RUNTIME_TOKEN \
+            --run '
+              echo "<details><summary><code>sccache --show-stats</code></summary>"
+              echo
+              echo '"'"'```'"'"'
+              sccache --show-stats | tee /dev/stderr
+              echo '"'"'```'"'"'
+              echo
+              echo "</details>"
+            ' "$CI_SHELL" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CI_SHELL: ${{ steps.nix-shell.outputs.CI_SHELL_DRV }}
+
+      - name: Run tests
+        run: |
+          nix-shell \
+            -I "nixpkgs=$TAR_DIR/tools/nix/pkgs.nix" \
+            --pure --keep TAR_DIR --keep FLAKY_TESTS \
+            ${{ inputs.coverage && '--keep NODE_V8_COVERAGE' || '' }} \
+            --keep SCCACHE_GHA_ENABLED --keep ACTIONS_CACHE_SERVICE_V2 --keep ACTIONS_RESULTS_URL --keep ACTIONS_RUNTIME_TOKEN \
+            --run '
+              make -C "$TAR_DIR" ${{ inputs.coverage && 'test-cov' || 'test-ci' }} -j4 V=1 \
+                TEST_CI_ARGS="-p actions --measure-flakiness 9 --skip-tests=$CI_SKIP_TESTS"
+            ' "$CI_SHELL"
+        env:
+          CI_SHELL: ${{ steps.nix-shell.outputs.CI_SHELL_DRV }}
+          NODE_V8_COVERAGE: coverage/tmp
+
+      - name: Report JS coverage
+        if: inputs.coverage
+        working-directory: ${{ env.TAR_DIR }}
+        run: npx c8 report --check-coverage
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+
+      - name: Report C++ coverage
+        if: inputs.coverage
+        working-directory: ${{ env.TAR_DIR }}
+        run: |
+          nix-shell \
+            -I "nixpkgs=$TAR_DIR/tools/nix/pkgs.nix" \
+            --pure --keep TAR_DIR \
+            --keep SCCACHE_GHA_ENABLED --keep ACTIONS_CACHE_SERVICE_V2 --keep ACTIONS_RESULTS_URL --keep ACTIONS_RUNTIME_TOKEN \
+            --run '
+              gcovr --object-directory=out -v --filter src --xml -o ./coverage/coverage-cxx.xml --root="$TAR_DIR"
+            ' "$CI_SHELL"
+        env:
+          CI_SHELL: ${{ steps.nix-shell.outputs.CI_SHELL_DRV }}
+
+      # Clean temporary output from gcov and c8, so that it's not uploaded:
+      - name: Clean coverage tmp files
+        if: inputs.coverage
+        run: rm -rf "$TAR_DIR/coverage/tmp"
+
+      - name: Upload coverage data
+        if: inputs.coverage
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        with:
+          working-directory: ${{ env.TAR_DIR }}
+          directory: ${{ env.TAR_DIR }}/coverage

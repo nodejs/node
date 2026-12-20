@@ -316,6 +316,17 @@ class RetryHandler {
   }
 
   static [kRetryHandlerDefaultRetry] (err, { state, opts }, cb) {
+    // A malformed (undefined/null/non-object) error must not crash the process
+    // (an unhandled 'error' event on the Client), nor trigger an endless retry
+    // (a falsy error is treated by shouldRetry as "retry"). Normalize it to a
+    // terminal error so it is surfaced downstream instead of throwing while
+    // destructuring below.
+    if (typeof err !== 'object' || err === null) {
+      // `||` (not `??`) so any falsy value (undefined, null, false, 0, '') is
+      // replaced by a terminal error rather than retrying forever.
+      cb(err || new RequestAbortedError())
+      return
+    }
     const { statusCode, code, headers } = err
     const { method, retryOptions } = opts
     const {
@@ -678,7 +689,7 @@ function isReplacedHeader (key, etag) {
 function buildResumeHeaders (headers, range, etag) {
   if (Array.isArray(headers) || (headers && typeof headers === 'object' && hasSafeIterator(headers))) {
     const ret = []
-    if (Array.isArray(headers)) {
+    if (Array.isArray(headers) && (headers.length === 0 || !Array.isArray(headers[0]))) {
       for (let i = 0; i < headers.length; i += 2) {
         if (!isReplacedHeader(headers[i], etag)) {
           ret.push(headers[i], headers[i + 1])

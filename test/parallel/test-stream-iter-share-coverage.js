@@ -72,9 +72,10 @@ async function testAsyncIteratorThrow() {
   const iter = consumer[Symbol.asyncIterator]();
   const first = await iter.next();
   assert.strictEqual(first.done, false);
-  const result = await iter.throw(new Error('test-throw'));
-  assert.strictEqual(result.done, true);
+  const error = new Error('test-throw');
+  await assert.rejects(iter.throw(error), error);
   assert.strictEqual(shared.consumerCount, 0);
+  assert.strictEqual((await iter.next()).done, true);
 }
 
 // Sync consumer iterator throw()
@@ -84,9 +85,10 @@ async function testSyncIteratorThrow() {
   const iter = consumer[Symbol.iterator]();
   const first = iter.next();
   assert.strictEqual(first.done, false);
-  const result = iter.throw(new Error('test-throw'));
-  assert.strictEqual(result.done, true);
+  const error = new Error('test-throw');
+  assert.throws(() => iter.throw(error), (e) => e === error);
   assert.strictEqual(shared.consumerCount, 0);
+  assert.strictEqual(iter.next().done, true);
 }
 
 async function testCompletedSyncConsumerStaysCompleted() {

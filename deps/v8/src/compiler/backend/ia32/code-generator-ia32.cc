@@ -1081,10 +1081,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
 
       DCHECK(v8_flags.verify_write_barriers);
-      auto ool = zone()->New<OutOfLineVerifySkippedWriteBarrier>(
-          this, object, value, scratch);
-      __ JumpIfNotSmi(value, ool->entry());
-      __ bind(ool->exit());
+      if (CheckSmiField::decode(instr->opcode())) {
+        Condition is_smi = __ CheckSmi(value);
+        __ Check(is_smi, AbortReason::kTaggedSignedNotSmi);
+      } else {
+        auto ool = zone()->New<OutOfLineVerifySkippedWriteBarrier>(
+            this, object, value, scratch);
+        __ JumpIfNotSmi(value, ool->entry());
+        __ bind(ool->exit());
+      }
 
       if (arch_opcode == kArchStoreSkippedWriteBarrier ||
           AtomicMemoryOrderField::decode(instr->opcode()) ==
@@ -4212,19 +4217,11 @@ void CodeGenerator::AssembleConstructFrame() {
     Label done;
 
     // If the frame is bigger than the stack, we throw the stack overflow
-    // exception unconditionally. Thereby we can avoid the integer overflow
-    // check in the condition code.
+    // exception unconditionally. Otherwise check that at least {stack_space}
+    // bytes remain between {esp} and the real stack limit without 32-bit
+    // underflow.
     if (stack_space < static_cast<size_t>(v8_flags.stack_size) * KB) {
-      if (stack_space == 0) {
-        __ CompareStackLimit(esp, StackLimitKind::kRealStackLimit);
-      } else {
-        Register scratch = esi;
-        __ push(scratch);
-        __ mov(scratch, esp);
-        __ sub(scratch, Immediate(static_cast<int32_t>(stack_space)));
-        __ CompareStackLimit(scratch, StackLimitKind::kRealStackLimit);
-        __ pop(scratch);
-      }
+      __ CompareRealStackLimit(static_cast<uint32_t>(stack_space));
       __ j(above_equal, &done, Label::kNear);
     }
 

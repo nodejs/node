@@ -334,8 +334,7 @@ void Builtins::Generate_JSConstructStubGeneric(MacroAssembler* masm) {
   // on-stack receiver as the result.
   __ Bind(&use_receiver);
   __ Peek(x0, 0 * kSystemPointerSize);
-  __ CompareRoot(x0, RootIndex::kTdzHoleValue);
-  __ B(eq, &do_throw);
+  __ JumpIfRoot(x0, RootIndex::kTdzHoleValue, &do_throw);
 
   __ Bind(&leave_and_return);
   // Restore arguments count from the frame.
@@ -1905,8 +1904,7 @@ void Builtins::Generate_InterpreterPushArgsThenFastConstructFunction(
   __ Bind(&use_receiver);
   __ Ldr(x0,
          MemOperand(fp, FastConstructFrameConstants::kImplicitReceiverOffset));
-  __ CompareRoot(x0, RootIndex::kTdzHoleValue);
-  __ B(eq, &do_throw);
+  __ JumpIfRoot(x0, RootIndex::kTdzHoleValue, &do_throw);
 
   __ Bind(&leave_and_return);
   // Leave construct frame.
@@ -2230,10 +2228,7 @@ void OnStackReplacement(MacroAssembler* masm, OsrSourceTier source,
                         Register expected_param_count) {
   Label jump_to_optimized_code;
   {
-    // If maybe_target_code is not null, no need to call into runtime. A
-    // precondition here is: if maybe_target_code is an InstructionStream
-    // object, it must NOT be marked_for_deoptimization (callers must ensure
-    // this).
+    // If maybe_target_code is not null, no need to call into runtime.
     __ CompareTaggedAndBranch(maybe_target_code, Smi::zero(), ne,
                               &jump_to_optimized_code);
   }
@@ -2274,6 +2269,17 @@ void OnStackReplacement(MacroAssembler* masm, OsrSourceTier source,
     }
 
     __ Bind(&next);
+  }
+
+  // The code may have been marked for deoptimization since the caller loaded
+  // it, e.g. by a GC during the budget interrupt. Return to the caller in that
+  // case. There are no further runtime calls between here and OSR entry.
+  {
+    Label not_marked;
+    __ Ldr(scratch.W(), FieldMemOperand(maybe_target_code, Code::kFlagsOffset));
+    __ Tbz(scratch.W(), Code::kMarkedForDeoptimizationBit, &not_marked);
+    __ Ret();
+    __ Bind(&not_marked);
   }
 
   if (source == OsrSourceTier::kInterpreter) {
@@ -5734,6 +5740,8 @@ void Builtins::Generate_DeoptimizationEntry_LazyAfterFastCall(
   __ PopAll(kCalleeSaveRegisters);
   __ PopAll(kCalleeSaveFPRegisters);
   __ LeaveFrame(StackFrame::INTERNAL);
+  __ TailCallBuiltin(Builtin::kDeoptimizationEntry_Lazy);
+
   __ bind(&no_exception);
   // Deoptimization expects that the return value of the API call is in the
   // return register. As we only allow deoptimization if the return type is

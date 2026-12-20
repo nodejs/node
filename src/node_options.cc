@@ -655,6 +655,27 @@ void Parse(
     args, exec_args, v8_args, options, required_env_settings, errors);
 }
 
+size_t GetNodeOptionsEnd(const StringVector& args) {
+  // The bare config file flags take no value. Spell them out the way the
+  // config file reader does before the real parse, otherwise the parser would
+  // consume the next argument as the path.
+  StringVector remaining;
+  remaining.reserve(args.size());
+  for (const std::string& arg : args) {
+    remaining.push_back(IsBareConfigFileFlag(arg) ? DefaultConfigFileArg()
+                                                  : arg);
+  }
+
+  // Any errors are reported by the real parse later on.
+  PerProcessOptions options;
+  StringVector v8_args;
+  StringVector errors;
+  Parse(&remaining, nullptr, &v8_args, &options, kDisallowedInEnvvar, &errors);
+
+  // `remaining` is left with the program name and the unparsed arguments.
+  return args.size() - remaining.size() + 1;
+}
+
 // XXX: If you add an option here, please also add it to doc/node.1 and
 // doc/api/cli.md
 // TODO(addaleax): Make that unnecessary.
@@ -819,6 +840,14 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             BOOL_FIELD(experimental_vfs),
             kAllowedInEnvvar,
             true);
+  AddOption("--experimental-jsonc",
+            "experimental node:formats/jsonc module",
+            BOOL_FIELD(experimental_jsonc),
+            kAllowedInEnvvar);
+  AddOption("--experimental-yaml",
+            "experimental node:formats/yaml module",
+            BOOL_FIELD(experimental_yaml),
+            kAllowedInEnvvar);
   // Choosing the entry point is the command line's alone: an environment
   // variable must not be able to redirect what a `node <args>` invocation runs,
   // so this is rejected in NODE_OPTIONS. The source and whether to run from it
@@ -867,6 +896,10 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             BOOL_FIELD(experimental_import_text),
             kAllowedInEnvvar,
             true);
+  AddOption("--experimental-logger",
+            "experimental node:logger module",
+            BOOL_FIELD(experimental_logger),
+            kAllowedInEnvvar);
   AddOption("--experimental-import-meta-resolve",
             "experimental ES Module import.meta.resolve() parentURL support",
             BOOL_FIELD(experimental_import_meta_resolve),
@@ -1508,6 +1541,11 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
   AddAlias("-i", "--interactive");
 
   AddOption("--napi-modules", "", NoOp{}, kAllowedInEnvvar);
+
+  AddOption("--tls-groups",
+            "set the default TLS key exchange group list (default: auto)",
+            &EnvironmentOptions::tls_groups,
+            kAllowedInEnvvar);
 
   AddOption("--tls-keylog",
             "log TLS decryption keys to named file for traffic analysis",

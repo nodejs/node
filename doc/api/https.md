@@ -147,7 +147,7 @@ See [`http.Server`][] for more information.
 <!-- YAML
 added: v0.1.90
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67851
     description: Added the `options` argument with the `timeout` option.
 -->

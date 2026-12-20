@@ -87,6 +87,12 @@ static void InitConfig(Local<Object> target,
   READONLY_FALSE_PROPERTY(target, "hasInspector");
 #endif
 
+#if HAVE_YAML
+  READONLY_TRUE_PROPERTY(target, "hasYAML");
+#else
+  READONLY_FALSE_PROPERTY(target, "hasYAML");
+#endif
+
 // configure --no-browser-globals
 #ifdef NODE_NO_BROWSER_GLOBALS
   READONLY_TRUE_PROPERTY(target, "noBrowserGlobals");

@@ -20,9 +20,6 @@ namespace crypto {
 // Node.js doesn't, so pin the max to what we do support.
 constexpr int kMaxSupportedVersion = TLS1_3_VERSION;
 
-void GetRootCertificates(
-    const v8::FunctionCallbackInfo<v8::Value>& args);
-
 X509_STORE* NewRootCertStore(Environment* env);
 
 X509_STORE* GetOrCreateRootCertStore(Environment* env);
@@ -58,12 +55,13 @@ class SecureContext final : public BaseObject {
       Environment* env);
   static void Initialize(Environment* env, v8::Local<v8::Object> target);
   static void RegisterExternalReferences(ExternalReferenceRegistry* registry);
-  static SecureContext* Create(Environment* env);
 
   const ncrypto::SSLCtxPointer& ctx() const { return ctx_; }
   // True if CA certificates were added with addCACert(), as opposed to the
   // context relying on the default root store.
   bool has_own_ca() const { return has_own_ca_; }
+  // True if a CRL was added with addCRL().
+  bool has_own_crl() const { return has_own_crl_; }
   const std::string& session_id_context() const { return session_id_context_; }
 
   // Non-const ctx() that allows for non-default initialization of
@@ -98,18 +96,27 @@ class SecureContext final : public BaseObject {
   void SetNewSessionCallback(NewSessionCb cb);
   void SetSelectSNIContextCallback(SelectSNIContextCb cb);
 
-  inline const ncrypto::X509Pointer& issuer() const { return issuer_; }
-  inline const ncrypto::X509Pointer& cert() const { return cert_; }
-
   v8::Maybe<void> AddCert(Environment* env, ncrypto::BIOPointer&& bio);
   v8::Maybe<void> SetCRL(Environment* env, const ncrypto::BIOPointer& bio);
-  v8::Maybe<void> UseKey(Environment* env, const KeyObjectData& key);
 
   void SetCACert(const ncrypto::BIOPointer& bio);
   void SetRootCerts();
 
   void SetX509StoreFlag(unsigned long flags);  // NOLINT(runtime/int)
   X509_STORE* GetCertStoreOwnedByThisSecureContext();
+
+#ifdef OPENSSL_IS_BORINGSSL
+  bool AddVerifyCRLs(SSL* ssl) const;
+  static void ClearVerifyCRLs(SSL* ssl);
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  // Returns a trust store made of the certificates and CRLs of `source`, the
+  // trust store of `trust`, and the CRLs of this context. The store is cached
+  // until `source`, `trust` or this context change. Returns nullptr on
+  // failure.
+  X509_STORE* GetStoreWithCRLs(X509_STORE* source, const SecureContext* trust);
+#else
+#error "Unsupported crypto backend"
+#endif
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(SecureContext)
@@ -133,6 +140,7 @@ class SecureContext final : public BaseObject {
   static void SetKey(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetCert(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void AddCACert(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void UseOwnCA(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetAllowPartialTrustChain(
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void AddCRL(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -190,6 +198,21 @@ class SecureContext final : public BaseObject {
   // Non-owning cache for SSL_CTX_get_cert_store(ctx_.get())
   X509_STORE* own_cert_store_cache_ = nullptr;
   bool has_own_ca_ = false;
+  bool has_own_crl_ = false;
+#ifdef OPENSSL_IS_BORINGSSL
+  // BoringSSL stores do not expose CRLs for enumeration.
+  bssl::UniquePtr<STACK_OF(X509_CRL)> own_crls_;
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  uint64_t cert_store_generation_ = 0;
+  // Cache for GetStoreWithCRLs(). `crl_store_source_` holds a reference so
+  // that its address cannot be reused while it is part of the cache key.
+  ncrypto::DeleteFnPtr<X509_STORE, X509_STORE_free> crl_store_;
+  ncrypto::DeleteFnPtr<X509_STORE, X509_STORE_free> crl_store_source_;
+  uint64_t crl_store_source_generation_ = 0;
+  uint64_t crl_store_generation_ = 0;
+#else
+#error "Unsupported crypto backend"
+#endif
   std::string session_id_context_;
 
   unsigned char ticket_key_name_[16];

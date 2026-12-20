@@ -7,7 +7,7 @@ const {
   ClientClosedError,
   InvalidArgumentError
 } = require('../core/errors')
-const { kDestroy, kClose, kClosed, kDestroyed, kDispatch } = require('../core/symbols')
+const { kDestroy, kClose, kClosed, kDestroyed, kDispatch, kConnected, kHasConnectedClient } = require('../core/symbols')
 const { defaultWebSocketMaxFragments, defaultWebSocketMaxPayloadSize } = require('../core/constants')
 
 const kOnDestroyed = Symbol('onDestroyed')
@@ -64,6 +64,15 @@ class DispatcherBase extends Dispatcher {
   /** @returns {boolean} */
   get closed () {
     return this[kClosed]
+  }
+
+  /**
+   * Whether at least one client is connected. Dispatchers that hold more than
+   * one client can answer this without counting all of them.
+   * @returns {boolean}
+   */
+  get [kHasConnectedClient] () {
+    return this[kConnected] > 0
   }
 
   close (callback) {

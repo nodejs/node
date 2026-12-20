@@ -220,3 +220,36 @@ class TestWritable extends Writable {
   writer.write(new Uint8Array([1, 2, 3])).then(common.mustCall());
   writer.write(new Uint8Array([4, 5, 6])).then(common.mustCall());
 }
+
+{
+  // Test that chunks are not dropped and backpressure is still applied when
+  // writableNeedDrain is already true before writing through the adapter.
+  const chunks = [];
+  let drained = false;
+  const writable = new Writable({
+    highWaterMark: 1,
+    write(chunk, encoding, callback) {
+      chunks.push(chunk.toString());
+      setImmediate(callback);
+    },
+  });
+
+  writable.on('drain', () => {
+    drained = true;
+  });
+
+  assert.strictEqual(writable.write('a'), false);
+  assert.strictEqual(writable.writableNeedDrain, true);
+
+  const writer = Writable.toWeb(writable).getWriter();
+  writer.write('b').then(() => {
+    assert.strictEqual(drained, true);
+    assert.strictEqual(writable.writableNeedDrain, false);
+    return Promise.all([
+      writer.write('c'),
+      writer.close(),
+    ]);
+  }).then(common.mustCall(() => {
+    assert.deepStrictEqual(chunks, ['a', 'b', 'c']);
+  }));
+}

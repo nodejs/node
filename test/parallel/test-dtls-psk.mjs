@@ -108,10 +108,23 @@ for (const versions of VERSIONS) {
   await endpoint.close();
 }
 
+// The server side of a refused identity. A DTLS 1.2 server is asked for the
+// key after the cookie exchange, so it has announced a session, which fails.
+// A DTLS 1.3 server is asked about the first ClientHello, before the cookie
+// exchange, and refuses it before there is a session to announce.
+function onRefusedIdentity(versions) {
+  if (versions === V13) return mustNotCall();
+  return mustCall((session) => {
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, /psk identity not found/);
+    });
+  });
+}
+
 // An identity the server does not know fails closed rather than negotiating
 // with an empty key.
 for (const versions of VERSIONS) {
-  const endpoint = listen(() => {}, {
+  const endpoint = listen(onRefusedIdentity(versions), {
     psk: { 'known': KEY }, host: HOST, port: 0, ...versions,
   });
 
@@ -119,6 +132,7 @@ for (const versions of VERSIONS) {
     psk: { identity: 'unknown', key: KEY }, ...versions,
   });
   await assert.rejects(client.opened, { name: 'Error' });
+  await assert.rejects(client.closed, { name: 'Error' });
 
   await endpoint.close();
 }
@@ -137,7 +151,8 @@ for (const versions of VERSIONS) {
 // its default here and covered by test-dtls-handshake-timeout.mjs; the short
 // wait below is only to observe the stall, not to wait one out.
 {
-  const endpoint = listen(() => {}, {
+  const serverSession = Promise.withResolvers();
+  const endpoint = listen(mustCall(serverSession.resolve), {
     psk: { 'device-42': KEY }, host: HOST, port: 0, ...V12,
   });
 
@@ -152,8 +167,15 @@ for (const versions of VERSIONS) {
   ]);
   assert.strictEqual(outcome, stalled);
 
+  // The server's side stalled too, and closing the endpoint tears it down
+  // unopened.
+  const session = await serverSession.promise;
+  const torndown = assert.rejects(session.opened,
+                                  /before the handshake completed/);
   client.destroy();
   await endpoint.close();
+  await torndown;
+  await session.closed;
 }
 
 // Under DTLS 1.3 it fails at once: the client's ClientHello carries a binder
@@ -167,13 +189,14 @@ for (const versions of VERSIONS) {
     psk: { identity: 'device-42', key: OTHER }, ...V13,
   });
   await assert.rejects(client.opened, /decrypt error/);
+  await assert.rejects(client.closed, /decrypt error/);
 
   await endpoint.close();
 }
 
 // A callback returning nothing is a refusal, not an error.
 for (const versions of VERSIONS) {
-  const endpoint = listen(() => {}, {
+  const endpoint = listen(onRefusedIdentity(versions), {
     psk: mustCall(() => undefined), host: HOST, port: 0, ...versions,
   });
 
@@ -181,6 +204,7 @@ for (const versions of VERSIONS) {
     psk: { identity: 'anyone', key: KEY }, ...versions,
   });
   await assert.rejects(client.opened, { name: 'Error' });
+  await assert.rejects(client.closed, { name: 'Error' });
 
   await endpoint.close();
 }
@@ -333,6 +357,7 @@ for (const [versions, hint, calls] of [
     psk: { identity: 'device-42', key: KEY }, ...versions,
   });
   await assert.rejects(client.opened, { name: 'Error' });
+  await assert.rejects(client.closed, { name: 'Error' });
 
   // The user's own error, not something wrapped around it.
   assert.strictEqual(await seen.promise, thrown);
@@ -365,6 +390,7 @@ for (const [versions, hint, calls] of [
     psk: { identity: 'throws', key: KEY }, ...V13,
   });
   await assert.rejects(failing.opened, { name: 'Error' });
+  await assert.rejects(failing.closed, { name: 'Error' });
   assert.strictEqual(await reported.promise, thrown);
 
   const working = open(endpoint, {
@@ -420,6 +446,25 @@ for (const [versions, hint, calls] of [
                 { code: 'ERR_MISSING_ARGS' });
 }
 
+// The server side of a client whose psk callback fails. A DTLS 1.2 client is
+// asked for its key once the server's first flight arrives, by when the
+// server has announced a session; the client's failure reaches that session
+// as a handshake_failure alert, which is waited for so that the session is
+// not torn down by closing the server instead. A DTLS 1.3 client offers its
+// key in its first ClientHello, so it fails before the server sees anything.
+const serverFailures = [];
+function onClientCallbackFailure(versions, count) {
+  if (versions === V13) return mustNotCall();
+  return mustCall((session) => {
+    const failed = Promise.withResolvers();
+    serverFailures.push(failed.promise);
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, /alert handshake failure/);
+      failed.resolve();
+    });
+  }, count);
+}
+
 // A client callback may return an object whose properties are accessors, or a
 // Proxy. Reading identity and key therefore runs user code that can throw,
 // inside the binding, inside the handshake.
@@ -429,7 +474,7 @@ for (const [versions, hint, calls] of [
 // it threw, and the TryCatch was left to unwind with the exception still
 // caught on the way back into OpenSSL.
 for (const versions of VERSIONS) {
-  const server = listen(() => {}, {
+  const server = listen(onClientCallbackFailure(versions, 3), {
     host: HOST, port: 0, psk: { 'id-1': KEY }, ...versions,
   });
 
@@ -456,21 +501,21 @@ for (const versions of VERSIONS) {
     });
 
     // A DTLS 1.2 client is asked for its key once the server's first flight
-    // arrives, so onerror is attached in time to hear about it. A DTLS 1.3
-    // client offers its key in its first ClientHello, which connect() builds
-    // before returning, so there only opened can carry the error.
-    if (versions === V12) {
-      const seen = Promise.withResolvers();
-      client.onerror = (error) => seen.resolve(error);
+    // arrives. A DTLS 1.3 client offers its key in its first ClientHello,
+    // which is built on the tick after connect() returns, so an onerror set
+    // here hears of the error under either version.
+    const seen = Promise.withResolvers();
+    client.onerror = (error) => seen.resolve(error);
 
-      const error = await seen.promise;
-      // The caller's own error, not "error:0A0000DF:SSL routines".
-      assert.strictEqual(error.message, expected);
-    }
+    const error = await seen.promise;
+    // The caller's own error, not "error:0A0000DF:SSL routines".
+    assert.strictEqual(error.message, expected);
 
     await assert.rejects(client.opened, { message: expected });
+    await assert.rejects(client.closed, { message: expected });
   }
 
+  await Promise.all(serverFailures);
   await server.close();
 }
 
@@ -518,7 +563,21 @@ for (const versions of VERSIONS) {
   const key = fixtures.readKey('agent1-key.pem').toString();
   const other = Buffer.from('fedcba9876543210');
 
-  const server = listen(() => {}, {
+  // The first session is the accepted one. The refused one fails: under
+  // DTLS 1.2 on the server's own PSK lookup, and under DTLS 1.3, where the
+  // server falls back to its certificate, on the alert from a client that
+  // cannot verify it. That alert is waited for, so that the session is not
+  // torn down by closing the server instead.
+  const refusedOnServer = Promise.withResolvers();
+  let sessions = 0;
+  const server = listen(mustCall((session) => {
+    if (++sessions === 1) return;
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, versions === V12 ?
+        /psk identity not found/ : /alert unknown ca/);
+      refusedOnServer.resolve();
+    });
+  }, 2), {
     host: HOST,
     port: 0,
     cert,
@@ -542,7 +601,9 @@ for (const versions of VERSIONS) {
     ...versions,
   });
   await assert.rejects(refused.opened, { name: 'Error' });
+  await assert.rejects(refused.closed, { name: 'Error' });
 
+  await refusedOnServer.promise;
   await server.close();
 }
 
@@ -553,7 +614,7 @@ for (const versions of VERSIONS) {
 // "error:0A0000DF:SSL routines::psk identity not found" -- the same string
 // for all of them, naming nothing the caller had done.
 for (const [versions, ciphers] of [[V12, PSK_CIPHER], [V13, undefined]]) {
-  const server = listen(() => {}, {
+  const server = listen(onClientCallbackFailure(versions, 6), {
     psk: () => ({ key: KEY }),
     pskIdentityHint: 'hint',
     host: HOST,
@@ -583,8 +644,10 @@ for (const [versions, ciphers] of [[V12, PSK_CIPHER], [V13, undefined]]) {
     assert.match(error.message, expected);
     // Not the opaque OpenSSL failure these all used to produce.
     assert.doesNotMatch(error.message, /psk identity not found/);
+    await assert.rejects(session.closed, (e) => e === error);
     session.destroy();
   }
 
+  await Promise.all(serverFailures);
   await server.close();
 }

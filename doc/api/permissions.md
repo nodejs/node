@@ -68,7 +68,7 @@ restricted (the listener for SIGUSR1 won't be created).
 ```console
 $ node --permission index.js
 
-Error: Access to this API has been restricted
+Error: Access to this API has been restricted. Use --allow-fs-read to manage permissions.
     at node:internal/main/run_main_module:23:47 {
   code: 'ERR_ACCESS_DENIED',
   permission: 'FileSystemRead',
@@ -86,6 +86,13 @@ when using permission model, use the [`--allow-addons`][]
 flag. For WASI, use the [`--allow-wasi`][] flag. For FFI, use the
 [`--allow-ffi`][] flag. The [`node:ffi`](ffi.md) module is only available in
 builds with FFI support.
+
+Unix domain sockets and Windows named pipes are governed by the network
+permission. Binding, listening on, or connecting to them through `node:net`
+requires [`--allow-net`][] and is not checked against [`--allow-fs-read`][] or
+[`--allow-fs-write`][], even though a Unix domain socket is created as a file
+system entry. Granting [`--allow-net`][] therefore allows creating sockets and
+connecting to local services at any path the operating system permits.
 
 To allow use of OpenSSL STORE loaders, for example to load a private key
 from a {URL} passed to [`crypto.createPrivateKey()`][], use the
@@ -130,6 +137,10 @@ revoke access to resources that are already open, such as file descriptors,
 network sockets, child processes, or worker threads. Applications are
 responsible for closing or terminating those resources when they are no longer
 needed.
+
+A `worker_threads.Worker` created after a permission was dropped, without
+the `execArgv` option, does not get that permission back from the flags it
+inherits. Workers created before the permission was dropped are not affected.
 
 You can only drop the exact resource that was explicitly granted. The
 reference passed to `drop()` must match the original grant. If a permission
@@ -289,6 +300,17 @@ both to the top-level `node:fs` functions and to the equivalent
 
 In [audit mode](#audit-mode), these operations are not disabled and run normally. No
 diagnostics channel message is published for them.
+
+Creating symbolic links with `fs.symlink()`, `fs.symlinkSync()`, or
+`fsPromises.symlink()` fails with `ERR_ACCESS_DENIED` unless both
+`--allow-fs-read=*` and `--allow-fs-write=*` are granted, because a symbolic
+link can point outside the granted paths. Granting a specific directory to both
+flags is not enough. `fs.symlinkSync()` throws the error, `fs.symlink()` passes
+it to its callback, and `fsPromises.symlink()` rejects with it.
+
+In [audit mode](#audit-mode), this restriction does not apply and symbolic links
+can be created. Accesses outside the granted paths are reported through the
+diagnostics channel instead.
 
 #### Environment variable permissions
 
@@ -489,7 +511,9 @@ There are constraints you need to know before using this system:
   passed to the parent. Setting `execArgv` explicitly, including
   `execArgv: []`, replaces the inherited flags. The worker then does not keep
   the parent's Permission Model grants unless those flags are listed again in
-  `execArgv`. That difference is intended, not a bypass.
+  `execArgv`. That difference is intended, not a bypass. Permissions that the
+  parent dropped with [`permission.drop()`][] before creating a default worker
+  are dropped in the worker as well.
 * When using the Permission Model the following features will be restricted:
   * Native modules
   * Network
@@ -557,6 +581,16 @@ Developers relying on --permission to sandbox untrusted code should be aware tha
   permission model enabled, you must ensure that no paths to which access has
   been granted contain relative symbolic links.
 
+* [`fs.watch()`][] resolves the path to its canonical form when the watch
+  starts, and throws `ERR_ACCESS_DENIED` if that path is not within the paths
+  that access has been granted to, for example when a symbolic link in a
+  granted directory points outside of it. On macOS, `/var`, `/tmp` and `/etc`
+  are treated as their `/private` counterparts; no other symbolic link is
+  followed outside of the granted paths. On POSIX systems, a `..` that follows
+  a symbolic link is resolved by following the link, so the resulting path is
+  checked against the granted paths. On Windows, `..` is collapsed lexically
+  first.
+
 [Security Policy]: https://github.com/nodejs/node/blob/main/SECURITY.md
 [URI filenames]: https://www.sqlite.org/uri.html
 [`--allow-addons`]: cli.md#--allow-addons
@@ -578,6 +612,7 @@ Developers relying on --permission to sandbox untrusted code should be aware tha
 [`--permission`]: cli.md#--permission
 [`--use-env-proxy`]: cli.md#--use-env-proxy
 [`crypto.createPrivateKey()`]: crypto.md#cryptocreateprivatekeykey
+[`fs.watch()`]: fs.md#fswatchfilename-options-listener
 [`npx`]: https://docs.npmjs.com/cli/commands/npx
 [`permission.drop()`]: process.md#processpermissiondropscope-reference
 [`permission.has()`]: process.md#processpermissionhasscope-reference

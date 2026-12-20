@@ -2338,6 +2338,17 @@ specific purpose. It is only used in the [WHATWG URL API][] support in the
 [`fs`][] module (which only accepts URLs with `'file'` scheme), but may be used
 in other Node.js APIs as well in the future.
 
+<a id="ERR_INVALID_YAML"></a>
+
+### `ERR_INVALID_YAML`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+The input passed to [`yaml.parse()`][] is not valid YAML. The message names
+the problem and its line and column.
+
 <a id="ERR_IPC_CHANNEL_CLOSED"></a>
 
 ### `ERR_IPC_CHANNEL_CLOSED`
@@ -2549,6 +2560,17 @@ building a startup snapshot.
 
 An attempt was made to use crypto features while Node.js was not compiled with
 OpenSSL crypto support.
+
+<a id="ERR_NO_FORMAT_SUPPORT"></a>
+
+### `ERR_NO_FORMAT_SUPPORT`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+An attempt was made to use a [`node:formats/*`][] module, but Node.js was not
+compiled with support for that format.
 
 <a id="ERR_NO_ICU"></a>
 
@@ -4554,7 +4576,7 @@ Used when a given value is out of the accepted range.
 ### `ERR_VM_MODULE_CANNOT_CREATE_CACHED_DATA`
 
 <!-- YAML
-removed: REPLACEME
+removed: v27.0.0-alpha.0.3.0
 -->
 
 Cached data cannot be created for modules which have already been evaluated.
@@ -4896,6 +4918,7 @@ An error occurred trying to allocate memory. This should never happen.
 [`new URL(input)`]: url.md#new-urlinput-base
 [`new URLPattern(input)`]: url.md#new-urlpatternstring-baseurl-options
 [`new URLSearchParams(iterable)`]: url.md#new-urlsearchparamsiterable
+[`node:formats/*`]: formats.md
 [`node:sqlite`]: sqlite.md
 [`package.json`]: packages.md#nodejs-packagejson-field-definitions
 [`postMessage()`]: worker_threads.md#portpostmessagevalue-transferlist
@@ -4920,6 +4943,7 @@ An error occurred trying to allocate memory. This should never happen.
 [`util.parseArgs()`]: util.md#utilparseargsconfig
 [`v8.startupSnapshot.setDeserializeMainFunction()`]: v8.md#v8startupsnapshotsetdeserializemainfunctioncallback-data
 [`vfs.mount()`]: vfs.md#vfsmount
+[`yaml.parse()`]: formats.md#yamlparseinput-options
 [`zlib`]: zlib.md
 [crypto digest algorithm]: crypto.md#cryptogethashes
 [debugger]: debugger.md

@@ -2939,8 +2939,11 @@ changes:
     frames retained by undrained streams, and unacknowledged `PING` and
     `SETTINGS` frames are all counted towards the current limit. When the limit
     is exceeded the session stops reading from the socket (applying
-    backpressure) until the application consumes the queued data. **Default:**
-    `10`.
+    backpressure) until the application consumes the queued data.
+    `stream.read(n)` can stall the whole session, including its other streams,
+    when the data it waits for — plus per-chunk overhead and data retained by
+    other streams — reaches `maxSessionMemory`.
+    **Default:** `10`.
   * `maxHeaderListPairs` {number} Sets the maximum number of header entries.
     This is similar to [`server.maxHeadersCount`][] or
     [`request.maxHeadersCount`][] in the `node:http` module. The minimum value
@@ -3174,8 +3177,11 @@ changes:
     frames retained by undrained streams, and unacknowledged `PING`
     and `SETTINGS` frames are all counted towards the current limit. When the
     limit is exceeded the session stops reading from the socket (applying
-    backpressure) until the application consumes the queued data. **Default:**
-    `10`.
+    backpressure) until the application consumes the queued data.
+    `stream.read(n)` can stall the whole session, including its other streams,
+    when the data it waits for — plus per-chunk overhead and data retained by
+    other streams — reaches `maxSessionMemory`.
+    **Default:** `10`.
   * `maxHeaderListPairs` {number} Sets the maximum number of header entries.
     This is similar to [`server.maxHeadersCount`][] or
     [`request.maxHeadersCount`][] in the `node:http` module. The minimum value
@@ -3374,6 +3380,9 @@ changes:
     informational responses and trailers, queued outbound data across the session
     is excluded from the memory check. Retained headers still count towards the
     limit. This exception does not apply to server push streams.
+    `stream.read(n)` can stall the whole session, including its other streams,
+    when the data it waits for — plus per-chunk overhead and data retained by
+    other streams — reaches `maxSessionMemory`.
     **Default:** `10`.
   * `maxHeaderListPairs` {number} Sets the maximum number of header entries.
     This is similar to [`server.maxHeadersCount`][] or
@@ -4494,7 +4503,7 @@ events, timed out sockets must be handled explicitly.
 #### `request.signal`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 * Type: {AbortSignal}
@@ -4667,7 +4676,7 @@ After this event, no more events will be emitted on the response object.
 #### Event: `'sendingHeaders'`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 Emitted synchronously, exactly once, immediately before the response headers are
@@ -4681,8 +4690,10 @@ The event is reached by every header-flushing path
 ([`response.writeHead()`][], implicit headers from the first
 [`response.write()`][] or [`response.end()`][], and `response.flushHeaders()`),
 so independent middleware can each register a listener without coordinating.
-Listeners run in registration order and must be synchronous; changes deferred
-past an `await` run after the headers are already sent and have no effect.
+Listeners run in registration order. Node.js calls them synchronously and does
+not wait for promises they return. Header and status changes must happen during
+the synchronous part of the listener: work deferred past an `await` runs after
+the headers are already sent, so only synchronous changes take effect.
 
 This is the HTTP/2 counterpart of the HTTP/1
 [`'sendingHeaders'`](http.md#event-sendingheaders) event.
@@ -4749,6 +4760,17 @@ deprecated: v13.0.0
 
 See [`response.socket`][].
 
+#### `response.cork()`
+
+<!-- YAML
+added:
+  - v13.2.0
+  - v12.16.0
+-->
+
+Calls `cork()` on the [`Http2Stream`][] backing the response.
+See [`writable.cork()`][].
+
 #### `response.createPushResponse(headers, callback)`
 
 <!-- YAML
@@ -4774,6 +4796,19 @@ Call [`http2stream.pushStream()`][] with the given headers, and wrap the
 given [`Http2Stream`][] on a newly created `Http2ServerResponse` as the callback
 parameter if successful. When `Http2ServerRequest` is closed, the callback is
 called with an error `ERR_HTTP2_INVALID_STREAM`.
+
+#### `response.destroy([error])`
+
+<!-- YAML
+added: v8.4.0
+-->
+
+* `error` {Error}
+
+Calls `destroy()` on the [`Http2Stream`][] backing the response, passing
+`error` to it if provided.
+
+It does nothing if the response was already destroyed.
 
 #### `response.end([data[, encoding]][, callback])`
 
@@ -4815,6 +4850,17 @@ deprecated:
 
 Boolean value that indicates whether the response has completed. Starts
 as `false`. After [`response.end()`][] executes, the value will be `true`.
+
+#### `response.flushHeaders()`
+
+<!-- YAML
+added: v8.4.0
+-->
+
+Flushes the response headers. If they have not been sent yet, this calls
+[`response.writeHead()`][] with the current `response.statusCode`.
+
+It does nothing if the headers were already sent or the response was closed.
 
 #### `response.getHeader(name)`
 
@@ -5123,6 +5169,30 @@ added: v8.4.0
 
 The [`Http2Stream`][] object backing the response.
 
+#### `response.uncork()`
+
+<!-- YAML
+added:
+  - v13.2.0
+  - v12.16.0
+-->
+
+Calls `uncork()` on the [`Http2Stream`][] backing the response.
+See [`writable.uncork()`][].
+
+#### `response.writableCorked`
+
+<!-- YAML
+added:
+  - v13.2.0
+  - v12.16.0
+-->
+
+* Type: {number}
+
+The [`writable.writableCorked`][] value of the [`Http2Stream`][] backing the
+response.
+
 #### `response.writableEnded`
 
 <!-- YAML
@@ -5134,6 +5204,71 @@ added: v12.9.0
 Is `true` after [`response.end()`][] has been called. This property
 does not indicate whether the data has been flushed, for this use
 [`writable.writableFinished`][] instead.
+
+#### `response.writableFinished`
+
+<!-- YAML
+added:
+  - v14.5.0
+  - v12.18.3
+-->
+
+* Type: {boolean}
+
+The [`writable.writableFinished`][] value of the [`Http2Stream`][] backing the
+response. It can become `true` before the `'finish'` event is emitted on the
+response.
+
+#### `response.writableHighWaterMark`
+
+<!-- YAML
+added:
+  - v14.5.0
+  - v12.18.3
+-->
+
+* Type: {number}
+
+The [`writable.writableHighWaterMark`][] value of the [`Http2Stream`][] backing
+the response.
+
+#### `response.writableLength`
+
+<!-- YAML
+added:
+  - v14.5.0
+  - v12.18.3
+-->
+
+* Type: {number}
+
+The [`writable.writableLength`][] value of the [`Http2Stream`][] backing the
+response: the number of bytes queued to be written.
+
+#### `response.writableNeedDrain`
+
+<!-- YAML
+added:
+  - v26.1.0
+  - v24.16.0
+-->
+
+* Type: {boolean}
+
+The [`writable.writableNeedDrain`][] value of the [`Http2Stream`][] backing the
+response.
+
+#### `response.writableObjectMode`
+
+<!-- YAML
+added:
+  - v26.1.0
+  - v24.16.0
+-->
+
+* Type: {boolean}
+
+Always `false`.
 
 #### `response.write(chunk[, encoding][, callback])`
 
@@ -5502,5 +5637,11 @@ you need to implement any fall-back behavior yourself.
 [`tls.TLSSocket`]: tls.md#class-tlstlssocket
 [`tls.connect()`]: tls.md#tlsconnectoptions-callback
 [`tls.createServer()`]: tls.md#tlscreateserveroptions-secureconnectionlistener
+[`writable.cork()`]: stream.md#writablecork
+[`writable.uncork()`]: stream.md#writableuncork
+[`writable.writableCorked`]: stream.md#writablewritablecorked
 [`writable.writableFinished`]: stream.md#writablewritablefinished
+[`writable.writableHighWaterMark`]: stream.md#writablewritablehighwatermark
+[`writable.writableLength`]: stream.md#writablewritablelength
+[`writable.writableNeedDrain`]: stream.md#writablewritableneeddrain
 [error code]: #error-codes-for-rst_stream-and-goaway

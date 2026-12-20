@@ -1,6 +1,10 @@
 name: Run CodeQL
 
 on:
+  pull_request:
+    paths:
+      - .github/workflows/codeql.yml
+      - tools/nix/check-v8-cache.sh
   schedule:
     - cron: 0 0 * * *
 
@@ -11,7 +15,7 @@ jobs:
   analyze:
     if: github.repository == 'nodejs/node'
     name: Analyze
-    runs-on: ubuntu-slim
+    runs-on: ${{ matrix.language == 'cpp' && 'ubuntu-24.04-arm' || 'ubuntu-slim' }}
     permissions:
       actions: read
       contents: read
@@ -28,17 +32,37 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Nix
+        if: matrix.language == 'cpp'
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877  # v32.1.0
+
+      - name: Check the V8 cache
+        if: matrix.language == 'cpp'
+        id: cache
+        run: ./tools/nix/check-v8-cache.sh >> "$GITHUB_OUTPUT"
+
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866  # v17
+        if: steps.cache.outputs.cached == 'true'
+        with:
+          name: nodejs
+          skipPush: true
+
       # Initializes the CodeQL tools for scanning.
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
           languages: ${{ matrix.language }}
+          # With cached V8, trace the C++ build using its actual compiler flags.
+          # Building V8 from source can time out. On a miss, scan without a build
+          # and let CodeQL infer the compiler flags.
+          build-mode: ${{ steps.cache.outputs.cached == 'true' && 'manual' || 'none' }}
           config-file: ./.github/codeql-config.yml
 
-      - name: Autobuild
-        uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
+      - name: Build Node.js
+        if: steps.cache.outputs.cached == 'true'
+        run: nix-shell -I nixpkgs=tools/nix/pkgs.nix --pure --run 'make build-ci -j4' tools/nix/ci-shell.nix
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934  # v4.39.5
         with:
-          category: /language:${{matrix.language}}
+          category: /language:${{ matrix.language }}${{ matrix.language == 'cpp' && (steps.cache.outputs.cached == 'true' && '/manual' || '/none') || '' }}

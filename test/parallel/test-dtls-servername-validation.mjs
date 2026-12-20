@@ -8,7 +8,7 @@
 // verification still ran but hostname verification was silently skipped --
 // a certificate for any name the CA had signed would be accepted.
 
-import { hasCrypto, mustNotCall, skip } from '../common/index.mjs';
+import { hasCrypto, mustCall, mustNotCall, skip } from '../common/index.mjs';
 import * as fixtures from '../common/fixtures.mjs';
 import assert from 'node:assert';
 import { inspect } from 'node:util';
@@ -31,8 +31,21 @@ const V12 = { minVersion: 'DTLSv1.2', maxVersion: 'DTLSv1.2' };
 const V13 = { minVersion: 'DTLSv1.3', maxVersion: 'DTLSv1.3' };
 
 for (const versions of [V12, V13]) {
-  // agent1's certificate is issued for "agent1" by ca1.
-  const endpoint = listen(() => {}, {
+  // Every session but the second, the one with the right name, fails on the
+  // client's bad_certificate alert. Those are waited for, so that none of
+  // them is torn down by endpoint.close() instead.
+  const failures = [];
+  let sessions = 0;
+  const endpoint = listen(mustCall((session) => {
+    if (++sessions === 2) return;
+    const failed = Promise.withResolvers();
+    failures.push(failed.promise);
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, /alert bad certificate/);
+      failed.resolve();
+    });
+  }, 4), {
+    // agent1's certificate is issued for "agent1" by ca1.
     cert: key('agent1-cert.pem'),
     key: key('agent1-key.pem'),
     host: HOST,
@@ -48,6 +61,7 @@ for (const versions of [V12, V13]) {
       ca: [ca], servername: 'wrong.example', ...versions,
     });
     await assert.rejects(session.opened, { name: 'Error' });
+    await assert.rejects(session.closed, { name: 'Error' });
   }
 
   // The right name is accepted, so the check is not simply refusing everything.
@@ -83,6 +97,7 @@ for (const versions of [V12, V13]) {
     });
     // Verifying 127.0.0.1 against a certificate for "agent1" must fail.
     await assert.rejects(session.opened, { name: 'Error' });
+    await assert.rejects(session.closed, { name: 'Error' });
   }
 
   // Omitting it entirely also falls back to the host.
@@ -91,7 +106,9 @@ for (const versions of [V12, V13]) {
       ca: [ca], servername: undefined, ...versions,
     });
     await assert.rejects(session.opened, { name: 'Error' });
+    await assert.rejects(session.closed, { name: 'Error' });
   }
 
+  await Promise.all(failures);
   await endpoint.close();
 }

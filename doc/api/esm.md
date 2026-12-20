@@ -713,7 +713,7 @@ added:
   - v26.5.0
   - v24.19.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67778
     description: Text modules no longer require the `--experimental-import-text`
                  flag.

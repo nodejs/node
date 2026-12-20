@@ -3651,18 +3651,28 @@ Reduction JSCallReducer::ReduceObjectPrototypeHasOwnProperty(Node* node) {
   // is no observable side effect between the {JSForInNext} and the
   // {JSCall} to Object.prototype.hasOwnProperty.
   //
-  // Also note that it's safe to look through the {JSToObject}, since the
-  // Object.prototype.hasOwnProperty does an implicit ToObject anyway, and
-  // these operations are not observable.
+  // Looking through {JSToObject(receiver)} is only valid when {receiver} is a
+  // JSReceiver; for primitives, {JSToObject} allocates a distinct wrapper.
   if (name->opcode() == IrOpcode::kJSForInNext) {
     JSForInNextNode n(name);
     if (n.Parameters().mode() != ForInMode::kGeneric) {
       Node* object = n.receiver();
       Node* cache_type = n.cache_type();
-      if (object->opcode() == IrOpcode::kJSToObject) {
-        object = NodeProperties::GetValueInput(object, 0);
+      bool check_receiver = false;
+      if (object->opcode() == IrOpcode::kJSToObject &&
+          NodeProperties::GetValueInput(object, 0) == receiver) {
+        if (!NodeProperties::CanBePrimitive(broker(), receiver, effect)) {
+          object = receiver;
+        } else if (ToObjectModeOf(object->op()) == ToObjectMode::kForInOrWith) {
+          object = receiver;
+          check_receiver = true;
+        }
       }
       if (object == receiver) {
+        if (check_receiver) {
+          receiver = effect = graph()->NewNode(simplified()->CheckReceiver(),
+                                               receiver, effect, control);
+        }
         // No need to repeat the map check if we can prove that there's no
         // observable side effect between {effect} and {name].
         if (!NodeProperties::NoObservableSideEffectBetween(effect, name)) {
@@ -4882,8 +4892,15 @@ JSCallReducer::ReduceCallOrConstructWithArrayLikeOrSpreadOfCreateArguments(
   // we can only optimize this in case the {node} was already inlined into
   // some other function (and same for the {arguments_list}).
   CreateArgumentsType const type = CreateArgumentsTypeOf(arguments_list->op());
-  FrameState frame_state =
-      FrameState{NodeProperties::GetFrameStateInput(arguments_list)};
+  Node* const frame_state_node =
+      NodeProperties::GetFrameStateInput(arguments_list);
+  if (frame_state_node->opcode() == IrOpcode::kDeadValue) {
+    // {arguments_list} may still be on the GraphReducer stack while its
+    // FrameState input has already been replaced with DeadValue by
+    // DeadCodeElimination.
+    return NoChange();
+  }
+  FrameState frame_state{frame_state_node};
 
   int formal_parameter_count;
   {
@@ -5345,6 +5362,10 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
     feedback_target = feedback.AsCall().target();
   } else {
     DCHECK_EQ(p.feedback_relation(), CallFeedbackRelation::kReceiver);
+    DCHECK_EQ(feedback.AsCall().call_feedback_content(),
+              CallFeedbackContent::kReceiver);
+    DCHECK(feedback.AsCall().target().has_value() &&
+           feedback.AsCall().target()->map(broker()).is_callable());
     feedback_target = native_context().function_prototype_apply(broker());
   }
 
@@ -5367,6 +5388,9 @@ Reduction JSCallReducer::ReduceJSCall(Node* node) {
     // Try to further reduce the JSCall {node}.
     return Changed(node).FollowedBy(ReduceJSCall(node));
   } else if (feedback_target.has_value() && feedback_target->IsFeedbackCell()) {
+    DCHECK_EQ(p.feedback_relation(), CallFeedbackRelation::kTarget);
+    DCHECK_EQ(feedback.AsCall().call_feedback_content(),
+              CallFeedbackContent::kTarget);
     FeedbackCellRef feedback_cell = feedback_target.value().AsFeedbackCell();
     // TODO(neis): This check seems unnecessary.
     if (feedback_cell.feedback_vector(broker()).has_value()) {
@@ -5969,9 +5993,9 @@ Reduction JSCallReducer::ReduceJSConstruct(Node* node) {
     OptionalHeapObjectRef feedback_target = feedback.AsCall().target();
     if (feedback_target.has_value() && feedback_target->IsAllocationSite()) {
       // The feedback is an AllocationSite, which means we have called the
-      // Array function and collected transition (and pretenuring) feedback
-      // for the resulting arrays.  This has to be kept in sync with the
-      // implementation in Ignition.
+      // Array function and collected transition feedback for the resulting
+      // arrays.  This has to be kept in sync with the implementation in
+      // Ignition.
 
       Node* array_function = jsgraph()->ConstantNoHole(
           native_context().array_function(broker()), broker());

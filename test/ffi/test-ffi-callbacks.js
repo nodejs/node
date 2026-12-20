@@ -146,3 +146,75 @@ test('ffi callbacks drain nextTick and microtasks only from the event loop', {
     uvLib.close();
   }
 });
+
+test('ffi cannot unregister an executing callback', () => {
+  const { lib, functions: symbols } = getLibrary();
+  try {
+    const callback = lib.registerCallback(common.mustCall(() => {
+      assert.throws(() => lib.unregisterCallback(callback), {
+        code: 'ERR_INVALID_STATE',
+      });
+    }));
+
+    symbols.call_void_callback(callback);
+    lib.unregisterCallback(callback);
+  } finally {
+    lib.close();
+  }
+});
+
+test('ffi can unregister an idle callback while another callback is executing', () => {
+  const { lib, functions: symbols } = getLibrary();
+  try {
+    const idle = lib.registerCallback(common.mustNotCall());
+    const active = lib.registerCallback(common.mustCall(() => {
+      lib.unregisterCallback(idle);
+    }));
+
+    symbols.call_void_callback(active);
+    assert.throws(() => lib.refCallback(idle), { code: 'ERR_INVALID_ARG_VALUE' });
+    lib.unregisterCallback(active);
+  } finally {
+    lib.close();
+  }
+});
+
+test('ffi cannot close a library with an executing callback', () => {
+  const { lib, functions: symbols } = getLibrary();
+  try {
+    const callback = lib.registerCallback(common.mustCall(() => {
+      assert.throws(() => lib.close(), { code: 'ERR_INVALID_STATE' });
+      assert.throws(() => {
+        using _ = lib;
+      }, { code: 'ERR_INVALID_STATE' });
+    }));
+
+    symbols.call_void_callback(callback);
+    assert.strictEqual(symbols.add_i32(56, 96), 152);
+  } finally {
+    lib.close();
+  }
+});
+
+test('ffi callback stays active after a nested call returns', () => {
+  const { lib, functions: symbols } = getLibrary();
+  try {
+    const callback = lib.registerCallback(
+      { arguments: ['i32'], return: 'i32' },
+      common.mustCall((isOuterCall) => {
+        if (isOuterCall) {
+          symbols.call_int_callback(callback, 0);
+          // The inner call returned, but the outer call is still active.
+          assert.throws(() => lib.unregisterCallback(callback), {
+            code: 'ERR_INVALID_STATE',
+          });
+        }
+        return 0;
+      }, 2),
+    );
+
+    symbols.call_int_callback(callback, 1);
+  } finally {
+    lib.close();
+  }
+});

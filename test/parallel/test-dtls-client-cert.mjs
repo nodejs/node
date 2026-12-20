@@ -58,7 +58,11 @@ for (const [versions, message] of [
   [V12, /handshake failure/],
   [V13, /certificate required/],
 ]) {
-  const server = listen(mustCall(), {
+  const server = listen(mustCall((session) => {
+    session.onerror = mustCall((err) => {
+      assert.match(err.message, /peer did not return a certificate/);
+    });
+  }), {
     cert, key, ca: [ca], requestCert: true, port: 0, host: '127.0.0.1',
     ...versions,
   });
@@ -68,6 +72,7 @@ for (const [versions, message] of [
   });
 
   await assert.rejects(client.opened, { message });
+  await assert.rejects(client.closed, { message });
 
   // The failed client tears down its internally-owned endpoint.
   await client.endpoint.closed;

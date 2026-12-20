@@ -91,8 +91,22 @@ const isLinux = process.platform === 'linux';
   });
 }
 
+// On Linux the privileged range is configurable and may be empty
+// (net.ipv4.ip_unprivileged_port_start=0 is common in containers).
+function isPrivilegedPort(port) {
+  if (!isLinux) return true;
+  try {
+    const start = fs.readFileSync(
+      '/proc/sys/net/ipv4/ip_unprivileged_port_start', 'utf8');
+    return port < Number.parseInt(start, 10);
+  } catch {
+    // The sysctl does not exist on older kernels; the range is fixed at 1024.
+    return true;
+  }
+}
+
 // Binding a privileged port without privilege throws EACCES synchronously.
-if (!common.isWindows && process.getuid() !== 0) {
+if (!common.isWindows && process.getuid() !== 0 && isPrivilegedPort(1)) {
   assert.throws(() => new net.BoundSocket({ host: '127.0.0.1', port: 1 }), {
     code: 'EACCES',
     syscall: 'bind',
@@ -449,4 +463,108 @@ if (common.hasIPv6) {
     assert.strictEqual(bound.address().family, 'IPv6');
     bound.close();
   }
+}
+
+// Server adoption with AbortSignal: aborting inside the listening callback
+// closes the server and emits 'close'.
+{
+  const controller = new AbortController();
+  const bound = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+  const server = net.createServer();
+
+  server.on('close', common.mustCall());
+
+  server.listen({
+    handle: bound,
+    signal: controller.signal,
+  }, common.mustCall(() => {
+    controller.abort();
+  }));
+}
+
+// Server adoption with AbortSignal: aborting immediately after listen()
+// closes the server without leaking the handle.
+{
+  const controller = new AbortController();
+  const bound = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+  const server = net.createServer();
+
+  server.on('close', common.mustCall());
+
+  server.listen({
+    handle: bound,
+    signal: controller.signal,
+  });
+  controller.abort();
+}
+
+// Server adoption with a pre-aborted AbortSignal closes the server.
+{
+  const bound = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+  const server = net.createServer();
+
+  server.on('close', common.mustCall());
+
+  server.listen({
+    handle: bound,
+    signal: AbortSignal.abort(),
+  });
+}
+
+// Server adoption with an invalid signal throws before consuming BoundSocket.
+{
+  const bound = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+  const server = net.createServer();
+
+  assert.throws(() => {
+    server.listen({
+      handle: bound,
+      signal: 'INVALID_SIGNAL',
+    });
+  }, {
+    code: 'ERR_INVALID_ARG_TYPE',
+    name: 'TypeError',
+  });
+
+  // Ownership was not transferred, so address() and close() still work.
+  assert.strictEqual(typeof bound.address().port, 'number');
+  bound.close();
+}
+
+// Pipe BoundSocket adoption with AbortSignal closes the server on abort.
+{
+  const controller = new AbortController();
+  const bound = new net.BoundSocket({ path: `${common.PIPE}-signal` });
+  const server = net.createServer();
+
+  server.on('close', common.mustCall());
+
+  server.listen({
+    handle: bound,
+    signal: controller.signal,
+  }, common.mustCall(() => {
+    controller.abort();
+  }));
+}
+
+// Failed BoundSocket adoption must not register the abort listener on the
+// server, so a subsequent listen() on the same server is unaffected.
+{
+  const controller = new AbortController();
+  const bound = new net.BoundSocket({ host: '127.0.0.1', port: 0 });
+  bound.close();
+
+  const server = net.createServer();
+  assert.throws(() => {
+    server.listen({
+      handle: bound,
+      signal: controller.signal,
+    });
+  }, { code: 'ERR_SOCKET_HANDLE_ADOPTED' });
+
+  server.listen(0, '127.0.0.1', common.mustCall(() => {
+    controller.abort();
+    assert.strictEqual(server.listening, true);
+    server.close(common.mustCall());
+  }));
 }

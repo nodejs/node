@@ -111,6 +111,7 @@ void OOMErrorHandler(const char* location, const v8::OOMDetails& details);
   V(ERR_INVALID_URL, TypeError)                                                \
   V(ERR_INVALID_URL_PATTERN, TypeError)                                        \
   V(ERR_INVALID_URL_SCHEME, TypeError)                                         \
+  V(ERR_INVALID_YAML, SyntaxError)                                             \
   V(ERR_LOAD_SQLITE_EXTENSION, Error)                                          \
   V(ERR_MEMORY_ALLOCATION_FAILED, RangeError)                                  \
   V(ERR_MESSAGE_TARGET_CONTEXT_UNAVAILABLE, Error)                             \
@@ -163,9 +164,12 @@ void OOMErrorHandler(const char* location, const v8::OOMDetails& details);
     v8::Local<v8::Object> e = v8::Exception::type(js_msg)                      \
                                   ->ToObject(isolate->GetCurrentContext())     \
                                   .ToLocalChecked();                           \
-    e->Set(isolate->GetCurrentContext(),                                       \
-           FIXED_ONE_BYTE_STRING(isolate, "code"),                             \
-           js_code)                                                            \
+    /* CreateDataProperty, not Set: Set would run setters for "code" */        \
+    /* found on the prototype chain, which can run arbitrary JS here */        \
+    /* and, if one throws, make Check() abort the process. */                  \
+    e->CreateDataProperty(isolate->GetCurrentContext(),                        \
+                          FIXED_ONE_BYTE_STRING(isolate, "code"),              \
+                          js_code)                                             \
         .Check();                                                              \
     return e;                                                                  \
   }                                                                            \

@@ -7,10 +7,10 @@ comment:
 codecov:
   notify:
     # Wait for all coverage builds:
-    # - coverage-linux.yml
-    # - coverage-windows.yml [manually disabled see #50489]
+    # - test-shared.yml
+    # - coverage-windows.yml
     # - coverage-linux-without-intl.yml
-    after_n_builds: 2
+    after_n_builds: 3
 
 coverage:
   # Useful for blocking Pull Requests that don't meet a particular coverage threshold.

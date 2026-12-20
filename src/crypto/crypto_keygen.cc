@@ -1,14 +1,12 @@
 #include "crypto/crypto_keygen.h"
 #include "async_wrap-inl.h"
 #include "base_object-inl.h"
-#include "debug_utils-inl.h"
 #include "env-inl.h"
 #include "memory_tracker-inl.h"
 #include "ncrypto.h"
 #include "threadpoolwork-inl.h"
 #include "v8.h"
 
-#include <cmath>
 #include <string_view>
 
 namespace node {

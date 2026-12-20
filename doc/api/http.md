@@ -1765,6 +1765,11 @@ unless the user specified another socket type.
 added: v0.1.90
 changes:
   - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/66000
+    description: Connections that are still active when the method is called
+                 now close once they go idle, instead of staying open until
+                 `server.keepAliveTimeout` elapses.
+  - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67851
     description: Added the `options` argument with the `timeout` option.
   - version:
@@ -1782,16 +1787,22 @@ changes:
 
 Stops the server from accepting new connections and closes all connections
 connected to this server which are not sending a request or waiting for
-a response.
+a response. A connection that is still sending a request or waiting for a
+response is left alone until that request/response finishes, and is then
+closed as well. Its last response is sent with `Connection: close`, unless
+that response's headers were already written before this method was called.
+Requests on it whose handlers have already run are still answered; any
+request pipelined behind them is not processed and gets no response.
 See [`net.Server.close()`][].
 
 By default, the server waits indefinitely for the remaining connections to
 end. If `options.timeout` is set, connections that are still open when it
 elapses are destroyed with [`server.closeAllConnections()`][], which interrupts
 any request in progress. Sockets upgraded to a different protocol, such as
-WebSocket or HTTP/2, are not destroyed. Calling [`server.listen()`][] again
-before the timeout elapses cancels it. If `server.close()` is called more than
-once, the timeout that elapses first applies.
+WebSocket or HTTP/2, are not destroyed. If a subsequent call to
+[`server.listen()`][] succeeds before the timeout elapses, the timeout is
+canceled. If `server.close()` is called more than once, the timeout that elapses
+first applies.
 
 ```js
 const http = require('node:http');
@@ -2119,7 +2130,7 @@ does not imply that the client has received anything yet.
 ### Event: `'sendingHeaders'`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.3.0
 -->
 
 Emitted synchronously, exactly once, immediately before the status line and
@@ -2142,9 +2153,10 @@ Because it is a single emission point, multiple independent listeners (for
 example logging, session, and content-negotiation middleware) can each register
 without coordinating with one another. Listeners run in registration order.
 
-The listener runs synchronously and must not be an `async` function: work
-deferred past an `await` runs after the headers are already sent, so only
-changes made synchronously take effect.
+Node.js calls listeners synchronously and does not wait for promises they
+return. Header and status changes must happen during the synchronous part of
+the listener: work deferred past an `await` runs after the headers are already
+sent, so only synchronous changes take effect.
 
 ```js
 const server = http.createServer((req, res) => {
@@ -3718,6 +3730,19 @@ added: v12.9.0
 * Type: {number}
 
 The number of buffered bytes.
+
+### `outgoingMessage.writableNeedDrain`
+
+<!-- YAML
+added:
+  - v15.2.0
+  - v14.17.0
+-->
+
+* Type: {boolean}
+
+Is `true` if the message's buffer has been full and the message will emit
+`'drain'`.
 
 ### `outgoingMessage.writableObjectMode`
 

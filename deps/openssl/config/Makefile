@@ -35,6 +35,13 @@ COPTS =  no-tests no-shared no-afalgeng enable-ssl-trace enable-fips \
          enable-brotli --with-brotli-include=../../brotli/c/include \
          enable-zstd --with-zstd-include=../../zstd/lib
 
+# ec_nistp_64_gcc_128: faster constant-time P-224/P-256/P-384/P-521. Needs
+#   __int128 and a little-endian target, so not MSVC, 32-bit, AIX or s390x.
+NISTP_64_ARCHS = BSD-x86_64 darwin64-x86_64-cc darwin64-arm64-cc \
+linux-aarch64 linux-x86_64 linux-ppc64le linux64-riscv64 \
+linux64-loongarch64 solaris64-x86_64-gcc
+$(NISTP_64_ARCHS): COPTS += enable-ec_nistp_64_gcc_128
+
 # disable platform check in Configure
 NO_WARN_ENV = CONFIGURE_CHECKER_WARN=1
 

@@ -221,7 +221,9 @@ For a behavior to be considered a DoS vulnerability, the PoC must meet the follo
 * The API has stable (2.0) status.
 * The behavior is significant enough to cause a denial of service quickly
   or in a context not controlled by the Node.js application developer (for example, HTTP parsing).
-* The behavior is directly exploitable by an untrusted source without requiring application mistakes.
+* The behavior is directly exploitable by an untrusted source without relying on application
+  mistakes or missing application safeguards (for example, application-defined limits on how much
+  work the application requests or how much data it retains).
 * The behavior cannot be reasonably mitigated through standard operational practices (like process recycling).
 * The behavior occurs deterministically under normal usage patterns rather than edge cases.
 * The behavior occurs at a rate that would cause practical resource exhaustion within a practical timeframe under
@@ -287,6 +289,10 @@ then untrusted input must not lead to arbitrary JavaScript code execution.
 * Inputs provided to it by the code it is asked to run, as it is the
   responsibility of the application to perform the required input validations,
   e.g. the input to `JSON.parse()`.
+  Unlike string keys, integer keys in `Map` and `Set` have non-randomized
+  hashes. Collisions chosen by an attacker who controls the input can make
+  operations take quadratic time. Applications should validate input, limit
+  the number of untrusted keys, or use alternative data structures.
 * Any connection used for inspector (debugger protocol) regardless of being
   opened by command line options or Node.js APIs, and regardless of the remote
   end being on the local machine or remote.
@@ -676,6 +682,7 @@ includes a fix, documentation, an informational CVE or blog post.
 * [@RafaelGSS](https://github.com/RafaelGSS) - Rafael Gonzaga
 * [@vdeturckheim](https://github.com/vdeturckheim) - Vladimir de Turckheim
 * [@BethGriggs](https://github.com/BethGriggs) - Beth Griggs
+* [@UlisesGascon](https://github.com/UlisesGascon) - Ulises Gascón
 
 ## Team with access to private security reports against Node.js
 

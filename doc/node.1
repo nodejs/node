@@ -8,6 +8,7 @@
 .\"======================================================================
 .Dd $Mdocdate$
 .Dt NODE 1
+.Os
 .
 .Sh NAME
 .Nm node
@@ -102,7 +103,7 @@ $ node --permission --allow-fs-read=* index.js
 node:internal/child_process:388
   const err = this._handle.spawn(options);
                            ^
-Error: Access to this API has been restricted
+Error: Access to this API has been restricted. Use --allow-child-process to manage permissions.
     at ChildProcess.spawn (node:internal/child_process:388:28)
     at node:internal/main/run_main_module:17:47 {
   code: 'ERR_ACCESS_DENIED',
@@ -256,6 +257,8 @@ When using the Permission Model, the process will not be able to access
 network by default.
 Attempts to do so will throw an \fBERR_ACCESS_DENIED\fR unless the
 user explicitly passes the \fB--allow-net\fR flag when starting Node.js.
+This includes Unix domain sockets and Windows named pipes. Their paths are not
+checked against \fB--allow-fs-read\fR or \fB--allow-fs-write\fR.
 Example:
 .Bd -literal
 const http = require('node:http');
@@ -308,7 +311,7 @@ new WASI({
 .Bd -literal
 $ node --permission --allow-fs-read=* index.js
 
-Error: Access to this API has been restricted
+Error: Access to this API has been restricted. Use --allow-wasi to manage permissions.
     at node:internal/main/run_main_module:30:49 {
   code: 'ERR_ACCESS_DENIED',
   permission: 'WASI',
@@ -329,7 +332,7 @@ new Worker(__filename);
 .Bd -literal
 $ node --permission --allow-fs-read=* index.js
 
-Error: Access to this API has been restricted
+Error: Access to this API has been restricted. Use --allow-worker to manage permissions.
     at node:internal/main/run_main_module:17:47 {
   code: 'ERR_ACCESS_DENIED',
   permission: 'WorkerThreads'
@@ -817,6 +820,8 @@ making them available to applications on \fBprocess.env\fR. The environment
 variables which configure Node.js, such as \fBNODE_OPTIONS\fR,
 are parsed and applied. If the same variable is defined in the environment and
 in the file, the value from the environment takes precedence.
+The flag is only recognized before the script. Arguments after the script name
+or after \fB--\fR are passed to the script and are not read as Node.js options.
 You can pass multiple \fB--env-file\fR arguments. Subsequent files override
 pre-existing variables defined in previous files.
 An error is thrown if the file does not exist.
@@ -882,6 +887,12 @@ Previously gated the entire \fBimport.meta.resolve\fR feature.
 .
 .It Fl -experimental-inspector-network-resource
 Enable experimental support for inspector network resources.
+.
+.It Fl -experimental-jsonc
+Enable the experimental \fBnode:formats/jsonc\fR module.
+.
+.It Fl -experimental-logger
+Enable the experimental \fBnode:logger\fR module.
 .
 .It Fl -experimental-network-inspection
 Enable experimental support for the network inspection with Chrome DevTools.
@@ -958,6 +969,9 @@ Enable experimental WebAssembly System Interface (WASI) support.
 .
 .It Fl -experimental-worker-inspection
 Enable experimental support for the worker inspection with Chrome DevTools.
+.
+.It Fl -experimental-yaml
+Enable the experimental \fBnode:formats/yaml\fR module.
 .
 .It Fl -force-context-aware
 Disable loading native addons that are not context-aware.
@@ -1349,7 +1363,6 @@ developers may leverage to detect deprecated API usage.
 .It Fl -permission
 Enable the Permission Model for current process. When enabled, the
 following permissions are restricted:
-
 .Bl -bullet
 .It
 File System - manageable through
@@ -1810,6 +1823,10 @@ Set \fBprocess.title\fR on startup.
 Specify an alternative default TLS cipher list. Requires Node.js to be built
 with crypto support (default).
 .
+.It Fl -tls-groups Ns = Ns Ar list
+Set \fBtls.DEFAULT_ECDH_CURVE\fR, the default colon-separated list of TLS
+groups used for key agreement. \fBDefault:\fR \fB'auto'\fR.
+.
 .It Fl -tls-keylog Ns = Ns Ar file
 Log TLS key material to a file. The key material is in NSS \fBSSLKEYLOGFILE\fR
 format and can be used by software (such as Wireshark) to decrypt the TLS
@@ -1988,9 +2005,11 @@ Chromium's policy for locally trusted certificates, but with some differences:
 On macOS, the following settings are respected:
 .Bl -bullet
 .It
-Default and System Keychains.Bl -bullet
+Default and System Keychains
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Any certificate where the “When using this certificate” flag is set to “Always Trust” or
 .It
@@ -2003,9 +2022,11 @@ The certificate must also be valid, with "X.509 Basic Policy" set to  “Always 
 On Windows, the following settings are respected:
 .Bl -bullet
 .It
-Local Machine (accessed via \fBcertlm.msc\fR).Bl -bullet
+Local Machine (accessed via \fBcertlm.msc\fR)
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Trusted Root Certification Authorities
 .It
@@ -2021,9 +2042,11 @@ Enterprise Trust -> Group Policy -> Trusted People
 .El
 .El
 .It
-Current User (accessed via \fBcertmgr.msc\fR).Bl -bullet
+Current User (accessed via \fBcertmgr.msc\fR)
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Trusted Root Certification Authorities
 .It
@@ -2157,7 +2180,6 @@ node --watch --watch-preserve-output test.js
 .It Fl -zero-fill-buffers
 Automatically zero-fills all newly allocated \fBBuffer\fR instances.
 .
-
 .El
 .
 .Sh ENVIRONMENT
@@ -2200,7 +2222,6 @@ its directory: nothing is written to it and it is not created if missing.
 When set, colors will not be used in the REPL.
 .
 .It Ev NODE_DISABLE_COMPILE_CACHE Ar 1
-
 Disable the module compile cache for the Node.js instance. See the documentation of
 module compile cache for details.
 .
@@ -2340,6 +2361,10 @@ one is included in the list below.
 .It
 \fB--experimental-json-modules\fR
 .It
+\fB--experimental-jsonc\fR
+.It
+\fB--experimental-logger\fR
+.It
 \fB--experimental-modules\fR
 .It
 \fB--experimental-package-map\fR
@@ -2369,6 +2394,8 @@ one is included in the list below.
 \fB--experimental-wasi-unstable-preview1\fR
 .It
 \fB--experimental-websocket\fR
+.It
+\fB--experimental-yaml\fR
 .It
 \fB--force-context-aware\fR
 .It
@@ -2546,6 +2573,8 @@ one is included in the list below.
 .It
 \fB--tls-cipher-list\fR
 .It
+\fB--tls-groups\fR
+.It
 \fB--tls-keylog\fR
 .It
 \fB--tls-max-v1.2\fR
@@ -2702,7 +2731,6 @@ This makes TLS, and HTTPS by extension, insecure. The use of this environment
 variable is strongly discouraged.
 .
 .It Ev NODE_USE_ENV_PROXY Ar 1
-
 When enabled, Node.js parses the \fBHTTP_PROXY\fR, \fBHTTPS_PROXY\fR and \fBNO_PROXY\fR
 environment variables during startup, and routes requests through the
 specified proxy.
@@ -2799,8 +2827,19 @@ the process using \fBprocess.env.UV_THREADPOOL_SIZE=size\fR is not guaranteed to
 as the threadpool would have been created as part of the runtime initialisation
 much before user code is run. For more information, see the libuv threadpool documentation.
 .
-
 .El
+.
+.Sh SEE ALSO
+Website:
+.Sy https://nodejs.org/
+.
+.Pp
+Documentation:
+.Sy https://nodejs.org/api/
+.
+.Pp
+GitHub repository and issue tracker:
+.Sy https://github.com/nodejs/node
 .
 .Sh BUGS
 Bugs are tracked in GitHub Issues:
@@ -2815,15 +2854,3 @@ Node.js also includes external libraries that are available under a variety of l
 See
 .Sy https://github.com/nodejs/node/blob/HEAD/LICENSE
 for the full license text.
-.
-.Sh SEE ALSO
-Website:
-.Sy https://nodejs.org/
-.
-.Pp
-Documentation:
-.Sy https://nodejs.org/api/
-.
-.Pp
-GitHub repository and issue tracker:
-.Sy https://github.com/nodejs/node

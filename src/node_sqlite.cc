@@ -289,7 +289,8 @@ MaybeLocal<Object> CreateSQLiteErrorImpl(Isolate* isolate,
   // can exceed String::kMaxLength.
   if (!Utf8StringMaybeOneByte(isolate, message).ToLocal(&js_msg) ||
       !Exception::Error(js_msg)->ToObject(context).ToLocal(&e) ||
-      e->Set(context, env->code_string(), env->err_sqlite_error_string())
+      e->CreateDataProperty(
+           context, env->code_string(), env->err_sqlite_error_string())
           .IsNothing()) {
     return MaybeLocal<Object>();
   }
@@ -297,9 +298,11 @@ MaybeLocal<Object> CreateSQLiteErrorImpl(Isolate* isolate,
   if (errstr != nullptr) {
     Local<String> js_errstr;
     if (!String::NewFromUtf8(isolate, errstr).ToLocal(&js_errstr) ||
-        e->Set(context, env->errcode_string(), Integer::New(isolate, errcode))
+        e->CreateDataProperty(
+             context, env->errcode_string(), Integer::New(isolate, errcode))
             .IsNothing() ||
-        e->Set(context, env->errstr_string(), js_errstr).IsNothing()) {
+        e->CreateDataProperty(context, env->errstr_string(), js_errstr)
+            .IsNothing()) {
       return MaybeLocal<Object>();
     }
   }
@@ -396,9 +399,9 @@ inline void THROW_ERR_SQLITE_ERROR(Isolate* isolate, int errcode) {
   Local<Object> error;
   if (CreateSQLiteError(isolate, errstr).ToLocal(&error) &&
       error
-          ->Set(isolate->GetCurrentContext(),
-                env->errcode_string(),
-                Integer::New(isolate, errcode))
+          ->CreateDataProperty(isolate->GetCurrentContext(),
+                               env->errcode_string(),
+                               Integer::New(isolate, errcode))
           .IsJust()) {
     isolate->ThrowException(error);
   }
@@ -708,14 +711,16 @@ class BackupJob : public ThreadPoolWork {
       if (!fn.IsEmpty()) {
         Local<Object> progress_info = Object::New(env()->isolate());
         if (progress_info
-                ->Set(env()->context(),
-                      env()->total_pages_string(),
-                      Integer::New(env()->isolate(), total_pages))
+                ->CreateDataProperty(
+                    env()->context(),
+                    env()->total_pages_string(),
+                    Integer::New(env()->isolate(), total_pages))
                 .IsNothing() ||
             progress_info
-                ->Set(env()->context(),
-                      env()->remaining_pages_string(),
-                      Integer::New(env()->isolate(), remaining_pages))
+                ->CreateDataProperty(
+                    env()->context(),
+                    env()->remaining_pages_string(),
+                    Integer::New(env()->isolate(), remaining_pages))
                 .IsNothing()) {
           Settle(resolver, {}, {});
           return;
@@ -1660,6 +1665,38 @@ bool Database::ThrowIfPermissionDenied() {
   return true;
 }
 
+bool Database::EnableWal() {
+  sqlite3_stmt* raw_stmt = nullptr;
+  int r = sqlite3_prepare_v3(connection_.get(),
+                             "PRAGMA journal_mode = WAL",
+                             -1,
+                             0,
+                             &raw_stmt,
+                             nullptr);
+  StatementPtr stmt(raw_stmt);
+  CHECK_ERROR_OR_THROW(env()->isolate(), this, r, SQLITE_OK, false);
+
+  r = sqlite3_step(stmt.get());
+  if (r != SQLITE_ROW) {
+    THROW_ERR_SQLITE_ERROR(env()->isolate(), this);
+    return false;
+  }
+
+  const char* mode =
+      reinterpret_cast<const char*>(sqlite3_column_text(stmt.get(), 0));
+  if (mode == nullptr || strcmp(mode, "wal") != 0) {
+    // SQLite leaves the previous mode in place when WAL cannot be selected.
+    // In-memory databases stay "memory"; immutable files and some VFSes stay
+    // in their existing mode instead of raising a SQLite error.
+    THROW_ERR_INVALID_ARG_VALUE(
+        env()->isolate(),
+        "Cannot enable WAL mode for this database (journal_mode is \"%s\").",
+        mode == nullptr ? "unknown" : mode);
+    return false;
+  }
+  return true;
+}
+
 bool Database::Open() {
   if (IsOpen()) {
     THROW_ERR_INVALID_STATE(env(), "database is already open");
@@ -1752,13 +1789,9 @@ bool Database::Open() {
 
   sqlite3_busy_timeout(connection_.get(), open_config_.get_timeout());
 
-  for (const auto& [js_name, sqlite_limit_id] : kLimitMapping) {
-    const auto& limit_value = open_config_.limits()[sqlite_limit_id];
-    if (limit_value.has_value()) {
-      sqlite3_limit(connection_.get(), sqlite_limit_id, *limit_value);
-    }
-  }
-
+  // Reject extension loading before changing the database file. The checks
+  // above only configure the connection. Enabling WAL writes the database
+  // header and creates the -wal and -shm files.
   if (enable_load_extension_) {
     if (env()->permission()->enabled() && !env()->permission()->warning_only())
         [[unlikely]] {
@@ -1767,6 +1800,23 @@ bool Database::Open() {
                                       "permission model is enabled.");
       return false;
     }
+  }
+
+  // Apply WAL before the query tracer and authorizer are installed. This
+  // pragma is connection setup: it must not emit sqlite.db.query events, and
+  // an authorizer saved across close() must not be able to block open().
+  if (open_config_.get_enable_wal() && !EnableWal()) {
+    return false;
+  }
+
+  for (const auto& [js_name, sqlite_limit_id] : kLimitMapping) {
+    const auto& limit_value = open_config_.limits()[sqlite_limit_id];
+    if (limit_value.has_value()) {
+      sqlite3_limit(connection_.get(), sqlite_limit_id, *limit_value);
+    }
+  }
+
+  if (enable_load_extension_) {
     const int load_extension_ret = sqlite3_db_config(
         connection_.get(), SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, 1, nullptr);
     CHECK_ERROR_OR_THROW(
@@ -2087,11 +2137,21 @@ void Database::New(const FunctionCallbackInfo<Value>& args) {
                           &allow_unknown_named_params))
       return;
     if (!ReadOptionalBool(env, options, "defensive", &defensive)) return;
+    bool enable_wal = open_config.get_enable_wal();
+    if (!ReadOptionalBool(env, options, "wal", &enable_wal)) return;
+    if (read_only && enable_wal) {
+      THROW_ERR_INVALID_ARG_VALUE(
+          env->isolate(),
+          "The \"options.wal\" option cannot be true when "
+          "\"options.readOnly\" is true.");
+      return;
+    }
     open_config.set_use_big_ints(use_big_ints);
     open_config.set_return_arrays(return_arrays);
     open_config.set_allow_bare_named_params(allow_bare_named_params);
     open_config.set_allow_unknown_named_params(allow_unknown_named_params);
     open_config.set_enable_defensive(defensive);
+    open_config.set_enable_wal(enable_wal);
 
     // Parse limits option
     Local<Value> limits_v;

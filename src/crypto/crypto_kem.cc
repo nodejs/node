@@ -231,29 +231,15 @@ MaybeLocal<Value> KEMDecapsulateTraits::EncodeOutput(
   return out->ToBuffer(env);
 }
 
-void InitializeKEM(Environment* env, Local<Object> target) {
-  KEMEncapsulateJob::Initialize(env, target);
-  KEMDecapsulateJob::Initialize(env, target);
-
-  constexpr int kKEMEncapsulate = static_cast<int>(KEMMode::Encapsulate);
-  constexpr int kKEMDecapsulate = static_cast<int>(KEMMode::Decapsulate);
-
-  NODE_DEFINE_CONSTANT(target, kKEMEncapsulate);
-  NODE_DEFINE_CONSTANT(target, kKEMDecapsulate);
-}
-
-void RegisterKEMExternalReferences(ExternalReferenceRegistry* registry) {
-  KEMEncapsulateJob::RegisterExternalReferences(registry);
-  KEMDecapsulateJob::RegisterExternalReferences(registry);
-}
-
 namespace KEM {
 void Initialize(Environment* env, Local<Object> target) {
-  InitializeKEM(env, target);
+  KEMEncapsulateJob::Initialize(env, target);
+  KEMDecapsulateJob::Initialize(env, target);
 }
 
 void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
-  RegisterKEMExternalReferences(registry);
+  KEMEncapsulateJob::RegisterExternalReferences(registry);
+  KEMDecapsulateJob::RegisterExternalReferences(registry);
 }
 }  // namespace KEM
 

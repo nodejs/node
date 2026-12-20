@@ -53,8 +53,21 @@ const tmpdirName = '.tmp.' +
   (process.env.TEST_SERIAL_ID || process.env.TEST_THREAD_ID || '0');
 let tmpPath = path.join(testRoot, tmpdirName);
 
+// With --permission, environment variables not allowed by --allow-env are
+// removed at startup. Without TEST_SERIAL_ID/TEST_THREAD_ID, every such test
+// would share .tmp.0 and could delete another test's tmpdir mid-run.
+// --permission-audit does not remove environment variables.
+function assertTestEnvVisible() {
+  if (process.permission?.has('env', 'TEST_SERIAL_ID') === false &&
+      !process.execArgv.some((arg) => arg.startsWith('--permission-audit'))) {
+    throw new Error('Tests that use --permission and tmpdir.refresh() must ' +
+                    'also pass --allow-env=NODE_TEST_DIR,TEST_*');
+  }
+}
+
 let firstRefresh = true;
 function refresh(useSpawn = false) {
+  assertTestEnvVisible();
   rmSync(tmpPath, useSpawn);
   fs.mkdirSync(tmpPath);
 

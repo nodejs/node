@@ -19,10 +19,12 @@
 // OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+// Flags: --expose-internals
 'use strict';
 const common = require('../common');
 const assert = require('assert');
 const cluster = require('cluster');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 const net = require('net');
 
 if (cluster.isPrimary) {
@@ -41,9 +43,11 @@ if (cluster.isPrimary) {
 } else {
   assert(process.env.PORT);
   const s = net.createServer(common.mustNotCall());
-  s.listen(process.env.PORT, common.mustNotCall('listen should have failed'));
+  const { signal } = new AbortController();
+  s.listen({ port: process.env.PORT, signal }, common.mustNotCall('listen should have failed'));
   s.on('error', common.mustCall((err) => {
     assert.strictEqual(err.code, 'EADDRINUSE');
+    assert.strictEqual(getAbortAlgorithmCount(signal), 0);
     process.disconnect();
   }));
 }

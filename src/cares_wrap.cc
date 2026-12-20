@@ -102,20 +102,18 @@ void ares_poll_cb(uv_poll_t* watcher, int status, int events) {
   NodeAresTask* task = ContainerOf(&NodeAresTask::poll_watcher, watcher);
   ChannelWrap* channel = task->channel;
 
-  /* Reset the idle timer */
-  uv_timer_again(channel->timer_handle());
-
   if (status < 0) {
     /* An error happened. Just pretend that the socket is both readable and */
     /* writable. */
     ares_process_fd(channel->cares_channel(), task->sock, task->sock);
-    return;
+  } else {
+    /* Process DNS responses */
+    ares_process_fd(channel->cares_channel(),
+                    events & UV_READABLE ? task->sock : ARES_SOCKET_BAD,
+                    events & UV_WRITABLE ? task->sock : ARES_SOCKET_BAD);
   }
 
-  /* Process DNS responses */
-  ares_process_fd(channel->cares_channel(),
-                  events & UV_READABLE ? task->sock : ARES_SOCKET_BAD,
-                  events & UV_WRITABLE ? task->sock : ARES_SOCKET_BAD);
+  channel->RearmTimer();
 }
 
 
@@ -892,12 +890,13 @@ GetNameInfoReqWrap::GetNameInfoReqWrap(
     Local<Object> req_wrap_obj)
     : ReqWrap(env, req_wrap_obj, AsyncWrap::PROVIDER_GETNAMEINFOREQWRAP) {}
 
-/* This is called once per second by loop->timer. It is used to constantly */
-/* call back into c-ares for possibly processing timeouts. */
+// Lets c-ares expire the queries whose deadline has passed, then schedules
+// the next call.
 void ChannelWrap::AresTimeout(uv_timer_t* handle) {
   ChannelWrap* channel = static_cast<ChannelWrap*>(handle->data);
   CHECK_EQ(channel->timer_handle(), handle);
   ares_process_fd(channel->cares_channel(), ARES_SOCKET_BAD, ARES_SOCKET_BAD);
+  channel->RearmTimer();
 }
 
 
@@ -978,6 +977,23 @@ void ChannelWrap::StartTimer() {
   // of microseconds but could be longer. An additional allowance of 1 ms helps
   // reduce the chance of missing a timeout.
   uv_timer_start(timer_handle_, AresTimeout, timeout + 1, timeout);
+}
+
+// Schedules the next AresTimeout for the earliest query deadline, capped at the
+// regular interval. c-ares keeps that deadline on its own clock, not libuv's.
+void ChannelWrap::RearmTimer() {
+  // There is no timer while c-ares has no open socket.
+  if (timer_handle_ == nullptr) return;
+  uint64_t interval = uv_timer_get_repeat(timer_handle_);
+  timeval max_tv;
+  max_tv.tv_sec = static_cast<decltype(max_tv.tv_sec)>(interval / 1000);
+  max_tv.tv_usec =
+      static_cast<decltype(max_tv.tv_usec)>(interval % 1000 * 1000);
+  timeval tv;
+  timeval* next = ares_timeout(channel_, &max_tv, &tv);
+  uint64_t ms = static_cast<uint64_t>(next->tv_sec) * 1000 +
+                (static_cast<uint64_t>(next->tv_usec) + 999) / 1000;
+  uv_timer_start(timer_handle_, AresTimeout, ms, interval);
 }
 
 void ChannelWrap::CloseTimer() {
@@ -1766,8 +1782,8 @@ int ReverseTraits::Send(QueryReverseWrap* wrap, const char* name) {
   permission::PermissionScope scope = permission::PermissionScope::kNet;
   Environment* env_holder = wrap->env();
 
-  if (!env_holder->permission()->is_granted(env_holder, scope, name))
-      [[unlikely]] {
+  if (!env_holder->permission()->is_granted(env_holder, scope, name) &&
+      !env_holder->permission()->warning_only()) [[unlikely]] {
     wrap->QueuePermissionModelResponseCallback(name);
     // Error will be returned in the callback
     return ARES_SUCCESS;
@@ -1846,6 +1862,8 @@ static void Query(const FunctionCallbackInfo<Value>& args) {
   } else {
     // Release ownership of the pointer allowing the ownership to be transferred
     USE(wrap.release());
+    // The new query can expire before the tick the timer is armed for.
+    channel->RearmTimer();
   }
 
   args.GetReturnValue().Set(err);
@@ -2093,8 +2111,8 @@ void GetNameInfo(const FunctionCallbackInfo<Value>& args) {
 
   int err = 0;
   if (!env->permission()->is_granted(
-          env, permission::PermissionScope::kNet, ip.ToStringView()))
-      [[unlikely]] {
+          env, permission::PermissionScope::kNet, ip.ToStringView()) &&
+      !env->permission()->warning_only()) [[unlikely]] {
     req_wrap->InsufficientPermissionError(*ip);
   } else {
     err = req_wrap->Dispatch(uv_getnameinfo,
@@ -2229,16 +2247,16 @@ void SetLocalAddress(const FunctionCallbackInfo<Value>& args) {
   // to 0 (any).
 
   if (uv_inet_pton(AF_INET, *ip0, &addr0) == 0) {
-    ares_set_local_ip4(channel->cares_channel(), nbytes::ReadUint32BE(addr0));
     type0 = 4;
   } else if (uv_inet_pton(AF_INET6, *ip0, &addr0) == 0) {
-    ares_set_local_ip6(channel->cares_channel(), addr0);
     type0 = 6;
   } else {
     THROW_ERR_INVALID_ARG_VALUE(env, "Invalid IP address.");
     return;
   }
 
+  // Validate the second argument before applying anything, so that a call
+  // that throws leaves the channel unchanged.
   if (!args[1]->IsUndefined()) {
     CHECK(args[1]->IsString());
     node::Utf8Value ip1(isolate, args[1]);
@@ -2247,16 +2265,11 @@ void SetLocalAddress(const FunctionCallbackInfo<Value>& args) {
       if (type0 == 4) {
         THROW_ERR_INVALID_ARG_VALUE(env, "Cannot specify two IPv4 addresses.");
         return;
-      } else {
-        ares_set_local_ip4(channel->cares_channel(),
-                           nbytes::ReadUint32BE(addr1));
       }
     } else if (uv_inet_pton(AF_INET6, *ip1, &addr1) == 0) {
       if (type0 == 6) {
         THROW_ERR_INVALID_ARG_VALUE(env, "Cannot specify two IPv6 addresses.");
         return;
-      } else {
-        ares_set_local_ip6(channel->cares_channel(), addr1);
       }
     } else {
       THROW_ERR_INVALID_ARG_VALUE(env, "Invalid IP address.");
@@ -2264,12 +2277,15 @@ void SetLocalAddress(const FunctionCallbackInfo<Value>& args) {
     }
   } else {
     // No second arg specified
-    if (type0 == 4) {
-      memset(&addr1, 0, sizeof(addr1));
-      ares_set_local_ip6(channel->cares_channel(), addr1);
-    } else {
-      ares_set_local_ip4(channel->cares_channel(), 0);
-    }
+    memset(&addr1, 0, sizeof(addr1));
+  }
+
+  if (type0 == 4) {
+    ares_set_local_ip4(channel->cares_channel(), nbytes::ReadUint32BE(addr0));
+    ares_set_local_ip6(channel->cares_channel(), addr1);
+  } else {
+    ares_set_local_ip6(channel->cares_channel(), addr0);
+    ares_set_local_ip4(channel->cares_channel(), nbytes::ReadUint32BE(addr1));
   }
 }
 

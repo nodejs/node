@@ -18,6 +18,7 @@ if (common.hasIntl) {
 assert(process.binding('inspector'));
 assert(process.binding('js_stream'));
 assert(process.binding('natives'));
+assert.strictEqual(typeof process.binding('natives').config, 'string');
 assert(process.binding('os'));
 assert(process.binding('pipe_wrap'));
 assert(process.binding('spawn_sync'));

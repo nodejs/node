@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update ada in the source tree to a specific version
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
@@ -10,7 +10,10 @@ DEPS_DIR="$BASE_DIR/deps"
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
-NEW_VERSION="$("$NODE" --input-type=module <<'EOF'
+CURRENT_VERSION=$(sed -nE 's/^#define ADA_VERSION +"([^"]+)".*$/\1/p' "$DEPS_DIR/ada/ada.h")
+
+NODE_OUT="$("$NODE" --input-type=module <<'EOF'
+import assert from 'node:assert';
 const res = await fetch('https://api.github.com/repos/ada-url/ada/releases/latest',
   process.env.GITHUB_TOKEN && {
     headers: {
@@ -18,12 +21,23 @@ const res = await fetch('https://api.github.com/repos/ada-url/ada/releases/lates
     },
   });
 if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
-const { tag_name } = await res.json();
-console.log(tag_name.replace('v', ''));
+const { tag_name, assets } = await res.json();
+const { browser_download_url, digest } = assets.find(({ name }) => name === 'singleheader.zip');
+assert.match(digest, /^sha256:/);
+console.log(tag_name.replace(/^v/, ''));
+console.log(browser_download_url);
+console.log(digest.slice('sha256:'.length));
+console.log(tag_name);
 EOF
 )"
-
-CURRENT_VERSION=$(grep "#define ADA_VERSION" "$DEPS_DIR/ada/ada.h" | sed -n "s/^.*VERSION \"\(.*\)\"/\1/p")
+{
+  IFS= read -r NEW_VERSION
+  IFS= read -r TARBALL_URL
+  IFS= read -r TARBALL_SHA256
+  IFS= read -r UPSTREAM_TAG
+} <<EOF
+$NODE_OUT
+EOF
 
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "ada" "$NEW_VERSION" "$CURRENT_VERSION"
@@ -40,24 +54,22 @@ cleanup () {
 
 trap cleanup INT TERM EXIT
 
-ADA_REF="v$NEW_VERSION"
-ADA_ZIP="ada-$ADA_REF.zip"
-ADA_LICENSE="LICENSE-MIT"
-
-cd "$WORKSPACE"
+ADA_ZIP="$WORKSPACE/out.zip"
 
 echo "Fetching ada source archive..."
-curl -sL -o "$ADA_ZIP" "https://github.com/ada-url/ada/releases/download/$ADA_REF/singleheader.zip"
-log_and_verify_sha256sum "ada" "$ADA_ZIP"
-unzip "$ADA_ZIP"
-rm "$ADA_ZIP"
+curl -fsSLo "$ADA_ZIP" "$TARBALL_URL"
+log_and_verify_sha256sum "ada" "$ADA_ZIP" "$TARBALL_SHA256  $ADA_ZIP"
+unzip "$ADA_ZIP" -d "$WORKSPACE/ada"
 
-curl -sL -o "$ADA_LICENSE" "https://raw.githubusercontent.com/ada-url/ada/HEAD/LICENSE-MIT"
+(
+  cd "$WORKSPACE/ada"
+  curl -fsSLO "https://raw.githubusercontent.com/ada-url/ada/refs/tags/${UPSTREAM_TAG}/LICENSE-MIT"
+)
 
 echo "Replacing existing ada (except GYP and GN build files)"
-mv "$DEPS_DIR/ada/"*.gyp "$DEPS_DIR/ada/"*.gn "$DEPS_DIR/ada/"*.gni "$DEPS_DIR/ada/README.md" "$WORKSPACE/"
+mv "$DEPS_DIR/ada/"*.gyp "$DEPS_DIR/ada/"*.gn "$DEPS_DIR/ada/"*.gni "$DEPS_DIR/ada/README.md" "$WORKSPACE/ada/."
 rm -rf "$DEPS_DIR/ada"
-mv "$WORKSPACE" "$DEPS_DIR/ada"
+mv "$WORKSPACE/ada" "$DEPS_DIR/."
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need

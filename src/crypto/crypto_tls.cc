@@ -178,9 +178,9 @@ int NewSessionCallback(SSL* s, SSL_SESSION* sess) {
   if (!w->has_session_callbacks()) [[unlikely]]
     return 0;
 
-  // Check if session is small enough to be stored
+  // Check if session can be encoded and is small enough to be stored
   int size = i2d_SSL_SESSION(sess, nullptr);
-  if (size > SecureContext::kMaxSessionSize) [[unlikely]]
+  if (size <= 0 || size > SecureContext::kMaxSessionSize) [[unlikely]]
     return 0;
 
   // Serialize session
@@ -370,19 +370,17 @@ void ConfigureSecureContext(SecureContext* sc) {
   // TLSWrap.
 }
 
-inline bool Set(
-    Environment* env,
-    Local<Object> target,
-    Local<String> name,
-    const char* value,
-    bool ignore_null = true) {
-  if (value == nullptr)
-    return ignore_null;
-  return !target->Set(
-      env->context(),
-      name,
-      OneByteString(env->isolate(), value))
-          .IsNothing();
+// Defines an own data property on an error object, without running setters
+// for that name found on the prototype chain. A null value is skipped.
+inline bool DefineErrorProperty(Environment* env,
+                                Local<Object> error,
+                                Local<String> name,
+                                const char* value) {
+  if (value == nullptr) return true;
+  return error
+      ->CreateDataProperty(
+          env->context(), name, OneByteString(env->isolate(), value))
+      .FromMaybe(false);
 }
 
 inline bool Set(Environment* env,
@@ -419,7 +417,6 @@ TLSWrap::TLSWrap(Environment* env,
                  UnderlyingStreamWriteStatus under_stream_ws)
     : AsyncWrap(env, obj, AsyncWrap::PROVIDER_TLSWRAP),
       StreamBase(env),
-      env_(env),
       kind_(kind),
       sc_(sc) {
   flags_.has_active_write_issued_by_prev_listener =
@@ -436,7 +433,7 @@ TLSWrap::TLSWrap(Environment* env,
   StreamBase::AttachToObject(GetObject());
   stream->PushStreamListener(this);
 
-  env_->external_memory_accounter()->Increase(env_->isolate(), kExternalSize);
+  env->external_memory_accounter()->Increase(env->isolate(), kExternalSize);
 
   InitSSL();
   Debug(this, "Created new TLSWrap");
@@ -574,9 +571,7 @@ void TLSWrap::InitSSL() {
   // NOTE: This could be overridden in SetVerifyMode
   SSL_set_verify(ssl_.get(), SSL_VERIFY_NONE, VerifyCallback);
 
-#ifdef SSL_MODE_RELEASE_BUFFERS
   SSL_set_mode(ssl_.get(), SSL_MODE_RELEASE_BUFFERS);
-#endif  // SSL_MODE_RELEASE_BUFFERS
 
   // Set SSL_MODE_AUTO_RETRY explicitly because Cycle() doesn't currently
   // re-call ClearIn() if SSL_read() returns SSL_ERROR_WANT_READ, so data can
@@ -905,6 +900,11 @@ void TLSWrap::ClearOut() {
   auto emit = [&]() {
     char* current = out;
     while (length > 0) {
+      if (IsClosing()) {
+        Debug(this, "Returning from TLS read loop, stream is closing");
+        return false;
+      }
+
       int avail = length;
 
       uv_buf_t buf = EmitAlloc(avail);
@@ -1011,9 +1011,12 @@ void TLSWrap::ClearOut() {
 #error "Unsupported crypto backend"
 #endif
           const char* rs = ERR_reason_error_string(ssl_err);
-          if (!Set(env(), obj, env()->library_string(), ls) ||
-              !Set(env(), obj, env()->function_string(), fs) ||
-              !Set(env(), obj, env()->reason_string(), rs, false)) return;
+          if (rs == nullptr ||
+              !DefineErrorProperty(env(), obj, env()->library_string(), ls) ||
+              !DefineErrorProperty(env(), obj, env()->function_string(), fs) ||
+              !DefineErrorProperty(env(), obj, env()->reason_string(), rs)) {
+            return;
+          }
           // SSL has no API to recover the error name from the number, so we
           // transform reason strings like "this error" to "ERR_SSL_THIS_ERROR",
           // which ends up being close to the original error macro name.
@@ -1022,8 +1025,12 @@ void TLSWrap::ClearOut() {
           // implemented in our supported compilers.
           std::transform(code.begin(), code.end(), code.begin(),
                          [](char c) { return c == ' ' ? '_' : ToUpper(c); });
-          if (!Set(env(), obj,
-                   env()->code_string(), ("ERR_SSL_" + code).c_str())) return;
+          if (!DefineErrorProperty(env(),
+                                   obj,
+                                   env()->code_string(),
+                                   ("ERR_SSL_" + code).c_str())) {
+            return;
+          }
         }
         break;
 
@@ -1123,7 +1130,8 @@ bool TLSWrap::IsAlive() {
 }
 
 bool TLSWrap::IsClosing() {
-  return underlying_stream()->IsClosing();
+  StreamBase* stream = underlying_stream();
+  return stream == nullptr || stream->IsClosing();
 }
 
 int TLSWrap::ReadStart() {
@@ -1545,6 +1553,10 @@ void TLSWrap::Destroy() {
     underlying_stream()->RemoveStreamListener(this);
 
   sc_.reset();
+#ifndef OPENSSL_IS_BORINGSSL
+  trust_context_.reset();
+  verify_store_ = nullptr;
+#endif
 }
 
 void TLSWrap::EnableCertCb(const FunctionCallbackInfo<Value>& args) {
@@ -1636,10 +1648,12 @@ bool TLSWrap::PinServerName(std::string_view servername) {
 }
 
 bool TLSWrap::BindSessionsToServerName(std::string_view servername) {
-  // If we have no session id context and we need to verify peers, we reject
-  // all resumption since we can't do so securely.
+  // If we have no session id context and we need to authenticate peers (with
+  // client certificates or a PSK callback), we reject all resumption since we
+  // can't do so securely.
   if (sc_->session_id_context().empty()) {
-    if (SSL_get_verify_mode(ssl_.get()) & SSL_VERIFY_PEER) {
+    if ((SSL_get_verify_mode(ssl_.get()) & SSL_VERIFY_PEER) ||
+        flags_.psk_callback_enabled) {
       SSL_set_options(ssl_.get(), SSL_OP_NO_TICKET);
       flags_.resumption_disabled = true;
     }
@@ -1662,10 +1676,17 @@ bool TLSWrap::BindSessionsToServerName(std::string_view servername) {
 }
 
 int TLSWrap::SetCACerts(SecureContext* sc) {
-  int err = SSL_set1_verify_cert_store(ssl_.get(),
-                                       SSL_CTX_get_cert_store(sc->ctx().get()));
+  X509_STORE* store = SSL_CTX_get_cert_store(sc->ctx().get());
+  int err = SSL_set1_verify_cert_store(ssl_.get(), store);
   if (err != 1)
     return err;
+#ifdef OPENSSL_IS_BORINGSSL
+  SecureContext::ClearVerifyCRLs(ssl_.get());
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  verify_store_ = store;
+#else
+#error "Unsupported crypto backend"
+#endif
 
   STACK_OF(X509_NAME)* list =
       SSL_dup_CA_list(SSL_CTX_get_client_CA_list(sc->ctx().get()));
@@ -1673,6 +1694,47 @@ int TLSWrap::SetCACerts(SecureContext* sc) {
   // NOTE: `SSL_set_client_CA_list` takes the ownership of `list`
   SSL_set_client_CA_list(ssl_.get(), list);
   return 1;
+}
+
+// Adds the CRLs of `sc` to the trust store currently used for peer
+// certificates without modifying the current store.
+int TLSWrap::AddCRLs(SecureContext* sc) {
+#ifdef OPENSSL_IS_BORINGSSL
+  return sc->AddVerifyCRLs(ssl_.get());
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  SecureContext* trust = trust_context_ ? trust_context_.get() : sc_.get();
+  X509_STORE* current = verify_store_;
+  if (current == nullptr)
+    current = SSL_CTX_get_cert_store(SSL_get_SSL_CTX(ssl_.get()));
+  X509_STORE* store = sc->GetStoreWithCRLs(current, trust);
+  if (store == nullptr || SSL_set1_verify_cert_store(ssl_.get(), store) != 1)
+    return 0;
+  verify_store_ = store;
+  return 1;
+#else
+#error "Unsupported crypto backend"
+#endif
+}
+
+// Applies a context selected for this connection after it was created. A
+// context without a certificate keeps the current certificate. A `ca` it
+// configured still replaces the trust store for peer certificates, including
+// CRLs added to it before, and a `crl` configured without `ca` is added to the
+// current trust store. A context with none of them changes nothing, or fails
+// if `require_credentials` is set.
+bool TLSWrap::UseSecureContext(SecureContext* sc, bool require_credentials) {
+  const bool has_cert = SSL_CTX_get0_certificate(sc->ctx().get()) != nullptr;
+  if (!has_cert && !sc->has_own_ca() && !sc->has_own_crl())
+    return !require_credentials;
+  if (has_cert && !ssl_.setSniContext(sc->ctx())) return false;
+  if (has_cert || sc->has_own_ca()) {
+    if (SetCACerts(sc) != 1) return false;
+#ifndef OPENSSL_IS_BORINGSSL
+    trust_context_.reset(sc);
+#endif
+    return true;
+  }
+  return AddCRLs(sc) == 1;
 }
 
 #ifndef OPENSSL_NO_PSK
@@ -1699,6 +1761,7 @@ void TLSWrap::EnablePskCallback(const FunctionCallbackInfo<Value>& args) {
   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
   CHECK_NOT_NULL(wrap->ssl_);
 
+  wrap->flags_.psk_callback_enabled = true;
   SSL_set_psk_server_callback(wrap->ssl_.get(), PskServerCallback);
   SSL_set_psk_client_callback(wrap->ssl_.get(), PskClientCallback);
 }
@@ -1848,19 +1911,11 @@ void TLSWrap::CertCbDone(const FunctionCallbackInfo<Value>& args) {
     // Store the SNI context for later use.
     w->sni_context_ = BaseObjectPtr<SecureContext>(sc);
 
-    // An SNI context without a certificate keeps the default context's
-    // certificate, but a `ca` it configured must still replace the default
-    // trust store for client certificates. A context with neither keeps the
-    // default context's trust store.
-    const bool has_cert = SSL_CTX_get0_certificate(sc->ctx().get()) != nullptr;
-    if (has_cert || sc->has_own_ca()) {
-      if ((has_cert && !w->ssl_.setSniContext(w->sni_context_->ctx())) ||
-          !w->SetCACerts(sc)) {
-        // Not clear why sometimes we throw error, and sometimes we call
-        // onerror(). Both cause .destroy(), but onerror does a bit more.
-        unsigned long err = ERR_get_error();  // NOLINT(runtime/int)
-        return ThrowCryptoError(env, err, "CertCbDone");
-      }
+    if (!w->UseSecureContext(sc, false)) {
+      // Not clear why sometimes we throw error, and sometimes we call
+      // onerror(). Both cause .destroy(), but onerror does a bit more.
+      unsigned long err = ERR_get_error();  // NOLINT(runtime/int)
+      return ThrowCryptoError(env, err, "CertCbDone");
     }
     // setSniContext copies the cert via SSL_use_certificate which does not
     // carry over pre-compressed certificate data (comp_cert). If the new
@@ -1937,7 +1992,7 @@ void TLSWrap::SetKeyCert(const FunctionCallbackInfo<Value>& args) {
   if (cons->HasInstance(ctx)) {
     SecureContext* sc = Unwrap<SecureContext>(ctx.As<Object>());
     CHECK_NOT_NULL(sc);
-    if (!w->ssl_.setSniContext(sc->ctx()) || !w->SetCACerts(sc)) {
+    if (!w->UseSecureContext(sc, true)) {
       unsigned long err = ERR_get_error();  // NOLINT(runtime/int)
       return ThrowCryptoError(env, err, "SetKeyCert");
     }
@@ -2137,7 +2192,7 @@ void TLSWrap::VerifyError(const FunctionCallbackInfo<Value>& args) {
                             .FromMaybe(Local<Object>());
 
   auto code = X509Pointer::ErrorCode(x509_verify_error);
-  if (Set(env, error, env->code_string(), code))
+  if (DefineErrorProperty(env, error, env->code_string(), code))
     args.GetReturnValue().Set(error);
 }
 
@@ -2363,6 +2418,17 @@ void TLSWrap::GetEphemeralKeyInfo(const FunctionCallbackInfo<Value>& args) {
   // ERR_get_error())
 }
 
+void TLSWrap::GetNegotiatedGroup(const FunctionCallbackInfo<Value>& args) {
+  TLSWrap* w;
+  ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+  CHECK(w->ssl_);
+
+  if (auto group = GetNegotiatedGroupName(w->ssl_)) {
+    args.GetReturnValue().Set(
+        OneByteString(args.GetIsolate(), group->data(), group->length()));
+  }
+}
+
 void TLSWrap::GetProtocol(const FunctionCallbackInfo<Value>& args) {
   TLSWrap* w;
   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
@@ -2430,7 +2496,6 @@ void TLSWrap::Cycle() {
   }
 }
 
-#ifdef SSL_set_max_send_fragment
 void TLSWrap::SetMaxSendFragment(const FunctionCallbackInfo<Value>& args) {
   CHECK(args.Length() >= 1 && args[0]->IsNumber());
   Environment* env = Environment::GetCurrent(args);
@@ -2442,7 +2507,6 @@ void TLSWrap::SetMaxSendFragment(const FunctionCallbackInfo<Value>& args) {
     args.GetReturnValue().Set(ret);
   }
 }
-#endif  // SSL_set_max_send_fragment
 
 void TLSWrap::Initialize(
     Local<Object> target,
@@ -2521,6 +2585,8 @@ void TLSWrap::Initialize(
       isolate, t, "getEphemeralKeyInfo", GetEphemeralKeyInfo);
   SetProtoMethodNoSideEffect(isolate, t, "getFinished", GetFinished);
   SetProtoMethodNoSideEffect(
+      isolate, t, "getNegotiatedGroup", GetNegotiatedGroup);
+  SetProtoMethodNoSideEffect(
       isolate, t, "getPeerCertificate", GetPeerCertificate);
   SetProtoMethodNoSideEffect(
       isolate, t, "getPeerX509Certificate", GetPeerX509Certificate);
@@ -2533,9 +2599,7 @@ void TLSWrap::Initialize(
   SetProtoMethodNoSideEffect(isolate, t, "getTLSTicket", GetTLSTicket);
   SetProtoMethodNoSideEffect(isolate, t, "verifyError", VerifyError);
 
-#ifdef SSL_set_max_send_fragment
   SetProtoMethod(isolate, t, "setMaxSendFragment", SetMaxSendFragment);
-#endif  // SSL_set_max_send_fragment
 
 #ifndef OPENSSL_NO_PSK
   SetProtoMethod(isolate, t, "enablePskCallback", EnablePskCallback);
@@ -2573,6 +2637,7 @@ void TLSWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(Renegotiate);
   registry->Register(RequestOCSP);
   registry->Register(SetALPNProtocols);
+  registry->Register(SetKeyCert);
   registry->Register(SetOCSPResponse);
   registry->Register(SetServername);
   registry->Register(SetSession);
@@ -2590,6 +2655,7 @@ void TLSWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(GetPeerX509Certificate);
   registry->Register(HasPeerCertificate);
   registry->Register(GetPeerFinished);
+  registry->Register(GetNegotiatedGroup);
   registry->Register(GetProtocol);
   registry->Register(GetSession);
   registry->Register(GetSharedSigalgs);
@@ -2597,9 +2663,7 @@ void TLSWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(VerifyError);
   registry->Register(WritesIssuedByPrevListenerDone);
 
-#ifdef SSL_set_max_send_fragment
   registry->Register(SetMaxSendFragment);
-#endif  // SSL_set_max_send_fragment
 
 #ifndef OPENSSL_NO_PSK
   registry->Register(EnablePskCallback);

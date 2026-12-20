@@ -25,11 +25,13 @@ on:
           - gyp-next
           - histogram
           - icu
+          - igname
           - inspector_protocol
           - libffi
           - libuv
           - lief
           - llhttp
+          - logger
           - nbytes
           - nixpkgs-unstable
           - nghttp2
@@ -159,6 +161,14 @@ jobs:
               cat temp-output
               tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
               rm temp-output
+          - id: igname
+            subsystem: deps
+            label: dependencies
+            run: |
+              ./tools/dep_updaters/update-igname.sh > temp-output
+              cat temp-output
+              tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
+              rm temp-output
           - id: inspector_protocol
             subsystem: deps
             label: dependencies, inspector
@@ -198,6 +208,14 @@ jobs:
             label: dependencies
             run: |
               ./tools/dep_updaters/update-llhttp.sh > temp-output
+              cat temp-output
+              tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
+              rm temp-output
+          - id: logger
+            subsystem: deps
+            label: dependencies
+            run: |
+              ./tools/dep_updaters/update-logger.sh > temp-output
               cat temp-output
               tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
               rm temp-output

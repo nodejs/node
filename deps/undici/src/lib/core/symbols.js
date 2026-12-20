@@ -34,6 +34,7 @@ module.exports = {
   kQueued: Symbol('queued'),
   kFree: Symbol('free'),
   kConnected: Symbol('connected'),
+  kHasConnectedClient: Symbol('has connected client'),
   kClosed: Symbol('closed'),
   kNeedDrain: Symbol('need drain'),
   kReset: Symbol('reset'),

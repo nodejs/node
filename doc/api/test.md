@@ -1445,6 +1445,9 @@ added:
   - v19.6.0
   - v18.15.0
 changes:
+  - version: v27.0.0-alpha.0.4.0
+    pr-url: https://github.com/nodejs/node/pull/68100
+    description: Added the `tree` reporter.
   - version: v23.0.0
     pr-url: https://github.com/nodejs/node/pull/54548
     description: The default reporter on non-TTY stdout is changed from `tap` to
@@ -1462,8 +1465,8 @@ flags for the test runner to use a specific reporter.
 The following built-reporters are supported:
 
 * `spec`
-  The `spec` reporter outputs the test results in a human-readable format. This
-  is the default reporter.
+  The `spec` reporter outputs the test results in a human-readable format,
+  with error details at the end of the report. This is the default reporter.
 
 * `tap`
   The `tap` reporter outputs the test results in the [TAP][] format.
@@ -1480,19 +1483,27 @@ The following built-reporters are supported:
   The `lcov` reporter outputs test coverage when used with the
   [`--experimental-test-coverage`][] flag.
 
-The exact output of these reporters is subject to change between versions of
-Node.js, and should not be relied on programmatically. If programmatic access
-to the test runner's output is required, use the events emitted by the
-{TestsStream}.
+* `tree`
+  The `tree` reporter outputs the test results in a human-readable format,
+  grouping them by file and showing each test below its parent. Error details
+  appear next to the failed test. It ends with a summary of the execution and
+  the list of the failed tests and files. This layout helps locate failures
+  across files in large test suites.
+
+The exact output of the human-readable reporters (`spec`, `tree`, and `dot`)
+is subject to change between versions of Node.js, and should not be relied on
+programmatically. Use `tap`, `junit`, or `lcov` to integrate with automated tools
+that support their respective formats. For direct programmatic access to test
+runner events, use the {TestsStream}.
 
 The reporters are available via the `node:test/reporters` module:
 
 ```mjs
-import { tap, spec, dot, junit, lcov } from 'node:test/reporters';
+import { tap, spec, dot, junit, lcov, tree } from 'node:test/reporters';
 ```
 
 ```cjs
-const { tap, spec, dot, junit, lcov } = require('node:test/reporters');
+const { tap, spec, dot, junit, lcov, tree } = require('node:test/reporters');
 ```
 
 ### Custom reporters
@@ -3688,7 +3699,8 @@ Global events are emitted once per test run:
 | [`'test:watch:restarted'`][] | Watch mode only.                     |
 
 The root test also emits [`'test:plan'`][] and [`'test:diagnostic'`][] events
-at the end of the run to report run level totals.
+at the end of the run to report run level totals. These
+[`'test:diagnostic'`][] events have their `kind` property set to `'summary'`.
 
 ### Event lifecycle
 
@@ -3891,6 +3903,13 @@ defined. The corresponding declaration ordered event is `'test:start'`.
     `file` when the test is defined in a module imported by the entry file.
   * `file` {string|undefined} The path of the test file,
     `undefined` if test was run through the REPL.
+  * `kind` {string|undefined} The kind of diagnostic message. It is `undefined`
+    for regular messages, including the ones reported using
+    [`context.diagnostic`][]. Possible values are:
+    * `'summary'`: One of the run level totals (`tests`, `suites`, `pass`,
+      `fail`, `cancelled`, `skipped`, `todo` and `duration_ms`) reported by the
+      root test at the end of the run. The same information is available in a
+      structured form in the [`'test:summary'`][] event.
   * `line` {number|undefined} The line number where the test is defined, or
     `undefined` if the test was run through the REPL.
   * `message` {string} The diagnostic message.

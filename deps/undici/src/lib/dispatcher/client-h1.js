@@ -680,13 +680,10 @@ class Parser {
       this.contentLength = -1
     }
 
+    // Keep the headers timeout running until a final response arrives.
     if (this.statusCode >= 200) {
       const bodyTimeout = request.bodyTimeout != null ? request.bodyTimeout : client[kBodyTimeout]
       this.setTimeout(bodyTimeout, TIMEOUT_BODY)
-    } else if (this.timeout) {
-      if (this.timeout.refresh) {
-        this.timeout.refresh()
-      }
     }
 
     if (request.method === 'CONNECT') {

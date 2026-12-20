@@ -1182,26 +1182,6 @@ void GetIssuerCert(const FunctionCallbackInfo<Value>& args) {
   if (issuer) args.GetReturnValue().Set(issuer->object());
 }
 
-void Parse(const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);
-  CHECK(args[0]->IsArrayBufferView());
-  ArrayBufferViewContents<unsigned char> buf(args[0].As<ArrayBufferView>());
-  Local<Object> cert;
-
-  auto result = X509Pointer::Parse(ncrypto::Buffer<const unsigned char>{
-      .data = buf.data(),
-      .len = buf.length(),
-  });
-
-  if (!result.value) [[unlikely]] {
-    return ThrowCryptoError(env, result.error.value_or(0));
-  }
-
-  if (X509Certificate::New(env, std::move(result.value)).ToLocal(&cert)) {
-    args.GetReturnValue().Set(cert);
-  }
-}
-
 void ToLegacy(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   X509Certificate* cert;
@@ -1319,15 +1299,6 @@ static MaybeLocal<Value> GetX509NameObject(Environment* env,
   }
 
   return result;
-}
-
-MaybeLocal<Object> GetPubKey(Environment* env,
-                             const ncrypto::Rsa& rsa,
-                             X509ConversionMode mode) {
-  auto bio = rsa.derPublicKey();
-  Local<Value> ret;
-  if (!ToBuffer(env, &bio, mode).ToLocal(&ret)) return {};
-  return ret.As<Object>();
 }
 
 MaybeLocal<Value> GetModulusString(Environment* env,
@@ -1487,7 +1458,10 @@ MaybeLocal<Object> X509ToObject(Environment* env,
         if (values[5].IsEmpty()) return false;
         values[6] = GetExponentString(env, pub_key.e, mode);  // exponent
         if (values[6].IsEmpty()) return false;
-        values[7] = GetPubKey(env, rsa, mode);  // pubkey
+        // Encode the certificate key to preserve its RSA-PSS restrictions.
+        const auto key = cert.getPublicKey();
+        auto bio = key.value.derPublicKey();
+        values[7] = ToBuffer(env, &bio, mode);  // pubkey
         if (values[7].IsEmpty()) return false;
         values[8] =
             Integer::New(env->isolate(),
@@ -1852,8 +1826,7 @@ MaybeLocal<Object> X509Certificate::GetPeerCert(Environment* env,
   OPENSSL_SIZE_T issuers_start = 0;
 
   X509Pointer cert;
-  if ((flag & GetPeerCertificateFlag::SERVER) ==
-      GetPeerCertificateFlag::SERVER) {
+  if (flag == GetPeerCertificateFlag::SERVER) {
     cert = X509Pointer::PeerFrom(ssl);
   }
 
@@ -1968,7 +1941,6 @@ void X509Certificate::Initialize(Environment* env, Local<Object> target) {
             CreateX509CertificateClass);
   SetMethodNoSideEffect(
       env->context(), target, "isX509Certificate", IsX509Certificate);
-  SetMethod(env->context(), target, "parseX509", Parse);
   SetMethod(env->context(), target, "parseX509Snapshot", ParseSnapshot);
   SetMethodNoSideEffect(
       env->context(), target, "getX509CertificateSnapshot", GetSnapshot);
@@ -1986,7 +1958,6 @@ void X509Certificate::RegisterExternalReferences(
   registry->Register(CreateX509CertificateClass);
   registry->Register(IsX509Certificate);
   registry->Register(NewFromHandle);
-  registry->Register(Parse);
   registry->Register(ParseSnapshot);
   registry->Register(GetSnapshot);
   registry->Register(Subject);

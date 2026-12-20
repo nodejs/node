@@ -5,8 +5,9 @@ if (!common.hasCrypto)
   common.skip('missing crypto');
 
 // An SNI context that sets `ca` but no certificate must still replace the
-// default trust store for client certificates on that host. A context that
-// sets neither keeps the default trust store.
+// default trust store for client certificates on that host, including an
+// explicit empty list, which trusts no client CA. A context that sets neither
+// keeps the default trust store.
 
 const assert = require('assert');
 const tls = require('tls');
@@ -33,6 +34,9 @@ const cases = [
   { name: 'ca only', context: { ca: ca2 }, accepted: 'agent3' },
   { name: 'cert, key and ca', context: { ...serverCreds, ca: ca2 },
     accepted: 'agent3' },
+  { name: 'empty ca', context: { ca: [] }, accepted: null },
+  { name: 'cert, key and empty ca', context: { ...serverCreds, ca: [] },
+    accepted: null },
   { name: 'no ca or cert', context: { ciphers: 'DEFAULT' },
     accepted: 'agent1' },
 ];
@@ -63,7 +67,7 @@ async function test(version, { name, context, accepted }) {
     rejectUnauthorized: true,
     minVersion: version,
     maxVersion: version,
-  }, common.mustCall((socket) => {
+  }, accepted === null ? common.mustNotCall() : common.mustCall((socket) => {
     assert.strictEqual(socket.servername, 'protected.example');
     socket.end(socket.getPeerCertificate().subject.CN);
   }));
