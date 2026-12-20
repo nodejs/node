@@ -53,10 +53,10 @@ const serverSessionOpened = Promise.withResolvers();
 
 
 const serverEndpoint = await listen(mustCall(async (ss) => {
-  ss.onapplication = mustCall((aopts) => {
+  ss.onsettings = mustCall((aopts) => {
     assert.strictEqual(!aopts.enableDatagrams, false);
   });
-  ss.onhandshake = mustCall(function() {
+  ss.connection.onhandshake = mustCall(function() {
     assert.strictEqual(BigInt(this?.remoteTransportParams?.maxDatagramFrameSize) > 0, true);
   });
   ss.onstream = mustCallAtLeast((stream) => {
@@ -82,6 +82,7 @@ const serverEndpoint = await listen(mustCall(async (ss) => {
     }, stream.id !== 0n ? 1 : 0); // The second stream is a datastream
   }, 2);
 }), {
+  alpn: ['h3'],
   sni: { '*': { keys: [key], certs: [cert] } },
   application: {
     enableConnectProtocol: true,
@@ -118,6 +119,7 @@ const serverEndpoint = await listen(mustCall(async (ss) => {
 });
 
 const clientSession = await connect(serverEndpoint.address, {
+  alpn: 'h3',
   servername: 'localhost',
   verifyPeer: 'manual',
   application: {
@@ -134,7 +136,7 @@ const clientSession = await connect(serverEndpoint.address, {
 
 const webtransportSupport = Promise.withResolvers();
 
-clientSession.onapplication = mustCall((aopts) => {
+clientSession.onsettings = mustCall((aopts) => {
   try {
     // Test for webtransport support
     assert.strictEqual(aopts.enableConnectProtocol, true);
