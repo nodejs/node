@@ -8,6 +8,7 @@
 #include <iosfwd>
 #include <utility>
 
+#include "src/base/functional/function-ref.h"
 #include "src/base/logging.h"
 #include "src/base/sanitizer/asan.h"
 #include "src/common/globals.h"
@@ -411,6 +412,11 @@ class KnownNodeAspects {
   // in a peeled loop's saved backedge KNA before the old phis are overwritten
   // with identities to the peel-exit-merge phis.
   void RemapLoopHeaderPhis(const ZoneAbslFlatHashMap<Phi*, Phi*>& replacements);
+
+  // Removes entries from a saved backedge KNA that reference any node matching
+  // `should_remove_node` (directly or along `Unwrap()` chains).
+  void RemoveBackedgeNodesIf(
+      base::FunctionRef<bool(ValueNode*)> should_remove_node);
 
   // Loop headers can safely clone the node types, since those won't be
   // invalidated in the loop body, and similarly stable maps will have

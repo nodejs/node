@@ -544,12 +544,13 @@ class V8_EXPORT_PRIVATE InstructionSelector final
 
   // Used in pattern matching during code generation.
   // Check if {node} can be covered while generating code for the current
-  // instruction. A node can be covered if the {user} of the node has the only
-  // edge, the two are in the same basic block, and there are no side-effects
-  // in-between. The last check is crucial for soundness.
-  // For pure nodes, CanCover(a,b) is checked to avoid duplicated execution:
-  // If this is not the case, code for b must still be generated for other
-  // users, and fusing is unlikely to improve performance.
+  // instruction. A node can be covered if {user} holds its single use edge
+  // (directly or via an implicitly covered intermediate input), no previously
+  // selected instruction already requires {node}'s value in a register, the
+  // two are in the same basic block, and there are no side-effects in-between.
+  // The single-use, unused-register, and effect checks are crucial for
+  // soundness, even for pure nodes (since covering a pure node can in turn
+  // cover an effectful input).
   bool CanCover(turboshaft::OpIndex user, turboshaft::OpIndex node) const;
 
   bool CanCoverTrappingLoad(turboshaft::OpIndex user,

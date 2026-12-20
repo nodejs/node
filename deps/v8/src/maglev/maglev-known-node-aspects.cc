@@ -504,6 +504,65 @@ void KnownNodeAspects::RemapLoopHeaderPhis(
   RemapPropertyAndContextNodes</*kRemapValues=*/true>(remap);
 }
 
+void KnownNodeAspects::RemoveBackedgeNodesIf(
+    base::FunctionRef<bool(ValueNode*)> should_remove_node) {
+  auto is_wrapper = [](ValueNode* node) {
+    if (node->is_conversion() || node->Is<Identity>() ||
+        node->Is<ReturnedValue>()) {
+      return true;
+    }
+    if (V8_UNLIKELY(node->Is<Phi>() && node->input_count() == 1)) {
+      Phi* phi = node->Cast<Phi>();
+      return !phi->is_exception_phi() &&
+             !(phi->is_loop_phi() && phi->merge_state()->is_resumable_loop());
+    }
+    return false;
+  };
+  auto should_remove_slow = [&](ValueNode* node) {
+    while (node != nullptr) {
+      if (should_remove_node(node)) return true;
+      if (is_wrapper(node)) {
+        node = node->input_node(0);
+      } else {
+        return false;
+      }
+    }
+    return false;
+  };
+  auto should_remove = [&](ValueNode* node) {
+    if (node == nullptr) return false;
+    if (V8_UNLIKELY(is_wrapper(node))) {
+      return should_remove_slow(node);
+    }
+    return should_remove_node(node);
+  };
+
+  auto erase_loaded_properties = [&](LoadedPropertyMap& map) {
+    map.EraseIf([&](PropertyKey, PropertyObjectMap& objects) {
+      objects.EraseIf([&](ValueNode* obj, ValueNode* val) {
+        return should_remove(obj) || should_remove(val);
+      });
+      return objects.empty();
+    });
+  };
+  erase_loaded_properties(loaded_properties_);
+  erase_loaded_properties(loaded_constant_properties_);
+
+  loaded_tagged_keyed_properties_.EraseIf(
+      [&](const std::pair<ValueNode*, ValueNode*>& key, ValueNode* val) {
+        return should_remove(key.first) || should_remove(key.second) ||
+               should_remove(val);
+      });
+
+  auto erase_context_slots = [&](LoadedContextSlots& map) {
+    map.EraseIf([&](const LoadedContextSlotsKey& key, ValueNode* val) {
+      return should_remove(std::get<0>(key)) || should_remove(val);
+    });
+  };
+  erase_context_slots(loaded_context_constants_);
+  erase_context_slots(loaded_context_slots_);
+}
+
 void KnownNodeAspects::UpdateMayHaveAliasingContexts(
     compiler::JSHeapBroker* broker, LocalIsolate* local_isolate,
     ValueNode* context) {

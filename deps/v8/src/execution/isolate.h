@@ -549,6 +549,7 @@ using DebugObjectCache = std::vector<Handle<HeapObject>>;
   V(bool, compilation_assert, true)                                         \
   V(bool, no_exception_assert, true)                                        \
   V(bool, js_object_modification_assert, true)                              \
+  V(bool, allow_side_effects_in_interrupt_handler, true)                    \
   V(uint32_t, wasm_switch_to_the_central_stack_counter, 0)
 
 #define THREAD_LOCAL_TOP_ACCESSOR(type, name)                         \

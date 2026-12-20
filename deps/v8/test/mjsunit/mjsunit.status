@@ -841,6 +841,7 @@
   'sandbox/regress/regress-581087235': [SKIP],
   'sandbox/regress/regress-581560002': [SKIP],
   'sandbox/regress/regress-590962346': [SKIP],
+  'sandbox/regress/regress-591991751': [SKIP],
   'sandbox/regress-537948358': [SKIP],
   'sandbox/regress-558640961': [SKIP],
   'sandbox/wasm-inlining-sigcheck': [SKIP],
