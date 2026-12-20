@@ -3134,9 +3134,18 @@ changes:
 
 Specifies the maximum number of concurrent sessions allowed per remote host:
 the IP address regardless of port and, for IPv6, the address's `/64` prefix
-(see [Rate limiting][]). When the limit is reached, new connections from the
-same host are refused with `CONNECTION_REFUSED`. A value of `0` disables the
-limit. The maximum value is `65535`.
+(see [Rate limiting][]). A value of `0` disables the limit. The maximum value
+is `65535`.
+
+Only sessions from clients whose address has been validated count toward the
+limit: a client is validated when it presents a valid token or address
+validation retry, or when its handshake completes. This prevents packets with
+a spoofed source address from using up the limit of the host they appear to
+come from. When the limit is reached, a new client from the same host whose
+address has been validated is refused with `CONNECTION_REFUSED`, and one that
+has not been validated is sent a retry packet first. When
+[`endpointOptions.validateAddress`][] is `false`, no retry packet is sent and
+the client is refused.
 
 The limit is disabled by default because many clients can share one address.
 Behind a load balancer or proxy that does not preserve the client address,
