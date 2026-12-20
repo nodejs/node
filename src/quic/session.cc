@@ -888,10 +888,9 @@ struct Session::Impl final : public MemoryRetainer {
     // A server session destroyed before its handshake completed is no
     // longer counted as handshaking.
     endpoint->ServerHandshakeEnded(session_);
+    endpoint->UncountSessionForHost(session_, config_.remote_address);
 
-    // AddSession counted the session against config_.remote_address, so
-    // pass that rather than the current, possibly migrated, address.
-    endpoint->RemoveSession(config_.scid, config_.remote_address);
+    endpoint->RemoveSession(config_.scid);
   }
 
   void MemoryInfo(MemoryTracker* tracker) const override {
@@ -4065,6 +4064,8 @@ bool Session::HandshakeCompleted() {
 
     auto& ep = endpoint();
     ep.ServerHandshakeEnded(this);
+    // Completing the handshake validates the client's address.
+    ep.CountSessionForHost(this);
 
     if (!ep.is_closed() && !ep.is_closing()) {
       auto token = ep.GenerateNewToken(version(), impl_->remote_address_);

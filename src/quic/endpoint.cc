@@ -125,6 +125,13 @@ bool TokenBucket::consume(uint64_t now) {
 // ============================================================================
 // Endpoint::Options
 namespace {
+// Whether the address of a client whose Initial packet is being accepted has
+// been validated.
+enum class AddressState : uint8_t {
+  UNVALIDATED,
+  VALIDATED,
+};
+
 #ifdef DEBUG
 bool is_diagnostic_packet_loss(double probability) {
   if (probability == 0.0) [[unlikely]] {
@@ -853,11 +860,6 @@ StatelessResetToken Endpoint::GenerateNewStatelessResetToken(
 void Endpoint::AddSession(const CID& cid, BaseObjectPtr<Session> session) {
   DCHECK(!is_closed() && !is_closing());
   Debug(this, "Adding session for CID %s", cid);
-  // RemoveSession is passed the same config().remote_address, so the count
-  // is decremented for the same host even if the session has migrated.
-  if (state_->max_connections_per_host > 0) {
-    conn_counts_per_host_[HostKey(session->config().remote_address)]++;
-  }
   auto& mgr = session_manager();
   // Associate peer-chosen CIDs in the local dcid_to_scid_ map.
   AssociateCID(session->config().dcid, session->config().scid);
@@ -900,16 +902,9 @@ void Endpoint::AddSession(const CID& cid, BaseObjectPtr<Session> session) {
   }
 }
 
-void Endpoint::RemoveSession(const CID& cid,
-                             const SocketAddress& remote_address) {
+void Endpoint::RemoveSession(const CID& cid) {
   if (is_closed()) return;
   Debug(this, "Removing session for CID %s", cid);
-  auto it = conn_counts_per_host_.find(HostKey(remote_address));
-  if (it != conn_counts_per_host_.end()) {
-    if (--it->second == 0) {
-      conn_counts_per_host_.erase(it);
-    }
-  }
   if (primary_session_count_ > 0 && --primary_session_count_ == 0) {
     if (!is_listening()) {
       udp_.Unref();
@@ -930,6 +925,34 @@ void Endpoint::ServerHandshakeEnded(Session* session) {
   session->counted_as_handshaking_ = false;
   DCHECK_GT(handshaking_session_count_, 0);
   handshaking_session_count_--;
+}
+
+void Endpoint::CountSessionForHost(Session* session) {
+  if (session->counted_for_host_) return;
+  session->counted_for_host_ = true;
+  // The session is counted against its original remote address, so that
+  // UncountSessionForHost decrements the same host even if the session has
+  // migrated since.
+  conn_counts_per_host_[HostKey(session->config().remote_address)]++;
+}
+
+void Endpoint::UncountSessionForHost(Session* session,
+                                     const SocketAddress& remote_address) {
+  if (!session->counted_for_host_) return;
+  session->counted_for_host_ = false;
+  auto it = conn_counts_per_host_.find(HostKey(remote_address));
+  DCHECK(it != conn_counts_per_host_.end());
+  if (it != conn_counts_per_host_.end() && --it->second == 0) {
+    conn_counts_per_host_.erase(it);
+  }
+}
+
+bool Endpoint::IsHostAtConnectionLimit(
+    const SocketAddress& remote_address) const {
+  if (state_->max_connections_per_host == 0) return false;
+  auto it = conn_counts_per_host_.find(HostKey(remote_address));
+  return it != conn_counts_per_host_.end() &&
+         it->second >= state_->max_connections_per_host;
 }
 
 bool Endpoint::ShouldRetryUnvalidated() const {
@@ -1558,6 +1581,7 @@ void Endpoint::Receive(const uint8_t* data,
   };
 
   const auto accept = [&](const Session::Config& config,
+                          AddressState address_state,
                           const uint8_t* pkt_data,
                           size_t pkt_len) {
     // One final check. If the endpoint is closed, closing, or is not listening
@@ -1601,6 +1625,12 @@ void Endpoint::Receive(const uint8_t* data,
     if (session->is_destroyed()) [[unlikely]]
       return;
 
+    // A session from an address that has not been validated is counted
+    // against its host once its handshake completes.
+    if (address_state == AddressState::VALIDATED) {
+      CountSessionForHost(session.get());
+    }
+
     receive(session.get(),
             pkt_data,
             pkt_len,
@@ -1638,29 +1668,17 @@ void Endpoint::Receive(const uint8_t* data,
     CHECK_NE(ngtcp2_is_supported_version(hd.version), 0);
 
     // This is the next important condition check... If the server has been
-    // marked busy or the remote peer has exceeded their maximum number of
-    // concurrent connections, any new connections will be shut down
-    // immediately.
-    const auto limits_exceeded = ([&] {
-      if (state_->max_connections_total > 0 &&
-          primary_session_count_ >= state_->max_connections_total) {
-        return true;
-      }
-      if (state_->max_connections_per_host > 0) {
-        auto it = conn_counts_per_host_.find(HostKey(remote_address));
-        if (it != conn_counts_per_host_.end() &&
-            it->second >= state_->max_connections_per_host) {
-          return true;
-        }
-      }
-      return false;
-    })();
+    // marked busy or has reached its maximum number of concurrent
+    // connections, any new connections will be shut down immediately. The
+    // per-host limit is checked after address validation, below.
+    const bool limits_exceeded =
+        state_->max_connections_total > 0 &&
+        primary_session_count_ >= state_->max_connections_total;
 
     if (state_->busy || limits_exceeded) {
       Debug(this,
-            "Packet was not accepted because the endpoint is busy or the "
-            "remote address %s has exceeded their maximum number of concurrent "
-            "connections",
+            "Packet from %s was not accepted because the endpoint is busy or "
+            "has reached its maximum number of concurrent connections",
             remote_address);
       // Endpoint is busy or the connection count is exceeded. The connection is
       // refused. For the purpose of stats collection, we'll count both of these
@@ -1711,6 +1729,11 @@ void Endpoint::Receive(const uint8_t* data,
       auto info = addr_validation_lru_.Peek(remote_address);
       return info != nullptr ? info->validated : false;
     })();
+    // Whether the address has been validated by the LRU cache, a retry token
+    // or a regular token by the time the packet is accepted.
+    AddressState address_state = is_remote_address_validated
+                                     ? AddressState::VALIDATED
+                                     : AddressState::UNVALIDATED;
 
     // Retry token processing and address validation are two separate
     // concerns. A retry token MUST always be parsed when present because
@@ -1761,6 +1784,7 @@ void Endpoint::Receive(const uint8_t* data,
       // reachability.
       Debug(this, "Remote address %s is validated", remote_address);
       addr_validation_lru_.Upsert(remote_address, now)->validated = true;
+      address_state = AddressState::VALIDATED;
     }
 
     // Step 2: Address validation — decide whether to send a Retry or
@@ -1824,6 +1848,7 @@ void Endpoint::Receive(const uint8_t* data,
               Debug(this, "Remote address %s is validated", remote_address);
               addr_validation_lru_.Upsert(remote_address, now)->validated =
                   true;
+              address_state = AddressState::VALIDATED;
               break;
             }
             Debug(this, "Regular token from %s is invalid.", remote_address);
@@ -1861,7 +1886,39 @@ void Endpoint::Receive(const uint8_t* data,
       }
     }
 
-    accept(config, pkt_data, pkt_len);
+    // Per-host connection limit. Only sessions from validated addresses
+    // are counted, and only a validated client is refused: refusing a client
+    // that has not been validated would let packets with a spoofed source
+    // address deny service to the host they appear to come from. A client
+    // that has not been validated is sent a Retry instead, so that the
+    // limit applies once it has proven its address. With address validation
+    // disabled, which is only meant for trusted environments, no Retry is
+    // sent and the client is refused.
+    if (IsHostAtConnectionLimit(remote_address)) {
+      if (address_state == AddressState::UNVALIDATED &&
+          options_.validate_address != Options::AddressValidation::NEVER) {
+        Debug(this,
+              "Sending retry to %s, whose host has reached its maximum "
+              "number of concurrent connections",
+              remote_address);
+        SendRetry(
+            PathDescriptor{version, dcid, scid, local_address, remote_address},
+            now);
+      } else {
+        Debug(this,
+              "Packet was not accepted because the host of %s has reached "
+              "its maximum number of concurrent connections",
+              remote_address);
+        SendImmediateConnectionClose(
+            PathDescriptor{version, dcid, scid, local_address, remote_address},
+            QuicError::ForTransport(NGTCP2_CONNECTION_REFUSED),
+            now);
+      }
+      STAT_INCREMENT(Stats, packets_received);
+      return;
+    }
+
+    accept(config, address_state, pkt_data, pkt_len);
   };
 
   // When a received packet contains a QUIC short header but cannot be matched
