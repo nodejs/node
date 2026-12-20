@@ -122,7 +122,7 @@ const assert = require('node:assert');
   reader.readAsText(new Blob(['TEST']), 'UTF-16');
 }
 
-{
+if (common.hasIntl) {
   const data = [0xFE, 0xFF, 0x00, 0x68, 0x00, 0x65, 0x00, 0x6C, 0x00, 0x6C, 0x00, 0x6F];
   const reader = new FileReader();
   reader.onload = common.mustCall(() => {
