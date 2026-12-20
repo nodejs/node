@@ -66,6 +66,29 @@ const { listen, connect } = await import('../common/quic.mjs');
   await serverEndpoint.close();
 }
 
+// --- The session creation rate limit is disabled by default ---
+// With only the burst set, the default rate of 0 leaves the limit disabled.
+{
+  const serverEndpoint = await listen(mustCall(async (serverSession) => {
+    await serverSession.opened;
+    serverSession.close();
+  }, 2), {
+    endpoint: { sessionCreationBurst: 1 },
+  });
+
+  for (let n = 0; n < 2; n++) {
+    const client = await connect(serverEndpoint.address, {
+      reuseEndpoint: false,
+    });
+    await client.opened;
+    await client.closed;
+  }
+
+  assert.strictEqual(serverEndpoint.stats.sessionCreationRateLimited, 0n);
+
+  await serverEndpoint.close();
+}
+
 // --- Stateless responses are not limited per host ---
 // Stateless responses go to unvalidated, possibly spoofed, addresses, so a
 // per-host limit would let an attacker deny service to a client. Version
