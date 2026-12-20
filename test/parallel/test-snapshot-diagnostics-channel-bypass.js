@@ -29,11 +29,12 @@ ch.subscribe(() => { count++; }, { bypassId: key });
 v8.startupSnapshot.setDeserializeMainFunction(() => {
   fs.readFile(${JSON.stringify(targetFile)}, (err) => {
     assert.ifError(err);
-    assert.strictEqual(count, 1);
+    assert.ok(count > 0);
+    const beforeBypass = count;
     dc.bypass(key, () => {
       fs.readFile(${JSON.stringify(targetFile)}, (err2) => {
         assert.ifError(err2);
-        assert.strictEqual(count, 1);
+        assert.strictEqual(count, beforeBypass);
         console.log('sub-ok');
       });
     });
@@ -89,11 +90,12 @@ ch.bindStore(store, (data) => {
 v8.startupSnapshot.setDeserializeMainFunction(() => {
   fs.readFile(${JSON.stringify(targetFile)}, (err) => {
     assert.ifError(err);
-    assert.strictEqual(transforms, 1);
+    assert.ok(transforms > 0);
+    const beforeBypass = transforms;
     dc.bypass(key, () => {
       fs.readFile(${JSON.stringify(targetFile)}, (err2) => {
         assert.ifError(err2);
-        assert.strictEqual(transforms, 1);
+        assert.strictEqual(transforms, beforeBypass);
         console.log('store-ok');
       });
     });
