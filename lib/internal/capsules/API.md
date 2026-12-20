@@ -8,6 +8,7 @@ The `internal/capsules` modules provide an implementation of the WebTransport
 capsule protocol over HTTP/2, HTTP/3, TCP sockets, and WebSockets.
 For core development and testing, start Node.js with `--expose-internals` and:
 
+<!-- eslint-disable no-unused-vars -->
 ```cjs
 const capsules = require('internal/capsules/node');
 ```
@@ -131,24 +132,9 @@ Creates a new [`CapsuleWebTransportSession`][] backed by either a
 [`WebSocket`][] (`options.ws`) or a stream (`options.stream`). Exactly one of
 `options.ws` or `options.stream` must be provided.
 
-```mjs
-import { createCapsuleWebtransportSession } from 'node:capsules';
-
-const wtSession = createCapsuleWebtransportSession({
-  stream: h2Stream,
-  isclient: false,
-  remoteSettings: h2Stream.session.remoteSettings,
-});
-
-wtSession.onstream = async (stream) => {
-  for await (const chunks of stream) {
-    // Process incoming Uint8Array[] chunks
-  }
-};
-```
-
+<!-- eslint-disable no-undef, no-unused-vars -->
 ```cjs
-const { createCapsuleWebtransportSession } = require('node:capsules');
+const { createCapsuleWebtransportSession } = require('internal/capsules/node');
 
 const wtSession = createCapsuleWebtransportSession({
   stream: h2Stream,
@@ -582,6 +568,7 @@ chunks in `for await...of` loops. Only one async iterator can be obtained per
 stream; a second call throws `ERR_INVALID_STATE`. Non-readable streams return
 an immediately finished iterator.
 
+<!-- eslint-disable no-undef, no-unused-vars -->
 ```mjs
 for await (const chunks of stream) {
   for (const chunk of chunks) {
