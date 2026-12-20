@@ -9,6 +9,7 @@ capsule protocol over HTTP/2, HTTP/3, TCP sockets, and WebSockets.
 For core development and testing, start Node.js with `--expose-internals` and:
 
 <!-- eslint-disable no-unused-vars -->
+
 ```cjs
 const capsules = require('internal/capsules/node');
 ```
@@ -133,6 +134,7 @@ Creates a new [`CapsuleWebTransportSession`][] backed by either a
 `options.ws` or `options.stream` must be provided.
 
 <!-- eslint-disable no-undef, no-unused-vars -->
+
 ```cjs
 const { createCapsuleWebtransportSession } = require('internal/capsules/node');
 
@@ -569,6 +571,7 @@ stream; a second call throws `ERR_INVALID_STATE`. Non-readable streams return
 an immediately finished iterator.
 
 <!-- eslint-disable no-undef, no-unused-vars -->
+
 ```mjs
 for await (const chunks of stream) {
   for (const chunk of chunks) {
@@ -634,16 +637,17 @@ capsule session's priority scheduler.
 [RFC 9297]: https://www.rfc-editor.org/rfc/rfc9297
 [`CapsuleWebTransportSession`]: #class-capsulewebtransportsession
 [`CapsuleWebTransportStream`]: #class-capsulewebtransportstream
-[`Http2Stream`]: http2.md#class-http2stream
-[`QuicSession`]: quic.md#class-quicsession
-[`QuicStream`]: quic.md#class-quicstream
-[`WebSocket`]: globals.md#websocket
+[`Http2Stream`]: ../../../doc/api/http2.md#class-http2stream
+[`Http3Session`]: ../../../doc/api/quic.md#class-http3session
+[`QuicSession`]: ../../../doc/api/quic.md#class-quicsession
+[`QuicStream`]: ../../../doc/api/quic.md#class-quicstream
+[`WebSocket`]: ../../../doc/api/globals.md#websocket
 [`capsules.createCapsuleWebtransportSession()`]: #capsulescreatecapsulewebtransportsessionoptions
 [`draft-ietf-webtrans-http2`]: https://datatracker.ietf.org/doc/draft-ietf-webtrans-http2/
 [`draft-ietf-webtrans-http3`]: https://datatracker.ietf.org/doc/draft-ietf-webtrans-http3/
 [`draft-ietf-webtrans-overview`]: https://datatracker.ietf.org/doc/draft-ietf-webtrans-overview/
 [`draft-richter-webtransport-websocket-06`]: https://datatracker.ietf.org/doc/draft-richter-webtransport-websocket/06/
-[`net.Socket`]: net.md#class-netsocket
+[`net.Socket`]: ../../../doc/api/net.md#class-netsocket
 [`session.closed`]: #sessionclosed
 [`stream.updateSendOrderAndGroup()`]: #streamupdatesendorderandgroupoptions
 [`stream.writer`]: #streamwriter
