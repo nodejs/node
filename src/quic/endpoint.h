@@ -53,8 +53,11 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   static constexpr double DEFAULT_IMMEDIATE_CLOSE_BURST = 200;
 
   // Per-host session creation rate limit, preventing a single host from
-  // churning through sessions faster than the server can handle.
-  static constexpr double DEFAULT_SESSION_CREATION_RATE = 50;
+  // churning through sessions faster than the server can handle. Disabled by
+  // default (a rate of 0) because many clients can share one address, such
+  // as behind a load balancer or carrier-grade NAT. The burst applies once a
+  // rate is set.
+  static constexpr double DEFAULT_SESSION_CREATION_RATE = 0;
   static constexpr double DEFAULT_SESSION_CREATION_BURST = 100;
 
   // Default number of server sessions with handshakes in progress at which
@@ -115,9 +118,8 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
     double immediate_close_rate = DEFAULT_IMMEDIATE_CLOSE_RATE;
     double immediate_close_burst = DEFAULT_IMMEDIATE_CLOSE_BURST;
 
-    // Per-host session creation rate limit. Tracked per validated remote
-    // address in the address LRU. Set to high values for benchmarking
-    // where traffic comes from a single source.
+    // Per-host session creation rate limit. Tracked per remote host in the
+    // host LRU. Disabled by default; a rate or burst of 0 disables it.
     double session_creation_rate = DEFAULT_SESSION_CREATION_RATE;
     double session_creation_burst = DEFAULT_SESSION_CREATION_BURST;
 
