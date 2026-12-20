@@ -1708,8 +1708,9 @@ struct Session::Impl final : public MemoryRetainer {
     auto session = Impl::From(conn, user_data);
     if (session == nullptr) return NGTCP2_ERR_CALLBACK_FAILURE;
     Debug(session, "Early data was rejected");
-    if (session->impl_->application_) {
-      session->application().EarlyDataRejected();
+    if (session->impl_->application_ &&
+        !session->application().EarlyDataRejected()) {
+      return NGTCP2_ERR_CALLBACK_FAILURE;
     }
     return NGTCP2_SUCCESS;
   }
@@ -4046,11 +4047,15 @@ bool Session::HandshakeCompleted() {
       MaxDatagramPayload(tp->max_datagram_frame_size);
 
   // If early data was attempted but rejected by the server,
-  // tell ngtcp2 so it can retransmit the data as 1-RTT.
+  // tell ngtcp2 so it can discard the early data state. The
+  // data is not retransmitted, user code has to send it again
+  // on a new stream.
   // The status of early data will only be rejected if an
   // attempt was actually made to send early data.
-  if (!is_server() && tls_session().early_data_was_rejected())
-    ngtcp2_conn_tls_early_data_rejected(*this);
+  if (!is_server() && tls_session().early_data_was_rejected() &&
+      NGTCP2_ERR(ngtcp2_conn_tls_early_data_rejected(*this))) {
+    return false;
+  }
 
   // When in a server session, handshake completed == handshake confirmed.
   if (is_server()) {
