@@ -253,7 +253,7 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
                                                      const CID& cid) const;
 
   void AddSession(const CID& cid, BaseObjectPtr<Session> session);
-  void RemoveSession(const CID& cid, const SocketAddress& remote_address);
+  void RemoveSession(const CID& cid);
   BaseObjectPtr<Session> FindSession(const CID& cid);
 
   // A single session may be associated with multiple CIDs.
@@ -511,6 +511,23 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   // completes its handshake or is destroyed before completing it.
   void ServerHandshakeEnded(Session* session);
 
+  // Count a server session against its host in conn_counts_per_host_, once
+  // the session's address has been validated: when it is accepted with a
+  // valid token or a validated address, or when its handshake completes.
+  // Sessions from addresses that have not been validated are not counted,
+  // so that packets with a spoofed source address cannot use up another
+  // host's maxConnectionsPerHost. Does nothing if already counted.
+  void CountSessionForHost(Session* session);
+  // Called when a server session is destroyed, with the original remote
+  // address the session was counted against. It is passed in because the
+  // session's config is no longer reachable through the session at that
+  // point. Does nothing if the session was never counted.
+  void UncountSessionForHost(Session* session,
+                             const SocketAddress& remote_address);
+  // Returns true if the host the address belongs to has reached
+  // maxConnectionsPerHost.
+  bool IsHostAtConnectionLimit(const SocketAddress& remote_address) const;
+
   // Returns true if Initial and 0-RTT packets from addresses that have not
   // been validated should be answered with a Retry.
   bool ShouldRetryUnvalidated() const;
@@ -595,12 +612,13 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   TokenBucket version_negotiation_bucket_;
   TokenBucket immediate_close_bucket_;
 
-  // Per-host connection counts for maxConnectionsPerHost enforcement,
-  // keyed by HostKey(). Only populated when max_connections_per_host > 0.
-  // Entries are added in AddSession and removed when the count reaches 0 in
-  // RemoveSession. The map size is bounded by the number of active
+  // Per-host counts of validated server sessions for maxConnectionsPerHost
+  // enforcement, keyed by HostKey(). Kept whether or not the limit is
+  // enabled, so that it is accurate if the limit is set later. Entries are
+  // added in CountSessionForHost and removed when the count reaches 0 in
+  // UncountSessionForHost. The map size is bounded by the number of active
   // sessions (each entry has count >= 1).
-  SocketAddress::Map<uint16_t> conn_counts_per_host_;
+  SocketAddress::Map<uint32_t> conn_counts_per_host_;
 
   CloseContext close_context_ = CloseContext::CLOSE;
   int close_status_ = 0;
