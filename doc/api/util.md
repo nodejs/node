@@ -604,9 +604,11 @@ const results = await Promise.all([
 added:
   - v23.11.0
   - v22.15.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68454
+    description: The API is no longer experimental.
 -->
-
-> Stability: 1 - Experimental
 
 * `actual` {Array|string} The first value to compare
 
