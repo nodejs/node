@@ -4747,6 +4747,17 @@ const server = http2.createServer((req, res) => {
 });
 ```
 
+#### `response.closed`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {boolean}
+
+Is `true` once the response has closed, including when the client cancels
+the stream before the server sends a response.
+
 #### `response.connection`
 
 <!-- YAML
@@ -4809,6 +4820,17 @@ Calls `destroy()` on the [`Http2Stream`][] backing the response, passing
 `error` to it if provided.
 
 It does nothing if the response was already destroyed.
+
+#### `response.destroyed`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {boolean}
+
+Is `true` after `response.destroy()` has been called or the response has
+closed. This includes normal completion.
 
 #### `response.end([data[, encoding]][, callback])`
 
@@ -5215,9 +5237,11 @@ added:
 
 * Type: {boolean}
 
-The [`writable.writableFinished`][] value of the [`Http2Stream`][] backing the
-response. It can become `true` before the `'finish'` event is emitted on the
-response.
+Is `true` when the response headers have been sent and the backing
+[`Http2Stream`][] reports [`writable.writableFinished`][]. For a `HEAD` request,
+the stream starts with its writable side finished, so the response waits for
+the headers. This property can become `true` before the response emits
+`'finish'`.
 
 #### `response.writableHighWaterMark`
 
