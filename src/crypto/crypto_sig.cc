@@ -86,7 +86,7 @@ std::unique_ptr<BackingStore> Node_SignFinal(Environment* env,
                                              const EVPKeyPointer& pkey,
                                              int padding,
                                              std::optional<int> pss_salt_len) {
-  auto data = mdctx.digestFinal(mdctx.getExpectedSize());
+  auto data = mdctx.digestFinal();
   if (!data) [[unlikely]]
     return nullptr;
 
@@ -261,7 +261,7 @@ ByteSource SignPrehashed(Environment* env,
     return {};
   }
 
-  auto data = context.digestFinal(context.getExpectedSize());
+  auto data = context.digestFinal();
   if (!data) [[unlikely]] {
     return {};
   }
@@ -298,7 +298,7 @@ bool VerifyPrehashed(const EVPKeyPointer& key,
     return false;
   }
 
-  auto data = context.digestFinal(context.getExpectedSize());
+  auto data = context.digestFinal();
   if (!data) [[unlikely]] {
     return false;
   }
@@ -535,7 +535,7 @@ SignBase::Error Verify::VerifyFinal(const EVPKeyPointer& pkey,
   *verify_result = false;
   EVPMDCtxPointer mdctx = std::move(mdctx_);
 
-  auto data = mdctx.digestFinal(mdctx.getExpectedSize());
+  auto data = mdctx.digestFinal();
   if (!data) [[unlikely]]
     return Error::PublicKey;
 
