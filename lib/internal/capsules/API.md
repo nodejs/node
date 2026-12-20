@@ -1,28 +1,16 @@
-# Capsules
+# Internal Capsules API
 
-<!-- introduced_in=REPLACEME -->
+> This document describes the internal `internal/capsules` API (entry point:
+> `lib/internal/capsules/node.js`). It is currently internal-only while the
+> public API is being settled, and is not bound by semver.
 
-<!-- YAML
-added: REPLACEME
--->
-
-> Stability: 1.0 - Early development
-
-<!-- source_link=lib/capsules.js -->
-
-The `node:capsules` module provides an implementation of the WebTransport
+The `internal/capsules` modules provide an implementation of the WebTransport
 capsule protocol over HTTP/2, HTTP/3, TCP sockets, and WebSockets.
-To access it, start Node.js with the `--experimental-capsules` option and:
-
-```mjs
-import capsules from 'node:capsules';
-```
+For core development and testing, start Node.js with `--expose-internals` and:
 
 ```cjs
-const capsules = require('node:capsules');
+const capsules = require('internal/capsules/node');
 ```
-
-The module is only available under the `node:` scheme.
 
 ## Overview
 

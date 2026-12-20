@@ -1484,17 +1484,6 @@ added: v26.9.0
 
 Enable the experimental `node:bench` module and command-line benchmark runner.
 
-### `--experimental-capsules`
-
-<!-- YAML
-added: REPLACEME
--->
-
-> Stability: 1 - Experimental
-
-Enable the experimental `node:capsules` module, for capsule parsing support of
-webtransport.
-
 ### `--experimental-dtls`
 
 <!-- YAML
@@ -4461,7 +4450,6 @@ one is included in the list below.
 * `--experimental-abortcontroller`
 * `--experimental-addon-modules`
 * `--experimental-bench`
-* `--experimental-capsules`
 * `--experimental-detect-module`
 * `--experimental-dtls`
 * `--experimental-eventsource`

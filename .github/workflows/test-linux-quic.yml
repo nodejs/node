@@ -14,7 +14,6 @@ on:
       - deps/openssl/**
       - src/quic/**
       - src/node_bob*
-      - lib/capsules.js
       - lib/quic.js
       - lib/http3.js
       - lib/internal/capsules/**

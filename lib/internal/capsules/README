@@ -14,3 +14,5 @@ this directory:
 
   node tools/sync-capsules.mjs <path/to/capsule/lib> [--check] [--dry-run]
 
+See `API.md` in this directory for the internal API reference.
+

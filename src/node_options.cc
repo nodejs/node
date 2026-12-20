@@ -801,10 +801,6 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             BOOL_FIELD(experimental_bench),
             kAllowedInEnvvar);
   AddOption("--experimental-abortcontroller", "", NoOp{}, kAllowedInEnvvar);
-  AddOption("--experimental-capsules",
-            "experimental capsules API (node:capsules)",
-            BOOL_FIELD(experimental_capsules),
-            kAllowedInEnvvar);
   AddOption("--experimental-eventsource",
             "experimental EventSource API",
             BOOL_FIELD(experimental_eventsource),
