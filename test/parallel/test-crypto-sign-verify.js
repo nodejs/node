@@ -603,6 +603,24 @@ for (const pair of [
   }
 }
 
+// Since OpenSSL 3.4, SHAKE has no default output length. Finalizing the digest must fail without attempting a huge
+// allocation (previously ERR_OSSL_CRYPTO_MALLOC_FAILURE).
+if (!isBoringSSL && hasOpenSSL(3, 4)) {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', {
+    namedCurve: 'P-256',
+  });
+  const expectedError = { code: 'ERR_CRYPTO_OPERATION_FAILED' };
+  for (const algorithm of ['shake128', 'shake256']) {
+    assert.throws(() => {
+      crypto.createSign(algorithm).update('foo').sign(privateKey);
+    }, expectedError);
+    assert.throws(() => {
+      crypto.createVerify(algorithm).update('foo')
+        .verify(publicKey, Buffer.alloc(64));
+    }, expectedError);
+  }
+}
+
 // Ed25519ctx: Ed25519 with context string.
 if (hasOpenSSL(3, 2)) {
   const privKey = fixtures.readKey('ed25519_private.pem', 'ascii');
