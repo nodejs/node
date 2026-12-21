@@ -57,13 +57,21 @@ const script = `
 
 // Granting directories that share a prefix can split the radix tree node
 // holding a `/*` grant, denying access to the directory itself. Cover
-// sibling grants in both orders and nested grants where the parent is
-// inserted after the child.
+// sibling grants in both orders, nested grants where the parent is
+// inserted after the child, and every insertion order of the three-way
+// combination (a third grant can split the tree again inside the
+// trailing `/*`, so all permutations matter).
 const cases = [
   { grants: [app, appx], appx: true },
   { grants: [appx, app], appx: true },
   { grants: [nested, app], appx: false },
   { grants: [app, nested], appx: false },
+  { grants: [app, appx, nested], appx: true },
+  { grants: [app, nested, appx], appx: true },
+  { grants: [appx, app, nested], appx: true },
+  { grants: [appx, nested, app], appx: true },
+  { grants: [nested, app, appx], appx: true },
+  { grants: [nested, appx, app], appx: true },
 ];
 
 for (const { grants, appx: hasAppx } of cases) {

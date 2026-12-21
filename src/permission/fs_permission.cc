@@ -285,13 +285,22 @@ bool FSPermission::RadixTree::Lookup(std::string_view s,
   auto path_len = s.length();
 
   while (true) {
-    // A split can leave the directory node with a trailing separator and
-    // the wildcard one level below it. See IsEndNode().
+    if (parent_node_prefix_len == path_len && current_node->IsEndNode()) {
+      return true;
+    }
+
+    // Granting `<dir>/*` also grants `<dir>` itself. A sibling grant that
+    // shares a prefix can split the tree inside the trailing `/*`, leaving
+    // the wildcard below one or more separator-only nodes, so the queried
+    // directory is a proper prefix of the wildcard grant rather than the
+    // end node holding it. Accept it when the remaining path to a
+    // wildcard-bearing descendant consists only of separators and the
+    // single trailing `*`.
     if ((parent_node_prefix_len == path_len ||
          (parent_node_prefix_len == path_len + 1 &&
           !current_node->prefix.empty() &&
           current_node->prefix.back() == node::kPathSeparator)) &&
-        current_node->IsEndNode()) {
+        current_node->HasWildcardSuffixBelow()) {
       return true;
     }
 

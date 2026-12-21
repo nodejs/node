@@ -170,16 +170,30 @@ class FSPermission final : public PermissionBase {
         if (is_leaf) {
           return true;
         }
-        // Granting `<dir>/*` also grants `<dir>`, but a sibling that shares
-        // a prefix can split the tree and detach the wildcard child from
-        // the end node. Treat the node as an end node when a direct child
-        // is the remaining wildcard suffix (`*` or `/*`).
+        return false;
+      }
+
+      // Whether, below this node, a wildcard grant is reachable through a
+      // path consisting only of path separators and the final wildcard.
+      // Splits inside a `<dir>/*` grant can leave the wildcard several
+      // separator-only levels below the directory node.
+      bool HasWildcardSuffixBelow() const {
         for (const auto& [c, child] : children) {
-          if (child->wildcard_child == nullptr) continue;
-          if (child->prefix == "*" ||
-              (child->prefix.size() == 2 &&
-               child->prefix[0] == node::kPathSeparator &&
-               child->prefix[1] == '*')) {
+          bool only_separators = !child->prefix.empty();
+          size_t wildcard_count = 0;
+          for (char ch : child->prefix) {
+            if (ch == '*') {
+              wildcard_count++;
+            } else if (ch != node::kPathSeparator) {
+              only_separators = false;
+            }
+          }
+          if (wildcard_count == 1 && only_separators &&
+              child->wildcard_child != nullptr) {
+            return true;
+          }
+          if (wildcard_count == 0 && only_separators &&
+              child->HasWildcardSuffixBelow()) {
             return true;
           }
         }
