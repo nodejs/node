@@ -14,7 +14,7 @@ INSPECTOR_PROTOCOL_DIR=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$INSPECTOR_PROTOCOL_DIR" ] && rm -rf "$INSPECTOR_PROTOCOL_DIR"
+  rm -rf "$INSPECTOR_PROTOCOL_DIR"
   exit $EXIT_CODE
 }
 
