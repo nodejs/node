@@ -2347,7 +2347,7 @@ use the [`performance.now()`][] timeline. `started - enqueued` is queue time;
 [`'tlsClientError'`]: tls.md#event-tlsclienterror
 [`'uncaughtException'`]: process.md#event-uncaughtexception
 [`--enable-fips-indicator-events`]: cli.md#--enable-fips-indicator-events
-[`--force-fips=strict`]: cli.md#--force-fips
+[`--force-fips=strict`]: cli.md#--force-fipsmode
 [`BoundedChannel`]: #class-boundedchannel
 [`Database`]: sqlite.md#class-database
 [`TracingChannel`]: #class-tracingchannel

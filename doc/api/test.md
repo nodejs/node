@@ -5487,7 +5487,7 @@ test.describe('my suite', (suite) => {
 [`--experimental-test-coverage`]: cli.md#--experimental-test-coverage
 [`--experimental-test-module-mocks`]: cli.md#--experimental-test-module-mocks
 [`--experimental-test-repeat`]: cli.md#--experimental-test-repeat
-[`--experimental-test-tag-filter`]: cli.md#--experimental-test-tag-filtertag
+[`--experimental-test-tag-filter`]: cli.md#--experimental-test-tag-filterexpr
 [`--import`]: cli.md#--importmodule
 [`--no-strip-types`]: cli.md#--no-strip-types
 [`--test-concurrency`]: cli.md#--test-concurrency
