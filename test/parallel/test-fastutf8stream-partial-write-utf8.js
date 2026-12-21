@@ -136,3 +136,97 @@ for (const takeover of ['write', 'retry']) {
   stream.write('中');
   stream.write('🌍');
 }
+
+// A failed synchronous flush must retain progress for a subsequent flush or
+// asynchronous write, including when another write is already in flight.
+for (const inFlight of [false, true]) {
+  for (const resume of ['flushSync', 'async']) {
+    const dest = tmpdir.resolve(`recovery-${fileCounter++}.log`);
+    let fail = !inFlight;
+    let partial = true;
+    let completeWrite;
+    const stream = new fs.Utf8Stream({
+      fd: fs.openSync(dest, 'w'),
+      retryEAGAIN: common.mustCall(() => false),
+      fs: {
+        write(fd, data, ...args) {
+          const cb = args.at(-1);
+          if (inFlight && completeWrite === undefined) {
+            completeWrite = () => fs.write(fd, data, cb);
+          } else if (!inFlight && partial) {
+            partial = false;
+            fs.write(fd, Buffer.from(data).subarray(0, 4), cb);
+          } else {
+            fs.write(fd, data, cb);
+          }
+        },
+        writeSync(fd, data) {
+          if (fail) {
+            fail = false;
+            throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });
+          }
+          if (partial) {
+            partial = false;
+            fail = true;
+            return fs.writeSync(fd, Buffer.from(data).subarray(0, 4));
+          }
+          return fs.writeSync(fd, data);
+        },
+      },
+    });
+    stream.on('error', common.mustNotCall());
+    stream.on('finish', common.mustCall());
+    stream.on('close', common.mustCall(() => {
+      const data = Buffer.from('abc中def');
+      const expected = !inFlight ? data : resume === 'flushSync' ?
+        Buffer.concat([data, Buffer.from('prefix')]) :
+        Buffer.concat([data.subarray(0, 4), Buffer.from('prefix'), data.subarray(4)]);
+      assert.deepStrictEqual(fs.readFileSync(dest), expected);
+    }));
+    if (inFlight) {
+      stream.write('prefix');
+      stream.write('abc中def');
+    } else {
+      stream.once('write', common.mustCall(() => {
+        assert.throws(() => stream.flushSync(), { code: 'EAGAIN' });
+        if (resume === 'flushSync') stream.flushSync();
+      }));
+      stream.write('abc中def');
+    }
+    if (inFlight) {
+      assert.throws(() => stream.flushSync(), { code: 'EAGAIN' });
+      if (resume === 'flushSync') stream.flushSync();
+      completeWrite();
+    }
+    stream.end();
+  }
+}
+
+// Appending input after an interrupted flush must not change the encoding of
+// a character whose leading bytes have already been committed.
+{
+  const dest = tmpdir.resolve(`surrogate-${fileCounter++}.log`);
+  let calls = 0;
+  const stream = new fs.Utf8Stream({
+    fd: fs.openSync(dest, 'w'),
+    minLength: 1000,
+    retryEAGAIN: common.mustCall(() => false),
+    fs: {
+      writeSync(fd, data) {
+        if (++calls === 1) {
+          return fs.writeSync(fd, Buffer.from(data).subarray(0, 1));
+        }
+        throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });
+      },
+    },
+  });
+  stream.on('error', common.mustNotCall());
+  stream.on('finish', common.mustCall());
+  stream.on('close', common.mustCall(() => {
+    assert.deepStrictEqual(fs.readFileSync(dest), Buffer.from('\ufffd\ufffd'));
+  }));
+  stream.write('\ud800');
+  assert.throws(() => stream.flushSync(), { code: 'EAGAIN' });
+  stream.write('\udc00');
+  stream.end();
+}
