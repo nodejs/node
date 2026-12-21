@@ -54,9 +54,9 @@ jobs:
           persist-credentials: false
           path: node
       - name: Install Clang ${{ env.CLANG_VERSION }}
-        uses: $/.github/actions/install-clang
-        with:
-          clang-version: ${{ env.CLANG_VERSION }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "clang-$CLANG_VERSION"
       - name: Install Rust ${{ env.RUSTC_VERSION }}
         run: |
           rustup override set "$RUSTC_VERSION"
