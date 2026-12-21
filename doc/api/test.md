@@ -191,6 +191,12 @@ find intermittent failures, apply repeated work to a shared resource such as a
 server, and find failures caused by accumulated state. Repetition provides
 evidence under the tested conditions; it does not prove that a test cannot fail.
 
+Repeating a test is not the same as retrying it. A retry runs a failed test
+again until it passes, which hides intermittent failures. A repeated test runs
+every execution regardless of earlier results, and any failed execution fails
+the run. To run only the tests that failed in a previous invocation, see
+[rerunning failed tests][].
+
 The repeat count is the total number of executions, including the first one.
 It can be set with the `repeat` option of `test()`, `it()`, `suite()`,
 `describe()`, their shorthands, and [`context.test()`][]. A default for every
@@ -5527,6 +5533,7 @@ test.describe('my suite', (suite) => {
 [it options]: #testname-options-fn
 [module customization hooks]: module.md#customization-hooks
 [repeating tests]: #repeating-tests
+[rerunning failed tests]: #rerunning-failed-tests
 [running tests from the command line]: #running-tests-from-the-command-line
 [stream.compose]: stream.md#streamcomposestreams
 [subtests]: #subtests
