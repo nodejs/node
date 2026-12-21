@@ -40,9 +40,10 @@ environment, such as the C/C++ compilers used to build Node.js. This supports
 vulnerability assessment and supply-chain compliance without requiring
 consumers to build Node.js or generate the document themselves.
 
-The macOS installer includes the same document in its installer resources. To
-extract it, run `pkgutil --expand-full node-<version>.pkg <directory>` and find
-`node-<version>-sbom.cdx.json` under `<directory>`.
+The macOS installer includes the same document in the Node.js component
+package. To extract it, run `pkgutil --expand-full node-<version>.pkg
+<directory>` and find `node-<version>-sbom.cdx.json` under
+`<directory>/node-<version>.pkg/Scripts`.
 
 ## What the SBOM contains
 
