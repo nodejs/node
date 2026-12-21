@@ -1,6 +1,7 @@
 {
   'variables': {
     'perfetto_sdk_sources': [
+      'include/perfetto.h',
       'sdk/perfetto.cc',
       'sdk/perfetto.h',
     ]
@@ -13,7 +14,7 @@
       'include_dirs': [ 'sdk' ],
       'direct_dependent_settings': {
         # Use like `#include "perfetto.h"`
-        'include_dirs': [ 'sdk' ],
+        'include_dirs': [ 'include' ],
       },
       'sources': [
         '<@(perfetto_sdk_sources)',
