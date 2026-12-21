@@ -1,0 +1,129 @@
+{
+  "name": "@nodejs/collections",
+  "version": "0.0.0",
+  "description": "Collection data structures for Node.js: ring buffers, caches, heaps, sorted maps, tries, filters and more",
+  "license": "MIT",
+  "author": "Node.js contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nodejs/collections.git"
+  },
+  "bugs": {
+    "url": "https://github.com/nodejs/collections/issues"
+  },
+  "homepage": "https://github.com/nodejs/collections#readme",
+  "keywords": [
+    "collections",
+    "data-structures",
+    "ring-buffer",
+    "lru-cache",
+    "priority-queue",
+    "sorted-map",
+    "trie",
+    "bloom-filter"
+  ],
+  "exports": {
+    "./ringbuffer": {
+      "types": "./types/ringbuffer.d.ts",
+      "import": "./lib/ringbuffer.mjs",
+      "require": "./lib/ringbuffer.js"
+    },
+    "./cache": {
+      "types": "./types/cache.d.ts",
+      "import": "./lib/cache.mjs",
+      "require": "./lib/cache.js"
+    },
+    "./range": {
+      "types": "./types/range.d.ts",
+      "import": "./lib/range.mjs",
+      "require": "./lib/range.js"
+    },
+    "./heap": {
+      "types": "./types/heap.d.ts",
+      "import": "./lib/heap.mjs",
+      "require": "./lib/heap.js"
+    },
+    "./disjointset": {
+      "types": "./types/disjointset.d.ts",
+      "import": "./lib/disjointset.mjs",
+      "require": "./lib/disjointset.js"
+    },
+    "./persistent": {
+      "types": "./types/persistent.d.ts",
+      "import": "./lib/persistent.mjs",
+      "require": "./lib/persistent.js"
+    },
+    "./sortedmap": {
+      "types": "./types/sortedmap.d.ts",
+      "import": "./lib/sortedmap.mjs",
+      "require": "./lib/sortedmap.js"
+    },
+    "./linkedlist": {
+      "types": "./types/linkedlist.d.ts",
+      "import": "./lib/linkedlist.mjs",
+      "require": "./lib/linkedlist.js"
+    },
+    "./pool": {
+      "types": "./types/pool.d.ts",
+      "import": "./lib/pool.mjs",
+      "require": "./lib/pool.js"
+    },
+    "./multimap": {
+      "types": "./types/multimap.d.ts",
+      "import": "./lib/multimap.mjs",
+      "require": "./lib/multimap.js"
+    },
+    "./bitset": {
+      "types": "./types/bitset.d.ts",
+      "import": "./lib/bitset.mjs",
+      "require": "./lib/bitset.js"
+    },
+    "./filter": {
+      "types": "./types/filter.d.ts",
+      "import": "./lib/filter.mjs",
+      "require": "./lib/filter.js"
+    },
+    "./sketch": {
+      "types": "./types/sketch.d.ts",
+      "import": "./lib/sketch.mjs",
+      "require": "./lib/sketch.js"
+    },
+    "./trie": {
+      "types": "./types/trie.d.ts",
+      "import": "./lib/trie.mjs",
+      "require": "./lib/trie.js"
+    },
+    "./weak": {
+      "types": "./types/weak.d.ts",
+      "import": "./lib/weak.mjs",
+      "require": "./lib/weak.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/",
+    "types/"
+  ],
+  "engines": {
+    "node": ">=24.6.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.{js,mjs}\"",
+    "test:types": "tsc -p test/types",
+    "bench": "node benchmark/run.js",
+    "generate": "node scripts/generate-bigint-intervals.js",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@stylistic/eslint-plugin": "^5.10.0",
+    "@types/node": "^24.19.1",
+    "eslint": "^10.12.0",
+    "globals": "^17.13.0",
+    "typescript": "^7.0.2"
+  }
+}

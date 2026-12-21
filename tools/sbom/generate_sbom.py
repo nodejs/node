@@ -740,6 +740,13 @@ DEP_CATALOG = [
       root / 'deps/logger/package.json'),
   },
   {
+    'name': 'collections',
+    'description': 'Collection data structures for Node.js',
+    'purl_base': 'pkg:github/jasnell/node-collections',
+    'version_fn': lambda root: version_from_package_json(
+      root / 'deps/collections/package.json'),
+  },
+  {
     'name': 'amaro',
     'description': 'TypeScript type stripper for Node.js',
     'purl_base': 'pkg:npm/amaro',

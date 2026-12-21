@@ -19,6 +19,7 @@ on:
           - amaro
           - brotli
           - c-ares
+          - collections
           - merve
           - corepack
           - googletest
@@ -111,6 +112,14 @@ jobs:
             label: dependencies, cares
             run: |
               ./tools/dep_updaters/update-c-ares.sh > temp-output
+              cat temp-output
+              tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
+              rm temp-output
+          - id: collections
+            subsystem: deps
+            label: dependencies
+            run: |
+              ./tools/dep_updaters/update-collections.sh > temp-output
               cat temp-output
               tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
               rm temp-output
