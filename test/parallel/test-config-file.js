@@ -453,6 +453,41 @@ test('string flag should be parsed correctly', onlyIfNodeOptionsSupport, async (
   assert.strictEqual(result.code, 0);
 });
 
+test('should preserve spaces in string flag values', onlyIfNodeOptionsSupport, async () => {
+  tmpdir.refresh();
+  writeFileSync(tmpdir.resolve('module with space.mjs'), 'console.log("imported");');
+  const configPath = tmpdir.resolve('space-in-value.json');
+  // A relative specifier keeps this portable: a raw absolute Windows path is
+  // rejected by the ESM loader for a bare --import.
+  writeFileSync(configPath, JSON.stringify({ nodeOptions: { import: './module with space.mjs' } }));
+  const result = await spawnPromisified(process.execPath, [
+    '--no-warnings',
+    `--config-file=${configPath}`,
+    '-p', '"done"',
+  ], { cwd: tmpdir.path });
+  assert.strictEqual(result.stderr, '');
+  assert.strictEqual(result.stdout, 'imported\ndone\n');
+  assert.strictEqual(result.code, 0);
+});
+
+test('should preserve quotes and backslashes in string flag values', onlyIfNodeOptionsSupport, async () => {
+  tmpdir.refresh();
+  const value = 'My "App" \\ path\\';
+  const configPath = tmpdir.resolve('quote-in-value.json');
+  writeFileSync(configPath, JSON.stringify({ nodeOptions: { title: value } }));
+  // Read the parsed option instead of process.title: setting the process
+  // title is unsupported on SunOS/SmartOS and IBMi.
+  const result = await spawnPromisified(process.execPath, [
+    '--no-warnings',
+    '--expose-internals',
+    `--config-file=${configPath}`,
+    '-p', 'JSON.stringify(require("internal/options").getOptionValue("--title"))',
+  ]);
+  assert.strictEqual(result.stderr, '');
+  assert.strictEqual(result.stdout, `${JSON.stringify(value)}\n`);
+  assert.strictEqual(result.code, 0);
+});
+
 test('host port flag should be parsed correctly', onlyWithInspectorAndNodeOptions, async () => {
   const result = await spawnPromisified(process.execPath, [
     '--no-warnings',
@@ -500,14 +535,24 @@ test('no op flag should throw', async () => {
   assert.strictEqual(result.code, 9);
 });
 
-test('should not allow users to sneak in a flag', async () => {
+test('should not allow users to sneak in a flag through quotes', onlyIfNodeOptionsSupport, async () => {
+  tmpdir.refresh();
+  const configPath = tmpdir.resolve('quote-injection.json');
+  writeFileSync(configPath, JSON.stringify({
+    nodeOptions: {
+      'title': 'a"',
+      'input-type': 'commonjs" --expose-gc',
+    },
+  }));
   const result = await spawnPromisified(process.execPath, [
     '--no-warnings',
-    `--config-file=${fixtures.path('rc/sneaky-flag.json')}`,
-    '-p', '"Hello, World!"',
+    `--config-file=${configPath}`,
+    '-p', 'typeof globalThis.gc',
   ]);
-  assert.match(result.stderr, /The number of NODE_OPTIONS doesn't match the number of flags in the config file/);
+  // The quotes are part of the option values, so --expose-gc is not parsed as
+  // a separate flag.
   assert.strictEqual(result.stdout, '');
+  assert.match(result.stderr, /--input-type must be/);
   assert.strictEqual(result.code, 9);
 });
 

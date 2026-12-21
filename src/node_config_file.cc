@@ -542,8 +542,16 @@ std::string ConfigReader::GetNodeOptions() {
   std::string acc = "";
   const size_t total_options = node_options_.size();
   acc.reserve(total_options * 2);
+  // Each option is quoted and its backslashes and quotes escaped, because the
+  // result is parsed back with ParseNodeOptionsEnvVar(), which splits on
+  // spaces and treats quotes as string delimiters.
   for (auto& opt : node_options_) {
-    acc += " " + opt;
+    acc += " \"";
+    for (char c : opt) {
+      if (c == '\\' || c == '"') acc += '\\';
+      acc += c;
+    }
+    acc += '"';
   }
   return acc;
 }
