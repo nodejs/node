@@ -132,18 +132,14 @@ describe('v8 deserializer', common.mustCall(() => {
     ]);
   });
 
-  it('should serialize queued events as one chunk', async () => {
+  it('should serialize queued events in chunks of up to 64 events', async () => {
     const source = new Readable({ objectMode: true, read() {} });
-    source.push(diagnosticEvent);
-    source.push(diagnosticEvent);
+    for (let i = 0; i < 65; i++) source.push(diagnosticEvent);
     source.push(null);
     const batchedChunks = await toArray(serializer(source));
-    assert.strictEqual(batchedChunks.length, 1);
+    assert.strictEqual(batchedChunks.length, 2);
     const reported = await collectReported(batchedChunks);
-    assert.deepStrictEqual(reported, [
-      reportedDiagnosticEvent,
-      reportedDiagnosticEvent,
-    ]);
+    assert.deepStrictEqual(reported, Array(65).fill(reportedDiagnosticEvent));
   });
 
   it('should deserialize a serialized chunk after non-serialized chunk', async () => {
