@@ -213,6 +213,58 @@ for (const test of TEST_CASES) {
   }
 }
 
+// OCB and SIV require a tag to be set before finalizing a decipher.
+{
+  const plaintext = Buffer.from('authenticated plaintext');
+
+  for (const { algo, key, iv, options } of [
+    {
+      algo: 'aes-128-ocb',
+      key: Buffer.alloc(16),
+      iv: Buffer.alloc(12),
+      options: { authTagLength: 16 }
+    },
+    {
+      algo: 'aes-128-siv',
+      key: Buffer.alloc(32),
+      iv: null,
+      options: undefined,
+    },
+  ]) {
+    if (!ciphers.includes(algo)) {
+      common.printSkipMessage(`unsupported ${algo} test`);
+      continue;
+    }
+
+    const cipher = crypto.createCipheriv(algo, key, iv, options);
+    const ciphertext = Buffer.concat([
+      cipher.update(plaintext),
+      cipher.final(),
+    ]);
+    const tag = cipher.getAuthTag();
+    const missingTag = common.mustCall((err) => {
+      assert.match(err.message,
+                   /Unsupported state or unable to authenticate data/);
+      assert.strictEqual(err.code, undefined);
+      return true;
+    }, 2);
+
+    const finalOnly = crypto.createDecipheriv(algo, key, iv, options);
+    assert.throws(() => finalOnly.final(), missingTag);
+
+    const withUpdate = crypto.createDecipheriv(algo, key, iv, options);
+    withUpdate.update(ciphertext);
+    assert.throws(() => withUpdate.final(), missingTag);
+
+    const decipher = crypto.createDecipheriv(algo, key, iv, options);
+    if (algo === 'aes-128-siv') decipher.setAuthTag(tag);
+    const result = decipher.update(ciphertext);
+    if (algo === 'aes-128-ocb') decipher.setAuthTag(tag);
+    assert.deepStrictEqual(Buffer.concat([result, decipher.final()]),
+                           plaintext);
+  }
+}
+
 // SIV and GCM-SIV use fixed 16-byte authentication tags.
 {
   for (const { algo, key, iv } of [
