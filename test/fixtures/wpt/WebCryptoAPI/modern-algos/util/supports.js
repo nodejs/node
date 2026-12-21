@@ -49,7 +49,7 @@ function runSupportsTests(algorithms, operations) {
           case 'decapsulateBits':
             algorithm = algorithmName;
             if (operation === 'encapsulateKey' || operation === 'decapsulateKey') {
-              lengthOrAdditionalAlgorithm = { name: 'AES-GCM', length: 256 };
+              lengthOrAdditionalAlgorithm = { name: 'AES-GCM' };
             }
             break;
           default:
