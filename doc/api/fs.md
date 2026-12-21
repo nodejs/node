@@ -4274,7 +4274,8 @@ added: REPLACEME
 * `options` {Object | string}
   * `flags` {string} See [support of file system `flags`][]. Default: `'r'`.
   * `encoding` {string} If provided, the returned stream yields strings decoded
-    using the given encoding rather than `Uint8Array` chunks.
+    using the given encoding rather than `Uint8Array` chunks. Any encoding
+    supported by {Buffer} can be used. Default: `null`.
   * `fd` {integer | FileHandle} If specified, read from this file descriptor or
     `FileHandle` instead of opening `path`. If `fd` is specified, `path` is
     ignored.
@@ -4284,7 +4285,9 @@ added: REPLACEME
   * `start` {integer} The byte offset to start reading from.
   * `end` {integer} The byte offset (inclusive) to stop reading at.
   * `highWaterMark` {integer} Number of bytes to buffer before backpressure.
-    Default: 64 KiB (or the value set by `NODE_MEASUREMENT`).
+    It is also the size of the chunks read from the file, except when it is
+    `0`, in which case 64 KiB chunks are read. Default: the value set by
+    [`stream.setDefaultHighWaterMark()`][], otherwise 64 KiB.
 * Returns: {ReadableStream} A WHATWG [`ReadableStream`][] that reads file
   bytes.
 
@@ -4307,8 +4310,8 @@ while (true) {
 }
 ```
 
-If `encoding` is specified, the returned stream yields strings decoded with a
-[`TextDecoderStream`][]:
+If `encoding` is specified, the returned stream yields strings, decoded the
+same way as by [`fs.createReadStream()`][]:
 
 ```mjs
 import { createWebReadable } from 'node:fs';
@@ -4333,11 +4336,12 @@ added: REPLACEME
     `FileHandle` instead of opening `path`. If `fd` is specified, `path` is
     ignored.
   * `mode` {integer} The file mode. Default: `0o666`.
-  * `autoClose` {boolean} Close the file descriptor when the stream ends or is
-    aborted. Default: `true`.
+  * `autoClose` {boolean} Close the file descriptor when the stream ends,
+    errors, or is aborted. Default: `true`.
   * `start` {integer} The byte offset to write at.
   * `highWaterMark` {integer} Number of bytes to buffer before backpressure.
-    Default: 16 KiB.
+    Default: the value set by [`stream.setDefaultHighWaterMark()`][], otherwise
+    16 KiB.
 * Returns: {WritableStream} A WHATWG [`WritableStream`][] that writes data to a
   file.
 
@@ -9871,7 +9875,6 @@ the file contents.
 [`Number.MAX_SAFE_INTEGER`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/MAX_SAFE_INTEGER
 [`ReadDirectoryChangesW`]: https://docs.microsoft.com/en-us/windows/desktop/api/winbase/nf-winbase-readdirectorychangesw
 [`ReadableStream`]: https://developer.mozilla.org/en-US/docs/Web/API/ReadableStream
-[`TextDecoderStream`]: https://developer.mozilla.org/en-US/docs/Web/API/TextDecoderStream
 [`UV_THREADPOOL_SIZE`]: cli.md#uv_threadpool_sizesize
 [`WritableStream`]: https://developer.mozilla.org/en-US/docs/Web/API/WritableStream
 [`await using`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/await_using

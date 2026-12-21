@@ -2,6 +2,7 @@
 
 const common = require('../common.js');
 const fs = require('fs');
+const tmpdir = require('../../test/common/tmpdir');
 
 const bench = common.createBenchmark(main, {
   n: [20],
@@ -27,7 +28,8 @@ async function readAll(reader) {
 }
 
 async function main({ n, size, mode }) {
-  const path = common.PIPE ? '' : '/tmp/webstream-benchmark.tmp';
+  tmpdir.refresh();
+  const path = tmpdir.resolve(`.removeme-benchmark-webstream-read-${process.pid}`);
   fs.writeFileSync(path, Buffer.alloc(size, 0x61));
 
   // Warmup.

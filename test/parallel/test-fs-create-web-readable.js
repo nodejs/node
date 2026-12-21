@@ -12,6 +12,11 @@ const {
   openSync,
 } = require('fs');
 const path = require('path');
+const fs = require('fs');
+const {
+  getDefaultHighWaterMark,
+  setDefaultHighWaterMark,
+} = require('stream');
 
 const dir = tmpdir.resolve('webstream-read');
 mkdirSync(dir, { recursive: true });
@@ -168,4 +173,123 @@ test('does not reuse the same buffer across reads', async () => {
   );
   assert.deepStrictEqual(firstCopy, big.subarray(0, firstLen));
   await reader.cancel();
+});
+
+test('closes the FileHandle when a read fails', async () => {
+  const file = tmp('read-error-handle.txt');
+  await writeFile(file, data);
+  const handle = await open(file, 'r');
+  handle.on('close', common.mustCall());
+  const error = new Error('read failed');
+  handle.read = common.mustCall(() => Promise.reject(error));
+  await assert.rejects(() => collect(createWebReadable(null, { fd: handle })), error);
+  assert.strictEqual(handle.fd, -1);
+});
+
+test('closes the fd when a read fails', async () => {
+  const file = tmp('read-error-fd.txt');
+  await writeFile(file, data);
+  const fd = openSync(file, 'r');
+  const error = new Error('read failed');
+  const { read, close } = fs;
+  fs.read = common.mustCall((...args) => args.at(-1)(error));
+  fs.close = common.mustCall((closeFd, cb) => {
+    assert.strictEqual(closeFd, fd);
+    close(closeFd, cb);
+  });
+  try {
+    await assert.rejects(() => collect(createWebReadable(null, { fd })), error);
+  } finally {
+    fs.read = read;
+    fs.close = close;
+  }
+  assert.throws(() => fs.fstatSync(fd), { code: 'EBADF' });
+});
+
+test('does not close the fd on a read failure without autoClose', async () => {
+  const file = tmp('read-error-noautoclose.txt');
+  await writeFile(file, data);
+  const handle = await open(file, 'r');
+  handle.on('close', common.mustNotCall());
+  const error = new Error('read failed');
+  const { read } = handle;
+  handle.read = () => Promise.reject(error);
+  await assert.rejects(
+    () => collect(createWebReadable(null, { fd: handle, autoClose: false })),
+    error,
+  );
+  handle.read = read;
+  handle.removeAllListeners('close');
+  await handle.close();
+});
+
+test('supports Buffer encodings like createReadStream', async () => {
+  const file = tmp('read-encodings.txt');
+  const bytes = Buffer.from([0x80, 0x99, 0xe9, 0x41, 0xff]);
+  await writeFile(file, bytes);
+  for (const encoding of ['hex', 'base64', 'base64url', 'latin1', 'binary',
+                          'ascii', 'ucs2', 'utf16le', 'utf8']) {
+    assert.strictEqual(
+      await collectStrings(createWebReadable(file, { encoding })),
+      bytes.toString(encoding),
+      encoding,
+    );
+  }
+});
+
+test('decodes multi-byte characters split across chunks', async () => {
+  const file = tmp('read-split.txt');
+  const text = 'héllo wörld 🦊';
+  await writeFile(file, text);
+  for (const encoding of ['utf8', 'utf16le', 'base64', 'hex']) {
+    const expected = Buffer.from(text).toString(encoding);
+    for (const highWaterMark of [1, 2, 3]) {
+      assert.strictEqual(
+        await collectStrings(createWebReadable(file, { encoding, highWaterMark })),
+        expected,
+        `${encoding} with highWaterMark ${highWaterMark}`,
+      );
+    }
+  }
+});
+
+test('throws on an unknown encoding', () => {
+  assert.throws(
+    () => createWebReadable(tmp('read-all.txt'), { encoding: 'bogus' }),
+    { code: 'ERR_INVALID_ARG_VALUE' },
+  );
+});
+
+test('validates highWaterMark', () => {
+  for (const highWaterMark of [-1, 1.5, NaN]) {
+    assert.throws(
+      () => createWebReadable(tmp('read-all.txt'), { highWaterMark }),
+      { code: 'ERR_OUT_OF_RANGE', message: /options\.highWaterMark/ },
+    );
+  }
+  for (const highWaterMark of ['x', {}]) {
+    assert.throws(
+      () => createWebReadable(tmp('read-all.txt'), { highWaterMark }),
+      { code: 'ERR_INVALID_ARG_TYPE', message: /options\.highWaterMark/ },
+    );
+  }
+});
+
+test('reads with a highWaterMark of 0', async () => {
+  const file = tmp('read-hwm0.txt');
+  await writeFile(file, data);
+  assert.deepStrictEqual(
+    await collect(createWebReadable(file, { highWaterMark: 0 })), data);
+});
+
+test('reads with a default highWaterMark set to 0', async () => {
+  const file = tmp('read-default-hwm0.txt');
+  await writeFile(file, data);
+  const previous = getDefaultHighWaterMark(false);
+  setDefaultHighWaterMark(false, 0);
+  try {
+    assert.deepStrictEqual(await collect(createWebReadable(file)), data);
+  } finally {
+    setDefaultHighWaterMark(false, previous);
+  }
 });

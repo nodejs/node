@@ -2,6 +2,7 @@
 
 const common = require('../common.js');
 const fs = require('fs');
+const tmpdir = require('../../test/common/tmpdir');
 const { Writable } = require('stream');
 
 const bench = common.createBenchmark(main, {
@@ -25,7 +26,8 @@ function getWriter(path, mode) {
 }
 
 async function main({ n, size, mode }) {
-  const path = common.PIPE ? '' : '/tmp/webstream-write.tmp';
+  tmpdir.refresh();
+  const path = tmpdir.resolve(`.removeme-benchmark-webstream-write-${process.pid}`);
   const chunk = Buffer.alloc(64 * 1024, 0x61);
   const count = Math.floor(size / chunk.length);
 
