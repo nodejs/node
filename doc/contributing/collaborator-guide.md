@@ -116,12 +116,14 @@ The repository has several pinned
 [triage views](https://github.com/nodejs/node/issues/views) for managing pull
 requests:
 
-* [PR action queue](https://github.com/nodejs/node/issues/views/15196):
-  Non-stale, human-authored pull requests labeled `author ready` or
-  `review wanted` that are not yet in the commit queue.
+* [Reviews wanted PRs](https://github.com/nodejs/node/issues/views/MDI0OlJlcG9zaXRvcnlTZWFyY2hTaG9ydGN1dDE3MDYx):
+  Open, non-stale PRs marked review wanted or requesting a review from you.
 * [PR attention queue](https://github.com/nodejs/node/issues/views/15058):
   Non-stale pull requests awaiting a second approval, requesting fast-track, or
   addressing flaky tests.
+* [PR action queue](https://github.com/nodejs/node/issues/views/15196):
+  Non-stale, human-authored pull requests labeled `author ready`
+  that are not yet in the commit queue.
 * [Bot PRs queue](https://github.com/nodejs/node/issues/views/15198): Open,
   non-stale Node.js GitHub Bot and Dependabot pull requests that are not yet in
   the commit queue.
