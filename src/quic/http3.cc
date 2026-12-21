@@ -217,20 +217,24 @@ class Http3ApplicationImpl final : public Session::Application {
     return NGHTTP3_H3_REQUEST_REJECTED;
   }
 
-  void EarlyDataRejected() override {
+  bool EarlyDataRejected() override {
     // When 0-RTT is rejected, destroy the nghttp3 connection and all
     // open streams — ngtcp2 has discarded their internal state.
-    // Reset started_ so Start() is called again via on_receive_rx_key
-    // at 1RTT to recreate the nghttp3 connection. Use the
-    // application's internal error code since this is an error
-    // condition (code 0 would be treated as a clean close).
+    // Recreate and start the nghttp3 connection here, since
+    // on_receive_rx_key has already run by the time OpenSSL reports
+    // the rejection. Use the application's internal error code since
+    // this is an error condition (code 0 would be treated as a clean
+    // close).
     conn_.reset();
     started_ = false;
+    conn_ = InitializeConnection();
+    if (!Start()) return false;
     session().DestroyAllStreams(
         QuicError::ForApplication(GetInternalErrorCode()));
     if (!session().is_destroyed()) {
       session().EmitEarlyDataRejected();
     }
+    return true;
   }
 
   bool ReceiveStreamOpen(stream_id id) override {

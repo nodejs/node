@@ -52,7 +52,7 @@ class Session::Application : public MemoryRetainer {
   // Called when the server rejects 0-RTT early data. The application
   // must destroy all streams that were opened during the 0-RTT phase
   // since ngtcp2 has already discarded their internal state.
-  virtual void EarlyDataRejected() = 0;
+  virtual bool EarlyDataRejected() = 0;
 
   // The "no error code" is the application-level error code that signals
   // "no error". Per the QUIC spec, this can vary by application protocol

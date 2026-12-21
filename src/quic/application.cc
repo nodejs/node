@@ -263,7 +263,7 @@ class DefaultApplication final : public Session::Application {
     return GetNoErrorCode();
   }
 
-  void EarlyDataRejected() override {
+  bool EarlyDataRejected() override {
     // Destroy all open streams — ngtcp2 has already discarded their
     // internal state when it rejected the early data. Use the
     // application's internal error code since this is an error
@@ -273,6 +273,7 @@ class DefaultApplication final : public Session::Application {
     if (!session().is_destroyed()) {
       session().EmitEarlyDataRejected();
     }
+    return true;
   }
 
   bool ReceiveStreamOpen(stream_id id) override {
