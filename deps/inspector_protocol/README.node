@@ -14,3 +14,5 @@ description.
 Local modifications:
 - This only includes the lib/ and templates/ directories, scripts, build
   and the LICENSE files.
+- Cherry-picked 8ae35e14c26e9b69b4f2f296a22ae47039b47b42 (CRDTP: Preserve
+  double precision in the reference JSON writer).

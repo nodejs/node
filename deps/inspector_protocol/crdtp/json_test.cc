@@ -11,6 +11,7 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -164,6 +165,31 @@ TEST(JsonEncoder, IncompleteUtf8Sequence) {
     std::vector<uint8_t> chars(msg.begin(), msg.end());
     writer->HandleString8(SpanFrom(chars));
     EXPECT_EQ("[\"\",\"Hello, \"", out);  // Incomplete sequence dropped at end.
+  }
+}
+
+TEST(JsonEncoder, RoundTripDoublePrecision) {
+  constexpr double values[] = {
+      1797085824.123,
+      1.0000000000000002,
+      // At 15 significant digits, these overflow when parsed back.
+      std::numeric_limits<double>::max(),
+      -std::numeric_limits<double>::max(),
+      std::numeric_limits<double>::min(),
+      9223372036854775808.0,  // 2^63, just outside the int64_t range.
+  };
+  // Compare the encoded doubles so equivalent JSON number formats are valid.
+  for (double value : values) {
+    SCOPED_TRACE(::testing::Message()
+                 << std::setprecision(std::numeric_limits<double>::max_digits10)
+                 << value);
+    std::vector<uint8_t> cbor;
+    cbor::EncodeDouble(value, &cbor);
+    std::string json;
+    ASSERT_THAT(ConvertCBORToJSON(SpanFrom(cbor), &json), StatusIsOk());
+    std::vector<uint8_t> roundtrip;
+    ASSERT_THAT(ConvertJSONToCBOR(SpanFrom(json), &roundtrip), StatusIsOk());
+    EXPECT_EQ(cbor, roundtrip) << json;
   }
 }
 

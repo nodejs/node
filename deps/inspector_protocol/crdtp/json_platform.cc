@@ -4,6 +4,7 @@
 
 #include "json_platform.h"
 
+#include <limits>
 #include <sstream>
 
 // This is a reference implementation using the C++ standard library.
@@ -25,6 +26,16 @@ bool StrToD(const char* str, double* result) {
 std::string DToStr(double value) {
   std::stringstream ss;
   ss.imbue(std::locale::classic());
+  // Keep common decimals like 0.1 compact. Use the full round-trip precision
+  // only when the shorter representation loses information.
+  ss.precision(std::numeric_limits<double>::digits10);
+  ss << value;
+  double parsed = 0.0;
+  if (ss >> parsed && parsed == value)
+    return ss.str();
+  ss.clear();
+  ss.str("");
+  ss.precision(std::numeric_limits<double>::max_digits10);
   ss << value;
   return ss.str();
 }
