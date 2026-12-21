@@ -861,6 +861,13 @@ bool CipherBase::Final(std::unique_ptr<BackingStore>* out) {
     return false;
   }
 
+  // OCB and SIV must not finalize a decipher without a user-provided tag.
+  if (kind_ == kDecipher && (ctx_.isOcbMode() || ctx_.isSivMode()) &&
+      auth_tag_state_ != kAuthTagSetByUser) {
+    ctx_.reset();
+    return false;
+  }
+
   *out = ArrayBuffer::NewBackingStore(
       env()->isolate(),
       static_cast<size_t>(ctx_.getBlockSize()),
