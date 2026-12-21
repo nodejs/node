@@ -83,6 +83,9 @@ unzip -d "$WORKSPACE/sdk" "$PERFETTO_SDK_ZIP" 'perfetto.*'
   curl -fsSLO "https://raw.githubusercontent.com/google/perfetto/refs/tags/$UPSTREAM_TAG/LICENSE"
 )
 
+echo "Copying existing wrapper header"
+cp -R "$DEPS_DIR/perfetto/include" "$WORKSPACE/perfetto"
+
 echo "Replacing existing perfetto"
 echo "$NEW_VERSION" > "$DEPS_DIR/perfetto/VERSION"
 replace_dir "$DEPS_DIR/perfetto/sdk" "$WORKSPACE/sdk"
