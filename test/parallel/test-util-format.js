@@ -615,3 +615,129 @@ assert.strictEqual(
     message: /"inspectOptions".+object/
   });
 });
+
+// Hybrid '%' scanning across long (>= 24) and short (< 24) gaps
+{
+  const longPad = 'x'.repeat(30);
+  const thresholdPad = 'y'.repeat(24);
+  const shortPad = 'z'.repeat(23);
+
+  assert.strictEqual(util.format(longPad, 1, 'a'), `${longPad} 1 a`);
+  assert.strictEqual(util.format(`${longPad}%`, 1), `${longPad}% 1`);
+  assert.strictEqual(util.format(`${longPad}%s`, 'ok'), `${longPad}ok`);
+  assert.strictEqual(
+    util.format(
+      `%s${thresholdPad}%d${shortPad}%%%%%s${longPad}%%`,
+      'A', 42, 'B'
+    ),
+    `A${thresholdPad}42${shortPad}%%B${longPad}%`
+  );
+  assert.strictEqual(
+    util.format(`%s${longPad}%%%%%s${shortPad}%%`, 'only'),
+    `only${longPad}%%%s${shortPad}%`
+  );
+  assert.strictEqual(
+    util.format('replace%%%%s%%%%many%s%s%s', 'percent'),
+    'replace%%s%%manypercent%s%s'
+  );
+}
+
+// Trailing primitive formatting and inspectOptions edge cases
+{
+  const trailingArgs = [
+    -0, 0, NaN, Infinity, -Infinity, true, false, null, undefined,
+    1000n, Symbol('test'),
+  ];
+  const expectedUncolored =
+    '-0 0 NaN Infinity -Infinity true false null undefined 1000n Symbol(test)';
+
+  assert.strictEqual(util.format(...trailingArgs), expectedUncolored);
+  assert.strictEqual(
+    util.formatWithOptions({ colors: false }, ...trailingArgs),
+    expectedUncolored
+  );
+  assert.strictEqual(
+    util.formatWithOptions({ colors: true }, -0, 0, true, null, 1000n),
+    '\u001b[33m-0\u001b[39m ' +
+      '\u001b[33m0\u001b[39m ' +
+      '\u001b[33mtrue\u001b[39m ' +
+      '\u001b[1mnull\u001b[22m ' +
+      '\u001b[33m1000n\u001b[39m'
+  );
+  assert.strictEqual(
+    util.formatWithOptions(
+      { numericSeparator: true },
+      'vals:', 10000, -0, 10000n
+    ),
+    'vals: 10_000 -0 10_000n'
+  );
+  assert.strictEqual(
+    util.formatWithOptions(
+      { stylize: (str, type) => `<${type}:${str}>` },
+      'vals:', 42, true, null, undefined, 1000n, Symbol('test')
+    ),
+    'vals: <number:42> <boolean:true> <null:null> <undefined:undefined> ' +
+      '<bigint:1000n> <symbol:Symbol(test)>'
+  );
+  assert.throws(
+    () => util.formatWithOptions({ stylize: undefined }, 'vals:', 42),
+    TypeError
+  );
+
+  // Inherited options must be ignored, matching util.inspect()
+  const inheritedOptions = Object.create({
+    colors: false,
+    numericSeparator: true,
+  });
+  assert.strictEqual(
+    util.formatWithOptions(inheritedOptions, 'vals:', 10000, 10000n),
+    'vals: 10000 10000n'
+  );
+
+  // Explicit { numericSeparator: undefined } and inherited { colors: false }
+  // against mutated inspect.defaultOptions
+  const prevColors = util.inspect.defaultOptions.colors;
+  const prevNumericSeparator = util.inspect.defaultOptions.numericSeparator;
+  try {
+    util.inspect.defaultOptions.colors = true;
+    util.inspect.defaultOptions.numericSeparator = true;
+
+    assert.strictEqual(
+      util.formatWithOptions(inheritedOptions, 'vals:', 10000),
+      'vals: \u001b[33m10_000\u001b[39m'
+    );
+    assert.strictEqual(
+      util.formatWithOptions(
+        { colors: false, numericSeparator: undefined },
+        'vals:', 10000, 10000n
+      ),
+      'vals: 10000 10000n'
+    );
+  } finally {
+    util.inspect.defaultOptions.colors = prevColors;
+    util.inspect.defaultOptions.numericSeparator = prevNumericSeparator;
+  }
+
+  // inspectOptions getters must not be accessed when all trailing args are
+  // strings
+  let accessed = false;
+  const getterOptions = {
+    get colors() {
+      accessed = true;
+      return false;
+    },
+    get stylize() {
+      accessed = true;
+      return undefined;
+    },
+    get numericSeparator() {
+      accessed = true;
+      return false;
+    },
+  };
+  assert.strictEqual(
+    util.formatWithOptions(getterOptions, 'foo', 'bar', 'baz'),
+    'foo bar baz'
+  );
+  assert.strictEqual(accessed, false);
+}
