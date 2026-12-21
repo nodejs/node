@@ -4,7 +4,6 @@ const common = require('../common');
 if (!common.hasCrypto)
   common.skip('missing crypto');
 
-const assert = require('assert');
 const fixtures = require('../common/fixtures');
 const http2 = require('http2');
 const { duplexPair } = require('stream');
@@ -12,8 +11,8 @@ const tls = require('tls');
 
 // With a TLS socket on top of a JS stream, all the frames of a read are
 // processed before any 'stream' listener runs: the session is already
-// destroyed by the GOAWAY when stream 1 is emitted, and stream 3 must not be
-// emitted after the listener of stream 1 destroyed the socket.
+// destroyed by the GOAWAY when streams 1 and 3 would be emitted, so neither
+// of them must reach the 'stream' listener.
 
 // HEADERS for streams 1 and 3, then an error GOAWAY.
 const input = Buffer.concat([
@@ -29,21 +28,9 @@ const server = http2.createSecureServer({
   cert: fixtures.readKey('agent1-cert.pem'),
 });
 
-let socket;
-server.on('secureConnection', (value) => {
-  socket = value;
-});
+server.on('session', common.mustCall());
 
-server.on('session', common.mustCall((session) => {
-  session.on('close', common.mustCall(() => client.destroy()));
-}));
-
-server.on('stream', common.mustCall((stream) => {
-  stream.on('error', common.mustCall((err) => {
-    assert.strictEqual(err.code, 'ERR_HTTP2_ERROR');
-  }));
-  socket.destroy();
-}, 1));
+server.on('stream', common.mustNotCall());
 
 const [clientSide, serverSide] = duplexPair();
 server.emit('connection', serverSide);
