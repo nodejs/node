@@ -65,15 +65,12 @@ v8.startupSnapshot.setDeserializeMainFunction(() => {
 {
   const blobPath = tmpdir.resolve('store-snapshot.blob');
   const entryPath = tmpdir.resolve('store-entry.js');
-  const targetFile = tmpdir.resolve('store-data.txt');
-  fs.writeFileSync(targetFile, 'world', 'utf8');
 
   fs.writeFileSync(entryPath, `
 'use strict';
 const assert = require('assert');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const dc = require('node:diagnostics_channel');
-const fs = require('node:fs');
 const v8 = require('v8');
 
 const key = { id: 'snapshot-bypass-store' };
@@ -86,20 +83,24 @@ ch.bindStore(store, (data) => {
 }, { bypassId: key });
 
 v8.startupSnapshot.setDeserializeMainFunction(() => {
-  fs.readFile(${JSON.stringify(targetFile)}, (err) => {
-    assert.ifError(err);
-    assert.ok(transforms > 0);
-    const beforeBypass = transforms;
-    dc.bypass(key, () => {
-      ch.runStores({}, () => {});
-    });
-    assert.strictEqual(transforms, beforeBypass);
-    console.log('store-ok');
+  const { internalBinding } = require('internal/test/binding');
+  const dc_binding = internalBinding('diagnostics_channel');
+  assert.notStrictEqual(ch._index, undefined);
+  assert.strictEqual(dc_binding.subscribers[ch._index], 1);
+  ch.runStores({}, () => {});
+  assert.strictEqual(transforms, 1);
+  dc.bypass(key, () => {
+    ch.runStores({}, () => {});
   });
+  assert.strictEqual(transforms, 1);
+  assert.strictEqual(ch.unbindStore(store), true);
+  assert.strictEqual(dc_binding.subscribers[ch._index], 0);
+  console.log('store-ok');
 });
 `, 'utf8');
 
   spawnSyncAndExitWithoutError(process.execPath, [
+    '--expose-internals',
     '--snapshot-blob',
     blobPath,
     '--build-snapshot',
@@ -109,6 +110,7 @@ v8.startupSnapshot.setDeserializeMainFunction(() => {
   });
 
   spawnSyncAndAssert(process.execPath, [
+    '--expose-internals',
     '--snapshot-blob',
     blobPath,
   ], {
