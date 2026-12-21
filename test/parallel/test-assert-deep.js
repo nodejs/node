@@ -128,6 +128,7 @@ test('deepEqual', () => {
 test('loose deepEqual', () => {
   assertOnlyDeepEqual([null, undefined, undefined], [null, undefined, null]);
   assertNotDeepOrStrict([null, undefined, undefined, 1], [null, undefined, null, 2]);
+  assertNotDeepOrStrict([1], [null]);
 });
 
 test('date', () => {
