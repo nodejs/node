@@ -1138,10 +1138,11 @@ class JSONOutputStream final : public v8::OutputStream {
   std::ostringstream out_stream_;
 };
 
+// Returns true if filename resolves to a Windows batch file (.bat or .cmd,
+// case-insensitive) after normalizing Windows path segments.
+bool IsWindowsBatchFile(std::string_view filename);
+
 #ifdef _WIN32
-// Returns true if OS==Windows and filename ends in .bat or .cmd,
-// case insensitive.
-inline bool IsWindowsBatchFile(const char* filename);
 inline std::wstring ConvertUTF8ToWideString(const std::string& str);
 inline std::string ConvertWideStringToUTF8(const std::wstring& wstr);
 

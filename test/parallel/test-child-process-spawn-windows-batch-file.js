@@ -26,6 +26,28 @@ const suffixes =
     'BAT|bAT|BaT|baT|BAt|bAt|Bat|bat|CMD|cMD|CmD|cmD|CMd|cMd|Cmd|cmd|cmd |cmd .|cmd ....'
     .split('|');
 
+const nonCanonicalBatchPaths = [
+  './nosuchdir/nosuchfile.bat\\x\\..',
+  './nosuchdir/nosuchfile.bat/x/..',
+  './nosuchdir/nosuchfile.bat\\x/..',
+  './nosuchdir/nosuchfile.bat/x\\..',
+  './nosuchdir/nosuchfile.bat\\.',
+  './nosuchdir/nosuchfile.bat/.',
+  './nosuchdir/nosuchfile.bat\\x\\y\\..\\..',
+  './nosuchdir/nosuchfile.cmd\\x\\..',
+  './nosuchdir/nosuchfile.BAT\\x\\.. ',
+  './nosuchdir/nosuchfile.bat\\x\\..\\',
+];
+
+const nonCanonicalNonBatchPaths = [
+  './nosuchdir/nosuchfile.bat\\..',
+  './nosuchdir/nosuchfile.bat/..',
+  './nosuchdir/nosuchfile.bat\\..\\nosuchfile.exe',
+  './nosuchdir/nosuchfile.bat/../nosuchfile.exe',
+  './nosuchdir/nosuchfile.bat\\nosuchfile.exe',
+  './nosuchdir/nosuchfile.bat/nosuchfile.exe',
+];
+
 function testExec(filename) {
   return new Promise((resolve) => {
     cp.exec(filename).once('exit', common.mustCall(function(status) {
@@ -84,6 +106,12 @@ for (const suffix of suffixes) {
   testExecSync(`./nosuchdir/nosuchfile.${suffix}`);
   testSpawnSync(`./nosuchdir/nosuchfile.${suffix}`, expectedCode);
 }
+for (const filename of nonCanonicalBatchPaths) {
+  testSpawnSync(filename, expectedCode);
+}
+for (const filename of nonCanonicalNonBatchPaths) {
+  testSpawnSync(filename, 'ENOENT');
+}
 
 go().catch((ex) => { throw ex; });
 
@@ -93,5 +121,11 @@ async function go() {
   for (const suffix of suffixes) {
     await testExec(`./nosuchdir/nosuchfile.${suffix}`);
     await testSpawn(`./nosuchdir/nosuchfile.${suffix}`, expectedCode);
+  }
+  for (const filename of nonCanonicalBatchPaths) {
+    await testSpawn(filename, expectedCode);
+  }
+  for (const filename of nonCanonicalNonBatchPaths) {
+    await testSpawn(filename, 'ENOENT');
   }
 }
