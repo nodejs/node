@@ -100,7 +100,7 @@
     "path": "web-locks"
   },
   "WebCryptoAPI": {
-    "commit": "4ba9d1b8e4b714685cc82e6ed0e432e917d85573",
+    "commit": "1f445471303c666ba9447443509f3146a0267bd7",
     "path": "WebCryptoAPI"
   },
   "webidl": {
