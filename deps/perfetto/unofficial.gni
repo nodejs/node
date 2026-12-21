@@ -6,7 +6,7 @@
 # prevent accidental edits from contributors.
 template("perfetto_sdk_gn_build") {
   config("perfetto_sdk_config") {
-    include_dirs = [ "./sdk" ]
+    include_dirs = [ "./include" ]
   }
 
   gypi_values = exec_script("../../tools/gypi_to_gn.py",
