@@ -55,9 +55,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Clang ${{ env.CLANG_VERSION }}
-        uses: $/.github/actions/install-clang
-        with:
-          clang-version: ${{ env.CLANG_VERSION }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "clang-$CLANG_VERSION"
       - name: Set up Python ${{ env.PYTHON_VERSION }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
