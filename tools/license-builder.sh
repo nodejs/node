@@ -154,4 +154,7 @@ addlicense "on-exit-leak-free" "lib/internal/process/finalization" "$licenseText
 licenseText="$(curl -sL https://raw.githubusercontent.com/pinojs/sonic-boom/refs/heads/master/LICENSE)"
 addlicense "sonic-boom" "lib/internal/streams/fast-utf8-stream.js" "$licenseText"
 
+licenseText="$(curl -sL https://raw.githubusercontent.com/demurgos/v8-coverage/73446087dc38f61b09832c9867122a23f8577099/ts/LICENSE.md)"
+addlicense "v8-coverage" "lib/internal/test_runner/coverage_range_tree.js" "$licenseText"
+
 mv "$tmplicense" "$licensefile"
