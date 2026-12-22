@@ -207,6 +207,11 @@ class ModuleWrap : public BaseObject {
                                               size_t module_request_index,
                                               v8::Local<v8::Module> referrer);
 
+  // After a successful instantiate, V8 has stored the resolved graph. Drop
+  // kLinkedRequestsSlot on this module and on instantiated dependencies so
+  // those ModuleWraps are not kept alive solely by the link array.
+  void ReleaseLinkedRequests();
+
   std::string url_;
   v8::Global<v8::Module> module_;
   contextify::ContextifyContext* contextify_context_ = nullptr;
@@ -216,10 +221,10 @@ class ModuleWrap : public BaseObject {
   // nullopt value.
   std::optional<bool> has_async_graph_ = std::nullopt;
   int module_hash_;
-  // Corresponds to the ModuleWrap* of the wrappers in kLinkedRequestsSlot.
-  // These are populated during Link(), and are only valid after that as
-  // convenient shortcuts, but do not hold the ModuleWraps alive. The actual
-  // strong references come from the array in kLinkedRequestsSlot.
+  // Populated by Link() and read by ResolveModule() during Instantiate().
+  // These raw pointers do not keep ModuleWraps alive. ReleaseLinkedRequests()
+  // clears the vector once instantiation has succeeded and the JS array in
+  // kLinkedRequestsSlot has been dropped.
   std::vector<ModuleWrap*> linked_module_wraps_;
 };
 
