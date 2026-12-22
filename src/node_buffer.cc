@@ -25,6 +25,7 @@
 #include "node_debug.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
+#include "node_hash.h"
 #include "node_i18n.h"
 #include "node_internals.h"
 
@@ -61,7 +62,9 @@ using v8::ArrayBufferView;
 using v8::BackingStore;
 using v8::BackingStoreInitializationMode;
 using v8::BackingStoreOnFailureMode;
+using v8::BigInt;
 using v8::CFunction;
+using v8::CFunctionInfo;
 using v8::Context;
 using v8::EscapableHandleScope;
 using v8::FastApiCallbackOptions;
@@ -1447,6 +1450,155 @@ static bool FastIsLatin1(Local<Value> receiver, Local<Value> value) {
 
 static CFunction fast_is_latin1(CFunction::Make(FastIsLatin1));
 
+// Returns 0 if a two-byte string has lone surrogates.
+static size_t ConvertToUtf8(const String::ValueView& view, char* out) {
+  return view.is_one_byte()
+             ? simdutf::convert_latin1_to_utf8(
+                   reinterpret_cast<const char*>(view.data8()),
+                   view.length(),
+                   out)
+             : simdutf::convert_utf16_to_utf8(
+                   reinterpret_cast<const char16_t*>(view.data16()),
+                   view.length(),
+                   out);
+}
+
+// Calls `fn` with the WTF-8 encoding of a string. This is the UTF-8 encoding,
+// except that lone surrogates are encoded as they are, not replaced by U+FFFD:
+// otherwise, strings with different lone surrogates would have the same hash
+// for any key. `fn` must not allocate on the V8 heap.
+template <typename Fn>
+static V8_NOINLINE uint64_t HashString(Isolate* isolate,
+                                       Local<String> string,
+                                       Fn&& fn) {
+  // A ValueView points into the string, which garbage collection can move.
+  // Creating the view flattens the string before taking the pointer, but
+  // nothing may allocate while the view is alive. That includes the UTF-8
+  // buffer: if malloc() fails, garbage collection runs before it is retried.
+  MaybeStackBuffer<char> utf8;
+  size_t max_utf8_length;
+  size_t utf8_length = 0;
+  {
+    String::ValueView view(isolate, string);
+    const size_t length = view.length();
+    if (view.is_one_byte()) {
+      const char* data = reinterpret_cast<const char*>(view.data8());
+      // ASCII is already valid UTF-8, so it can be hashed without copying it.
+      if (simdutf::validate_ascii(data, length)) return fn(data, length);
+      max_utf8_length = length * 2;
+      // Only compute the exact length if that might avoid a heap allocation.
+      if (max_utf8_length > utf8.capacity())
+        max_utf8_length = simdutf::utf8_length_from_latin1(data, length);
+    } else {
+      max_utf8_length = length * 3;
+    }
+    if (max_utf8_length <= utf8.capacity())
+      utf8_length = ConvertToUtf8(view, utf8.out());
+  }
+  if (max_utf8_length > utf8.capacity()) {
+    utf8.AllocateSufficientStorage(max_utf8_length);
+    String::ValueView view(isolate, string);
+    utf8_length = ConvertToUtf8(view, utf8.out());
+  }
+  if (utf8_length == 0) {
+    // The string has lone surrogates, which simdutf does not convert. Without
+    // kReplaceInvalidUtf8, V8 writes each of them as three bytes.
+    utf8_length = string->WriteUtf8V2(isolate, utf8.out(), utf8.capacity());
+  }
+  return fn(utf8.out(), utf8_length);
+}
+
+// Calls `fn` with the bytes to be hashed: the WTF-8 encoding of a string, or
+// else the contents of a buffer.
+template <typename Fn>
+static uint64_t HashValue(Isolate* isolate, Local<Value> value, Fn&& fn) {
+  if (value->IsString()) return HashString(isolate, value.As<String>(), fn);
+  ArrayBufferViewContents<uint8_t> contents(value);
+  return fn(contents.data(), contents.length());
+}
+
+static uint64_t RapidHashImpl(Isolate* isolate,
+                              Local<Value> value,
+                              uint64_t seed) {
+  return HashValue(isolate, value, [seed](const void* data, size_t length) {
+    return RapidHash(data, length, seed);
+  });
+}
+
+static void SlowRapidHash(const FunctionCallbackInfo<Value>& args) {
+  CHECK_EQ(args.Length(), 2);
+  CHECK(args[1]->IsBigInt());
+  Isolate* isolate = args.GetIsolate();
+  const uint64_t hash =
+      RapidHashImpl(isolate, args[0], args[1].As<BigInt>()->Uint64Value());
+  args.GetReturnValue().Set(BigInt::NewFromUnsigned(isolate, hash));
+}
+
+static uint64_t FastRapidHash(Local<Value> receiver,
+                              Local<Value> value,
+                              uint64_t seed,
+                              // NOLINTNEXTLINE(runtime/references)
+                              FastApiCallbackOptions& options) {
+  TRACK_V8_FAST_API_CALL("buffer.rapidHash");
+  HandleScope scope(options.isolate);
+  return RapidHashImpl(options.isolate, value, seed);
+}
+
+static CFunction fast_rapid_hash(CFunction::Make(
+    FastRapidHash, CFunctionInfo::Int64Representation::kBigInt));
+
+// Returns 0 with a pending exception if the key does not have the right size.
+template <uint64_t (*Hash)(const SipHashKey&, const void*, size_t)>
+static uint64_t SipHashImpl(Isolate* isolate,
+                            Local<Value> value,
+                            Local<Value> key_value) {
+  ArrayBufferViewContents<uint8_t> key_contents(key_value);
+  if (key_contents.length() != sizeof(SipHashKey)) {
+    THROW_ERR_INVALID_ARG_VALUE(isolate,
+                                "The argument 'key' must be 16 bytes long");
+    return 0;
+  }
+  const SipHashKey key{hash_detail::ReadLE64(key_contents.data()),
+                       hash_detail::ReadLE64(key_contents.data() + 8)};
+  return HashValue(isolate, value, [&key](const void* data, size_t length) {
+    return Hash(key, data, length);
+  });
+}
+
+template <uint64_t (*Hash)(const SipHashKey&, const void*, size_t)>
+static void SlowSipHash(const FunctionCallbackInfo<Value>& args) {
+  CHECK_EQ(args.Length(), 2);
+  Isolate* isolate = args.GetIsolate();
+  const uint64_t hash = SipHashImpl<Hash>(isolate, args[0], args[1]);
+  args.GetReturnValue().Set(BigInt::NewFromUnsigned(isolate, hash));
+}
+
+static uint64_t FastSipHash13(Local<Value> receiver,
+                              Local<Value> value,
+                              Local<Value> key,
+                              // NOLINTNEXTLINE(runtime/references)
+                              FastApiCallbackOptions& options) {
+  TRACK_V8_FAST_API_CALL("buffer.sipHash13");
+  HandleScope scope(options.isolate);
+  return SipHashImpl<SipHash13>(options.isolate, value, key);
+}
+
+static CFunction fast_sip_hash_13(CFunction::Make(
+    FastSipHash13, CFunctionInfo::Int64Representation::kBigInt));
+
+static uint64_t FastSipHash24(Local<Value> receiver,
+                              Local<Value> value,
+                              Local<Value> key,
+                              // NOLINTNEXTLINE(runtime/references)
+                              FastApiCallbackOptions& options) {
+  TRACK_V8_FAST_API_CALL("buffer.sipHash24");
+  HandleScope scope(options.isolate);
+  return SipHashImpl<SipHash24>(options.isolate, value, key);
+}
+
+static CFunction fast_sip_hash_24(CFunction::Make(
+    FastSipHash24, CFunctionInfo::Int64Representation::kBigInt));
+
 // Copies `length` bytes from `source` to `destination`, XORing byte i with
 // byte (i % 4) of `mask`, as done for WebSocket frame payloads (RFC 6455,
 // Section 5.3). The mask bytes are packed little-endian into a uint32, so mask
@@ -2087,6 +2239,12 @@ void Initialize(Local<Object> target,
       context, target, "isAscii", IsAscii, &fast_is_ascii);
   SetFastMethodNoSideEffect(
       context, target, "isLatin1", IsLatin1, &fast_is_latin1);
+  SetFastMethodNoSideEffect(
+      context, target, "rapidHash", SlowRapidHash, &fast_rapid_hash);
+  SetFastMethodNoSideEffect(
+      context, target, "sipHash13", SlowSipHash<SipHash13>, &fast_sip_hash_13);
+  SetFastMethodNoSideEffect(
+      context, target, "sipHash24", SlowSipHash<SipHash24>, &fast_sip_hash_24);
   SetFastMethod(context, target, "mask", Mask, &fast_mask);
   SetFastMethodNoSideEffect(context,
                             target,
@@ -2171,6 +2329,12 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(fast_is_ascii);
   registry->Register(IsLatin1);
   registry->Register(fast_is_latin1);
+  registry->Register(SlowRapidHash);
+  registry->Register(fast_rapid_hash);
+  registry->Register(SlowSipHash<SipHash13>);
+  registry->Register(fast_sip_hash_13);
+  registry->Register(SlowSipHash<SipHash24>);
+  registry->Register(fast_sip_hash_24);
   registry->Register(Mask);
   registry->Register(fast_mask);
   registry->Register(StringLengthUtf8);

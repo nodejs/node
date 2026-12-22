@@ -23,6 +23,9 @@ export interface BufferBinding {
   isUtf8(input: ArrayBufferView | ArrayBuffer | SharedArrayBuffer): boolean;
   isAscii(input: ArrayBufferView | ArrayBuffer | SharedArrayBuffer): boolean;
   isLatin1(input: string): boolean;
+  rapidHash(input: string | ArrayBufferView | ArrayBuffer | SharedArrayBuffer, seed: bigint): bigint;
+  sipHash13(input: string | ArrayBufferView | ArrayBuffer | SharedArrayBuffer, key: ArrayBufferView | ArrayBuffer | SharedArrayBuffer): bigint;
+  sipHash24(input: string | ArrayBufferView | ArrayBuffer | SharedArrayBuffer, key: ArrayBufferView | ArrayBuffer | SharedArrayBuffer): bigint;
 
   mask(source: ArrayBufferView, destination: ArrayBufferView, offset: number, length: number, mask: number): boolean;
 
