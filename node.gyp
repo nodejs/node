@@ -290,6 +290,7 @@
       'src/glob/node_glob.h',
       'src/node_file.h',
       'src/node_file-inl.h',
+      'src/node_http_batch.h',
       'src/node_http_common.h',
       'src/node_http_common-inl.h',
       'src/node_http2.h',
