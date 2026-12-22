@@ -157,3 +157,28 @@ if (common.isWindows) {
     assert.strictEqual(status, 0, stderr.toString());
   }
 }
+
+{
+  // The wildcard node is the only child of an exact grant, so the result must
+  // not depend on the order of the grants.
+  if (!common.isWindows) {
+    const { status, stderr } = spawnSync(
+      process.execPath,
+      [
+        '--permission',
+        '--allow-fs-read=/example/foo',
+        '--allow-fs-read=/example/foo*',
+        '-e',
+        `
+        const assert = require('assert');
+        assert.ok(process.permission.has('fs.read', '/example/foo'));
+        assert.ok(process.permission.has('fs.read', '/example/foobar'));
+        assert.ok(process.permission.has('fs.read', '/example/foo/file'));
+        assert.ok(!process.permission.has('fs.read', '/example/fo'));
+        assert.ok(!process.permission.has('fs.read', '/example/bar'));
+      `,
+      ]
+    );
+    assert.strictEqual(status, 0, stderr.toString());
+  }
+}

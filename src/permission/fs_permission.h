@@ -116,11 +116,9 @@ class FSPermission final : public PermissionBase {
         }
 
         // wildcard node takes precedence
-        if (children.size() > 1) {
-          Node* wc = FindChild('*');
-          if (wc != nullptr) {
-            return wc;
-          }
+        Node* wc = FindChild('*');
+        if (wc != nullptr) {
+          return wc;
         }
 
         Node* child = FindChild(path[idx]);
