@@ -3810,6 +3810,10 @@ Found'`.
 <!-- YAML
 added: v0.1.13
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68496
+    description: Reject incoming requests with an invalid Host header value
+                 when `requireHostHeader` is enabled.
   - version:
      - v26.3.0
      - v24.19.0
@@ -3932,7 +3936,7 @@ changes:
     respond with a 400 (Bad Request) status code to any HTTP/1.1
     request message that lacks a Host header, and to any request message
     that has a Host header with an invalid value
-    (as mandated by the specification). An invalid Host header value is
+    (as mandated by [RFC 9112 Section 3.2]). An invalid Host header value is
     accepted when `insecureHTTPParser` or `httpValidation: 'insecure'`, or
     [`--insecure-http-parser`][] is used, like other invalid HTTP.
     **Default:** `true`.
@@ -5073,6 +5077,7 @@ const agent2 = new http.Agent({ proxyEnv: process.env });
 [RFC 6455, Section 5.3]: https://datatracker.ietf.org/doc/html/rfc6455#section-5.3
 [RFC 8187]: https://www.rfc-editor.org/rfc/rfc8187.txt
 [RFC 9110 Section 6.6.1]: https://www.rfc-editor.org/rfc/rfc9110#section-6.6.1
+[RFC 9112 Section 3.2]: https://www.rfc-editor.org/rfc/rfc9112#section-3.2
 [`'ERR_HTTP_CONTENT_LENGTH_MISMATCH'`]: errors.md#err_http_content_length_mismatch
 [`'checkContinue'`]: #event-checkcontinue
 [`'finish'`]: #event-finish
