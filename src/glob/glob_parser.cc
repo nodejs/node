@@ -625,16 +625,16 @@ void LevelTwoFileOptimize(std::vector<std::basic_string<Char>>* parts,
   do {
     did_something = SqueezeEmptiesAndDots(parts);
     // <pre>/<p>/../<rest> -> <pre>/<rest>
-    ptrdiff_t dd = 0;
+    // .. can not remove the root of a Windows path
+    const ptrdiff_t root = RootIndex(*parts, flags.windows) + 1;
+    ptrdiff_t dd = root;
     while (kNone != (dd = IndexOfPart(*parts, "..", dd + 1))) {
-      if (dd == 0) continue;  // parts[-1] is undefined (falsy) in the JS
       const std::basic_string<Char>& p = (*parts)[dd - 1];
       if (!p.empty() && !PartIs(p, ".") && !PartIs(p, "..") &&
-          !PartIs(p, "**") &&
-          !(flags.windows && IsWindowsDrive(std::basic_string_view<Char>(p)))) {
+          !PartIs(p, "**")) {
         did_something = true;
         parts->erase(parts->begin() + (dd - 1), parts->begin() + (dd + 1));
-        dd -= 2;
+        dd = std::max(dd - 2, root);
       }
     }
   } while (did_something);
@@ -648,7 +648,8 @@ template void LevelTwoFileOptimize<char8_t>(
 
 namespace {
 
-void FirstPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts) {
+void FirstPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts,
+                          const CompileFlags& flags) {
   bool did_something;
   do {
     did_something = false;
@@ -692,9 +693,10 @@ void FirstPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts) {
       }
       if (SqueezeEmptiesAndDots(parts)) did_something = true;
       // <pre>/<p>/../<rest> -> <pre>/<rest>
-      ptrdiff_t dd = 0;
+      // .. can not remove the root of a Windows path
+      const ptrdiff_t root = RootIndex(*parts, flags.windows) + 1;
+      ptrdiff_t dd = root;
       while (kNone != (dd = IndexOfPart(*parts, "..", dd + 1))) {
-        if (dd == 0) continue;  // parts[-1] is undefined (falsy) in the JS
         const PatternString& p = (*parts)[dd - 1];
         if (!p.empty() && p != u"." && p != u".." && p != u"**") {
           did_something = true;
@@ -706,7 +708,7 @@ void FirstPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts) {
             parts->insert(parts->begin() + (dd - 1), PatternString(u"."));
           }
           if (parts->empty()) parts->emplace_back();
-          dd -= 2;
+          dd = std::max(dd - 2, root);
         }
       }
     }
@@ -784,7 +786,7 @@ void SecondPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts,
 
 void PreprocessLevel2(std::vector<std::vector<PatternString>>* glob_parts,
                       const CompileFlags& flags) {
-  FirstPhasePreProcess(glob_parts);
+  FirstPhasePreProcess(glob_parts, flags);
   SecondPhasePreProcess(glob_parts, flags);
 }
 
