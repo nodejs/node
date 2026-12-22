@@ -309,7 +309,12 @@ describe('node --run [command]', { concurrency: !process.env.TEST_PARALLEL }, ()
     const exeChild = await common.spawnPromisified(
       process.execPath,
       [ '--run', 'positional-args-exe', '--', '%PAYLOAD%', 'a %PAYLOAD% b', '100%'],
-      { cwd: fixtures.path('run-script'), env: { ...process.env, PAYLOAD: 'env value' } },
+      { cwd: fixtures.path('run-script'),
+        // The fixture runs `node`, which is not always on PATH in CI.
+        env: { ...process.env,
+               PAYLOAD: 'env value',
+               PATH: path.dirname(process.execPath) + path.delimiter +
+                     (process.env.PATH ?? '') } },
     );
     assert.strictEqual(
       exeChild.stdout.trim(),
