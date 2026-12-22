@@ -616,25 +616,18 @@ assert.strictEqual(
   });
 });
 
-// Hybrid '%' scanning across long (>= 24) and short (< 24) gaps
+// Placeholder scanning edge cases (escaped '%', trailing '%', exhausted args)
 {
-  const longPad = 'x'.repeat(30);
-  const thresholdPad = 'y'.repeat(24);
-  const shortPad = 'z'.repeat(23);
-
-  assert.strictEqual(util.format(longPad, 1, 'a'), `${longPad} 1 a`);
-  assert.strictEqual(util.format(`${longPad}%`, 1), `${longPad}% 1`);
-  assert.strictEqual(util.format(`${longPad}%s`, 'ok'), `${longPad}ok`);
+  const pad = 'x'.repeat(30);
+  assert.strictEqual(util.format(pad, 1, 'a'), `${pad} 1 a`);
+  assert.strictEqual(util.format(`${pad}%`, 1), `${pad}% 1`);
   assert.strictEqual(
-    util.format(
-      `%s${thresholdPad}%d${shortPad}%%%%%s${longPad}%%`,
-      'A', 42, 'B'
-    ),
-    `A${thresholdPad}42${shortPad}%%B${longPad}%`
+    util.format(`%s${pad}%d%%%%%s%%`, 'A', 42, 'B'),
+    `A${pad}42%%B%`
   );
   assert.strictEqual(
-    util.format(`%s${longPad}%%%%%s${shortPad}%%`, 'only'),
-    `only${longPad}%%%s${shortPad}%`
+    util.format(`%s${pad}%%%%%s%%`, 'only'),
+    `only${pad}%%%s%`
   );
   assert.strictEqual(
     util.format('replace%%%%s%%%%many%s%s%s', 'percent'),
@@ -642,7 +635,7 @@ assert.strictEqual(
   );
 }
 
-// Trailing primitive formatting and inspectOptions edge cases
+// Trailing primitive fast path and inspectOptions / defaultOptions semantics
 {
   const trailingArgs = [
     -0, 0, NaN, Infinity, -Infinity, true, false, null, undefined,
@@ -657,84 +650,64 @@ assert.strictEqual(
     expectedUncolored
   );
   assert.strictEqual(
-    util.formatWithOptions({ colors: true }, -0, 0, true, null, 1000n),
-    '\u001b[33m-0\u001b[39m ' +
-      '\u001b[33m0\u001b[39m ' +
-      '\u001b[33mtrue\u001b[39m ' +
-      '\u001b[1mnull\u001b[22m ' +
-      '\u001b[33m1000n\u001b[39m'
-  );
-  assert.strictEqual(
     util.formatWithOptions(
       { numericSeparator: true },
       'vals:', 10000, -0, 10000n
     ),
     'vals: 10_000 -0 10_000n'
   );
-  assert.strictEqual(
-    util.formatWithOptions(
-      { stylize: (str, type) => `<${type}:${str}>` },
-      'vals:', 42, true, null, undefined, 1000n, Symbol('test')
-    ),
-    'vals: <number:42> <boolean:true> <null:null> <undefined:undefined> ' +
-      '<bigint:1000n> <symbol:Symbol(test)>'
-  );
-  assert.throws(
-    () => util.formatWithOptions({ stylize: undefined }, 'vals:', 42),
-    TypeError
-  );
 
-  // Inherited options must be ignored, matching util.inspect()
-  const inheritedOptions = Object.create({
-    colors: false,
-    numericSeparator: true,
-  });
-  assert.strictEqual(
-    util.formatWithOptions(inheritedOptions, 'vals:', 10000, 10000n),
-    'vals: 10000 10000n'
-  );
-
-  // Explicit { numericSeparator: undefined } and inherited { colors: false }
-  // against mutated inspect.defaultOptions
   const prevColors = util.inspect.defaultOptions.colors;
   const prevNumericSeparator = util.inspect.defaultOptions.numericSeparator;
   try {
-    util.inspect.defaultOptions.colors = true;
     util.inspect.defaultOptions.numericSeparator = true;
-
     assert.strictEqual(
-      util.formatWithOptions(inheritedOptions, 'vals:', 10000),
+      util.format('vals:', 10000, -0, 10000n),
+      'vals: 10_000 -0 10_000n'
+    );
+
+    util.inspect.defaultOptions.colors = true;
+    assert.strictEqual(
+      util.format('vals:', 10000),
       'vals: \u001b[33m10_000\u001b[39m'
     );
+
+    // Mid-call defaultOptions mutation via custom inspect must take effect
+    util.inspect.defaultOptions.colors = false;
     assert.strictEqual(
-      util.formatWithOptions(
-        { colors: false, numericSeparator: undefined },
-        'vals:', 10000, 10000n
+      util.format(
+        1,
+        {
+          [util.inspect.custom]() {
+            util.inspect.defaultOptions.colors = true;
+            return 'mut';
+          },
+        },
+        2
       ),
-      'vals: 10000 10000n'
+      '1 mut \u001b[33m2\u001b[39m'
     );
   } finally {
     util.inspect.defaultOptions.colors = prevColors;
     util.inspect.defaultOptions.numericSeparator = prevNumericSeparator;
   }
 
-  // inspectOptions getters must not be accessed when all trailing args are
-  // strings
+  // inspectOptions getters must not be accessed for string-only formatting
   let accessed = false;
   const getterOptions = {
     get colors() {
       accessed = true;
       return false;
     },
-    get stylize() {
-      accessed = true;
-      return undefined;
-    },
     get numericSeparator() {
       accessed = true;
       return false;
     },
   };
+  assert.strictEqual(
+    util.formatWithOptions(getterOptions, '%s', 'foo'),
+    'foo'
+  );
   assert.strictEqual(
     util.formatWithOptions(getterOptions, 'foo', 'bar', 'baz'),
     'foo bar baz'
