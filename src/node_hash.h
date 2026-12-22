@@ -2,27 +2,21 @@
 
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
-// Fast, high-quality hash function for byte sequences.
+// Fast, non-cryptographic hash functions for byte sequences.
 //
-// Provides HashBytes() for use in hash tables. Uses native-width integer
-// loads and a 128-bit multiply-and-fold mixer for excellent avalanche
-// properties on short byte sequences (network identifiers, addresses,
-// tokens).
-//
-// Based on rapidhash V3 by Nicolas De Carli, which evolved from wyhash
-// by Wang Yi. Both use the same core mixing primitive (MUM: multiply,
-// then XOR the high and low halves of the 128-bit result).
+// RapidHash() is rapidhash V3 by Nicolas De Carli, which evolved from wyhash
+// by Wang Yi. Both use the same core mixing primitive (MUM: multiply, then
+// XOR the high and low halves of the 128-bit result).
 //
 //   rapidhash: https://github.com/Nicoshev/rapidhash
 //     Copyright (C) 2025 Nicolas De Carli — MIT License
 //   wyhash:    https://github.com/wangyi-fudan/wyhash
 //     Wang Yi — public domain (The Unlicense)
 //
-// The implementation here uses rapidhash's read strategy (native-width
-// overlapping reads, optimized for short inputs) and secret constants.
-// The core mixing function (rapid_mum/rapid_mix) is identical to
-// wyhash's wymum/wymix.
+// The output is exposed to users through buffer.rapidHash(), so it must stay
+// identical to upstream's rapidhash_withSeed() on every platform.
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -94,18 +88,34 @@ inline void RapidMum(uint64_t* a, uint64_t* b) {
 #endif
 }
 
-// Read functions. The compiler optimizes small fixed-size memcpy calls
+// Little-endian reads. The compiler optimizes small fixed-size memcpy calls
 // to single load instructions — no actual byte-by-byte copy occurs.
-inline uint64_t RapidRead64(const uint8_t* p) {
-  uint64_t v;
-  memcpy(&v, p, sizeof(uint64_t));
-  return v;
+inline uint64_t ReadLE64(const uint8_t* p) {
+  if constexpr (std::endian::native == std::endian::little) {
+    uint64_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+  } else {
+    return static_cast<uint64_t>(p[0]) | (static_cast<uint64_t>(p[1]) << 8) |
+           (static_cast<uint64_t>(p[2]) << 16) |
+           (static_cast<uint64_t>(p[3]) << 24) |
+           (static_cast<uint64_t>(p[4]) << 32) |
+           (static_cast<uint64_t>(p[5]) << 40) |
+           (static_cast<uint64_t>(p[6]) << 48) |
+           (static_cast<uint64_t>(p[7]) << 56);
+  }
 }
 
-inline uint64_t RapidRead32(const uint8_t* p) {
-  uint32_t v;
-  memcpy(&v, p, sizeof(uint32_t));
-  return v;
+inline uint64_t ReadLE32(const uint8_t* p) {
+  if constexpr (std::endian::native == std::endian::little) {
+    uint32_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+  } else {
+    return static_cast<uint64_t>(p[0]) | (static_cast<uint64_t>(p[1]) << 8) |
+           (static_cast<uint64_t>(p[2]) << 16) |
+           (static_cast<uint64_t>(p[3]) << 24);
+  }
 }
 
 // Default rapidhash secret parameters.
@@ -120,18 +130,20 @@ constexpr uint64_t kSecret[8] = {0x2d358dccaa6c78a5ULL,
 
 }  // namespace hash_detail
 
-// Hash a contiguous byte range. Optimized for short inputs (≤48 bytes)
-// which is the common case for network identifiers and addresses. For
-// inputs >48 bytes, falls through to a loop processing 48-byte chunks.
-inline size_t HashBytes(const void* data, size_t len) {
-  const uint8_t* p = static_cast<const uint8_t*>(data);
+// Computes the 64-bit rapidhash of a contiguous byte range. The seed varies
+// the output but is not a secret key: see the note on KeyedHashBytes() below.
+inline uint64_t RapidHash(const void* data, size_t len, uint64_t seed = 0) {
+  using hash_detail::kSecret;
+  using hash_detail::RapidMix;
+  using hash_detail::ReadLE32;
+  using hash_detail::ReadLE64;
 
-  // Seed initialization.
-  uint64_t seed = hash_detail::RapidMix(0 ^ hash_detail::kSecret[2],
-                                        hash_detail::kSecret[1]);
+  const uint8_t* p = static_cast<const uint8_t*>(data);
   uint64_t a = 0;
   uint64_t b = 0;
   size_t i = len;
+
+  seed ^= RapidMix(seed ^ kSecret[2], kSecret[1]);
 
   if (len <= 16) {
     if (len >= 4) {
@@ -139,72 +151,64 @@ inline size_t HashBytes(const void* data, size_t len) {
       // different-length inputs with shared prefixes.
       seed ^= len;
       if (len >= 8) {
-        // 8-16 bytes: two native 64-bit reads (overlapping from end).
-        a = hash_detail::RapidRead64(p);
-        b = hash_detail::RapidRead64(p + len - 8);
+        // 8-16 bytes: two 64-bit reads (overlapping from end).
+        a = ReadLE64(p);
+        b = ReadLE64(p + len - 8);
       } else {
         // 4-7 bytes: two 32-bit reads (overlapping from end).
-        a = hash_detail::RapidRead32(p);
-        b = hash_detail::RapidRead32(p + len - 4);
+        a = ReadLE32(p);
+        b = ReadLE32(p + len - 4);
       }
     } else if (len > 0) {
       // 1-3 bytes: spread bytes across two values for mixing.
       a = (static_cast<uint64_t>(p[0]) << 45) | p[len - 1];
       b = p[len >> 1];
-    } else {
-      a = b = 0;
     }
-  } else if (len <= 48) {
-    // 17-48 bytes: process in 16-byte chunks, then read the tail.
-    seed = hash_detail::RapidMix(
-        hash_detail::RapidRead64(p) ^ hash_detail::kSecret[2],
-        hash_detail::RapidRead64(p + 8) ^ seed);
-    if (len > 32) {
-      seed = hash_detail::RapidMix(
-          hash_detail::RapidRead64(p + 16) ^ hash_detail::kSecret[2],
-          hash_detail::RapidRead64(p + 24) ^ seed);
-    }
-    a = hash_detail::RapidRead64(p + len - 16) ^ len;
-    b = hash_detail::RapidRead64(p + len - 8);
   } else {
-    // >48 bytes: process 48-byte chunks with three parallel mix lanes.
-    uint64_t see1 = seed;
-    uint64_t see2 = seed;
-    do {
-      seed = hash_detail::RapidMix(
-          hash_detail::RapidRead64(p) ^ hash_detail::kSecret[0],
-          hash_detail::RapidRead64(p + 8) ^ seed);
-      see1 = hash_detail::RapidMix(
-          hash_detail::RapidRead64(p + 16) ^ hash_detail::kSecret[1],
-          hash_detail::RapidRead64(p + 24) ^ see1);
-      see2 = hash_detail::RapidMix(
-          hash_detail::RapidRead64(p + 32) ^ hash_detail::kSecret[2],
-          hash_detail::RapidRead64(p + 40) ^ see2);
-      p += 48;
-      i -= 48;
-    } while (i > 48);
-    seed ^= see1 ^ see2;
-    // Process remaining 17-48 bytes.
-    if (i > 16) {
-      seed = hash_detail::RapidMix(
-          hash_detail::RapidRead64(p) ^ hash_detail::kSecret[2],
-          hash_detail::RapidRead64(p + 8) ^ seed);
-      if (i > 32) {
-        seed = hash_detail::RapidMix(
-            hash_detail::RapidRead64(p + 16) ^ hash_detail::kSecret[2],
-            hash_detail::RapidRead64(p + 24) ^ seed);
-      }
+    if (len > 112) {
+      // Process 112-byte chunks with seven parallel mix lanes.
+      uint64_t see1 = seed;
+      uint64_t see2 = seed;
+      uint64_t see3 = seed;
+      uint64_t see4 = seed;
+      uint64_t see5 = seed;
+      uint64_t see6 = seed;
+      do {
+        seed = RapidMix(ReadLE64(p) ^ kSecret[0], ReadLE64(p + 8) ^ seed);
+        see1 = RapidMix(ReadLE64(p + 16) ^ kSecret[1], ReadLE64(p + 24) ^ see1);
+        see2 = RapidMix(ReadLE64(p + 32) ^ kSecret[2], ReadLE64(p + 40) ^ see2);
+        see3 = RapidMix(ReadLE64(p + 48) ^ kSecret[3], ReadLE64(p + 56) ^ see3);
+        see4 = RapidMix(ReadLE64(p + 64) ^ kSecret[4], ReadLE64(p + 72) ^ see4);
+        see5 = RapidMix(ReadLE64(p + 80) ^ kSecret[5], ReadLE64(p + 88) ^ see5);
+        see6 =
+            RapidMix(ReadLE64(p + 96) ^ kSecret[6], ReadLE64(p + 104) ^ see6);
+        p += 112;
+        i -= 112;
+      } while (i > 112);
+      seed ^= see1 ^ see2 ^ see3 ^ see4 ^ see5 ^ see6;
     }
-    a = hash_detail::RapidRead64(p + i - 16) ^ i;
-    b = hash_detail::RapidRead64(p + i - 8);
+    // Process the remaining 1-112 bytes in 16-byte steps. The last 16 bytes
+    // are always covered by the (possibly overlapping) tail reads below.
+    static constexpr uint64_t kTailSecrets[] = {
+        kSecret[2], kSecret[2], kSecret[1], kSecret[1], kSecret[2], kSecret[1]};
+    for (size_t n = 0; i > (n + 1) * 16; n++) {
+      const uint8_t* q = p + n * 16;
+      seed = RapidMix(ReadLE64(q) ^ kTailSecrets[n], ReadLE64(q + 8) ^ seed);
+    }
+    a = ReadLE64(p + i - 16) ^ i;
+    b = ReadLE64(p + i - 8);
   }
 
-  // Final mix.
-  a ^= hash_detail::kSecret[1];
+  // Final mix. This uses the remaining length, not the total length.
+  a ^= kSecret[1];
   b ^= seed;
   hash_detail::RapidMum(&a, &b);
-  return static_cast<size_t>(hash_detail::RapidMix(
-      a ^ hash_detail::kSecret[7], b ^ hash_detail::kSecret[1] ^ len));
+  return RapidMix(a ^ kSecret[7], b ^ kSecret[1] ^ i);
+}
+
+// Hash a contiguous byte range for use in hash tables.
+inline size_t HashBytes(const void* data, size_t len) {
+  return static_cast<size_t>(RapidHash(data, len));
 }
 
 // HashBytes() is unkeyed and its constants are public, so inputs that
@@ -239,23 +243,11 @@ inline void SipRound(uint64_t* v0, uint64_t* v1, uint64_t* v2, uint64_t* v3) {
   *v2 = SipRotl(*v2, 32);
 }
 
-inline uint64_t SipReadLE64(const uint8_t* p) {
-  return static_cast<uint64_t>(p[0]) | (static_cast<uint64_t>(p[1]) << 8) |
-         (static_cast<uint64_t>(p[2]) << 16) |
-         (static_cast<uint64_t>(p[3]) << 24) |
-         (static_cast<uint64_t>(p[4]) << 32) |
-         (static_cast<uint64_t>(p[5]) << 40) |
-         (static_cast<uint64_t>(p[6]) << 48) |
-         (static_cast<uint64_t>(p[7]) << 56);
-}
-
-}  // namespace hash_detail
-
-// SipHash-1-3 (one compression round, three finalization rounds), as
-// used for hash tables by Rust's std and CPython. With a secret key it
-// is a PRF, so a peer cannot construct colliding inputs.
-// https://github.com/veorq/SipHash
-inline uint64_t SipHash13(const SipHashKey& key, const void* data, size_t len) {
+// SipHash-c-d, with c compression rounds per 8 bytes of input and d
+// finalization rounds. With a secret key it is a PRF, so a peer cannot
+// construct colliding inputs. https://github.com/veorq/SipHash
+template <int kCompressionRounds, int kFinalizationRounds>
+inline uint64_t SipHash(const SipHashKey& key, const void* data, size_t len) {
   const uint8_t* p = static_cast<const uint8_t*>(data);
   uint64_t v0 = key.k0 ^ 0x736f6d6570736575ULL;
   uint64_t v1 = key.k1 ^ 0x646f72616e646f6dULL;
@@ -264,9 +256,9 @@ inline uint64_t SipHash13(const SipHashKey& key, const void* data, size_t len) {
 
   const uint8_t* end = p + (len & ~static_cast<size_t>(7));
   for (; p != end; p += 8) {
-    uint64_t m = hash_detail::SipReadLE64(p);
+    uint64_t m = ReadLE64(p);
     v3 ^= m;
-    hash_detail::SipRound(&v0, &v1, &v2, &v3);
+    for (int i = 0; i < kCompressionRounds; i++) SipRound(&v0, &v1, &v2, &v3);
     v0 ^= m;
   }
 
@@ -298,14 +290,26 @@ inline uint64_t SipHash13(const SipHashKey& key, const void* data, size_t len) {
   }
 
   v3 ^= b;
-  hash_detail::SipRound(&v0, &v1, &v2, &v3);
+  for (int i = 0; i < kCompressionRounds; i++) SipRound(&v0, &v1, &v2, &v3);
   v0 ^= b;
 
   v2 ^= 0xff;
-  hash_detail::SipRound(&v0, &v1, &v2, &v3);
-  hash_detail::SipRound(&v0, &v1, &v2, &v3);
-  hash_detail::SipRound(&v0, &v1, &v2, &v3);
+  for (int i = 0; i < kFinalizationRounds; i++) SipRound(&v0, &v1, &v2, &v3);
   return v0 ^ v1 ^ v2 ^ v3;
+}
+
+}  // namespace hash_detail
+
+// The reduced-round variant used for hash tables by Rust's std and CPython.
+inline uint64_t SipHash13(const SipHashKey& key, const void* data, size_t len) {
+  return hash_detail::SipHash<1, 3>(key, data, len);
+}
+
+// The variant recommended by the authors of SipHash, and the usual default of
+// other implementations. Slower than SipHash13(), so prefer that one for hash
+// tables.
+inline uint64_t SipHash24(const SipHashKey& key, const void* data, size_t len) {
+  return hash_detail::SipHash<2, 4>(key, data, len);
 }
 
 // Returns a random key generated once per process. Use it for hash tables
