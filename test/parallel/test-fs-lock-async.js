@@ -69,28 +69,28 @@ async function promiseApi() {
   const a = await open();
   const b = await open();
 
-  assert.strictEqual(await a.tryLock(), true);
-  assert.strictEqual(await b.tryLock(), false);
+  assert.notStrictEqual(await a.tryLock(), null);
+  assert.strictEqual(await b.tryLock(), null);
 
   // The lock on b waits until a releases it.
   let released = false;
   const waited = b.lock().then(() => assert.strictEqual(released, true));
   // While b's lock() is pending, b.tryLock() reports the lock as held elsewhere.
-  assert.strictEqual(await b.tryLock(), false);
+  assert.strictEqual(await b.tryLock(), null);
   await sleep(50);
   released = true;
   await a.unlock();
   await waited;
-  assert.strictEqual(await a.tryLock(), false);
+  assert.strictEqual(await a.tryLock(), null);
 
   // Disposing a handle releases its lock.
   {
     await using c = await open();
     await b.close();
     await c.lock();
-    assert.strictEqual(await a.tryLock(), false);
+    assert.strictEqual(await a.tryLock(), null);
   }
-  assert.strictEqual(await a.tryLock(), true);
+  assert.notStrictEqual(await a.tryLock(), null);
 
   await assert.rejects(a.lock({ mode: 'read' }), { code: 'ERR_INVALID_ARG_VALUE' });
   await assert.rejects(a.lock({ signal: 'x' }), { code: 'ERR_INVALID_ARG_TYPE' });
@@ -121,12 +121,12 @@ async function abort() {
   // Requests queued behind the aborted wait still work once a releases.
   // The aborted wait's thread takes the lock, releases it, and then the
   // next request on b runs.
-  assert.strictEqual(await b.tryLock(), false);
+  assert.strictEqual(await b.tryLock(), null);
   const next = b.lock();
   await sleep(20);
   await a.unlock();
   await next;
-  assert.strictEqual(await a.tryLock(), false);
+  assert.strictEqual(await a.tryLock(), null);
 
   // Aborting a request queued behind another one on the same handle.
   await b.unlock();
@@ -164,10 +164,58 @@ async function abort() {
     }
     if (!freed) await a.unlock();
   } else {
-    assert.strictEqual(await b.tryLock({ mode: 'shared' }), false);
+    assert.strictEqual(await b.tryLock({ mode: 'shared' }), null);
   }
 
   await a.close();
+  await b.close();
+}
+
+async function disposable() {
+  const a = await open();
+  const b = await open();
+
+  // Disposing the lock object releases the lock and leaves the file open.
+  {
+    await using lock = await a.lock();
+    assert.strictEqual(typeof lock.unlock, 'function');
+    assert.strictEqual(await b.tryLock(), null);
+  }
+  assert.notStrictEqual(a.fd, -1);
+  {
+    // tryLock() resolves to a lock object too, or to null, which `await
+    // using` accepts.
+    await using lock = await b.tryLock();
+    assert.notStrictEqual(lock, null);
+    await using none = await a.tryLock();
+    assert.strictEqual(none, null);
+  }
+
+  // Releasing twice is fine.
+  const twice = await a.lock();
+  await twice.unlock();
+  await twice.unlock();
+  assert.notStrictEqual(await b.tryLock(), null);
+  await b.unlock();
+
+  // A lock object only releases the lock it took. After the handle is locked
+  // again, or unlocked and locked again, an older one does nothing.
+  const shared = await a.lock({ mode: 'shared' });
+  const exclusive = await a.lock();
+  await shared.unlock();
+  assert.strictEqual(await b.tryLock({ mode: 'shared' }), null);
+  await a.unlock();
+  const relocked = await a.lock();
+  await exclusive[Symbol.asyncDispose]();
+  assert.strictEqual(await b.tryLock({ mode: 'shared' }), null);
+  await relocked.unlock();
+  assert.notStrictEqual(await b.tryLock(), null);
+  await b.unlock();
+
+  // Releasing after the file is closed does nothing instead of failing.
+  const closing = await a.lock();
+  await a.close();
+  await closing.unlock();
   await b.close();
 }
 
@@ -175,4 +223,5 @@ async function abort() {
   await callbackApi();
   await promiseApi();
   await abort();
+  await disposable();
 })().then(common.mustCall());
