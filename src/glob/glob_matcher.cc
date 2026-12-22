@@ -410,8 +410,13 @@ bool TestPartImpl(const PartMatcher& part, std::basic_string_view<Char> f) {
     case PartMatcher::Kind::kGlobstar:
       return false;  // handled structurally by the path matcher
     case PartMatcher::Kind::kLiteral:
+      // An empty path portion only matches an empty pattern portion
+      // (a string part). Program parts never match ''.
       return Equals(f, part.literal);
     case PartMatcher::Kind::kProgram:
+      // portionMatch rejects '' against a Matcher, so a/b/ no longer matches
+      // a/b/?(x) or a/b/*(x).
+      if (f.empty()) return false;
       return TestSegmentImpl(part.program, f);
   }
   return false;
