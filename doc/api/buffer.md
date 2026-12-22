@@ -5715,6 +5715,48 @@ added: v3.0.0
 
 An alias for [`buffer.constants.MAX_STRING_LENGTH`][].
 
+### `buffer.rapidHash(input[, seed])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `input` {string | Buffer | ArrayBuffer | TypedArray} The data to hash.
+* `seed` {bigint} An unsigned 64-bit integer that varies the result.
+  **Default:** `0n`.
+* Returns: {bigint} The hash, as an unsigned 64-bit integer.
+
+Computes the 64-bit [rapidhash][] (V3) of `input`. If `input` is a string, its
+UTF-8 encoding is hashed, except that lone surrogates are encoded as [WTF-8][]
+instead of being replaced by `U+FFFD`. For a `TypedArray`, the underlying bytes
+are hashed, so the result for multi-byte elements depends on the
+[endianness][] of the platform.
+
+For the same bytes and seed, the result is the same on every platform.
+
+rapidhash is fast, but it is not a cryptographic hash. Colliding inputs can be
+constructed, even when `seed` is kept secret. For hash tables that are keyed by
+untrusted data, use [`buffer.sipHash13()`][] with a random key. For
+cryptographic purposes, use [`node:crypto`][].
+
+A detached `ArrayBuffer`, or a `TypedArray` backed by one, is treated as empty.
+
+```mjs
+import { Buffer, rapidHash } from 'node:buffer';
+
+rapidHash('hello');               // 3327445792987248966n
+rapidHash(Buffer.from('hello'));  // 3327445792987248966n
+rapidHash('hello', 1n);           // 13894641806127225501n
+```
+
+```cjs
+const { Buffer, rapidHash } = require('node:buffer');
+
+rapidHash('hello');               // 3327445792987248966n
+rapidHash(Buffer.from('hello'));  // 3327445792987248966n
+rapidHash('hello', 1n);           // 13894641806127225501n
+```
+
 ### `buffer.resolveObjectURL(id)`
 
 <!-- YAML
@@ -5733,6 +5775,102 @@ changes:
 
 Resolves a `'blob:nodedata:...'` an associated {Blob} object registered using
 a prior call to `URL.createObjectURL()`.
+
+### `buffer.sipHash13(input, key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `input` {string | Buffer | ArrayBuffer | TypedArray} The data to hash.
+* `key` {Buffer | ArrayBuffer | TypedArray} The key. It must be exactly
+  16 bytes long.
+* Returns: {bigint} The hash, as an unsigned 64-bit integer.
+
+Computes the 64-bit [SipHash][]-1-3 of `input`. If `input` is a string, its
+UTF-8 encoding is hashed, except that lone surrogates are encoded as [WTF-8][]
+instead of being replaced by `U+FFFD`. For a `TypedArray`, the underlying bytes
+are hashed, so the result for multi-byte elements depends on the
+[endianness][] of the platform.
+
+For the same bytes and key, the result is the same on every platform.
+
+Use `sipHash13()` with a secret, random key for hash tables that are keyed by
+untrusted data. Use [`buffer.sipHash24()`][] to match the hashes of other
+systems. To authenticate data, use [`crypto.createHmac()`][].
+
+A detached `ArrayBuffer`, or a `TypedArray` backed by one, is treated as empty.
+
+```mjs
+import { sipHash13 } from 'node:buffer';
+import { randomBytes } from 'node:crypto';
+
+// Use the same key for all of the hashes that are compared with each other.
+const key = randomBytes(16);
+
+console.log(sipHash13('hello', key));
+```
+
+```cjs
+const { sipHash13 } = require('node:buffer');
+const { randomBytes } = require('node:crypto');
+
+// Use the same key for all of the hashes that are compared with each other.
+const key = randomBytes(16);
+
+console.log(sipHash13('hello', key));
+```
+
+### `buffer.sipHash24(input, key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `input` {string | Buffer | ArrayBuffer | TypedArray} The data to hash.
+* `key` {Buffer | ArrayBuffer | TypedArray} The key. It must be exactly
+  16 bytes long.
+* Returns: {bigint} The hash, as an unsigned 64-bit integer.
+
+Computes the 64-bit [SipHash][]-2-4 of `input`. If `input` is a string, its
+UTF-8 encoding is hashed, except that lone surrogates are encoded as [WTF-8][]
+instead of being replaced by `U+FFFD`. For a `TypedArray`, the underlying bytes
+are hashed, so the result for multi-byte elements depends on the
+[endianness][] of the platform.
+
+For the same bytes and key, the result is the same on every platform.
+
+Use `sipHash24()` to match the hashes of other systems that use SipHash-2-4. For
+hash tables, use [`buffer.sipHash13()`][], which is faster. To authenticate data,
+use [`crypto.createHmac()`][].
+
+A detached `ArrayBuffer`, or a `TypedArray` backed by one, is treated as empty.
+
+```mjs
+import { Buffer, sipHash24 } from 'node:buffer';
+
+const key = Uint8Array.fromHex('000102030405060708090a0b0c0d0e0f');
+
+const hash = sipHash24('hello', key);  // 22433990042967937n
+
+const bytes = Buffer.alloc(8);
+bytes.writeBigUInt64LE(hash);
+console.log(bytes.toString('hex'));
+// Prints: 81df675798b34f00
+```
+
+```cjs
+const { Buffer, sipHash24 } = require('node:buffer');
+
+const key = Uint8Array.fromHex('000102030405060708090a0b0c0d0e0f');
+
+const hash = sipHash24('hello', key);  // 22433990042967937n
+
+const bytes = Buffer.alloc(8);
+bytes.writeBigUInt64LE(hash);
+console.log(bytes.toString('hex'));
+// Prints: 81df675798b34f00
+```
 
 ### `buffer.transcode(source, fromEnc, toEnc)`
 
@@ -6018,9 +6156,11 @@ or after startup, if the alignment has to hold at run time.
 [Base64]: https://en.wikipedia.org/wiki/Base64
 [ISO-8859-1]: https://en.wikipedia.org/wiki/ISO-8859-1
 [RFC 4648, Section 5]: https://tools.ietf.org/html/rfc4648#section-5
+[SipHash]: https://github.com/veorq/SipHash
 [UTF-16]: https://en.wikipedia.org/wiki/UTF-16
 [UTF-8]: https://en.wikipedia.org/wiki/UTF-8
 [WHATWG Encoding Standard]: https://encoding.spec.whatwg.org/
+[WTF-8]: https://simonsapin.github.io/wtf-8/
 [WebIDL `ByteString`]: https://webidl.spec.whatwg.org/#idl-ByteString
 [`--build-snapshot`]: cli.md#--build-snapshot
 [`Buffer.alloc()`]: #static-method-bufferallocsize-fill-encoding
@@ -6067,6 +6207,10 @@ or after startup, if the alignment has to hold at run time.
 [`buffer.isAscii()`]: #bufferisasciiinput
 [`buffer.isUtf8()`]: #bufferisutf8input
 [`buffer.kMaxLength`]: #bufferkmaxlength
+[`buffer.sipHash13()`]: #buffersiphash13input-key
+[`buffer.sipHash24()`]: #buffersiphash24input-key
+[`crypto.createHmac()`]: crypto.md#cryptocreatehmacalgorithm-key-options
+[`node:crypto`]: crypto.md
 [`util.inspect()`]: util.md#utilinspectobject-options
 [`v8.startupSnapshot.setDeserializeMainFunction()`]: v8.md#v8startupsnapshotsetdeserializemainfunctioncallback-data
 [`v8::Uint8Array::kMaxLength`]: https://v8.github.io/api/head/classv8_1_1Uint8Array.html#a7677e3d0c9c92e4d40bef7212f5980c6
@@ -6074,3 +6218,4 @@ or after startup, if the alignment has to hold at run time.
 [character encodings]: #buffers-and-character-encodings
 [endianness]: https://en.wikipedia.org/wiki/Endianness
 [iterator]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Iteration_protocols
+[rapidhash]: https://github.com/Nicoshev/rapidhash
