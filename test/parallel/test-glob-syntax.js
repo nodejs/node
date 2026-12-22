@@ -462,6 +462,33 @@ const minimatchCases = [
   ['x/y', '{**/x,x/y}', true],
   ['q/x', '{**/x,x/y}', true],
   ['x/q', '{**/x,x/y}', false],
+
+  // Large numeric brace ranges match without expanding.
+  ['a/0/b', 'a/{0..999}/b', true],
+  ['a/999/b', 'a/{0..999}/b', true],
+  ['a/1000/b', 'a/{0..999}/b', false],
+  ['a/05/b', 'a/{0..999}/b', false],
+  ['a/x/b', 'a/{0..999}/b', false],
+  ['file-001.txt', 'file-{001..250}.txt', true],
+  ['file-250.txt', 'file-{001..250}.txt', true],
+  ['file-1.txt', 'file-{001..250}.txt', false],
+  ['-50', '{-50..50}', true],
+  ['-0', '{-50..50}', false],
+  ['0', '{-50..50}', true],
+  ['50', '{-50..50}', true],
+  ['51', '{-50..50}', false],
+  ['-51', '{-50..50}', false],
+  ['x0a', 'x{0..99}{a,b}', true],
+  ['x99b', 'x{0..99}{a,b}', true],
+  ['x100a', 'x{0..99}{a,b}', false],
+  ['x5c', 'x{0..99}{a,b}', false],
+  ['a/b', '{a,{0..999}}/b', true],
+  ['500/b', '{a,{0..999}}/b', true],
+  ['c/b', '{a,{0..999}}/b', false],
+  ['x150', '*{100..199}', true],
+  ['150', '*{100..199}', true],
+  ['x1999', '*{100..199}', false],
+  ['x99', '*{100..199}', false],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
