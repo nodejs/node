@@ -209,8 +209,8 @@ static void IsArrayBufferViewImmutable(
   // Deserialization can restore immutable buffers even when the JavaScript
   // getter is disabled.
   // On-heap views cannot have immutable backing storage.
-  args.GetReturnValue().Set(
-      view->HasBuffer() && view->GetBuffer()->IsImmutable());
+  args.GetReturnValue().Set(view->HasBuffer() &&
+                            view->GetBuffer()->IsImmutable());
 }
 
 static uint32_t GetUVHandleTypeCode(const uv_handle_type type) {
