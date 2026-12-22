@@ -187,8 +187,7 @@ const { AsyncLocalStorage } = require('async_hooks');
 }
 
 {
-  // Unset store with defaultValue stays unset (not explicitly bound to
-  // defaultValue) when another store calls enterWith() inside run().
+  // Restore defaultValue when another store calls enterWith() inside run().
   const als = new AsyncLocalStorage({ defaultValue: 'default' });
   const other = new AsyncLocalStorage();
 
@@ -302,5 +301,98 @@ const { AsyncLocalStorage } = require('async_hooks');
   enterNested(0);
   for (let i = 0; i < stores.length; i++) {
     assert.strictEqual(stores[i].getStore(), `def-${i}`);
+  }
+}
+
+{
+  // Async callbacks scheduled inside run() must keep the active store when
+  // the store was unset before run() and fn() modifies the frame via
+  // enterWith(), disable(), or withScope().
+  const als1 = new AsyncLocalStorage();
+  const other1 = new AsyncLocalStorage();
+  als1.run('active', common.mustCall(() => {
+    other1.enterWith('x');
+    setTimeout(common.mustCall(() => {
+      assert.strictEqual(als1.getStore(), 'active');
+      assert.strictEqual(other1.getStore(), 'x');
+    }), 1);
+    Promise.resolve().then(common.mustCall(() => {
+      assert.strictEqual(als1.getStore(), 'active');
+      assert.strictEqual(other1.getStore(), 'x');
+    }));
+    process.nextTick(common.mustCall(() => {
+      assert.strictEqual(als1.getStore(), 'active');
+      assert.strictEqual(other1.getStore(), 'x');
+    }));
+  }));
+  assert.strictEqual(als1.getStore(), undefined);
+  assert.strictEqual(other1.getStore(), 'x');
+  other1.disable();
+
+  const als2 = new AsyncLocalStorage();
+  const other2 = new AsyncLocalStorage();
+  other2.enterWith('b');
+  als2.run('active', common.mustCall(() => {
+    setImmediate(common.mustCall(() => {
+      assert.strictEqual(als2.getStore(), 'active');
+      assert.strictEqual(other2.getStore(), undefined);
+    }));
+    other2.disable();
+  }));
+  assert.strictEqual(als2.getStore(), undefined);
+  other2.disable();
+
+  const als3 = new AsyncLocalStorage();
+  const other3 = new AsyncLocalStorage();
+  als3.run('active', common.mustCall(() => {
+    other3.withScope('y');
+    queueMicrotask(common.mustCall(() => {
+      assert.strictEqual(als3.getStore(), 'active');
+      assert.strictEqual(other3.getStore(), 'y');
+    }));
+  }));
+  assert.strictEqual(als3.getStore(), undefined);
+  assert.strictEqual(other3.getStore(), 'y');
+  other3.disable();
+}
+
+{
+  // Object.prototype setters for internal frame field names must not run.
+  const props = ['size', 'k0', 'v0', 'k1', 'v1', 'k2', 'v2', 'map'];
+  for (const prop of props) {
+    Object.defineProperty(Object.prototype, prop, {
+      configurable: true,
+      get: common.mustNotCall(),
+      set: common.mustNotCall(),
+    });
+  }
+  try {
+    const als = new AsyncLocalStorage();
+    als.run('safe', common.mustCall(() => {
+      assert.strictEqual(als.getStore(), 'safe');
+    }));
+  } finally {
+    for (const prop of props) {
+      delete Object.prototype[prop];
+    }
+  }
+}
+
+{
+  // disable() on any inline or overflow slot preserves all other stores.
+  for (let count = 1; count <= 5; count++) {
+    for (let removed = 0; removed < count; removed++) {
+      const stores = Array.from({ length: count }, () => new AsyncLocalStorage());
+      for (let i = 0; i < count; i++) {
+        stores[i].enterWith(i);
+      }
+      stores[removed].disable();
+      for (let i = 0; i < count; i++) {
+        assert.strictEqual(stores[i].getStore(), i === removed ? undefined : i);
+      }
+      for (let i = 0; i < count; i++) {
+        stores[i].disable();
+      }
+    }
   }
 }
