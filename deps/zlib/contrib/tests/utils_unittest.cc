@@ -15,8 +15,8 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/path_service.h"
 
-#include "third_party/zlib/contrib/minizip/unzip.h"
-#include "third_party/zlib/contrib/minizip/zip.h"
+#include "third_party/minizip/src/unzip.h"
+#include "third_party/minizip/src/zip.h"
 #endif
 
 #include "compare256.h"
@@ -1438,6 +1438,118 @@ TEST(ZlibTest, InflateResetWindowInit) {
   }
 
   ASSERT_EQ(Z_OK, inflateEnd(&stream));
+}
+
+// Deflates `input` with an initialized `stream`. When `chunk_size` is non-zero,
+// input is fed in fixed-size chunks with Z_NO_FLUSH before Z_FINISH.
+static std::vector<uint8_t> DeflateWithStream(
+    z_stream* stream,
+    const std::vector<uint8_t>& input,
+    size_t chunk_size = 0) {
+  std::vector<uint8_t> out;
+  uint8_t buf[4096];
+
+  auto drain = [&](int flush) {
+    int ret;
+    do {
+      stream->next_out = buf;
+      stream->avail_out = sizeof(buf);
+      ret = deflate(stream, flush);
+      EXPECT_TRUE(ret == Z_OK || ret == Z_STREAM_END);
+      out.insert(out.end(), buf, buf + (sizeof(buf) - stream->avail_out));
+    } while (ret == Z_OK && (flush == Z_FINISH || stream->avail_in > 0));
+    return ret;
+  };
+
+  if (chunk_size > 0) {
+    for (size_t offset = 0; offset < input.size(); offset += chunk_size) {
+      size_t remaining = input.size() - offset;
+      stream->next_in = const_cast<Bytef*>(input.data() + offset);
+      stream->avail_in =
+          static_cast<uInt>(chunk_size < remaining ? chunk_size : remaining);
+      drain(Z_NO_FLUSH);
+    }
+    stream->next_in = Z_NULL;
+    stream->avail_in = 0;
+  } else {
+    stream->next_in = const_cast<Bytef*>(input.data());
+    stream->avail_in = static_cast<uInt>(input.size());
+  }
+
+  EXPECT_EQ(Z_STREAM_END, drain(Z_FINISH));
+  return out;
+}
+
+// Compresses `input` with a freshly initialized raw deflate stream.
+static std::vector<uint8_t> DeflateFresh(const std::vector<uint8_t>& input,
+                                         int level) {
+  z_stream stream = {};
+  EXPECT_EQ(Z_OK, deflateInit2(&stream, level, Z_DEFLATED, -MAX_WBITS, 8,
+                               Z_DEFAULT_STRATEGY));
+  std::vector<uint8_t> out = DeflateWithStream(&stream, input);
+  EXPECT_EQ(Z_OK, deflateEnd(&stream));
+  return out;
+}
+
+// Verify that a stream reused via deflateReset() produces the exact same bytes
+// as a freshly initialized stream. Under the 4-byte hash, insert_string() reads
+// one byte past the input at lookahead == MIN_MATCH, so stale bytes left past
+// the end of a shorter stream after deflateReset() would otherwise skew output.
+TEST(ZlibTest, DeflateResetStreamEquivalence) {
+  z_stream reused = {};
+  ASSERT_EQ(Z_OK, deflateInit2(&reused, 9, Z_DEFLATED, -MAX_WBITS, 8,
+                               Z_DEFAULT_STRATEGY));
+
+  // Prime the window with non-zero bytes from a longer stream so high_water
+  // advances well past the shorter inputs tested below.
+  std::vector<uint8_t> primer(4096);
+  for (size_t i = 0; i < primer.size(); ++i) {
+    primer[i] = static_cast<uint8_t>(0x5Au ^ (i * 31u + (i >> 4)));
+  }
+  DeflateWithStream(&reused, primer);
+
+  // Zero-filled inputs hash (0, 0, 0, window[len]) at the last position,
+  // exposing any unzeroed byte left behind in the window by the primer.
+  for (int level : {9, 6, 1}) {
+    for (size_t len : {size_t{261}, size_t{519}, size_t{1811}}) {
+      std::vector<uint8_t> input(len, 0);
+      ASSERT_EQ(Z_OK, deflateReset(&reused));
+      ASSERT_EQ(Z_OK, deflateParams(&reused, level, Z_DEFAULT_STRATEGY));
+      EXPECT_EQ(DeflateFresh(input, level), DeflateWithStream(&reused, input))
+          << "level=" << level << " len=" << len;
+    }
+  }
+
+  // Also check streamed multi-chunk inputs across varied data patterns and
+  // window-wrapping sizes after switching compression levels.
+  static constexpr struct {
+    int level;
+    size_t len;
+    size_t chunk_size;
+    uint8_t pattern_step;
+  } kCases[] = {
+      {6, 777, 137, 0},      // All-zero, small chunks.
+      {9, 1811, 251, 1},     // Repeating ramp, mid-size chunks.
+      {1, 2048, 313, 37},    // High-entropy stride, level 1.
+      {6, 35000, 4096, 13},  // Exceeds 32 KiB window to trigger slide_hash().
+      {9, 1024, 97, 0},      // Shorter zero-filled stream after a 35 KiB one.
+  };
+  for (const auto& tc : kCases) {
+    std::vector<uint8_t> input(tc.len);
+    for (size_t i = 0; i < tc.len; ++i) {
+      input[i] = tc.pattern_step
+                     ? static_cast<uint8_t>((i * tc.pattern_step) & 0xff)
+                     : 0;
+    }
+    ASSERT_EQ(Z_OK, deflateReset(&reused));
+    ASSERT_EQ(Z_OK, deflateParams(&reused, tc.level, Z_DEFAULT_STRATEGY));
+    EXPECT_EQ(DeflateFresh(input, tc.level),
+              DeflateWithStream(&reused, input, tc.chunk_size))
+        << "level=" << tc.level << " len=" << tc.len
+        << " chunk=" << tc.chunk_size;
+  }
+
+  ASSERT_EQ(Z_OK, deflateEnd(&reused));
 }
 
 // TODO(gustavoa): make these tests run standalone.

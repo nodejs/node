@@ -21,9 +21,9 @@ also implements the zlib (RFC 1950) and gzip (RFC 1952) wrapper formats.
 
 Local Modifications:
  - Only source code from the http://zlib.net distribution used to build the zlib
-   and minizip libraries are present. Many other files have been omitted. Only *.c
-   and *.h files from the upstream root directory, contrib/minizip and
-   examples/zpipe.c were imported.
+   library is present. Many other files have been omitted. Only *.c and *.h
+   files from the upstream root directory and examples/zpipe.c were imported.
+   Upstream's contrib/minizip is in //third_party/minizip.
  - The files named '*simd*' are original x86/Arm/RISC-V specific optimizations.
  - The contents of the google directory are original Chromium-specific
    additions.
@@ -31,8 +31,7 @@ Local Modifications:
    additions or heavily patched zlib files (e.g. inffast_chunk*).
  - Added chromeconf.h
  - Plus the changes in 'patches' folder.
- - Code in contrib/ other than contrib/minizip was added to match zlib's
-   contributor layout.
+ - Code in contrib/ was added to match zlib's contributor layout.
  - In sync with 1.3.2 official release
  - ZIP reader modified to allow for progress callbacks during extraction.
  - ZIP reader modified to add detection of AES encrypted content.

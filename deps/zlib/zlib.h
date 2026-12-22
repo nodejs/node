@@ -2032,15 +2032,11 @@ ZEXTERN int ZEXPORT gzgetc_(gzFile file);       /* backward compatibility */
 #    ifdef crc32_combine
 #      undef crc32_combine
 #    endif
-#    ifdef crc32_combine64
-#      undef crc32_combine64
-#    endif
+#    define crc32_combine crc32_combine64
 #    ifdef crc32_combine_gen
 #      undef crc32_combine_gen
 #    endif
-#    ifdef crc32_combine_op
-#      undef crc32_combine_op
-#    endif
+#    define crc32_combine_gen crc32_combine_gen64
 #  endif
 #  ifndef Z_LARGE64
      ZEXTERN gzFile ZEXPORT gzopen64(const char *, const char *);
