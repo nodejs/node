@@ -821,6 +821,8 @@ around [`sqlite3_prepare_v3()`][].
 added: REPLACEME
 -->
 
+> Stability: 1 - Experimental
+
 * `fn` {Function} The function to run inside the transaction. It is called
   synchronously with no arguments.
 * `options` {Object} Optional configuration for the transaction.
@@ -838,18 +840,26 @@ If a transaction is already active, including one started by executing `BEGIN`
 directly, a [`SAVEPOINT`][] is used instead. This allows calls to
 `database.transaction()` to be nested. If a nested `fn` throws, only the changes
 made by that call are undone, and the enclosing transaction can still be
-committed if the error is handled.
+committed if the error is handled. This does not apply to errors that make
+SQLite roll back the entire transaction, such as a constraint violation with
+the `ROLLBACK` conflict resolution algorithm. Those end the enclosing
+transaction as well.
 
 `fn` must be synchronous. If it returns a `Promise`, the transaction is rolled
 back and an [`ERR_INVALID_RETURN_VALUE`][] error is thrown.
 
-If `fn` ends the transaction itself, for example by executing `COMMIT` or
-`ROLLBACK`, this method does not commit or roll back when `fn` returns.
+Ending the transaction inside `fn`, for example by executing `COMMIT` or
+`ROLLBACK`, is not supported. If no transaction is active when `fn` returns,
+including when SQLite rolled it back because of an error that `fn` handled, an
+error is thrown.
 
 The statements this method executes to manage the transaction are subject to
-the authorizer callback set with [`database.setAuthorizer()`][]. They are also
-published to the [`'sqlite.db.query'`][] channel, except for the rollback that
-follows an error.
+the authorizer callback set with [`database.setAuthorizer()`][], and are
+published to the [`'sqlite.db.query'`][] channel. If the authorizer returns
+`SQLITE_IGNORE` for the `BEGIN` or the `COMMIT`, an error is thrown. An
+authorizer that denies the rollback leaves the transaction open, and one that
+returns `SQLITE_IGNORE` for a savepoint statement of a nested call leaves the
+changes of that call to the enclosing transaction.
 
 ```mjs
 import { Database } from 'node:sqlite';

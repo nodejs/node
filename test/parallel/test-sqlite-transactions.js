@@ -4,6 +4,8 @@ skipIfSQLiteMissing();
 const dc = require('node:diagnostics_channel');
 const { Database, constants } = require('node:sqlite');
 const { suite, test } = require('node:test');
+const { once } = require('node:events');
+const { Worker } = require('node:worker_threads');
 
 function createDb() {
   const db = new Database(':memory:');
@@ -342,24 +344,65 @@ suite('database.transaction()', () => {
   });
 
   suite('fn ends the transaction', () => {
-    test('does not commit again after a manual COMMIT', (t) => {
+    const noTransaction = {
+      code: 'ERR_SQLITE_ERROR',
+      message: /cannot commit - no transaction is active/,
+    };
+
+    test('throws after a manual COMMIT', (t) => {
       using db = createDb();
-      const result = db.transaction(() => {
-        db.exec('INSERT INTO data (key) VALUES (1)');
-        db.exec('COMMIT');
-        return 'done';
-      });
-      t.assert.strictEqual(result, 'done');
+      t.assert.throws(() => {
+        db.transaction(() => {
+          db.exec('INSERT INTO data (key) VALUES (1)');
+          db.exec('COMMIT');
+        });
+      }, noTransaction);
       t.assert.strictEqual(db.isTransaction, false);
       t.assert.deepStrictEqual(keys(db), [1]);
     });
 
-    test('does not commit after a manual ROLLBACK', (t) => {
+    test('throws after a manual ROLLBACK', (t) => {
       using db = createDb();
-      db.transaction(() => {
-        db.exec('INSERT INTO data (key) VALUES (1)');
-        db.exec('ROLLBACK');
-      });
+      t.assert.throws(() => {
+        db.transaction(() => {
+          db.exec('INSERT INTO data (key) VALUES (1)');
+          db.exec('ROLLBACK');
+        });
+      }, noTransaction);
+      t.assert.strictEqual(db.isTransaction, false);
+      t.assert.deepStrictEqual(keys(db), []);
+    });
+
+    test('throws if SQLite rolled back and fn handled the error', (t) => {
+      using db = createDb();
+      t.assert.throws(() => {
+        db.transaction(() => {
+          db.exec('INSERT INTO data (key) VALUES (1)');
+          t.assert.throws(() => {
+            db.exec('INSERT OR ROLLBACK INTO data (key) VALUES (1)');
+          }, { code: 'ERR_SQLITE_ERROR' });
+          t.assert.strictEqual(db.isTransaction, false);
+          db.exec('INSERT INTO data (key) VALUES (2)');
+        });
+      }, noTransaction);
+      t.assert.deepStrictEqual(keys(db), [2]);
+    });
+
+    test('throws if a nested fn ends the enclosing transaction', (t) => {
+      using db = createDb();
+      t.assert.throws(() => {
+        db.transaction(() => {
+          db.exec('INSERT INTO data (key) VALUES (1)');
+          t.assert.throws(() => {
+            db.transaction(() => {
+              db.exec('ROLLBACK');
+            });
+          }, {
+            code: 'ERR_SQLITE_ERROR',
+            message: /no such savepoint/,
+          });
+        });
+      }, noTransaction);
       t.assert.strictEqual(db.isTransaction, false);
       t.assert.deepStrictEqual(keys(db), []);
     });
@@ -423,6 +466,53 @@ suite('database.transaction()', () => {
     t.assert.deepStrictEqual(db.prepare('SELECT * FROM child').all(), []);
   });
 
+  test('publishes the rollback to the diagnostics channel', (t) => {
+    using db = createDb();
+    const statements = [];
+    const handler = ({ sql }) => statements.push(sql);
+    dc.subscribe('sqlite.db.query', handler);
+    t.after(() => dc.unsubscribe('sqlite.db.query', handler));
+
+    t.assert.throws(() => {
+      db.transaction(() => {
+        t.assert.throws(() => {
+          db.transaction(() => { throw new Error('inner'); });
+        }, { message: 'inner' });
+        throw new Error('outer');
+      });
+    }, { message: 'outer' });
+    t.assert.deepStrictEqual(statements, [
+      'BEGIN DEFERRED',
+      'SAVEPOINT node_sqlite_transaction',
+      'ROLLBACK TO node_sqlite_transaction;',
+      'RELEASE node_sqlite_transaction',
+      'ROLLBACK',
+    ]);
+  });
+
+  test('cannot catch the termination of a worker', async (t) => {
+    const worker = new Worker(`
+      const { parentPort } = require('node:worker_threads');
+      const { Database, constants } = require('node:sqlite');
+      const db = new Database(':memory:');
+      db.setAuthorizer(() => constants.SQLITE_OK);
+      try {
+        db.transaction(() => {
+          parentPort.postMessage('ready');
+          while (true);
+        });
+      } catch {
+        parentPort.postMessage('caught');
+        while (true);
+      }
+    `, { eval: true });
+    const messages = [];
+    worker.on('message', (message) => messages.push(message));
+    await once(worker, 'message');
+    await worker.terminate();
+    t.assert.deepStrictEqual(messages, ['ready']);
+  });
+
   test('commits while a read iterator is still open', (t) => {
     using db = createDb();
     db.exec('INSERT INTO data (key) VALUES (1), (2)');
@@ -476,6 +566,55 @@ suite('database.transaction()', () => {
         db.transaction(fn);
       }, (thrown) => thrown === err);
       t.assert.strictEqual(fn.mock.callCount(), 0);
+    });
+
+    test('throws without calling fn if BEGIN is ignored', (t) => {
+      using db = createDb();
+      db.setAuthorizer((action) => {
+        return action === constants.SQLITE_TRANSACTION ?
+          constants.SQLITE_IGNORE : constants.SQLITE_OK;
+      });
+      const fn = t.mock.fn();
+      t.assert.throws(() => {
+        db.transaction(fn);
+      }, {
+        code: 'ERR_INVALID_STATE',
+        message: /transaction was not started/,
+      });
+      t.assert.strictEqual(fn.mock.callCount(), 0);
+      t.assert.strictEqual(db.isTransaction, false);
+    });
+
+    test('rolls back if COMMIT is ignored', (t) => {
+      using db = createDb();
+      db.setAuthorizer((action, operation) => {
+        return action === constants.SQLITE_TRANSACTION &&
+          operation === 'COMMIT' ? constants.SQLITE_IGNORE : constants.SQLITE_OK;
+      });
+      t.assert.throws(() => {
+        db.transaction(() => {
+          db.exec('INSERT INTO data (key) VALUES (1)');
+        });
+      }, {
+        code: 'ERR_INVALID_STATE',
+        message: /transaction was not committed/,
+      });
+      t.assert.strictEqual(db.isTransaction, false);
+      t.assert.deepStrictEqual(keys(db), []);
+    });
+
+    test('authorizes the rollback after fn throws', (t) => {
+      using db = createDb();
+      const operations = [];
+      db.setAuthorizer((action, operation) => {
+        if (action === constants.SQLITE_TRANSACTION) operations.push(operation);
+        return constants.SQLITE_OK;
+      });
+      t.assert.throws(() => {
+        db.transaction(() => { throw new Error('boom'); });
+      }, { message: 'boom' });
+      t.assert.deepStrictEqual(operations, ['BEGIN', 'ROLLBACK']);
+      t.assert.strictEqual(db.isTransaction, false);
     });
 
     test('rolls back if COMMIT is denied', (t) => {
