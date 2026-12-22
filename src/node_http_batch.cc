@@ -1464,17 +1464,22 @@ void Connection::OnEof() {
     return;
   }
   if (in_message || Parsing(this) != nullptr) {
-    // A request was cut short.
-    if (server->flag(kDelegateErrors) && !parse_stopped) {
-      // Like socketOnEnd(): the parser's verdict goes to 'clientError'.
-      llhttp_errno_t err = llhttp_finish(&parser);
-      if (err == HPE_OK) err = HPE_INVALID_EOF_STATE;
-      OnParseError(err, nullptr, 0);
+    // The end of the stream completes a body that has no length, which the
+    // lenient parser accepts. Any other request was cut short.
+    llhttp_errno_t err = llhttp_finish(&parser);
+    if (in_message || Parsing(this) != nullptr) {
+      if (server->flag(kDelegateErrors) && !parse_stopped) {
+        // Like socketOnEnd(): the parser's verdict goes to 'clientError'.
+        OnParseError(err, nullptr, 0);
+        return;
+      }
+      AbortAll();
+      Shutdown();
       return;
     }
-    AbortAll();
-    Shutdown();
-  } else if (exchanges.empty() && (pending_input.empty() || parse_stopped)) {
+  }
+  // Input is only left unparsed behind a request that is not answered yet.
+  if (exchanges.empty()) {
     Shutdown();
   } else {
     server->AddEof(this);

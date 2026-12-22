@@ -278,6 +278,22 @@ test('insecureHTTPParser accepts ambiguous framing', async () => {
   await stop(server);
 });
 
+test('insecureHTTPParser ends a body without a length with the connection',
+     async () => {
+       const request = 'POST / HTTP/1.1\r\nHost: x\r\n' +
+                       'Transfer-Encoding: gzip\r\n\r\nabc';
+       let body = '';
+       const { server, port } = await start(common.mustCall((req, res) => {
+         req.setEncoding('latin1');
+         req.on('data', (chunk) => { body += chunk; });
+         req.on('end', common.mustCall(() => res.end()));
+       }), { insecureHTTPParser: true });
+       server.on('clientError', common.mustNotCall());
+       await raw(port, (socket) => socket.end(request));
+       assert.strictEqual(body, 'abc');
+       await stop(server);
+     });
+
 test('HTTP/1.0 responses of unknown length end with the connection', async () => {
   const { server, port } = await start(common.mustCall((req, res) => {
     assert.strictEqual(req.httpVersion, '1.0');
