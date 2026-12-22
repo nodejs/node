@@ -5,6 +5,7 @@
 #include <limits>
 #include <ranges>
 #include <span>
+#include <unordered_set>
 
 #include "glob/glob_ascii.h"
 #include "glob/glob_parser.h"
@@ -728,21 +729,34 @@ class PathMatcher {
     for (Section& s : sections) {
       s.after = file_length - static_cast<ptrdiff_t>(non_gs - s.non_gs);
     }
-    return MatchBodySections(
-        file, pattern, sections, fi, 0, 0, file_tail_match != 0);
+    // Places a walk has already tried, as
+    // bodyIndex * (file.length + 1) + fileIndex.
+    std::unordered_set<size_t> tried;
+    return MatchBodySections(file,
+                             pattern,
+                             sections,
+                             file_length,
+                             fi,
+                             0,
+                             0,
+                             file_tail_match != 0,
+                             &tried);
   }
 
   // #matchGlobStarBodySections
   Tri MatchBodySections(Parts file,
                         const RowParts& pattern,
                         const std::vector<Section>& sections,
+                        ptrdiff_t file_length,
                         size_t file_index,
                         size_t body_index,
                         int globstar_depth,
-                        bool saw_tail) {
+                        bool saw_tail,
+                        std::unordered_set<size_t>* tried) {
     if (body_index >= sections.size()) {
-      // just make sure that there's no bad dots
-      for (size_t i = file_index; i < file.size(); i++) {
+      // just make sure that there's no bad dots before the tail
+      for (size_t i = file_index; static_cast<ptrdiff_t>(i) < file_length;
+           i++) {
         saw_tail = true;
         const View f = file[i];
         if (IsDots(f) || (!pat_->flags.dot && f.starts_with('.'))) {
@@ -755,6 +769,8 @@ class PathMatcher {
     const size_t body_len = bs.end - bs.begin;
     size_t fi = file_index;
     while (static_cast<ptrdiff_t>(fi) <= bs.after) {
+      const size_t key = body_index * (file.size() + 1) + fi;
+      if (!tried->insert(key).second) return Tri::kFalse;
       const size_t slice_end = std::min(file.size(), fi + body_len);
       const bool m =
           MatchLinear(file, slice_end, pattern, bs.begin, bs.end, fi);
@@ -763,13 +779,17 @@ class PathMatcher {
         const Tri sub = MatchBodySections(file,
                                           pattern,
                                           sections,
+                                          file_length,
                                           fi + body_len,
                                           body_index + 1,
                                           globstar_depth + 1,
-                                          saw_tail);
+                                          saw_tail,
+                                          tried);
         if (sub != Tri::kFalse) return sub;
       }
 
+      // the ** does not walk past the last place the body can start
+      if (static_cast<ptrdiff_t>(fi) == bs.after) break;
       if (fi >= file.size()) return Tri::kFalse;
       const View f = file[fi];
       if (IsDots(f) || (!pat_->flags.dot && f.starts_with('.'))) {
