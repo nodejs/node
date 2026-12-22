@@ -148,7 +148,11 @@ function promiseResolve(asyncId) { }
 
 <!-- YAML
 added: v8.1.0
+deprecated: REPLACEME
 -->
+
+> Stability: 0 - Deprecated: Use [`AsyncLocalStorage`][] or
+> [Diagnostics Channel][] instead. See [DEP0215][].
 
 * `options` {Object} The [Hook Callbacks][] to register
   * `init` {Function} The [`init` callback][].
@@ -960,6 +964,7 @@ The documentation for this class has moved [`AsyncResource`][].
 The documentation for this class has moved [`AsyncLocalStorage`][].
 
 [DEP0111]: deprecations.md#dep0111-processbinding
+[DEP0215]: deprecations.md#dep0215-async_hookscreatehook
 [Diagnostics Channel]: diagnostics_channel.md
 [Hook Callbacks]: #hook-callbacks
 [PromiseHooks]: https://docs.google.com/document/d/1rda3yKGHimKIhg5YeoAmCOtyURgsbTH_qaYR79FELlk/edit
