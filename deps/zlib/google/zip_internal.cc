@@ -22,12 +22,12 @@
 #include <minizip/unzip.h>
 #include <minizip/zip.h>
 #else
-#include "third_party/zlib/contrib/minizip/unzip.h"
-#include "third_party/zlib/contrib/minizip/zip.h"
+#include "third_party/minizip/src/unzip.h"
+#include "third_party/minizip/src/zip.h"
 #if defined(OS_WIN)
-#include "third_party/zlib/contrib/minizip/iowin32.h"
+#include "third_party/minizip/src/iowin32.h"
 #elif defined(OS_POSIX)
-#include "third_party/zlib/contrib/minizip/ioapi.h"
+#include "third_party/minizip/src/ioapi.h"
 #endif  // defined(OS_POSIX)
 #endif  // defined(USE_SYSTEM_MINIZIP)
 
