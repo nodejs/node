@@ -110,6 +110,7 @@ v8.startupSnapshot.setDeserializeMainFunction(() => {
   });
 
   spawnSyncAndAssert(process.execPath, [
+    '--disable-warning=internal/test/binding',
     '--expose-internals',
     '--snapshot-blob',
     blobPath,
