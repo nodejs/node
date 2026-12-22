@@ -457,6 +457,11 @@ const minimatchCases = [
   ['a/b/z', '**/../a/**/../b/z', true],
   ['x/a/y/b/z', '**/../a/**/../b/z', true],
   ['a/z', '**/../a/**/../b/z', false],
+
+  // Level-2 brace dedupe keeps matching.
+  ['x/y', '{**/x,x/y}', true],
+  ['q/x', '{**/x,x/y}', true],
+  ['x/q', '{**/x,x/y}', false],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
