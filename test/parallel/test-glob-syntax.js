@@ -420,6 +420,19 @@ const minimatchCases = [
   ['a/node_modules/x', '**/node_modules/**', true],
   ['a/b/node_modules/x/y', '**/node_modules/**', true],
   ['a/node_modules', '**/node_modules/**', false],
+
+  // Core matching shapes retained after unused API removal.
+  ['a/b/c', 'a/*/c', true],
+  ['a/b/d', 'a/*/c', false],
+  ['a/b', 'a/*/c', false],
+  ['a/x/y/c.js', 'a/**/c.js', true],
+  ['a/.x/c.js', 'a/**/c.js', false],
+  ['a/b/../c', 'a/c', true],
+  ['a/b/c', 'a/c', false],
+  ['./', '.', true],
+  ['./.', '.', true],
+  ['./.', '*', false],
+  ['x/..', '*', false],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
@@ -469,6 +482,12 @@ const windowsCases = /* [path, pattern, matches] */ [
   ['a/b\\c.js', '**/*.js', true],
   ['a\\.b/c.js', '**/*.js', false],
   ['a/.b\\c.js', '**/*.js', false],
+  // Drive and UNC equality after unused API removal.
+  // https://github.com/isaacs/minimatch/commit/5e4bb5bcda388615b563014e3ca68ef59bbb6e0b
+  ['//host/share/x', '//host/share/*', true],
+  ['//host/share/./x', '//host/share/x', true],
+  ['C:/x', 'c:/x', true],
+  ['d:/x', 'c:/x', false],
 ];
 
 for (const [subject, pattern, expected] of windowsCases) {
