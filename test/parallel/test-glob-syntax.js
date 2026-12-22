@@ -545,6 +545,10 @@ const minimatchCases = [
   ['12345', '{1..9}{1..9}{1..9}{1..9}{1..9}*', true],
   ['98765x', '{1..9}{1..9}{1..9}{1..9}{1..9}*', true],
   ['1234', '{1..9}{1..9}{1..9}{1..9}{1..9}*', false],
+
+  // .. removes ** when resolving paths at level 2.
+  ['a/**/..', 'a', true],
+  ['a/**/../b', 'a/b', true],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
