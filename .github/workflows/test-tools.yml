@@ -1,0 +1,38 @@
+name: Test tools
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches:
+      - main
+      - v[0-9]+.x-staging
+      - v[0-9]+.x
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: '3.15'
+
+permissions:
+  contents: read
+
+jobs:
+  test-tools:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-slim
+    steps:
+      # Use a full checkout. The SBOM tests read deps/ and src/, and some are
+      # skipped when the files they check are missing.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          allow-prereleases: true
+      - name: Test Python tools
+        run: make tooltest
