@@ -108,9 +108,6 @@ inline constexpr size_t kBraceExpansionMaxLength = 4'000'000;
 // At optimization level 2, bound the path portions that **/.. splits
 // may add (independent of the pattern count).
 inline constexpr size_t kMaxSplitCells = 1'000'000;
-// Skip pairwise level-2 dedupe above this many rows (superseded later
-// by linear dedupe, but matches minimatch 11.0.1).
-inline constexpr size_t kMaxDedupeRows = 1000;
 // Braces and extglobs are parsed by recursing once per level of nesting, so
 // nesting deep enough to exhaust the C stack has to be refused up front:
 // `@(` and `{,` cost two or three code units per level, which leaves room for

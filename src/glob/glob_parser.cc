@@ -549,6 +549,17 @@ std::vector<PatternString> BraceExpand(PatternView pattern,
     str[0] = esc.open;
     str[1] = esc.close;
   }
+  // brace-expansion does not know about [...] classes. In
+  // windowsPathsNoEscape mode (always on here), escape() writes a
+  // literal brace as '[{]' or '[}]'. Shield those braces from
+  // brace-expansion with the same sentinels used for a leading '{}'.
+  for (size_t i = 0; i + 2 < str.size(); i++) {
+    if (str[i] == u'[' && (str[i + 1] == u'{' || str[i + 1] == u'}') &&
+        str[i + 2] == u']') {
+      str[i + 1] = str[i + 1] == u'{' ? esc.open : esc.close;
+      i += 2;
+    }
+  }
   bool too_deep = false;
   std::vector<PatternString> out =
       ExpandInner(std::move(str), true, esc, 0, &too_deep);
