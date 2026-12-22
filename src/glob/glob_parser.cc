@@ -654,7 +654,8 @@ CompileError FirstPhasePreProcess(
   // each **/.. split doubles the patterns, so stop at the brace max.
   // each split adds one whole pattern's worth of parts, so the total
   // parse work amplifies with pattern length. Bound the parts the
-  // split pass may add, independently of the pattern count.
+  // split pass may add, independently of the pattern count. Reject
+  // patterns over this budget rather than silently drop alternatives.
   size_t split_cells = 0;
   bool did_something;
   do {
@@ -686,9 +687,13 @@ CompileError FirstPhasePreProcess(
                            !(*parts)[gs + 3].empty() &&
                            (*parts)[gs + 3] != u"." &&
                            (*parts)[gs + 3] != u"..";
-        if (!p_ok || !p2_ok || glob_parts->size() >= kBraceExpansionMax ||
-            split_cells >= kMaxSplitCells) {
+        if (!p_ok || !p2_ok || glob_parts->size() >= kBraceExpansionMax) {
           continue;
+        }
+        // Check before changing parts or allocating the new row.
+        const size_t added_cells = parts->size() - 1;
+        if (split_cells + added_cells > kMaxSplitCells) {
+          return CompileError::kOptimizationTooLarge;
         }
         did_something = true;
         // <pre>/**/../<p>/<p>/<rest>
@@ -696,7 +701,7 @@ CompileError FirstPhasePreProcess(
         parts->erase(parts->begin() + gs);
         std::vector<PatternString> other = *parts;
         other[gs] = u"**";
-        split_cells += other.size();
+        split_cells += added_cells;
         glob_parts->push_back(std::move(other));
         parts = &(*glob_parts)[row];
         gs--;
