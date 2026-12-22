@@ -651,7 +651,11 @@ namespace {
 CompileError FirstPhasePreProcess(
     std::vector<std::vector<PatternString>>* glob_parts,
     const CompileFlags& flags) {
-  // each **/.. split doubles the patterns, so stop at the brace max
+  // each **/.. split doubles the patterns, so stop at the brace max.
+  // each split adds one whole pattern's worth of parts, so the total
+  // parse work amplifies with pattern length. Bound the parts the
+  // split pass may add, independently of the pattern count.
+  size_t split_cells = 0;
   bool did_something;
   do {
     did_something = false;
@@ -682,7 +686,8 @@ CompileError FirstPhasePreProcess(
                            !(*parts)[gs + 3].empty() &&
                            (*parts)[gs + 3] != u"." &&
                            (*parts)[gs + 3] != u"..";
-        if (!p_ok || !p2_ok || glob_parts->size() >= kBraceExpansionMax) {
+        if (!p_ok || !p2_ok || glob_parts->size() >= kBraceExpansionMax ||
+            split_cells >= kMaxSplitCells) {
           continue;
         }
         did_something = true;
@@ -691,6 +696,7 @@ CompileError FirstPhasePreProcess(
         parts->erase(parts->begin() + gs);
         std::vector<PatternString> other = *parts;
         other[gs] = u"**";
+        split_cells += other.size();
         glob_parts->push_back(std::move(other));
         parts = &(*glob_parts)[row];
         gs--;
