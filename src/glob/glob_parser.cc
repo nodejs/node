@@ -600,13 +600,27 @@ ptrdiff_t IndexOfPart(const std::vector<std::basic_string<Char>>& parts,
   return found == parts.end() ? kNone : found - parts.begin();
 }
 
+// On Windows, true for the `.` in a `//./` device path
+template <typename Char>
+bool IsDeviceDot(const std::vector<std::basic_string<Char>>& parts,
+                 size_t i,
+                 bool windows) {
+  return windows && i == 2 && PartIs(parts[i], ".") && parts[0].empty() &&
+         parts[1].empty();
+}
+
 // <pre>/<e>/<rest> -> <pre>/<rest> and the './.'-tail rule
 template <typename Char>
-bool SqueezeEmptiesAndDots(std::vector<std::basic_string<Char>>* parts) {
+bool SqueezeEmptiesAndDots(std::vector<std::basic_string<Char>>* parts,
+                           bool windows) {
   bool did_something = false;
   for (size_t i = 1; i + 1 < parts->size(); i++) {
     const std::basic_string<Char>& p = (*parts)[i];
-    if (i == 1 && p.empty() && (*parts)[0].empty()) continue;  // UNC
+    // don't squeeze out UNC patterns
+    if (i == 1 && p.empty() && (*parts)[0].empty()) continue;
+    // keep the `.` of a Windows `//./` device path, so that it
+    // does not turn into a UNC `//host/share` root
+    if (IsDeviceDot(*parts, i, windows)) continue;
     if (PartIs(p, ".") || p.empty()) {
       did_something = true;
       parts->erase(parts->begin() + i);
@@ -636,7 +650,7 @@ void LevelTwoFileOptimize(std::vector<std::basic_string<Char>>* parts,
                           const CompileFlags& flags) {
   bool did_something;
   do {
-    did_something = SqueezeEmptiesAndDots(parts);
+    did_something = SqueezeEmptiesAndDots(parts, flags.windows);
     // <pre>/<p>/../<rest> -> <pre>/<rest>
     // .. can not remove the root of a Windows path
     const ptrdiff_t root = RootIndex(*parts, flags.windows) + 1;
@@ -719,7 +733,7 @@ CompileError FirstPhasePreProcess(
         parts = &(*glob_parts)[row];
         gs--;
       }
-      if (SqueezeEmptiesAndDots(parts)) did_something = true;
+      if (SqueezeEmptiesAndDots(parts, flags.windows)) did_something = true;
       // <pre>/<p>/../<rest> -> <pre>/<rest>
       // .. can not remove the root of a Windows path
       const ptrdiff_t root = RootIndex(*parts, flags.windows) + 1;
