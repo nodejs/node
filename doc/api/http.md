@@ -3933,8 +3933,8 @@ changes:
     request message that lacks a Host header, and to any request message
     that has a Host header with an invalid value
     (as mandated by the specification). An invalid Host header value is
-    accepted when `insecureHTTPParser` or `httpValidation: 'insecure'`
-    is used, like other invalid HTTP.
+    accepted when `insecureHTTPParser` or `httpValidation: 'insecure'`, or
+    [`--insecure-http-parser`][] is used, like other invalid HTTP.
     **Default:** `true`.
   * `ServerResponse` {http.ServerResponse} Specifies the `ServerResponse` class
     to be used. Useful for extending the original `ServerResponse`. **Default:**
