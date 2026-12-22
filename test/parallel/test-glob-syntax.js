@@ -263,7 +263,6 @@ const minimatchCases = [
   ['a', '!(!(a|b))', true],
   ['x', '!(!(a|b))', false],
   ['ab', '?(*(a|b))', true],
-  ['', '?(+(a|b))', true],
   ['ab', '@(*(a|b))', true],
   ['axb', '@(a*b)', true],
 
@@ -336,6 +335,14 @@ const minimatchCases = [
   ['.a', '*', false],
   ['x.y', '*.y', true],
   ['.z', '*.z', false],
+
+  // Empty path portions only match empty pattern portions.
+  ['a/b/', 'a/b/?(x)', false],
+  ['a/b/', 'a/b/*(x)', false],
+  ['a/b/', 'a/b/!(x)', false],
+  ['a/b/', 'a/b/', true],
+  ['', '?(a)', false],
+  ['', '?(+(a|b))', false],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
