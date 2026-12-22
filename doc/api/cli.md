@@ -1701,7 +1701,7 @@ This feature requires `--allow-worker` if used with the [Permission Model][].
 ### `--experimental-test-repeat`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 > Stability: 1.0 - Early development

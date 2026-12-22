@@ -900,7 +900,7 @@ If `len` is negative then `0` will be used.
 <!-- YAML
 added: v10.0.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
                  `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
@@ -1545,7 +1545,7 @@ added:
   - v14.5.0
   - v12.19.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
                  `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
@@ -2288,7 +2288,7 @@ documentation for more detail.
 <!-- YAML
 added: v10.0.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
                  `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
@@ -3700,7 +3700,7 @@ If `len` is negative then `0` will be used.
 <!-- YAML
 added: v0.4.2
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
                  `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
@@ -3888,7 +3888,7 @@ added:
   - v14.5.0
   - v12.19.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
                  `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
@@ -5425,7 +5425,7 @@ and `fs.unwatchFile()` when possible.
 <!-- YAML
 added: v0.4.2
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
                  `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
@@ -6448,7 +6448,7 @@ this API: [`fs.ftruncate()`][].
 <!-- YAML
 added: v0.4.2
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
                  `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
@@ -6572,7 +6572,7 @@ added:
   - v14.5.0
   - v12.19.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
                  `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
@@ -7306,7 +7306,7 @@ Synchronous unlink(2). Returns `undefined`.
 <!-- YAML
 added: v0.4.2
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
                  `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
@@ -9084,7 +9084,7 @@ The definitions are also available on Windows.
 ##### File timestamp constants
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 The following constants are meant for use as the `atime` and `mtime` arguments

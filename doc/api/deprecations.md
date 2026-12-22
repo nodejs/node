@@ -4616,7 +4616,7 @@ no longer supported.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67090
     description: End-of-Life.
   - version: v26.0.0
@@ -4932,7 +4932,7 @@ or `tls.getCACertificates('bundled')` to get the bundled Mozilla CA store.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68523
     description: Documentation-only.
 -->
@@ -4956,7 +4956,7 @@ a future version of Node.js.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68523
     description: Documentation-only.
 -->
@@ -4972,7 +4972,7 @@ the `_events` object will be removed in a future version.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68247
     description: Documentation-only deprecation.
 -->
