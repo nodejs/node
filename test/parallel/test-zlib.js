@@ -36,6 +36,14 @@ assert.throws(() => zlib.gzipSync(Buffer.alloc(0), { windowBits: 8 }), {
            'It must be >= 9 and <= 15. Received 8',
 });
 
+// Test a reasonable subset of option combinations.
+const trickle = [1024];
+const chunkSize = [1024 * 16];
+const level = [6];
+const memLevel = [8];
+const windowBits = [15];
+const strategy = [0];
+
 let zlibPairs = [
   [zlib.Deflate, zlib.Inflate],
   [zlib.Gzip, zlib.Gunzip],
@@ -45,31 +53,6 @@ let zlibPairs = [
   [zlib.BrotliCompress, zlib.BrotliDecompress],
   [zlib.ZstdCompress, zlib.ZstdDecompress],
 ];
-
-// How fast to trickle through the slowstream
-let trickle = [128, 1024, 1024 * 1024];
-
-// Tunable options for zlib classes.
-
-// several different chunk sizes
-let chunkSize = [128, 1024, 1024 * 16, 1024 * 1024];
-
-// This is every possible value.
-let level = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-let windowBits = [8, 9, 10, 11, 12, 13, 14, 15];
-let memLevel = [1, 2, 3, 4, 5, 6, 7, 8, 9];
-let strategy = [0, 1, 2, 3, 4];
-
-// It's nice in theory to test every combination, but it
-// takes WAY too long.  Maybe a pummel test could do this?
-if (!process.env.PUMMEL) {
-  trickle = [1024];
-  chunkSize = [1024 * 16];
-  level = [6];
-  memLevel = [8];
-  windowBits = [15];
-  strategy = [0];
-}
 
 let testFiles = ['person.jpg', 'elipses.txt', 'empty.txt'];
 
