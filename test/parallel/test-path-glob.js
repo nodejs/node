@@ -6,6 +6,9 @@ const path = require('path');
 
 const globs = {
   win32: [
+    ['a\\b', '{**/a,a/b}', true],
+    ['a\\b\\c', '{a/b/c,a/**/b}', true],
+    ['x\\a\\y\\b', '{**/a/b,a/**/b}', false],
     ['foo\\bar\\baz', 'foo\\[bcr]ar\\baz', true], // Matches 'bar' or 'car' in 'foo\\bar'
     ['foo\\bar\\baz', 'foo\\[!bcr]ar\\baz', false], // Matches anything except 'bar' or 'car' in 'foo\\bar'
     ['foo\\bar\\baz', 'foo\\[bc-r]ar\\baz', true], // Matches 'bar' or 'car' using range in 'foo\\bar'
@@ -21,6 +24,9 @@ const globs = {
     ['a\\b\\c\\d', '**/a/b/c/**/d/**', false], // Trailing globstar needs a segment
   ],
   posix: [
+    ['a/b', '{**/a,a/b}', true],
+    ['a/b/c', '{a/b/c,a/**/b}', true],
+    ['x/a/y/b', '{**/a/b,a/**/b}', false],
     ['foo/bar/baz', 'foo/[bcr]ar/baz', true], // Matches 'bar' or 'car' in 'foo/bar'
     ['foo/bar/baz', 'foo/[!bcr]ar/baz', false], // Matches anything except 'bar' or 'car' in 'foo/bar'
     ['foo/bar/baz', 'foo/[bc-r]ar/baz', true], // Matches 'bar' or 'car' using range in 'foo/bar'
