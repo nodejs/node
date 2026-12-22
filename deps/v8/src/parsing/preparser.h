@@ -1298,9 +1298,6 @@ class PreParser : public ParserBase<PreParser> {
       const PreParserExpression& expression) {}
   V8_INLINE static void InferFunctionName() {}
 
-  V8_INLINE static void CheckAssigningFunctionLiteralToProperty(
-      const PreParserExpression& left, const PreParserExpression& right) {}
-
   V8_INLINE bool ShortcutLiteralBinaryExpression(PreParserExpression* x,
                                                  const PreParserExpression& y,
                                                  Token::Value op, int pos) {
