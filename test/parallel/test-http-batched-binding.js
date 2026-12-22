@@ -12,14 +12,24 @@ const {
 // The http_batch binding on its own: calls and response records that the
 // servers built on it do not produce.
 
+const kOpEnd = 3;
 const kOpComplete = 4;
 const kOpRaw = 6;
 const kOpShutdown = 7;
 const kOpConnectionRaw = 8;
 const kOpExternalBody = 0x80;
 const kUserConnectionClose = 1 << 4;
+const kTimeout = 0xFFFFFFFB;
 const kConnectionOpen = 0xFFFFFFFA;
 const kDrop = 0xFFFFFFF3;
+const kFirstMarker = 0xFFFFFFF2;
+// Markers that are followed by a length and that many bytes.
+const kWithPayload = new Set([
+  0xFFFFFFFD, 0xFFFFFFF9, 0xFFFFFFF8, 0xFFFFFFF6, 0xFFFFFFF5, 0xFFFFFFF4,
+  kDrop,
+]);
+const kMaxInflight = 32;
+const kLarge = 16 * 1024 * 1024;
 const kAnnounceConnections = 1 << 3;
 
 const get = 'GET / HTTP/1.1\r\nHost: x\r\n\r\n';
@@ -87,6 +97,43 @@ const ok = {
   head: 'HTTP/1.1 200 OK\r\n',
   body: 'ok',
 };
+
+// Responses to `count` requests that leave the connection open.
+function answers(id, count) {
+  const records = [];
+  for (let i = 0; i < count; i++) {
+    records.push(record(kOpComplete, id + i,
+                        { head: 'HTTP/1.1 200 OK\r\n', body: 'ok' }));
+  }
+  return Buffer.concat(records);
+}
+
+// The markers of a batch, without the chunks of request bodies.
+function markers(bodies) {
+  const list = [];
+  for (let at = 0; at < bodies.length;) {
+    const id = bodies.readUInt32LE(at);
+    const marker = bodies.readUInt32LE(at + 4);
+    at += 8;
+    if (marker < kFirstMarker) {
+      at += marker;
+      continue;
+    }
+    let payload;
+    if (kWithPayload.has(marker)) {
+      const length = bodies.readUInt32LE(at);
+      payload = bodies.latin1Slice(at + 4, at + 4 + length);
+      at += 4 + length;
+    }
+    list.push({ id, marker, payload });
+  }
+  return list;
+}
+
+// Resolves once the client socket made by `connect(port)` is closed.
+function closed(socket) {
+  return new Promise((resolve) => socket.on('close', resolve));
+}
 
 const tests = [];
 function test(name, options, fn = options) {
@@ -212,7 +259,6 @@ test('calls for connections that are gone are ignored', async () => {
 });
 
 test('a connection with a response in flight cannot be detached', async () => {
-  const kLarge = 16 * 1024 * 1024;
   const server = create(common.mustCall((id, connection) => {
     const { handle } = server;
     // Two pipelined requests. The response to the first one is too large to
@@ -228,6 +274,256 @@ test('a connection with a response in flight cannot be detached', async () => {
   const text = await exchange(port, get + get);
   assert.ok(text.length > kLarge);
   assert.match(text.slice(-64), /\r\n\r\nok$/);
+  server.handle.close();
+  await server.closed;
+});
+
+test('a request head followed by garbage is abandoned', async () => {
+  // Its response has nowhere to go.
+  const server = create(common.mustCall((id) => {
+    apply(server.handle, record(kOpComplete, id, ok));
+  }));
+  const port = listen(server);
+  assert.match(await exchange(port, get + 'garbage\r\n\r\n'),
+               /^HTTP\/1\.1 400 Bad Request\r\n/);
+  server.handle.close();
+  await server.closed;
+});
+
+test('requests read once earlier ones are answered', async () => {
+  // One request more than is parsed ahead, then garbage. The last request
+  // comes in a batch of its own, abandoned already.
+  {
+    let batches = 0;
+    const server = create(common.mustCall((id) => {
+      if (++batches === 1) apply(server.handle, answers(id, kMaxInflight));
+    }, 2));
+    const port = listen(server);
+    const text = await exchange(
+      port, get.repeat(kMaxInflight + 1) + 'garbage\r\n\r\n');
+    assert.strictEqual(text.split('HTTP/1.1 200 OK\r\n').length - 1,
+                       kMaxInflight);
+    assert.match(text, /\r\n\r\nokHTTP\/1\.1 400 Bad Request\r\n/);
+    server.handle.close();
+    await server.closed;
+  }
+  // The connection is closed right after the answers that made room for the
+  // last request.
+  {
+    let batches = 0;
+    const server = create(common.mustCall((id, connection) => {
+      if (++batches > 1) return;
+      apply(server.handle, answers(id, kMaxInflight));
+      server.handle.closeConnection(connection, false);
+    }, 2));
+    const port = listen(server);
+    const text = await exchange(port, get.repeat(kMaxInflight + 1));
+    assert.strictEqual(text.split('HTTP/1.1 200 OK\r\n').length - 1,
+                       kMaxInflight);
+    assert.match(text, /\r\n\r\nok$/);
+    server.handle.close();
+    await server.closed;
+  }
+});
+
+test('a request cut short after its response', async () => {
+  const server = create(common.mustCall((id) => {
+    apply(server.handle, answers(id, 1));
+  }));
+  const port = listen(server);
+  const socket = net.connect(port, '127.0.0.1');
+  socket.on('data', () => socket.resetAndDestroy());
+  socket.write('POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nhello');
+  await closed(socket);
+  server.handle.close();
+  await server.closed;
+});
+
+test('a client that resets after asking to continue', async () => {
+  // Where the request is still read after the reset, the interim response
+  // cannot be written.
+  const server = create((id) => {
+    apply(server.handle, record(kOpComplete, id, ok));
+  });
+  const port = listen(server);
+  const socket = net.connect(port, '127.0.0.1', () => {
+    socket.write('POST / HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n' +
+                 'Content-Length: 5\r\n\r\nhello');
+    socket.resetAndDestroy();
+  });
+  await closed(socket);
+  assert.match(await exchange(port), /\r\n\r\nok$/);
+  server.handle.close();
+  await server.closed;
+});
+
+test('a client that resets after sending garbage', async () => {
+  // Where the garbage is still read after the reset, the response that
+  // refuses it cannot be written.
+  const server = create((id) => {
+    apply(server.handle, record(kOpComplete, id, ok));
+  });
+  const port = listen(server);
+  const socket = net.connect(port, '127.0.0.1', () => {
+    socket.write('garbage\r\n\r\n');
+    socket.resetAndDestroy();
+  });
+  await closed(socket);
+  assert.match(await exchange(port), /\r\n\r\nok$/);
+  server.handle.close();
+  await server.closed;
+});
+
+test('a connection with a request body to read cannot be detached', async () => {
+  const server = create(common.mustCall((id, connection) => {
+    assert.strictEqual(server.handle.detach(connection), UV_EBUSY);
+    apply(server.handle, record(kOpComplete, id, ok));
+  }));
+  const socket = net.connect(listen(server), '127.0.0.1');
+  socket.write('POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhel');
+  // The connection ends once the rest of the body is read.
+  socket.once('data', () => socket.write('lo'));
+  await closed(socket);
+  server.handle.close();
+  await server.closed;
+});
+
+test('a client that goes away between two pipelined responses', async () => {
+  // The second response is written to a connection that the client closed.
+  let socket;
+  const server = create(common.mustCall((id) => {
+    socket.destroy();
+    apply(server.handle, Buffer.concat([
+      record(kOpComplete, id + 1, { head: 'HTTP/1.1 200 OK\r\n', body: '2' }),
+      record(kOpComplete, id, { head: 'HTTP/1.1 200 OK\r\n', body: '1' }),
+    ]));
+  }));
+  socket = net.connect(listen(server), '127.0.0.1');
+  socket.write(get + get);
+  await closed(socket);
+  server.handle.close();
+  await server.closed;
+});
+
+test('writes behind a write in flight are queued', async () => {
+  const server = create(common.mustCall((id) => {
+    const { handle } = server;
+    apply(handle, record(kOpRaw, id, { body: 'a'.repeat(kLarge) }));
+    apply(handle, record(kOpRaw, id, { body: 'b'.repeat(1024) }));
+    apply(handle, record(kOpEnd, id, { flags: kUserConnectionClose }));
+  }));
+  const text = await exchange(listen(server));
+  assert.strictEqual(text.length, kLarge + 1024);
+  assert.strictEqual(text.slice(-1025), 'a' + 'b'.repeat(1024));
+  server.handle.close();
+  await server.closed;
+});
+
+test('connections closed while they shut down', async () => {
+  const server = create(common.mustCall((id) => {
+    apply(server.handle, record(kOpComplete, id, ok));
+    server.handle.closeAllConnections();
+  }));
+  assert.match(await exchange(listen(server)), /\r\n\r\nok$/);
+  server.handle.close();
+  await server.closed;
+});
+
+test('a connection that shuts down does not time out', async () => {
+  let expired;
+  const timeout = new Promise((resolve) => { expired = resolve; });
+  let first;
+  const server = create(common.mustCall((id, connection) => {
+    const { handle } = server;
+    handle.setConnectionTimeout(connection, 1);
+    if (first !== undefined) return;
+    first = connection;
+    // More than the client reads for now: the connection ends once it is
+    // written.
+    apply(handle, record(kOpComplete, id, {
+      ...ok,
+      body: 'a'.repeat(kLarge),
+    }));
+  }, 2), {
+    onRecords: common.mustCallAtLeast((bodies) => {
+      for (const { id, marker } of markers(bodies)) {
+        if (marker !== kTimeout) continue;
+        assert.notStrictEqual(id, first);
+        expired();
+      }
+    }),
+  });
+  const port = listen(server);
+  const socket = net.connect(port, '127.0.0.1');
+  socket.write(get);
+  // The timer of a second connection was started later, so it ends later.
+  const idle = net.connect(port, '127.0.0.1');
+  socket.once('readable', () => idle.write(get));
+  await timeout;
+  idle.destroy();
+  let length = 0;
+  socket.on('data', (chunk) => { length += chunk.length; });
+  await closed(socket);
+  assert.ok(length > kLarge);
+  server.handle.close();
+  await server.closed;
+});
+
+test('a connection closed after a write failed', async () => {
+  let connection;
+  let written;
+  const writing = new Promise((resolve) => { written = resolve; });
+  const server = create(common.mustCall((id, connectionId) => {
+    connection = connectionId;
+    apply(server.handle, record(kOpRaw, id, { body: 'a'.repeat(kLarge) }));
+    written();
+  }));
+  // Data for another server arrives after the reset, in the same turn of the
+  // event loop: its listener runs between the failed write and the close
+  // that follows it, where events are reported in the order they occurred.
+  const other = net.createServer(common.mustCall((peer) => {
+    peer.on('data', () => {
+      server.handle.closeConnection(connection, false);
+      peer.destroy();
+    });
+  }));
+  await new Promise((resolve) => other.listen(0, '127.0.0.1', resolve));
+  const trigger = net.connect(other.address().port, '127.0.0.1');
+  await new Promise((resolve) => trigger.on('connect', resolve));
+  const socket = net.connect(listen(server), '127.0.0.1');
+  socket.write(get);
+  await writing;
+  socket.resetAndDestroy();
+  trigger.write('x');
+  await closed(trigger);
+  other.close();
+  server.handle.close();
+  await server.closed;
+});
+
+test('a refused connection whose client is gone', async () => {
+  const drops = [];
+  const server = create(common.mustNotCall(), {
+    maxConnections: 0,
+    onRecords: common.mustCallAtLeast((bodies) => {
+      for (const { marker, payload } of markers(bodies)) {
+        if (marker === kDrop) drops.push(payload.split('\0'));
+      }
+    }),
+  });
+  const port = listen(server);
+  const socket = net.connect(port, '127.0.0.1', () => socket.resetAndDestroy());
+  await closed(socket);
+  // Connections are accepted in order.
+  assert.strictEqual(await exchange(port, ''), '');
+  assert.strictEqual(drops.length, 2);
+  for (const [local, localPort, remote] of drops) {
+    assert.strictEqual(local, '127.0.0.1');
+    assert.strictEqual(Number(localPort), port);
+    // The address of a client that reset the connection may be unknown.
+    assert.ok(remote === '127.0.0.1' || remote === '');
+  }
+  assert.strictEqual(drops[1][2], '127.0.0.1');
   server.handle.close();
   await server.closed;
 });
@@ -319,7 +615,7 @@ test('TLS connections', { skip: !common.hasCrypto }, async () => {
     // No handshake waits for a context.
     assert.strictEqual(server.handle.sniDone(connection), undefined);
     apply(server.handle, record(kOpComplete, id, ok));
-  }), {
+  }, 2), {
     flags: kAnnounceConnections,
     onRecords: common.mustCallAtLeast((bodies) => {
       if (bodies?.readUInt32LE(4) === kConnectionOpen) {
@@ -355,6 +651,46 @@ test('TLS connections', { skip: !common.hasCrypto }, async () => {
     socket.on('close', () => resolve(received));
   });
   opened = () => {};
+  assert.match(await request(), /\r\n\r\nok$/);
+
+  // A request that cannot be parsed is answered here.
+  assert.match(await request({}, 'garbage\r\n\r\n'),
+               /^HTTP\/1\.1 400 Bad Request\r\n/);
+
+  // The alert that answers bytes that are not TLS cannot be written where
+  // they are still read after the client reset the connection.
+  const reset = net.connect(port, '127.0.0.1', () => {
+    reset.write('this is not a TLS record\r\n\r\n');
+    reset.resetAndDestroy();
+  });
+  await closed(reset);
+
+  // Nor can the close_notify that answers the one of a client that resets
+  // the connection right after it.
+  {
+    const { Duplex } = require('stream');
+    const wire = net.connect(port, '127.0.0.1');
+    let ending = false;
+    const transport = new Duplex({
+      read() {},
+      write(chunk, encoding, callback) {
+        wire.write(chunk);
+        if (ending) wire.resetAndDestroy();
+        callback();
+      },
+    });
+    wire.on('data', (chunk) => transport.push(chunk));
+    const socket = tls.connect({
+      socket: transport,
+      rejectUnauthorized: false,
+    }, () => {
+      ending = true;
+      socket.end();
+    });
+    socket.on('error', () => {});
+    await closed(wire);
+    socket.destroy();
+  }
   assert.match(await request(), /\r\n\r\nok$/);
 
   // An ALPN choice that is not one of the protocols the client offered is
