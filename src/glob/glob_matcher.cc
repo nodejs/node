@@ -552,7 +552,7 @@ class PathMatcher {
       return -1;
     }
     const ptrdiff_t h =
-        !PartIsLiteral(pattern[2], u"?")
+        pattern.size() > 2 && !PartIsLiteral(pattern[2], u"?")
             ? 2
             : (pattern.size() > 3 &&
                        pattern[3].kind == PartMatcher::Kind::kLiteral &&
