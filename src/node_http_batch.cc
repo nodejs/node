@@ -549,6 +549,9 @@ struct Connection {
   BIO* tls_in = nullptr;
   BIO* tls_out = nullptr;
   OutQueue wire;
+  // The context of the server when the connection was accepted, and the one
+  // selected for the server name.
+  BaseObjectPtr<crypto::SecureContext> context;
   BaseObjectPtr<crypto::SecureContext> sni_context;
   uint64_t reneg_window_start = 0;
   uint32_t renegotiations = 0;
@@ -611,6 +614,7 @@ struct Connection {
 #if HAVE_OPENSSL
   void OnCiphertext(const char* data, size_t len);
   void ReportTlsError(const char* code, const char* message);
+  bool UseSniContext(crypto::SecureContext* sc);
 #endif
 
   static Connection* From(llhttp_t* p) {
@@ -1746,7 +1750,6 @@ static int SelectALPN(SSL* ssl,
                       unsigned int inlen,
                       void* arg) {
   Connection* conn = static_cast<Connection*>(SSL_get_app_data(ssl));
-  if (conn == nullptr || conn->server == nullptr) return SSL_TLSEXT_ERR_NOACK;
   int ret = conn->server->CallAlpnCallback(conn, out, outlen, in, inlen);
   if (ret != SSL_TLSEXT_ERR_NOACK) return ret;
   const std::string& alpn = conn->server->alpn();
@@ -1769,7 +1772,7 @@ static int SelectALPN(SSL* ssl,
 // name (SNICallback, addContext()), like TLSWrap's cert callback.
 static int CertCallback(SSL* ssl, void* arg) {
   Connection* conn = static_cast<Connection*>(SSL_get_app_data(ssl));
-  if (conn == nullptr || conn->server == nullptr || conn->sni_done) return 1;
+  if (conn->sni_done) return 1;
   conn->sni_done = true;
   const char* servername = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
   if (servername == nullptr || *servername == '\0') return 1;
@@ -1782,7 +1785,6 @@ static int CertCallback(SSL* ssl, void* arg) {
 
 static void KeylogCallback(const SSL* ssl, const char* line) {
   Connection* conn = static_cast<Connection*>(SSL_get_app_data(ssl));
-  if (conn == nullptr || conn->server == nullptr) return;
   std::string payload = line;
   payload.push_back('\n');
   conn->server->Announce(conn);
@@ -1794,7 +1796,6 @@ static void KeylogCallback(const SSL* ssl, const char* line) {
 // tls.CLIENT_RENEG_LIMIT within tls.CLIENT_RENEG_WINDOW ends the connection.
 static void InfoCallback(const SSL* ssl, int where, int ret) {
   Connection* conn = static_cast<Connection*>(SSL_get_app_data(ssl));
-  if (conn == nullptr || conn->server == nullptr) return;
   if (where & SSL_CB_HANDSHAKE_START) {
     // A refused renegotiation still reports a handshake start.
     if (!conn->handshake_done || !conn->server->allow_renegotiation()) return;
@@ -1824,10 +1825,58 @@ static void InfoCallback(const SSL* ssl, int where, int ret) {
   }
 }
 
+// The callbacks take the app data of an SSL for a Connection: they are only
+// installed on the context of the server, which no other SSL is made from.
 void BatchServer::InstallContextCallbacks(SSL_CTX* ctx) {
   SSL_CTX_set_alpn_select_cb(ctx, SelectALPN, nullptr);
   if (sni_enabled_) SSL_CTX_set_cert_cb(ctx, CertCallback, nullptr);
   if (keylog_enabled_) SSL_CTX_set_keylog_callback(ctx, KeylogCallback);
+}
+
+// Gives the connection the certificate and the trust store of the context
+// selected for its server name, like TLSWrap::UseSecureContext(). The
+// connection stays on the SSL_CTX of the server.
+bool Connection::UseSniContext(crypto::SecureContext* sc) {
+  SSL_CTX* ctx = sc->ctx().get();
+  const bool has_cert = SSL_CTX_get0_certificate(ctx) != nullptr;
+  if (has_cert && !ssl.setSniContext(sc->ctx())) return false;
+  if (has_cert || sc->has_own_ca()) {
+    if (SSL_set1_verify_cert_store(ssl, SSL_CTX_get_cert_store(ctx)) != 1)
+      return false;
+#ifdef OPENSSL_IS_BORINGSSL
+    crypto::SecureContext::ClearVerifyCRLs(ssl);
+#endif
+    // SSL_set_client_CA_list() takes ownership of the list.
+    SSL_set_client_CA_list(ssl,
+                           SSL_dup_CA_list(SSL_CTX_get_client_CA_list(ctx)));
+  } else if (sc->has_own_crl()) {
+#ifdef OPENSSL_IS_BORINGSSL
+    if (!sc->AddVerifyCRLs(ssl)) return false;
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+    X509_STORE* store = sc->GetStoreWithCRLs(
+        SSL_CTX_get_cert_store(context->ctx().get()), context.get());
+    if (store == nullptr || SSL_set1_verify_cert_store(ssl, store) != 1)
+      return false;
+#else
+#error "Unsupported crypto backend"
+#endif
+  }
+#ifdef NODE_OPENSSL_HAS_CERT_COMP
+  // setSniContext() leaves the compressed certificates of the context behind.
+  if (has_cert && sc->HasCertCompression()) {
+    SSL_set1_cert_comp_preference(
+        ssl, sc->CertCompPrefs(), sc->CertCompPrefsLen());
+    for (const auto& cc : sc->CompressedCerts()) {
+      SSL_set1_compressed_cert(ssl,
+                               cc.algorithm,
+                               const_cast<unsigned char*>(cc.data.data()),
+                               cc.data.size(),
+                               cc.orig_length);
+    }
+  }
+#endif
+  sni_context.reset(sc);
+  return true;
 }
 #endif
 
@@ -2317,6 +2366,7 @@ bool BatchServer::SetupConnection(Connection* conn) {
   conn->parser.data = conn;
 #if HAVE_OPENSSL
   if (secure_context_) {
+    conn->context = secure_context_;
     conn->ssl = secure_context_->CreateSSL();
     conn->tls_in = BIO_new(BIO_s_mem());
     conn->tls_out = BIO_new(BIO_s_mem());
@@ -3059,17 +3109,23 @@ void BatchServer::EnableSni(const FunctionCallbackInfo<Value>& args) {
 }
 
 // sniDone(connectionId, context) resumes a handshake suspended for SNI,
-// with the given SecureContext handle or the default one.
+// with the given SecureContext handle or the default one. Throws when the
+// context cannot be used.
 void BatchServer::SniDone(const FunctionCallbackInfo<Value>& args) {
 #if HAVE_OPENSSL
   Connection* conn = ConnectionFromArgs(args);
   if (conn == nullptr || !conn->ssl || !conn->sni_pending) return;
-  if (args[1]->IsObject()) {
-    crypto::SecureContext* context;
-    ASSIGN_OR_RETURN_UNWRAP(&context, args[1].As<Object>());
-    conn->sni_context.reset(context);
-    conn->server->InstallContextCallbacks(context->ctx().get());
-    SSL_set_SSL_CTX(conn->ssl, context->ctx().get());
+  Environment* env = conn->env;
+  if (crypto::SecureContext::HasInstance(env, args[1])) {
+    crypto::SecureContext* context =
+        Unwrap<crypto::SecureContext>(args[1].As<Object>());
+    if (!conn->UseSniContext(context)) {
+      return crypto::ThrowCryptoError(env, ERR_get_error(), "SniDone");
+    }
+  } else if (args[1]->IsObject()) {
+    env->isolate()->ThrowException(
+        v8::Exception::TypeError(env->sni_context_err_string()));
+    return;
   }
   conn->sni_pending = false;
   conn->OnCiphertext(nullptr, 0);

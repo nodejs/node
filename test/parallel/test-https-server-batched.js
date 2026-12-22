@@ -450,6 +450,136 @@ test('resumed sessions are reported', async () => {
   await stop(server);
 });
 
+test('contexts picked by server name are used elsewhere too', async () => {
+  const shared = tls.createSecureContext({
+    key: fixtures.readKey('agent3-key.pem'),
+    cert: fixtures.readKey('agent3-cert.pem'),
+  });
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end('ok');
+  }));
+  server.on('keylog', common.mustCallAtLeast());
+  server.addContext('three.example', shared);
+
+  // A TLS connection of another server that waits for its handshake while
+  // the context is picked here.
+  let accepted;
+  const other = net.createServer(common.mustCall((socket) => {
+    const secure = new tls.TLSSocket(socket, {
+      isServer: true,
+      secureContext: shared,
+      ALPNProtocols: ['other'],
+    });
+    secure.on('secure', common.mustCall(() => secure.end(secure.alpnProtocol)));
+    accepted();
+  }));
+  await new Promise((resolve) => other.listen(0, '127.0.0.1', resolve));
+  const transport = net.connect(other.address().port, '127.0.0.1');
+  await new Promise((resolve) => { accepted = resolve; });
+
+  assert.deepStrictEqual(await tlsRequest(port, { servername: 'three.example' }), {
+    cn: 'agent3', alpn: false, body: 'ok',
+  });
+
+  const client = tls.connect({
+    socket: transport,
+    rejectUnauthorized: false,
+    ALPNProtocols: ['other'],
+  });
+  client.on('secureConnect', common.mustCall(() => {
+    assert.strictEqual(client.getPeerCertificate().subject.CN, 'agent3');
+    assert.strictEqual(client.alpnProtocol, 'other');
+  }));
+  let text = '';
+  client.setEncoding('latin1');
+  client.on('data', (chunk) => { text += chunk; });
+  await new Promise((resolve) => client.on('close', resolve));
+  assert.strictEqual(text, 'other');
+  other.close();
+  await stop(server);
+});
+
+test('contexts picked by server name bring their authorities', async () => {
+  // agent1 is issued by CA1; agent3 and agent4 by CA2, which revoked agent4.
+  const client = (name) => ({
+    key: fixtures.readKey(`${name}-key.pem`),
+    cert: fixtures.readKey(`${name}-cert.pem`),
+  });
+  const server = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    ca: fixtures.readKey('ca2-cert.pem'),
+    requestCert: true,
+  }, (req, res) => res.end(req.socket.getPeerCertificate().subject.CN));
+  server.on('tlsClientError', () => {});
+  server.addContext('crl.example', { crl: fixtures.readKey('ca2-crl.pem') });
+  server.addContext('ca.example', { ca: fixtures.readKey('ca1-cert.pem') });
+  server.addContext('none.example', { ciphers: 'DEFAULT' });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  // Resolves with the response body, empty when the server ends the
+  // connection first.
+  const attempt = (servername, name) =>
+    tlsRequest(port, { servername, ...client(name) })
+      .then(({ body }) => body, () => '');
+
+  for (const [servername, name, accepted] of [
+    ['other.example', 'agent3', true],
+    ['other.example', 'agent4', true],
+    ['other.example', 'agent1', false],
+    // A list of revoked certificates is added to the authorities.
+    ['crl.example', 'agent3', true],
+    ['crl.example', 'agent4', false],
+    ['crl.example', 'agent1', false],
+    // Authorities replace those of the server.
+    ['ca.example', 'agent1', true],
+    ['ca.example', 'agent3', false],
+    ['none.example', 'agent3', true],
+    ['none.example', 'agent1', false],
+  ]) {
+    assert.strictEqual(await attempt(servername, name), accepted ? name : '',
+                       `${servername}: ${name}`);
+  }
+  // The certificate of the server is kept.
+  assert.deepStrictEqual(
+    await tlsRequest(port, { servername: 'ca.example', ...client('agent1') }),
+    { cn: 'agent1', alpn: false, body: 'agent1' });
+  await stop(server);
+});
+
+test('contexts picked by server name compress their certificates', async () => {
+  const [algorithm] = tls.getCertificateCompressionAlgorithms();
+  // Not every OpenSSL build compresses certificates.
+  if (algorithm === undefined) return;
+  // The certificates need not be a chain: they are only sent.
+  const cert = Buffer.concat(Array(20).fill(tlsOptions.cert));
+  const { server, port } = await start(common.mustNotCall());
+  server.addContext('plain.example', { key: tlsOptions.key, cert });
+  server.addContext('compressed.example', {
+    key: tlsOptions.key,
+    cert,
+    certificateCompression: [algorithm],
+  });
+  // Resolves with the size of the handshake messages of the server.
+  const handshake = (servername) => new Promise((resolve) => {
+    const transport = net.connect(port, '127.0.0.1');
+    const socket = tls.connect({
+      socket: transport,
+      servername,
+      rejectUnauthorized: false,
+      minVersion: 'TLSv1.3',
+      certificateCompression: [algorithm],
+    }, () => {
+      resolve(transport.bytesRead);
+      socket.destroy();
+    });
+  });
+  const plain = await handshake('plain.example');
+  const compressed = await handshake('compressed.example');
+  assert.ok(compressed < plain / 2, `${compressed} bytes, ${plain} bytes`);
+  await stop(server);
+});
+
 test('server names without a context get the default certificate', async () => {
   const { server, port } = await start(common.mustCall((req, res) => {
     res.end(`${req.socket.servername}`);
@@ -481,6 +611,21 @@ test('SNICallback and ALPNCallback errors are tlsClientErrors', async () => {
                                   { servername: 'a.example' }),
                        { code: 'ECONNRESET' });
   await stop(withSni);
+
+  const invalid = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    SNICallback: common.mustCall((servername, callback) => callback(null, {})),
+  }, common.mustNotCall());
+  invalid.on('tlsClientError', common.mustCall((err) => {
+    assert.strictEqual(err.name, 'TypeError');
+    assert.strictEqual(err.message, 'Invalid SNI context');
+  }));
+  await new Promise((resolve) => invalid.listen(0, '127.0.0.1', resolve));
+  await assert.rejects(tlsRequest(invalid.address().port,
+                                  { servername: 'a.example' }),
+                       { code: 'ECONNRESET' });
+  await stop(invalid);
 
   const withAlpn = https.createServer({
     batched: true,
