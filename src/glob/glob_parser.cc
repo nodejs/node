@@ -810,7 +810,9 @@ void SecondPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts,
       for (size_t i : s) {
         const PatternString& p = parts[i];
         if (p == u"*") continue;
-        if (p.empty() || p == u"**" || (!dot && p.starts_with(u'.'))) {
+        // `*` never matches `.` or `..`, even with `dot`
+        if (p.empty() || p == u"**" || p == u"." || p == u".." ||
+            (!dot && p.starts_with(u'.'))) {
           ok = false;
           break;
         }
