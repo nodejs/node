@@ -516,6 +516,11 @@ const minimatchCases = [
   ['a', 'a?({1..100})', true],
   ['a5', 'a?({1..100})', true],
   ['a101', 'a?({1..100})', false],
+
+  // Literal brackets preserved when merging brace alternatives.
+  ['report[1].txt', '{report[*,summary*]}.txt', true],
+  ['summary [Q4].txt', '{report[*,summary*]}.txt', true],
+  ['reports.txt', '{report[*,summary*]}.txt', false],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
