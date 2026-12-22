@@ -367,6 +367,27 @@ for (const [subject, pattern, expected] of [...cases, ...minimatchCases]) {
   );
 }
 
+// Windows path matching (drive letters, UNC, backslash separators).
+const windowsCases = /* [path, pattern, matches] */ [
+  // Matching a drive letter does not change the compiled pattern.
+  ['C:/x/a/y', 'c:/x/**/y', true],
+  ['c:/x/a/y', 'c:/x/**/y', true],
+  ['//?/C:/x/y', 'c:/x/**/y', true],
+  ['d:/x/a/y', 'c:/x/**/y', false],
+  ['C:/x/a/y', '//?/c:/x/**/y', true],
+  ['//?/C:/x/y', '//?/c:/x/**/y', true],
+  ['d:/x/a/y', '//?/c:/x/**/y', false],
+];
+
+for (const [subject, pattern, expected] of windowsCases) {
+  assert.strictEqual(
+    path.win32.matchesGlob(subject, pattern),
+    expected,
+    `expected win32 ${JSON.stringify(subject)} to ` +
+      `${expected ? '' : 'not '}match ${JSON.stringify(pattern)}`,
+  );
+}
+
 // However long a run of stars gets, it is equivalent to a single one.
 assert.strictEqual(
   path.posix.matchesGlob('a/b/b', `a/${'*'.repeat(100)}/b`),
