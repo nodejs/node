@@ -378,6 +378,24 @@ const minimatchCases = [
   ['c/x/c', '{a,b}/x/*', false],
   ['x/../src/a', 'src/a', true],
   ['x/src/../a', 'src/a', false],
+
+  // End checking for **/*.js and related shapes.
+  ['a/b/c.js', '**/*.js', true],
+  ['c.js', '**/*.js', true],
+  ['/a/c.js', '**/*.js', true],
+  ['a/.b/c.js', '**/*.js', false],
+  ['.a/c.js', '**/*.js', false],
+  ['../c.js', '**/*.js', false],
+  ['a//b//c.js', '**/*.js', true],
+  ['a/c.js/', '**/*.js', true],
+  ['a/.b/c.js/', '**/*.js', false],
+  ['.c.js', '**/*.js', false],
+  ['a/.c.js', '**/.*', true],
+  ['a/b/c', '**/c', true],
+  ['a/.b/c', '**/c', false],
+  ['a/b/c/', '**/c', true],
+  ['a/b/c.js', '{**/*.js,x}', true],
+  ['a/.b/c.js', '{**/*.js,*/.b/*}', true],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
