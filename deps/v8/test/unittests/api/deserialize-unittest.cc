@@ -14,8 +14,8 @@
 #include "include/v8-script.h"
 #include "src/api/api-inl.h"
 #include "src/base/platform/semaphore.h"
+#include "src/base/synchronization-point-support.h"
 #include "src/codegen/compilation-cache.h"
-#include "src/common/synchronization-point-support.h"
 #include "src/heap/heap-inl.h"
 #include "src/heap/heap-verifier.h"
 #include "src/objects/scope-info-inl.h"
@@ -731,8 +731,8 @@ class MergeDeserializedCodeTest : public DeserializeTest {
                           ScriptObjectFlag aged_after_background_merge,
                           bool lazy_should_be_compiled = false,
                           bool eager_should_be_compiled = true) {
-    i::v8_flags.merge_background_deserialized_script_with_compilation_cache =
-        true;
+    i::v8_flags.merge_background_deserialized_script_with_compilation_cache.Set(
+        true);
     std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
     IsolateAndContextScope scope(this);
     i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate());
@@ -986,8 +986,8 @@ TEST_F(MergeDeserializedCodeTest, Regress1360024) {
 }
 
 TEST_F(MergeDeserializedCodeTest, MergeWithNoFollowUpWork) {
-  i::v8_flags.merge_background_deserialized_script_with_compilation_cache =
-      true;
+  i::v8_flags.merge_background_deserialized_script_with_compilation_cache.Set(
+      true);
   std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
   IsolateAndContextScope scope(this);
   i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate());
@@ -1070,8 +1070,8 @@ TEST_F(MergeDeserializedCodeTest, MergeWithNoFollowUpWork) {
 }
 
 TEST_F(MergeDeserializedCodeTest, MergeThatCompilesLazyFunction) {
-  i::v8_flags.merge_background_deserialized_script_with_compilation_cache =
-      true;
+  i::v8_flags.merge_background_deserialized_script_with_compilation_cache.Set(
+      true);
   std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
   IsolateAndContextScope scope(this);
   i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate());
@@ -1171,9 +1171,9 @@ TEST_F(MergeDeserializedCodeTest, MergeThatCompilesLazyFunction) {
 
 TEST_F(MergeDeserializedCodeTest,
        MergeThatCompilesLazyFunctionWithOuterScopeInfo) {
-  i::v8_flags.merge_background_deserialized_script_with_compilation_cache =
-      true;
-  i::v8_flags.verify_code_merge = true;
+  i::v8_flags.merge_background_deserialized_script_with_compilation_cache.Set(
+      true);
+  i::v8_flags.verify_code_merge.Set(true);
   std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
   IsolateAndContextScope scope(this);
   i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate());
@@ -1247,14 +1247,14 @@ TEST_F(MergeDeserializedCodeTest,
 
   // Request block at sync point before background thread reads outer scope
   // info.
-  i::SynchronizationPointSupport::Get()->RequestBlockAt(
+  base::SynchronizationPointSupport::Get()->RequestBlockAt(
       "BeforeGetOuterScopeInfo", base::TimeDelta::FromSeconds(10));
 
   MergeThread merge_thread(task.get());
   CHECK(merge_thread.Start());
 
   // Wait until background merge is paused at the sync point.
-  CHECK(i::SynchronizationPointSupport::Get()->WaitUntilBlocked(
+  CHECK(base::SynchronizationPointSupport::Get()->WaitUntilBlocked(
       "BeforeGetOuterScopeInfo", base::TimeDelta::FromSeconds(10)));
 
   // While background merge is paused before reading outer scope info, trigger
@@ -1265,8 +1265,8 @@ TEST_F(MergeDeserializedCodeTest,
   }
 
   // Resume the background merge thread.
-  CHECK(
-      i::SynchronizationPointSupport::Get()->Resume("BeforeGetOuterScopeInfo"));
+  CHECK(base::SynchronizationPointSupport::Get()->Resume(
+      "BeforeGetOuterScopeInfo"));
   merge_thread.Join();
 
   // Complete compilation on the main thread.
@@ -1304,9 +1304,9 @@ TEST_F(MergeDeserializedCodeTest,
 // before the SFI's field stores are visible.
 TEST_F(MergeDeserializedCodeTest,
        DISABLED_ConcurrentLazyCompileDuringBackgroundMerge) {
-  i::v8_flags.merge_background_deserialized_script_with_compilation_cache =
-      true;
-  i::v8_flags.lazy_compile_dispatcher = false;
+  i::v8_flags.merge_background_deserialized_script_with_compilation_cache.Set(
+      true);
+  i::v8_flags.lazy_compile_dispatcher.Set(false);
 
   // Source layout (literal-id order):
   //   [0]                toplevel
@@ -1455,8 +1455,8 @@ TEST_F(MergeDeserializedCodeTest,
 }
 
 TEST_F(MergeDeserializedCodeTest, MergeThatStartsButDoesNotFinish) {
-  i::v8_flags.merge_background_deserialized_script_with_compilation_cache =
-      true;
+  i::v8_flags.merge_background_deserialized_script_with_compilation_cache.Set(
+      true);
   constexpr int kSimultaneousScripts = 10;
   std::vector<std::unique_ptr<v8::ScriptCompiler::CachedData>> cached_data;
   IsolateAndContextScope scope(this);
@@ -1549,8 +1549,8 @@ TEST_F(MergeDeserializedCodeTest, MergeThatStartsButDoesNotFinish) {
 }
 
 TEST_F(MergeDeserializedCodeTest, ModuleCacheClassicScriptMismatch) {
-  i::v8_flags.merge_background_deserialized_script_with_compilation_cache =
-      true;
+  i::v8_flags.merge_background_deserialized_script_with_compilation_cache.Set(
+      true);
   std::unique_ptr<v8::ScriptCompiler::CachedData> cached_data;
   IsolateAndContextScope scope(this);
   i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate());
@@ -1882,15 +1882,15 @@ TEST_F(MergeDeserializedCodeTest,
             armed_(armed) {}
 
       void Run() override {
-        i::SynchronizationPointSupport::Get()->RequestBlockAt(
+        base::SynchronizationPointSupport::Get()->RequestBlockAt(
             "SerializerOutputRawDataScopeInfo",
             base::TimeDelta::FromSeconds(10));
         armed_->Signal();
-        CHECK(i::SynchronizationPointSupport::Get()->WaitUntilBlocked(
+        CHECK(base::SynchronizationPointSupport::Get()->WaitUntilBlocked(
             "SerializerOutputRawDataScopeInfo",
             base::TimeDelta::FromSeconds(10)));
         task_->MergeWithExistingScript();
-        CHECK(i::SynchronizationPointSupport::Get()->Resume(
+        CHECK(base::SynchronizationPointSupport::Get()->Resume(
             "SerializerOutputRawDataScopeInfo"));
       }
 

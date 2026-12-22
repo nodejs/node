@@ -1182,26 +1182,6 @@ void GetIssuerCert(const FunctionCallbackInfo<Value>& args) {
   if (issuer) args.GetReturnValue().Set(issuer->object());
 }
 
-void Parse(const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);
-  CHECK(args[0]->IsArrayBufferView());
-  ArrayBufferViewContents<unsigned char> buf(args[0].As<ArrayBufferView>());
-  Local<Object> cert;
-
-  auto result = X509Pointer::Parse(ncrypto::Buffer<const unsigned char>{
-      .data = buf.data(),
-      .len = buf.length(),
-  });
-
-  if (!result.value) [[unlikely]] {
-    return ThrowCryptoError(env, result.error.value_or(0));
-  }
-
-  if (X509Certificate::New(env, std::move(result.value)).ToLocal(&cert)) {
-    args.GetReturnValue().Set(cert);
-  }
-}
-
 void ToLegacy(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   X509Certificate* cert;
@@ -1846,8 +1826,7 @@ MaybeLocal<Object> X509Certificate::GetPeerCert(Environment* env,
   OPENSSL_SIZE_T issuers_start = 0;
 
   X509Pointer cert;
-  if ((flag & GetPeerCertificateFlag::SERVER) ==
-      GetPeerCertificateFlag::SERVER) {
+  if (flag == GetPeerCertificateFlag::SERVER) {
     cert = X509Pointer::PeerFrom(ssl);
   }
 
@@ -1962,7 +1941,6 @@ void X509Certificate::Initialize(Environment* env, Local<Object> target) {
             CreateX509CertificateClass);
   SetMethodNoSideEffect(
       env->context(), target, "isX509Certificate", IsX509Certificate);
-  SetMethod(env->context(), target, "parseX509", Parse);
   SetMethod(env->context(), target, "parseX509Snapshot", ParseSnapshot);
   SetMethodNoSideEffect(
       env->context(), target, "getX509CertificateSnapshot", GetSnapshot);
@@ -1980,7 +1958,6 @@ void X509Certificate::RegisterExternalReferences(
   registry->Register(CreateX509CertificateClass);
   registry->Register(IsX509Certificate);
   registry->Register(NewFromHandle);
-  registry->Register(Parse);
   registry->Register(ParseSnapshot);
   registry->Register(GetSnapshot);
   registry->Register(Subject);

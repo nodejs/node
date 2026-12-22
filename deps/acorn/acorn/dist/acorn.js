@@ -242,6 +242,12 @@
     _delete: kw("delete", {beforeExpr: true, prefix: true, startsExpr: true})
   };
 
+  var keywordMap = typeof Map === "function" ? new Map(Object.entries(keywords)) : null;
+
+  var getKeyword = keywordMap
+    ? function (name) { return keywordMap.get(name); }
+    : function (name) { return keywords[name]; };
+
   // Matches a whole line break (where CRLF is considered a single
   // line break). Used to count lines.
 
@@ -265,7 +271,13 @@
 
   var nonASCIIwhitespace = /[\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/;
 
-  var skipWhiteSpace = /(?:\s|\/\/.*|\/\*[^]*?\*\/)*/g;
+  var skipWhitespace = /(?:[\n\r\u2028\u2029]\s*(:?-->.*)?|\s|\/\/.*|<!--.*|\/\*[^]*?\*\/)*/g;
+
+  var skipWhitespaceModule = /(?:\s|\/\/.*|\/\*[^]*?\*\/)*/g;
+
+  function whitespaceRE(mod) {
+    return mod ? skipWhitespaceModule : skipWhitespace
+  }
 
   var ref = Object.prototype;
   var hasOwnProperty = ref.hasOwnProperty;
@@ -586,6 +598,9 @@
     this.potentialArrowAt = -1;
     this.potentialArrowInForAwait = false;
 
+    // Used to distinguish potential statement labels
+    this.statementStart = -1;
+
     // Positions to delayed-check that yield/await does not exist in default parameters.
     this.yieldPos = this.awaitPos = this.awaitIdentPos = 0;
     // Labels in scope.
@@ -711,27 +726,32 @@
   var literal = /^(?:'((?:\\[^]|[^'\\])*?)'|"((?:\\[^]|[^"\\])*?)")/;
   pp$9.strictDirective = function(start) {
     if (this.options.ecmaVersion < 5) { return false }
+    var skip = whitespaceRE(this.inModule);
     for (;;) {
       // Try to find string literal.
-      skipWhiteSpace.lastIndex = start;
-      start += skipWhiteSpace.exec(this.input)[0].length;
+      skip.lastIndex = start;
+      start += skip.exec(this.input)[0].length;
       var match = literal.exec(this.input.slice(start));
       if (!match) { return false }
       if ((match[1] || match[2]) === "use strict") {
-        skipWhiteSpace.lastIndex = start + match[0].length;
-        var spaceAfter = skipWhiteSpace.exec(this.input), end = spaceAfter.index + spaceAfter[0].length;
+        skip.lastIndex = start + match[0].length;
+        var spaceAfter = skip.exec(this.input), end = spaceAfter.index + spaceAfter[0].length;
         var next = this.input.charAt(end);
-        return next === ";" || next === "}" ||
+        return end === this.input.length || next === ";" || next === "}" ||
           (lineBreak.test(spaceAfter[0]) &&
-           !(/[(`.[+\-/*%<>=,?^&]/.test(next) ||
+           // After a line break, ++/-- start a new statement (ASI), while a
+           // single + or - can continue the expression. Same for `in` /
+           // `instanceof` vs an identifier that only looks like those keywords.
+           !(/[(`.[/*%<>=,?^&]/.test(next) ||
+             (next === "+" || next === "-") && this.input.charAt(end + 1) !== next ||
              next === "!" && this.input.charAt(end + 1) === "=" ||
              next === "i" && keywordOpAt(this, end)))
       }
       start += match[0].length;
 
       // Skip semicolon, if any.
-      skipWhiteSpace.lastIndex = start;
-      start += skipWhiteSpace.exec(this.input)[0].length;
+      skip.lastIndex = start;
+      start += skip.exec(this.input)[0].length;
       if (this.input[start] === ";")
         { start++; }
     }
@@ -746,6 +766,9 @@
       if (!isIdentifierChar(ch, true)) { break }
       end += ch <= 0xffff ? 1 : 2;
     }
+    // A following backslash continues the identifier via an escape sequence
+    // (e.g. `in\u0078` is the identifier `inx`, not the `in` keyword).
+    if (parser.input.charCodeAt(end) === 92) { return false }
     return end === pos + 2 && parser.input.slice(pos, end) === "in" ||
       end === pos + 10 && parser.input.slice(pos, end) === "instanceof"
   }
@@ -913,8 +936,9 @@
 
   pp$8.isLet = function(context) {
     if (this.options.ecmaVersion < 6 || !this.isContextual("let")) { return false }
-    skipWhiteSpace.lastIndex = this.pos;
-    var skip = skipWhiteSpace.exec(this.input);
+    var skipRE = whitespaceRE(this.inModule);
+    skipRE.lastIndex = this.pos;
+    var skip = skipRE.exec(this.input);
     var next = this.pos + skip[0].length, nextCh = this.fullCharCodeAt(next);
     // For ambiguous cases, determine if a LexicalDeclaration (or only a
     // Statement) is allowed here. If context is not empty then only a Statement
@@ -942,8 +966,9 @@
     if (this.options.ecmaVersion < 8 || !this.isContextual("async"))
       { return false }
 
-    skipWhiteSpace.lastIndex = this.pos;
-    var skip = skipWhiteSpace.exec(this.input);
+    var skipRE = whitespaceRE(this.inModule);
+    skipRE.lastIndex = this.pos;
+    var skip = skipRE.exec(this.input);
     var next = this.pos + skip[0].length, after;
     return !lineBreak.test(this.input.slice(this.pos, next)) &&
       this.input.slice(next, next + 8) === "function" &&
@@ -955,8 +980,9 @@
     if (this.options.ecmaVersion < 17 || !this.isContextual(isAwaitUsing ? "await" : "using"))
       { return false }
 
-    skipWhiteSpace.lastIndex = this.pos;
-    var skip = skipWhiteSpace.exec(this.input);
+    var skipRE = whitespaceRE(this.inModule);
+    skipRE.lastIndex = this.pos;
+    var skip = skipRE.exec(this.input);
     var next = this.pos + skip[0].length;
 
     if (lineBreak.test(this.input.slice(this.pos, next))) { return false }
@@ -969,8 +995,8 @@
         after === 92 /* '\' */
       ) { return false }
 
-      skipWhiteSpace.lastIndex = usingEndPos;
-      var skipAfterUsing = skipWhiteSpace.exec(this.input);
+      skipRE.lastIndex = usingEndPos;
+      var skipAfterUsing = skipRE.exec(this.input);
       next = usingEndPos + skipAfterUsing[0].length;
       if (skipAfterUsing && lineBreak.test(this.input.slice(usingEndPos, next))) { return false }
     }
@@ -985,8 +1011,8 @@
     if (keywordRelationalOperator.test(id)) { return false }
     if (isFor && !isAwaitUsing && id === "of") {
       // Look ahead for using declaration with initializer, i.e., `for (using of = ...)`
-      skipWhiteSpace.lastIndex = next;
-      var skipAfterOf = skipWhiteSpace.exec(this.input);
+      skipRE.lastIndex = next;
+      var skipAfterOf = skipRE.exec(this.input);
       next = next + skipAfterOf[0].length;
       if (this.input.charCodeAt(next) !== 61 /* '=' */ ||
         // Check for ==, === and => operators
@@ -1014,6 +1040,7 @@
 
   pp$8.parseStatement = function(context, topLevel, exports$1) {
     var starttype = this.type, node = this.startNode(), kind;
+    this.statementStart = this.start;
 
     if (this.isLet(context)) {
       starttype = types$1._var;
@@ -1054,8 +1081,9 @@
     case types$1._export:
     case types$1._import:
       if (this.options.ecmaVersion > 10 && starttype === types$1._import) {
-        skipWhiteSpace.lastIndex = this.pos;
-        var skip = skipWhiteSpace.exec(this.input);
+        var skipRE = whitespaceRE(this.inModule);
+        skipRE.lastIndex = this.pos;
+        var skip = skipRE.exec(this.input);
         var next = this.pos + skip[0].length, nextCh = this.input.charCodeAt(next);
         if (nextCh === 40 || nextCh === 46) // '(' or '.'
           { return this.parseExpressionStatement(node, this.parseExpression()) }
@@ -1115,7 +1143,7 @@
     if (this.eat(types$1.semi) || this.insertSemicolon()) { node.label = null; }
     else if (this.type !== types$1.name) { this.unexpected(); }
     else {
-      node.label = this.parseIdent();
+      node.label = this.parseIdent(true);
       this.semicolon();
     }
 
@@ -1489,12 +1517,12 @@
       this.parseVarId(decl, kind);
       if (this.eat(types$1.eq)) {
         decl.init = this.parseMaybeAssign(isFor);
-      } else if (!allowMissingInitializer && kind === "const" && !(this.type === types$1._in || (this.options.ecmaVersion >= 6 && this.isContextual("of")))) {
-        this.unexpected();
-      } else if (!allowMissingInitializer && (kind === "using" || kind === "await using") && this.options.ecmaVersion >= 17 && this.type !== types$1._in && !this.isContextual("of")) {
-        this.raise(this.lastTokEnd, ("Missing initializer in " + kind + " declaration"));
-      } else if (!allowMissingInitializer && decl.id.type !== "Identifier" && !(isFor && (this.type === types$1._in || this.isContextual("of")))) {
-        this.raise(this.lastTokEnd, "Complex binding patterns require an initialization value");
+      } else if (!allowMissingInitializer &&
+                 (kind === "const" || kind === "using" || kind === "await using" || decl.id.type !== "Identifier") &&
+                 !(isFor && (this.type === types$1._in || (this.options.ecmaVersion >= 6 && this.isContextual("of"))))) {
+        this.raise(this.lastTokEnd, decl.id.type !== "Identifier"
+          ? "Complex binding patterns require an initialization value"
+          : ("Missing initializer in " + kind + " declaration"));
       } else {
         decl.init = null;
       }
@@ -1760,6 +1788,8 @@
       node.id = this.parseIdent();
       if (isStatement)
         { this.checkLValSimple(node.id, BIND_LEXICAL, false); }
+      else if (this.strict && this.reservedWordsStrictBind.test(node.id.name))
+        { this.raiseRecoverable(node.id.start, ("Binding " + (node.id.name) + " in strict mode")); }
     } else {
       if (isStatement === true)
         { this.unexpected(); }
@@ -2549,7 +2579,7 @@
 
   pp$6.updateContext = function(prevType) {
     var update, type = this.type;
-    if (type.keyword && prevType === types$1.dot)
+    if (type.keyword && (prevType === types$1.dot || prevType === types$1.questionDot))
       { this.exprAllowed = false; }
     else if (update = type.updateContext)
       { update.call(this, prevType); }
@@ -2636,7 +2666,7 @@
 
   types$1.name.updateContext = function(prevType) {
     var allowed = false;
-    if (this.options.ecmaVersion >= 6 && prevType !== types$1.dot) {
+    if (this.options.ecmaVersion >= 6 && (prevType !== types$1.dot && prevType !== types$1.questionDot)) {
       if (this.value === "of" && !this.exprAllowed ||
           this.value === "yield" && this.inGeneratorContext())
         { allowed = true; }
@@ -2798,6 +2828,8 @@
       this.next();
       node.right = this.parseMaybeAssign(forInit);
       if (oldDoubleProto > -1) { refDestructuringErrors.doubleProto = oldDoubleProto; }
+      if (oldTrailingComma > -1) { refDestructuringErrors.trailingComma = oldTrailingComma; }
+      if (oldParenAssign > -1) { refDestructuringErrors.parenthesizedAssign = oldParenAssign; }
       return this.finishNode(node, "AssignmentExpression")
     } else {
       if (ownDestructuringErrors) { this.checkExpressionErrors(refDestructuringErrors, true); }
@@ -3095,8 +3127,10 @@
     case types$1.name:
       var startPos = this.start, startLoc = this.startLoc, containsEsc = this.containsEsc;
       var id = this.parseIdent(false);
-      if (this.options.ecmaVersion >= 8 && !containsEsc && id.name === "async" && !this.canInsertSemicolon() && this.eat(types$1._function)) {
+      if (this.options.ecmaVersion >= 8 && !containsEsc && id.name === "async" && !this.canInsertSemicolon() &&
+          this.type === types$1._function) {
         this.overrideContext(types.f_expr);
+        this.next();
         return this.parseFunction(this.startNodeAt(startPos, startLoc), 0, false, true, forInit)
       }
       if (canBeArrow && !this.canInsertSemicolon()) {
@@ -3722,9 +3756,10 @@
       { this.raiseRecoverable(start, "Cannot use 'yield' as identifier inside a generator"); }
     if (this.inAsync && name === "await")
       { this.raiseRecoverable(start, "Cannot use 'await' as identifier inside an async function"); }
-    if (!(this.currentThisScope().flags & SCOPE_VAR) && name === "arguments")
+    var isArgumentsID = name === "arguments" && !(start === this.statementStart && this.type === types$1.colon);
+    if (!(this.currentThisScope().flags & SCOPE_VAR) && isArgumentsID)
       { this.raiseRecoverable(start, "Cannot use 'arguments' in class field initializer"); }
-    if (this.inClassStaticBlock && (name === "arguments" || name === "await"))
+    if (this.inClassStaticBlock && (isArgumentsID || name === "await"))
       { this.raise(start, ("Cannot use " + name + " in class static initialization block")); }
     if (this.keywords.test(name))
       { this.raise(start, ("Unexpected keyword '" + name + "'")); }
@@ -3764,9 +3799,11 @@
       // To fix https://github.com/acornjs/acorn/issues/575
       // `class` and `function` keywords push new context into this.context.
       // But there is no chance to pop the context if the keyword is consumed as an identifier such as a property name.
-      // If the previous token is a dot, this does not apply because the context-managing code already ignored the keyword
+      // If the previous token is a dot or `?.`, this does not apply because the context-managing code already ignored
+      // the keyword
       if ((node.name === "class" || node.name === "function") &&
-        (this.lastTokEnd !== this.lastTokStart + 1 || this.input.charCodeAt(this.lastTokStart) !== 46)) {
+          !(this.lastTokEnd === this.lastTokStart + 1 && this.input.charCodeAt(this.lastTokStart) === 46 ||
+            this.lastTokEnd === this.lastTokStart + 2 && this.input.slice(this.lastTokStart, this.lastTokEnd) === "?.")) {
         this.context.pop();
       }
       this.type = types$1.name;
@@ -4081,23 +4118,21 @@
   var BranchID = function BranchID(parent, base) {
     // Parent disjunction branch
     this.parent = parent;
-    // Identifies this set of sibling branches
-    this.base = base || this;
+    // Used by separatedFrom to find the shared ancestor between two
+    // branches in linear time.
+    this.mark = null;
   };
 
   BranchID.prototype.separatedFrom = function separatedFrom (alt) {
     // A branch is separate from another branch if they or any of
     // their parents are siblings in a given disjunction
-    for (var self = this; self; self = self.parent) {
-      for (var other = alt; other; other = other.parent) {
-        if (self.base === other.base && self !== other) { return true }
-      }
-    }
-    return false
-  };
-
-  BranchID.prototype.sibling = function sibling () {
-    return new BranchID(this.parent, this.base)
+    for (var mark = this; mark; mark = mark.parent) { mark.mark = this; }
+    for (var scan = alt; scan; scan = scan.parent) { if (scan.mark === this) {
+      // `scan` is the nearest shared ancestor. Must both be
+      // descendants of it.
+      return scan !== alt && scan !== this
+    } }
+    return alt !== this
   };
 
   var RegExpValidationState = function RegExpValidationState(parser) {
@@ -4313,10 +4348,10 @@
   // https://www.ecma-international.org/ecma-262/8.0/#prod-Disjunction
   pp$1.regexp_disjunction = function(state) {
     var trackDisjunction = this.options.ecmaVersion >= 16;
-    if (trackDisjunction) { state.branchID = new BranchID(state.branchID, null); }
+    if (trackDisjunction) { state.branchID = new BranchID(state.branchID); }
     this.regexp_alternative(state);
     while (state.eat(0x7C /* | */)) {
-      if (trackDisjunction) { state.branchID = state.branchID.sibling(); }
+      if (trackDisjunction) { state.branchID = new BranchID(state.branchID.parent); }
       this.regexp_alternative(state);
     }
     if (trackDisjunction) { state.branchID = state.branchID.parent; }
@@ -5785,7 +5820,7 @@
   pp.readToken_numberSign = function() { // '#'
     var ecmaVersion = this.options.ecmaVersion;
     var code = 35; // '#'
-    if (ecmaVersion >= 13) {
+    if (ecmaVersion >= 13 && this.pos < this.input.length - 1) {
       ++this.pos;
       code = this.fullCharCodeAtPos();
       if (isIdentifierStart(code, true) || code === 92 /* '\' */) {
@@ -6275,7 +6310,8 @@
     var word = this.readWord1();
     var type = types$1.name;
     if (this.keywords.test(word)) {
-      type = keywords[word];
+      var kw = getKeyword(word);
+      if (!this.containsEsc || (kw !== types$1._in && kw !== types$1._instanceof)) { type = kw; }
     }
     return this.finishToken(type, word)
   };
@@ -6295,7 +6331,7 @@
   // [ghbt]: https://github.com/acornjs/acorn/issues
 
 
-  var version = "8.19.0";
+  var version = "8.19.2";
 
   Parser.acorn = {
     Parser: Parser,

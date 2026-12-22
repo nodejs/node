@@ -95,6 +95,18 @@ std::string FormatSSLError(int ssl_err) {
       return "DTLS protocol error";
   }
 }
+
+// Discard what the failed operation queued once FormatSSLError() has read
+// it, before the error is reported to JavaScript. Cycle()'s
+// MarkPopErrorOnReturn would discard it too, but only on the way out, and the
+// error callback -- with every promise reaction and microtask it triggers --
+// runs before that, on a thread whose queue still held the spent entries.
+// Popping to Cycle()'s mark and setting a new one leaves that
+// MarkPopErrorOnReturn a mark to unwind to for the rest of the cycle.
+void DiscardReportedErrors() {
+  ERR_pop_to_mark();
+  ERR_set_mark();
+}
 }  // namespace
 
 DTLSSession::DTLSSession(Environment* env,
@@ -117,6 +129,11 @@ DTLSSession::DTLSSession(Environment* env,
                           // an error or running Cycle() below can synchronously
                           // destroy this session, and this timer lives on it.
                           BaseObjectPtr<DTLSSession> strong_ref{this};
+                          // As for a received datagram (see
+                          // DTLSEndpoint::OnRecv()): drain what JavaScript
+                          // run inside OpenSSL queued once it has returned.
+                          HandleScope handle_scope(this->env()->isolate());
+                          InternalCallbackScope callback_scope(this);
                           MarkPopErrorOnReturn mark_pop_error_on_return;
 
                           // Nothing to report for a peer that never proved
@@ -504,6 +521,7 @@ void DTLSSession::CycleInner() {
     if (ret <= 0) {
       if (err == SSL_ERROR_SSL) {
         std::string message = FormatSSLError(err);
+        DiscardReportedErrors();
         // Flush any fatal alert OpenSSL queued for the peer before emitting the
         // error, which tears the session down and detaches the endpoint.
         EncOut();
@@ -630,6 +648,7 @@ void DTLSSession::ClearOut() {
     case SSL_ERROR_SSL: {
       // SSL error during handshake or data exchange.
       std::string message = FormatSSLError(err);
+      DiscardReportedErrors();
       // Flush any fatal alert OpenSSL queued for the peer before emitting the
       // error, which tears the session down and detaches the endpoint.
       EncOut();
@@ -893,11 +912,18 @@ int DTLSSession::Send(const uint8_t* data, size_t len) {
   // unsendable. Report the limit rather than letting SSL_write fail opaquely.
   //
   // One byte less under DTLS 1.3. RFC 8446 section 5.4 allows the full 2^14
-  // of content, but OpenSSL 4.1 checks a received DTLS 1.3 record against
-  // the maximum fragment length before removing the inner content type byte,
-  // so a full-sized record arrives one byte over and the receiver ends the
-  // association with record_overflow. Every OpenSSL-based peer -- including
-  // another Node.js -- is affected, so staying under it is not optional.
+  // of content, so a TLSInnerPlaintext of up to 2^14 + 1 bytes with its
+  // content type byte. OpenSSL 4.1's dtls_process_record()
+  // (deps/openssl/openssl/ssl/record/methods/dtls_meth.c) compares the
+  // decrypted record with rl->max_frag_len -- 2^14 -- while it still ends in
+  // the content type byte and any padding; tls13_post_process_record()
+  // (ssl/record/methods/tls13_meth.c), which strips them and applies the
+  // correct check, only runs after it. A record carrying 2^14 bytes of data
+  // therefore arrives one byte over, and the receiver ends the association
+  // with record_overflow. Every OpenSSL-based peer -- including another
+  // Node.js -- is affected, so staying under it is not optional. Nothing
+  // raises rl->max_frag_len above 2^14 to compensate: the
+  // max_fragment_length extension, its only other source, can only lower it.
   const size_t max_len = SSL_version(ssl_.get()) == DTLS1_3_VERSION
                              ? SSL3_RT_MAX_PLAIN_LENGTH - 1
                              : SSL3_RT_MAX_PLAIN_LENGTH;

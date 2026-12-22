@@ -699,12 +699,12 @@ MaybeLocal<Object> Http2StreamPerformanceEntryTraits::GetDetails(
   Local<Object> obj = Object::New(env->isolate());
 
 #define SET(name, val)                                                         \
-  if (!obj->Set(                                                               \
-          env->context(),                                                      \
-          env->name(),                                                         \
-          Number::New(                                                         \
-            env->isolate(),                                                    \
-            static_cast<double>(entry.details.val))).IsJust()) {               \
+  if (!obj->DefineOwnProperty(                                                 \
+              env->context(),                                                  \
+              env->name(),                                                     \
+              Number::New(env->isolate(),                                      \
+                          static_cast<double>(entry.details.val)))             \
+           .IsJust()) {                                                        \
     return MaybeLocal<Object>();                                               \
   }
 
@@ -714,13 +714,13 @@ MaybeLocal<Object> Http2StreamPerformanceEntryTraits::GetDetails(
 #undef SET
 
 #define SET(name, val)                                                         \
-  if (!obj->Set(                                                               \
-          env->context(),                                                      \
-          env->name(),                                                         \
-          Number::New(                                                         \
-              env->isolate(),                                                  \
-              (entry.details.val - entry.details.start_time) / 1e6))           \
-                  .IsJust()) {                                                 \
+  if (!obj->DefineOwnProperty(                                                 \
+              env->context(),                                                  \
+              env->name(),                                                     \
+              Number::New(                                                     \
+                  env->isolate(),                                              \
+                  (entry.details.val - entry.details.start_time) / 1e6))       \
+           .IsJust()) {                                                        \
     return MaybeLocal<Object>();                                               \
   }
 
@@ -738,12 +738,12 @@ MaybeLocal<Object> Http2SessionPerformanceEntryTraits::GetDetails(
   Local<Object> obj = Object::New(env->isolate());
 
 #define SET(name, val)                                                         \
-  if (!obj->Set(                                                               \
-          env->context(),                                                      \
-          env->name(),                                                         \
-          Number::New(                                                         \
-            env->isolate(),                                                    \
-            static_cast<double>(entry.details.val))).IsJust()) {               \
+  if (!obj->DefineOwnProperty(                                                 \
+              env->context(),                                                  \
+              env->name(),                                                     \
+              Number::New(env->isolate(),                                      \
+                          static_cast<double>(entry.details.val)))             \
+           .IsJust()) {                                                        \
     return MaybeLocal<Object>();                                               \
   }
 
@@ -756,13 +756,14 @@ MaybeLocal<Object> Http2SessionPerformanceEntryTraits::GetDetails(
   SET(stream_average_duration_string, stream_average_duration)
   SET(stream_count_string, stream_count)
 
-  if (!obj->Set(env->context(),
-                env->type_string(),
-                FIXED_ONE_BYTE_STRING(
-                    env->isolate(),
-                    (entry.details.session_type == NGHTTP2_SESSION_SERVER)
-                        ? "server"
-                        : "client"))
+  if (!obj->DefineOwnProperty(
+              env->context(),
+              env->type_string(),
+              FIXED_ONE_BYTE_STRING(
+                  env->isolate(),
+                  (entry.details.session_type == NGHTTP2_SESSION_SERVER)
+                      ? "server"
+                      : "client"))
            .IsJust()) {
     return MaybeLocal<Object>();
   }

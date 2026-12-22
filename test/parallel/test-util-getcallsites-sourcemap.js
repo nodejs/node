@@ -1,6 +1,11 @@
 'use strict';
 
-require('../common');
+const common = require('../common');
+
+if (process.env.NODE_V8_COVERAGE) {
+  common.skip('Test does not work when collecting coverage');
+}
+
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
 const { getCallSites } = require('node:util');

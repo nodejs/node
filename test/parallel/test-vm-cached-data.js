@@ -70,7 +70,6 @@ function testRejectInvalid() {
   assert(script.cachedDataRejected);
   assert.strictEqual(script.runInThisContext()(), 'invalid_1');
 }
-testRejectInvalid();
 
 function testRejectSlice() {
   const source = getSource('slice');
@@ -82,7 +81,12 @@ function testRejectSlice() {
   });
   assert(script.cachedDataRejected);
 }
-testRejectSlice();
+// V8 does not consume code caches while collecting coverage, so it does not
+// reject them either.
+if (!process.env.NODE_V8_COVERAGE) {
+  testRejectInvalid();
+  testRejectSlice();
+}
 
 // It should throw on non-Buffer cachedData
 assert.throws(() => {

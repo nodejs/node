@@ -737,18 +737,16 @@ against a pattern.
 const myPattern = new URLPattern('https://nodejs.org/docs/latest/api/*.html');
 console.log(myPattern.exec('https://nodejs.org/docs/latest/api/dns.html'));
 // Prints:
-// {
-//  "hash": { "groups": {  "0": "" },  "input": "" },
-//  "hostname": { "groups": {}, "input": "nodejs.org" },
-//  "inputs": [
-//    "https://nodejs.org/docs/latest/api/dns.html"
-//  ],
-//  "password": { "groups": { "0": "" }, "input": "" },
-//  "pathname": { "groups": { "0": "dns" }, "input": "/docs/latest/api/dns.html" },
-//  "port": { "groups": {}, "input": "" },
-//  "protocol": { "groups": {}, "input": "https" },
-//  "search": { "groups": { "0": "" }, "input": "" },
-//  "username": { "groups": { "0": "" }, "input": "" }
+// [Object: null prototype] {
+//   hash: { groups: { '0': '' }, input: '' },
+//   hostname: { groups: {}, input: 'nodejs.org' },
+//   inputs: [ 'https://nodejs.org/docs/latest/api/dns.html' ],
+//   password: { groups: { '0': '' }, input: '' },
+//   pathname: { groups: { '0': 'dns' }, input: '/docs/latest/api/dns.html' },
+//   port: { groups: {}, input: '' },
+//   protocol: { groups: {}, input: 'https' },
+//   search: { groups: { '0': '' }, input: '' },
+//   username: { groups: { '0': '' }, input: '' }
 // }
 
 console.log(myPattern.test('https://nodejs.org/docs/latest/api/dns.html'));
@@ -813,18 +811,16 @@ matched input and matched groups.
 const myPattern = new URLPattern('https://nodejs.org/docs/latest/api/*.html');
 console.log(myPattern.exec('https://nodejs.org/docs/latest/api/dns.html'));
 // Prints:
-// {
-//  "hash": { "groups": {  "0": "" },  "input": "" },
-//  "hostname": { "groups": {}, "input": "nodejs.org" },
-//  "inputs": [
-//    "https://nodejs.org/docs/latest/api/dns.html"
-//  ],
-//  "password": { "groups": { "0": "" }, "input": "" },
-//  "pathname": { "groups": { "0": "dns" }, "input": "/docs/latest/api/dns.html" },
-//  "port": { "groups": {}, "input": "" },
-//  "protocol": { "groups": {}, "input": "https" },
-//  "search": { "groups": { "0": "" }, "input": "" },
-//  "username": { "groups": { "0": "" }, "input": "" }
+// [Object: null prototype] {
+//   hash: { groups: { '0': '' }, input: '' },
+//   hostname: { groups: {}, input: 'nodejs.org' },
+//   inputs: [ 'https://nodejs.org/docs/latest/api/dns.html' ],
+//   password: { groups: { '0': '' }, input: '' },
+//   pathname: { groups: { '0': 'dns' }, input: '/docs/latest/api/dns.html' },
+//   port: { groups: {}, input: '' },
+//   protocol: { groups: {}, input: 'https' },
+//   search: { groups: { '0': '' }, input: '' },
+//   username: { groups: { '0': '' }, input: '' }
 // }
 ```
 
@@ -1688,7 +1684,9 @@ added:
   - v15.7.0
   - v14.18.0
 changes:
-  - version: v27.0.0-alpha.0.2.0
+  - version:
+    - v27.0.0-alpha.0.2.0
+    - v26.15.1
     pr-url: https://github.com/nodejs/node/pull/67454
     description: The own enumerable properties of the `url` argument are now
                  only carried over when `url` is a WHATWG `URL` instance created

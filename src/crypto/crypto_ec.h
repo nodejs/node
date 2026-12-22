@@ -10,7 +10,6 @@
 #include "crypto/crypto_util.h"
 #include "env.h"
 #include "memory_tracker.h"
-#include "node_internals.h"
 #include "v8.h"
 
 #include <string>

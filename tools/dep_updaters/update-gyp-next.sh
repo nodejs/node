@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update gyp-next in the source tree to specific version
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
@@ -10,15 +10,27 @@ BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
-NEW_VERSION="$("$NODE" --input-type=module <<'EOF'
+CURRENT_VERSION=$(grep -m 1 version "$BASE_DIR/tools/gyp/pyproject.toml" | tr -s ' ' | tr -d '"' | tr -d "'" | cut -d' ' -f3)
+
+NODE_OUT="$("$NODE" --input-type=module <<'EOF'
+import assert from 'node:assert';
 const res = await fetch('https://api.github.com/repos/nodejs/gyp-next/releases/latest');
 if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
-const { tag_name } = await res.json();
-console.log(tag_name.replace('v', ''));
+const { tag_name, assets } = await res.json();
+const { browser_download_url, name, digest } = assets.find(({ name }) => name.endsWith('.tar.gz'));
+assert.match(digest, /^sha256:/);
+console.log(tag_name.replace(/^v/, ''));
+console.log(browser_download_url);
+console.log(digest.slice('sha256:'.length));
 EOF
 )"
-
-CURRENT_VERSION=$(grep -m 1 version ./tools/gyp/pyproject.toml | tr -s ' ' | tr -d '"' | tr -d "'" | cut -d' ' -f3)
+{
+  IFS= read -r NEW_VERSION
+  IFS= read -r TARBALL_URL
+  IFS= read -r TARBALL_SHA256
+} <<EOF
+$NODE_OUT
+EOF
 
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "gyp-next" "$NEW_VERSION" "$CURRENT_VERSION"
@@ -35,25 +47,16 @@ cleanup () {
 
 trap cleanup INT TERM EXIT
 
-GYP_NEXT_TARBALL="$NEW_VERSION.tar.gz"
+GYP_NEXT_TARBALL="$WORKSPACE/out.tgz"
 
-cd "$WORKSPACE"
+curl -fsSLo "$GYP_NEXT_TARBALL" "$TARBALL_URL"
 
-curl -sL -o "$GYP_NEXT_TARBALL"  "https://github.com/nodejs/gyp-next/archive/refs/tags/v$NEW_VERSION.tar.gz"
+log_and_verify_sha256sum "gyp-next" "$GYP_NEXT_TARBALL" "$TARBALL_SHA256  $GYP_NEXT_TARBALL"
 
-log_and_verify_sha256sum "gyp-next" "$GYP_NEXT_TARBALL"
+tar -C "$WORKSPACE" -xzf "$GYP_NEXT_TARBALL" --wildcards --exclude='*.egg-info' --exclude='*/setup.cfg'
+LOCAL_COPY=$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)
 
-gzip -dc "$GYP_NEXT_TARBALL" | tar xf -
-
-rm "$GYP_NEXT_TARBALL"
-
-mv "gyp-next-$NEW_VERSION" gyp
-
-rm -rf "$WORKSPACE/gyp/.github"
-
-rm -rf "$BASE_DIR/tools/gyp"
-
-mv "$WORKSPACE/gyp" "$BASE_DIR/tools/"
+replace_dir "$BASE_DIR/tools/gyp" "$LOCAL_COPY"
 
 echo "All done!"
 echo ""

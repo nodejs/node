@@ -115,7 +115,6 @@
   V(wasm_web_api)                                                              \
   V(watchdog)                                                                  \
   V(worker)                                                                    \
-  V(yaml)                                                                      \
   V(zlib)
 
 #define NODE_BUILTIN_BINDINGS(V)                                               \
@@ -127,7 +126,8 @@
   NODE_BUILTIN_DTLS_BINDINGS(V)                                                \
   NODE_BUILTIN_QUIC_BINDINGS(V)                                                \
   NODE_BUILTIN_SQLITE_BINDINGS(V)                                              \
-  NODE_BUILTIN_FFI_BINDINGS(V)
+  NODE_BUILTIN_FFI_BINDINGS(V)                                                 \
+  NODE_BUILTIN_YAML_BINDINGS(V)
 
 // This is used to load built-in bindings. Instead of using
 // __attribute__((constructor)), we call the _register_<modname>

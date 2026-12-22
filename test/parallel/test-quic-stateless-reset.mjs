@@ -7,6 +7,7 @@
 // When disableStatelessReset is true, the server does NOT
 //        send a stateless reset.
 // Global token bucket rate limits the total number of resets.
+// At most one reset per second is sent to each remote address.
 
 import { hasQuic, skip, mustCall, expectsError, mustNotCall } from '../common/index.mjs';
 import assert from 'node:assert';
@@ -136,7 +137,7 @@ const encoder = new TextEncoder();
 }
 
 // Global token bucket rate limits stateless resets.
-// With burst=1 and rate=0, only one reset can be sent.
+// With burst=1 and a negligible rate, only one reset can be sent.
 {
   let sessionCount = 0;
   const serverDestroyed1 = Promise.withResolvers();
@@ -157,14 +158,16 @@ const encoder = new TextEncoder();
       deferred.resolve();
     });
   }, 2), {
-    endpoint: { statelessResetBurst: 1, statelessResetRate: 0 },
+    endpoint: { statelessResetBurst: 1, statelessResetRate: 0.001 },
     onerror: mustNotCall(),
   });
 
   // The global token bucket rate limiter applies regardless of
-  // client source address.
+  // client source address. Each client uses its own endpoint, and so its
+  // own source port, so that the per-address limit does not apply.
   const { QuicEndpoint } = await import('node:quic');
   const clientEndpoint = new QuicEndpoint();
+  const clientEndpoint2 = new QuicEndpoint();
 
   // --- First session: triggers a stateless reset ---
 
@@ -193,7 +196,7 @@ const encoder = new TextEncoder();
   // --- Second session: rate-limited, no reset sent ---
 
   const client2 = await connect(serverEndpoint.address, {
-    endpoint: clientEndpoint,
+    endpoint: clientEndpoint2,
     verifyPeer: 'manual',
     // Short idle timeout so the client closes after the server
     // destroys (no stateless reset will arrive, rate-limited).
@@ -221,6 +224,87 @@ const encoder = new TextEncoder();
 
   assert.strictEqual(serverEndpoint.stats.statelessResetCount, 1n); // Second reset should have been rate-limited
   assert.ok(serverEndpoint.stats.statelessResetRateLimited > 0); // Rate-limited counter should be non-zero
+
+  await clientEndpoint.close();
+  await clientEndpoint2.close();
+  await serverEndpoint.close();
+}
+
+// At most one stateless reset per second is sent to each remote address
+// (IP address and port), independent of the global limit, which is left at
+// its default here.
+{
+  let sessionCount = 0;
+  const serverDestroyed1 = Promise.withResolvers();
+  const serverDestroyed2 = Promise.withResolvers();
+
+  const serverEndpoint = await listen(mustCall((serverSession) => {
+    sessionCount++;
+    const which = sessionCount;
+    const deferred = which === 1 ? serverDestroyed1 : serverDestroyed2;
+
+    serverSession.onstream = mustCall(async (stream) => {
+      const data = await bytes(stream);
+      assert.ok(data.byteLength > 0);
+      stream.writer.endSync();
+      await stream.closed;
+
+      serverSession.destroy();
+      deferred.resolve();
+    });
+  }, 2), {
+    onerror: mustNotCall(),
+  });
+
+  // Both sessions use the same client endpoint, and so the same address.
+  const { QuicEndpoint } = await import('node:quic');
+  const clientEndpoint = new QuicEndpoint();
+
+  const client1 = await connect(serverEndpoint.address, {
+    endpoint: clientEndpoint,
+    verifyPeer: 'manual',
+    onerror: expectsError({ code: 'ERR_QUIC_TRANSPORT_ERROR' }),
+  });
+  await client1.opened;
+  client1.createBidirectionalStream({
+    body: encoder.encode('session1'),
+  });
+  await serverDestroyed1.promise;
+  // eslint-disable-next-line no-unused-vars
+  const s1b = client1.createBidirectionalStream({
+    body: encoder.encode('after destroy 1'),
+  });
+  await assert.rejects(client1.closed, { code: 'ERR_QUIC_TRANSPORT_ERROR' });
+  assert.strictEqual(serverEndpoint.stats.statelessResetCount, 1n);
+  const firstResetTime = performance.now();
+
+  const client2 = await connect(serverEndpoint.address, {
+    endpoint: clientEndpoint,
+    verifyPeer: 'manual',
+    // Short idle timeout so the client closes after the server destroys
+    // the session, since no stateless reset will arrive.
+    transportParams: { maxIdleTimeout: 1 },
+    onerror: mustNotCall(),
+  });
+  await client2.opened;
+  client2.createBidirectionalStream({
+    body: encoder.encode('session2'),
+  });
+  await serverDestroyed2.promise;
+  const elapsed = performance.now() - firstResetTime;
+  // eslint-disable-next-line no-unused-vars
+  const s2b = client2.createBidirectionalStream({
+    body: encoder.encode('after destroy 2'),
+  });
+  await client2.closed;
+
+  // The second reset to the same address is withheld if it is due within a
+  // second of the first. On a very slow machine the second session may take
+  // longer than that to set up, in which case the reset is allowed.
+  if (elapsed < 900) {
+    assert.strictEqual(serverEndpoint.stats.statelessResetCount, 1n);
+    assert.ok(serverEndpoint.stats.statelessResetRateLimited > 0n);
+  }
 
   await clientEndpoint.close();
   await serverEndpoint.close();

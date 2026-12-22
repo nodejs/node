@@ -77,9 +77,10 @@ BindingData::BindingData(Realm* realm, Local<Object> object)
     : SnapshotableObject(realm, object, type_int),
       url_components_buffer_(realm->isolate(), kURLComponentsLength) {
   object
-      ->Set(realm->context(),
-            FIXED_ONE_BYTE_STRING(realm->isolate(), "urlComponents"),
-            url_components_buffer_.GetJSArray())
+      ->CreateDataProperty(
+          realm->context(),
+          FIXED_ONE_BYTE_STRING(realm->isolate(), "urlComponents"),
+          url_components_buffer_.GetJSArray())
       .Check();
   url_components_buffer_.MakeWeak();
 }
@@ -612,10 +613,14 @@ void ThrowInvalidURL(node::Environment* env,
 
   auto err_object = err.As<Object>();
 
+  // CreateDataProperty, not Set: Set would run setters for these names found
+  // on the prototype chain (for example on Object.prototype), handing them
+  // the input, which may contain credentials, and leaving the error without
+  // the property.
   Local<Value> tmp;
   if (!ToV8Value(env->context(), input, env->isolate()).ToLocal(&tmp) ||
-      err_object->Set(env->context(), env->input_string(), tmp).IsNothing())
-      [[unlikely]] {
+      err_object->CreateDataProperty(env->context(), env->input_string(), tmp)
+          .IsNothing()) [[unlikely]] {
     // A superseding error has been thrown.
     return;
   }
@@ -623,8 +628,8 @@ void ThrowInvalidURL(node::Environment* env,
   if (base.has_value()) {
     if (!ToV8Value(env->context(), base.value(), env->isolate())
              .ToLocal(&tmp) ||
-        err_object->Set(env->context(), env->base_string(), tmp).IsNothing())
-        [[unlikely]] {
+        err_object->CreateDataProperty(env->context(), env->base_string(), tmp)
+            .IsNothing()) [[unlikely]] {
       return;
     }
   }

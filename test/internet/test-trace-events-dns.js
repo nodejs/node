@@ -3,7 +3,11 @@ const common = require('../common');
 const assert = require('assert');
 const cp = require('child_process');
 const tmpdir = require('../common/tmpdir');
-const fs = require('fs');
+const {
+  defaultTraceFileName,
+  readTraceEvents,
+  checkTraceProcessor,
+} = require('../common/trace_events');
 const util = require('util');
 const { isMainThread } = require('worker_threads');
 
@@ -11,7 +15,7 @@ if (!isMainThread) {
   common.skip('process.chdir is not available in Workers');
 }
 
-const traceFile = 'node_trace.1.log';
+checkTraceProcessor();
 
 tmpdir.refresh();
 process.chdir(tmpdir.path);
@@ -59,11 +63,10 @@ for (const tr in tests) {
     throw new Error(`${tr}:\n${util.inspect(proc)}`);
   }
 
-  const file = tmpdir.resolve(traceFile);
+  const file = tmpdir.resolve(defaultTraceFileName);
 
-  const data = fs.readFileSync(file);
-  const traces = JSON.parse(data.toString()).traceEvents
-        .filter((trace) => trace.cat !== '__metadata');
+  const traces = readTraceEvents(file)
+    .filter((trace) => trace.cat !== '__metadata');
 
   assert(traces.length > 0);
 

@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkStringify from 'remark-stringify';
+import remarkFrontmatter from 'remark-frontmatter';
 import presetLintNode from 'remark-preset-lint-node';
 import { read } from 'to-vfile';
 import { reporter } from 'vfile-reporter';
@@ -22,6 +23,7 @@ if (!paths.length) {
 
 const linter = unified()
   .use(remarkParse)
+  .use(remarkFrontmatter, ['yaml'])
   .use(presetLintNode)
   .use(remarkStringify);
 

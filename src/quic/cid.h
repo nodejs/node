@@ -2,6 +2,7 @@
 
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
+#include <absl/container/flat_hash_map.h>
 #include <memory_tracker.h>
 #include <ngtcp2/ngtcp2.h>
 #include <string>
@@ -76,7 +77,7 @@ class CID final : public MemoryRetainer {
   SET_SELF_SIZE(CID)
 
   template <typename T>
-  using Map = std::unordered_map<const CID, T, CID::Hash>;
+  using Map = absl::flat_hash_map<CID, T, CID::Hash>;
 
   // A CID::Factory, as the name suggests, is used to create new CIDs.
   // Per https://datatracker.ietf.org/doc/draft-ietf-quic-load-balancers/, QUIC

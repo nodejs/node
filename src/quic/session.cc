@@ -199,7 +199,8 @@ uint64_t MaxDatagramPayload(uint64_t max_frame_size) {
   V(SendDatagram, sendDatagram, SIDE_EFFECT)                                   \
   V(LocalTransportParams, localTransportParams, NO_SIDE_EFFECT)                \
   V(RemoteTransportParams, remoteTransportParams, NO_SIDE_EFFECT)              \
-  V(ApplicationOptions, applicationOptions, NO_SIDE_EFFECT)
+  V(ApplicationOptions, applicationOptions, NO_SIDE_EFFECT)                    \
+  V(StartApplication, startApplication, SIDE_EFFECT)
 
 struct Session::State final {
 #define V(_, name, type) type name;
@@ -348,7 +349,7 @@ bool SetOption(Environment* env,
                const Local<String>& name) {
   Local<Value> value;
   PreferredAddress::Policy policy = PreferredAddress::Policy::USE_PREFERRED;
-  if (!object->Get(env->context(), name).ToLocal(&value) ||
+  if (!GetOwnOption(env, object, name).ToLocal(&value) ||
       !PreferredAddress::tryGetPolicy(env, value).To(&policy)) {
     return false;
   }
@@ -363,7 +364,7 @@ bool SetOption(Environment* env,
                const Local<String>& name) {
   Local<Value> value;
   TLSContext::Options opts;
-  if (!object->Get(env->context(), name).ToLocal(&value) ||
+  if (!GetOwnOption(env, object, name).ToLocal(&value) ||
       !TLSContext::Options::From(env, value).To(&opts)) {
     return false;
   }
@@ -378,7 +379,7 @@ bool SetOption(Environment* env,
                const Local<String>& name) {
   Local<Value> value;
   TransportParams::Options opts;
-  if (!object->Get(env->context(), name).ToLocal(&value) ||
+  if (!GetOwnOption(env, object, name).ToLocal(&value) ||
       !TransportParams::Options::From(env, value).To(&opts)) {
     return false;
   }
@@ -392,7 +393,7 @@ bool SetOption(Environment* env,
                const Local<Object>& object,
                const Local<String>& name) {
   Local<Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     ngtcp2_cc_algo algo;
     if (value->IsString()) {
@@ -435,7 +436,7 @@ bool SetOption(Environment* env,
                const Local<Object>& object,
                const Local<String>& name) {
   Local<Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     if (!value->IsUint32()) {
       Utf8Value nameStr(env->isolate(), name);
@@ -623,7 +624,8 @@ Maybe<Session::Options> Session::Options::From(Environment* env,
       !SET(keep_alive_timeout) || !SET(max_stream_window) || !SET(max_window) ||
       !SET(max_payload_size) || !SET(unacknowledged_packet_threshold) ||
       !SET(cc_algorithm) || !SET(draining_period_multiplier) ||
-      !SET(max_datagram_send_attempts) || !SET(stream_idle_timeout)) {
+      !SET(max_datagram_send_attempts) || !SET(stream_idle_timeout) ||
+      !SET(auto_start)) {
     return Nothing<Options>();
   }
 
@@ -655,9 +657,16 @@ Maybe<Session::Options> Session::Options::From(Environment* env,
   // Parse the datagram drop policy from a string option.
   {
     Local<Value> policy_val;
-    if (params->Get(env->context(), state.datagram_drop_policy_string())
-            .ToLocal(&policy_val) &&
-        !policy_val->IsUndefined()) {
+    if (!GetOwnOption(env, params, state.datagram_drop_policy_string())
+             .ToLocal(&policy_val)) {
+      return Nothing<Options>();
+    }
+    if (!policy_val->IsUndefined()) {
+      if (!policy_val->IsString()) {
+        THROW_ERR_INVALID_ARG_TYPE(
+            env, "The datagramDropPolicy option must be a string");
+        return Nothing<Options>();
+      }
       Utf8Value policy_str(env->isolate(), policy_val);
       if (strcmp(*policy_str, "drop-newest") == 0) {
         options.datagram_drop_policy = DatagramDropPolicy::DROP_NEWEST;
@@ -670,47 +679,56 @@ Maybe<Session::Options> Session::Options::From(Environment* env,
   // These are used if the negotiated ALPN selects Http3ApplicationImpl.
   {
     Local<Value> app_val;
-    if (params->Get(env->context(), state.application_string())
-            .ToLocal(&app_val) &&
-        !app_val->IsUndefined()) {
-      if (!Application_Options::From(env, app_val)
-               .To(&options.application_options)) {
-        return Nothing<Options>();
-      }
+    if (!GetOwnOption(env, params, state.application_string())
+             .ToLocal(&app_val)) {
+      return Nothing<Options>();
+    }
+    if (!app_val->IsUndefined() && !Application_Options::From(env, app_val)
+                                        .To(&options.application_options)) {
+      return Nothing<Options>();
     }
   }
 
   // Parse the SNI map from the tls options.
   {
     Local<Value> tls_val;
-    if (params->Get(env->context(), state.tls_options_string())
-            .ToLocal(&tls_val) &&
-        tls_val->IsObject()) {
-      Local<Value> sni_val;
-      if (tls_val.As<Object>()
-              ->Get(env->context(), state.sni_string())
-              .ToLocal(&sni_val) &&
-          sni_val->IsObject()) {
-        auto sni_obj = sni_val.As<Object>();
-        Local<Array> hostnames;
-        if (sni_obj->GetOwnPropertyNames(env->context()).ToLocal(&hostnames)) {
-          for (uint32_t i = 0; i < hostnames->Length(); i++) {
-            Local<Value> key;
-            Local<Value> entry_val;
-            if (!hostnames->Get(env->context(), i).ToLocal(&key) ||
-                !key->IsString() ||
-                !sni_obj->Get(env->context(), key).ToLocal(&entry_val)) {
-              continue;
-            }
-            Utf8Value hostname(env->isolate(), key);
-            auto entry_options = TLSContext::Options::From(env, entry_val);
-            if (entry_options.IsNothing()) {
-              return Nothing<Options>();
-            }
-            options.sni[std::string(*hostname, hostname.length())] =
-                entry_options.FromJust();
-          }
+    if (!GetOwnOption(env, params, state.tls_options_string())
+             .ToLocal(&tls_val)) {
+      return Nothing<Options>();
+    }
+    Local<Value> sni_val;
+    if (tls_val->IsObject() &&
+        !GetOwnOption(env, tls_val.As<Object>(), state.sni_string())
+             .ToLocal(&sni_val)) {
+      return Nothing<Options>();
+    }
+    if (!sni_val.IsEmpty() && sni_val->IsObject()) {
+      auto sni_obj = sni_val.As<Object>();
+      Local<Array> hostnames;
+      if (!GetOwnOptionNames(env, sni_obj).ToLocal(&hostnames)) {
+        return Nothing<Options>();
+      }
+      for (uint32_t i = 0; i < hostnames->Length(); i++) {
+        // hostnames is a fresh array of strings (GetOwnOptionNames converts
+        // every key), so neither Get(), the lookup, nor the UTF-8 conversion
+        // below can run user code.
+        Local<Value> key_val;
+        Local<Value> entry_val;
+        if (!hostnames->Get(env->context(), i).ToLocal(&key_val)) {
+          return Nothing<Options>();
         }
+        DCHECK(key_val->IsString());
+        Local<String> key = key_val.As<String>();
+        if (!GetOwnOption(env, sni_obj, key).ToLocal(&entry_val)) {
+          return Nothing<Options>();
+        }
+        Utf8Value hostname(env->isolate(), key);
+        auto entry_options = TLSContext::Options::From(env, entry_val);
+        if (entry_options.IsNothing()) {
+          return Nothing<Options>();
+        }
+        options.sni[std::string(*hostname, hostname.length())] =
+            entry_options.FromJust();
       }
     }
   }
@@ -720,8 +738,10 @@ Maybe<Session::Options> Session::Options::From(Environment* env,
 
   // Parse the optional NEW_TOKEN for address validation on reconnection.
   Local<Value> token_val;
-  if (params->Get(env->context(), state.token_string()).ToLocal(&token_val) &&
-      token_val->IsArrayBufferView()) {
+  if (!GetOwnOption(env, params, state.token_string()).ToLocal(&token_val)) {
+    return Nothing<Options>();
+  }
+  if (token_val->IsArrayBufferView()) {
     Store token_store;
     if (Store::From(token_val.As<ArrayBufferView>()).To(&token_store)) {
       options.token = std::move(token_store);
@@ -817,6 +837,10 @@ struct Session::Impl final : public MemoryRetainer {
   // and the stream/datagram data is included in the 0-RTT flight.
   bool handshake_deferred_ = false;
 
+  // Set for a client that offers early data. Whatever it sends before its
+  // handshake completes goes out as 0-RTT.
+  bool offers_early_data_ = false;
+
   Stats* stats() { return static_cast<Stats*>(stats_slot_.ptr); }
   const Stats* stats() const {
     return static_cast<const Stats*>(stats_slot_.ptr);
@@ -879,7 +903,12 @@ struct Session::Impl final : public MemoryRetainer {
     if (stats_slot_) GetSessionStatsArena(binding).ReleaseSlot(stats_slot_);
     if (state_slot_) GetSessionStateArena(binding).ReleaseSlot(state_slot_);
 
-    endpoint->RemoveSession(config_.scid, remote_address_);
+    // A server session destroyed before its handshake completed is no
+    // longer counted as handshaking.
+    endpoint->ServerHandshakeEnded(session_);
+    endpoint->UncountSessionForHost(session_, config_.remote_address);
+
+    endpoint->RemoveSession(config_.scid);
   }
 
   void MemoryInfo(MemoryTracker* tracker) const override {
@@ -935,11 +964,10 @@ struct Session::Impl final : public MemoryRetainer {
     }
     auto options = args[options_index].As<Object>();
     auto& state = BindingData::Get(env);
-    auto context = env->context();
 
     // code: bigint (optional)
     Local<Value> code_val;
-    if (!options->Get(context, state.code_string()).ToLocal(&code_val)) {
+    if (!GetOwnOption(env, options, state.code_string()).ToLocal(&code_val)) {
       return false;
     }
     if (code_val->IsUndefined()) return true;
@@ -962,7 +990,7 @@ struct Session::Impl final : public MemoryRetainer {
 
     // type: string (optional, default 'transport')
     Local<Value> type_val;
-    if (!options->Get(context, state.type_string()).ToLocal(&type_val)) {
+    if (!GetOwnOption(env, options, state.type_string()).ToLocal(&type_val)) {
       return false;
     }
     bool is_application = false;
@@ -979,10 +1007,15 @@ struct Session::Impl final : public MemoryRetainer {
     // reason: string (optional)
     std::string reason;
     Local<Value> reason_val;
-    if (!options->Get(context, state.reason_string()).ToLocal(&reason_val)) {
+    if (!GetOwnOption(env, options, state.reason_string())
+             .ToLocal(&reason_val)) {
       return false;
     }
     if (!reason_val->IsUndefined()) {
+      if (!reason_val->IsString()) {
+        THROW_ERR_INVALID_ARG_TYPE(env, "options.reason must be a string");
+        return false;
+      }
       Utf8Value reason_str(env->isolate(), reason_val);
       reason = std::string(*reason_str, reason_str.length());
     }
@@ -997,16 +1030,11 @@ struct Session::Impl final : public MemoryRetainer {
   }
 
   JS_METHOD(Destroy) {
-    auto env = Environment::GetCurrent(args);
     Session* session;
     ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
-    if (session->is_destroyed()) {
-      // At this layer, Destroy should only be called once. At the
-      // JavaScript layer calling destroy() multiple times should be
-      // an idempotent operation. Be sure to check for that there
-      // as we strictly enforce it here.
-      return THROW_ERR_INVALID_STATE(env, "Session is destroyed");
-    }
+    // The session can already have been destroyed from C++ while the
+    // JavaScript destroy() was running (see Session::EmitClose).
+    if (session->is_destroyed()) return;
     // args[0] is the optional close error options object.
     bool has_close_options = false;
     if (!MaybeSetCloseError(args, 0, session, &has_close_options)) return;
@@ -1261,6 +1289,25 @@ struct Session::Impl final : public MemoryRetainer {
     }
   }
 
+  JS_METHOD(StartApplication) {
+    auto env = Environment::GetCurrent(args);
+    Session* session;
+    ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
+    if (session->is_destroyed()) return args.GetReturnValue().Set(false);
+    CHECK(!session->has_application());
+    CHECK(args[0]->IsUint32());
+    auto type = static_cast<Application::Type>(args[0].As<Uint32>()->Value());
+    Application_Options options = Application_Options::kDefault;
+    if (!args[1]->IsUndefined() &&
+        !Application_Options::From(env, args[1]).To(&options)) {
+      return;
+    }
+    session->SetApplication(type == Application::Type::HTTP3
+                                ? CreateHttp3Application(session, options)
+                                : CreateDefaultApplication(session, options));
+    args.GetReturnValue().Set(!session->flags_.application_start_failed);
+  }
+
   JS_METHOD(ApplicationOptions) {
     auto env = Environment::GetCurrent(args);
     Session* session;
@@ -1268,10 +1315,9 @@ struct Session::Impl final : public MemoryRetainer {
 
     Local<Object> obj;
     if (!session->has_application()) {
-      // The application has not yet been selected (ALPN negotiation is not
-      // yet complete on the server) or the session has been destroyed. In
-      // either case, the application options are not available.
-      return args.GetReturnValue().SetUndefined();
+      // No application has been installed yet, or the session has been
+      // destroyed, so there are no application options.
+      return args.GetReturnValue().SetNull();
     }
     auto& options = session->application().options();
     if (options.ToObject(env).ToLocal(&obj)) {
@@ -1376,8 +1422,11 @@ struct Session::Impl final : public MemoryRetainer {
                                        void* user_data,
                                        void* stream_user_data) {
     NGTCP2_CALLBACK_SCOPE(session)
-    if (auto* stream = Stream::From(stream_user_data)) {
-      session->application().ExtendMaxStreamData(stream, max_data);
+    // Pin the stream: the application emits drain, and JavaScript run from
+    // there can destroy the stream (the session's map holds its only strong
+    // reference).
+    if (BaseObjectPtr<Stream> stream{Stream::From(stream_user_data)}) {
+      session->application().ExtendMaxStreamData(stream.get(), max_data);
     }
     return NGTCP2_SUCCESS;
   }
@@ -1479,6 +1528,11 @@ struct Session::Impl final : public MemoryRetainer {
 
     if (level != NGTCP2_ENCRYPTION_LEVEL_1RTT) return NGTCP2_SUCCESS;
 
+    // A client that hasn't started its session yet can still start one
+    // until the handshake completes, see SetApplication().
+    session->keys_ready_ = true;
+    if (!session->impl_->application_) return NGTCP2_SUCCESS;
+
     // If the application was already started via on_receive_tx_key
     // (0-RTT path), this is a no-op.
     if (session->application().is_started()) return NGTCP2_SUCCESS;
@@ -1538,6 +1592,11 @@ struct Session::Impl final : public MemoryRetainer {
     // application for processing. If it ends up being a user stream, the
     // application will handle creating the Stream handle and passing that off
     // to the JavaScript side.
+    //
+    // Stream data can't arrive before the application is installed: servers
+    // install it before resuming the handshake, and ngtcp2 only processes a
+    // client's 1-RTT packets after the handshake completes, which requires it.
+    DCHECK(session->has_application());
     if (!session->application().ReceiveStreamData(
             stream_id, data, datalen, data_flags, stream_user_data)) {
       return NGTCP2_ERR_CALLBACK_FAILURE;
@@ -1629,6 +1688,8 @@ struct Session::Impl final : public MemoryRetainer {
 
   static int on_stream_open(ngtcp2_conn* conn, stream_id id, void* user_data) {
     NGTCP2_CALLBACK_SCOPE(session)
+    // As in on_receive_stream_data, peer streams can't precede the application.
+    DCHECK(session->has_application());
     if (!session->application().ReceiveStreamOpen(id)) {
       return NGTCP2_ERR_CALLBACK_FAILURE;
     }
@@ -1642,10 +1703,11 @@ struct Session::Impl final : public MemoryRetainer {
                              void* user_data,
                              void* stream_user_data) {
     NGTCP2_CALLBACK_SCOPE(session)
-    auto* stream = Stream::From(stream_user_data);
-    if (stream == nullptr) return NGTCP2_SUCCESS;
+    // Pinned for the same reason as in on_extend_max_stream_data.
+    BaseObjectPtr<Stream> stream{Stream::From(stream_user_data)};
+    if (!stream) return NGTCP2_SUCCESS;
     session->application().ReceiveStreamReset(
-        stream, final_size, QuicError::ForApplication(app_error_code));
+        stream.get(), final_size, QuicError::ForApplication(app_error_code));
     return NGTCP2_SUCCESS;
   }
 
@@ -1655,10 +1717,10 @@ struct Session::Impl final : public MemoryRetainer {
                                             void* user_data,
                                             void* stream_user_data) {
     NGTCP2_CALLBACK_SCOPE(session)
-    auto* stream = Stream::From(stream_user_data);
-    if (stream == nullptr) return NGTCP2_SUCCESS;
+    BaseObjectPtr<Stream> stream{Stream::From(stream_user_data)};
+    if (!stream) return NGTCP2_SUCCESS;
     session->application().ReceiveStreamStopSending(
-        stream, QuicError::ForApplication(app_error_code));
+        stream.get(), QuicError::ForApplication(app_error_code));
     return NGTCP2_SUCCESS;
   }
 
@@ -1823,8 +1885,38 @@ Session::SendPendingDataScope::~SendPendingDataScope() {
   Debug(
       session.get(), "Send Scope Depth %zu", session->impl_->send_scope_depth_);
   if (--session->impl_->send_scope_depth_ == 0 &&
-      session->impl_->application_ && !session->impl_->handshake_deferred_) {
+      !session->impl_->handshake_deferred_) {
     session->SendPendingData();
+  }
+}
+
+Session::DeferDestroyScope::DeferDestroyScope(Session* session)
+    : session(session) {
+  CHECK_LT(session->defer_destroy_depth_, 255);
+  ++session->defer_destroy_depth_;
+}
+
+Session::DeferDestroyScope::~DeferDestroyScope() {
+  DCHECK_GE(session->defer_destroy_depth_, 1);
+  --session->defer_destroy_depth_;
+  session->RunDeferredActions();
+}
+
+bool Session::in_deferral_scope() const {
+  return flags_.in_ngtcp2_callback_scope || flags_.in_nghttp3_callback_scope ||
+         defer_destroy_depth_ > 0;
+}
+
+void Session::RunDeferredActions() {
+  if (in_deferral_scope()) return;
+  if (flags_.connection_close_deferred) {
+    flags_.connection_close_deferred = 0;
+    // A deferred destroy only marks the session; Impl is still alive here.
+    if (impl_) SendConnectionCloseNow();
+  }
+  if (flags_.destroy_deferred) {
+    flags_.destroy_deferred = 0;
+    Destroy();
   }
 }
 
@@ -1971,6 +2063,27 @@ ssize_t Session::TryWritePendingDatagram(PathStorage* path,
 // and make sure to test thoroughly. When in doubt... don't change it.
 void Session::SendPendingData() {
   DCHECK(!is_destroyed());
+  if (flags_.in_send_pending_data) {
+    // Re-entered from JavaScript called by the loop below, possibly while
+    // ngtcp2 is in the middle of building a packet. Let the outer call make
+    // another pass instead.
+    flags_.send_pending_again = 1;
+    return;
+  }
+  BaseObjectPtr<Session> self(this);
+  // ngtcp2 can call into JavaScript (qlog) from inside its write functions,
+  // and the loop keeps using Impl-owned state after each of them.
+  DeferDestroyScope defer_destroy(this);
+  do {
+    flags_.send_pending_again = 0;
+    flags_.in_send_pending_data = 1;
+    SendPendingDataPass();
+    flags_.in_send_pending_data = 0;
+  } while (flags_.send_pending_again && !is_destroyed());
+}
+
+void Session::SendPendingDataPass() {
+  DCHECK(!is_destroyed());
   // Pin the session for the duration of this method. The session is detached
   // from JS ownership (SessionManager holds the sole BaseObjectPtr<Session>)
   // and the synchronous JS callbacks below (StreamCommit, StreamDataBlocked,
@@ -2023,7 +2136,11 @@ void Session::SendPendingData() {
     // Get a strong pointer to protect against potential destruction during
     // updating the time and data stats.
     BaseObjectPtr<Session> s(this);
-    s->UpdatePacketTxTime();
+    // Don't start packet pacing for early data, it should be sent immediately:
+    if (!s->impl_->offers_early_data_ ||
+        ngtcp2_conn_get_handshake_completed(*s)) {
+      s->UpdatePacketTxTime();
+    }
     s->UpdateTimer();
     s->UpdateDataStats();
   });
@@ -2080,7 +2197,7 @@ void Session::SendPendingData() {
     stream_data.fin = false;
     stream_data.stream.reset();
 
-    if (application().GetStreamData(&stream_data) < 0) {
+    if (impl_->application_ && application().GetStreamData(&stream_data) < 0) {
       Debug(this, "Application failed to get stream data");
       SetLastError(QuicError::ForNgtcp2Error(NGTCP2_ERR_INTERNAL));
       closed = true;
@@ -2346,7 +2463,7 @@ Session::Session(Endpoint* endpoint,
   // For clients, select the Application immediately - the ALPN is
   // known upfront from the options. For servers, application_ stays
   // null until the ClientHello names a protocol.
-  if (config.side == Side::CLIENT) {
+  if (config.side == Side::CLIENT && config.options.auto_start) {
     InstallApplicationForAlpn(DecodeAlpn(config.options.tls_options.alpn));
   }
 
@@ -2358,6 +2475,7 @@ Session::Session(Endpoint* endpoint,
   if (config.side == Side::CLIENT && session_ticket.has_value() &&
       config.options.tls_options.enable_early_data) {
     impl_->handshake_deferred_ = true;
+    impl_->offers_early_data_ = true;
   }
 
   if (config.options.keep_alive_timeout > 0) {
@@ -2512,14 +2630,9 @@ void Session::Close(CloseMethod method) {
       }
       impl_->state()->graceful_close = 1;
 
-      // application_ may be null for server sessions if close() is called
-      // before the TLS handshake selects the ALPN. Without an application
-      // we cannot do a graceful shutdown (GOAWAY, CONNECTION_CLOSE etc.),
-      // so fall through to a silent close.
-      if (!impl_->application_) {
-        impl_->state()->silent_close = 1;
-        return FinishClose();
-      }
+      // Only a started session can close gracefully, as the shutdown is defined
+      // by its application protocol.
+      DCHECK(has_application());
 
       // The SendPendingDataScope ensures that the GOAWAY packet queued
       // by BeginShutdown is actually sent. Without it, the GOAWAY sits
@@ -2595,13 +2708,15 @@ void Session::FinishClose() {
   }
   if (is_destroyed()) return;
 
-  // Clear pending stream queues.
-  while (!impl_->pending_bidi_stream_queue_.IsEmpty()) {
+  // Clear pending stream queues. Rejecting destroys the stream, which calls
+  // into JavaScript that can destroy the session.
+  while (!is_destroyed() && !impl_->pending_bidi_stream_queue_.IsEmpty()) {
     impl_->pending_bidi_stream_queue_.PopFront()->reject(impl_->last_error_);
   }
-  while (!impl_->pending_uni_stream_queue_.IsEmpty()) {
+  while (!is_destroyed() && !impl_->pending_uni_stream_queue_.IsEmpty()) {
     impl_->pending_uni_stream_queue_.PopFront()->reject(impl_->last_error_);
   }
+  if (is_destroyed()) return;
 
   // Send final application-level shutdown and CONNECTION_CLOSE
   // unless this is a silent close.
@@ -2636,7 +2751,7 @@ void Session::Destroy() {
   // destroy impl_ now because the callback is executing methods on
   // objects owned by impl_ (e.g., the Application). Defer the
   // destruction until the scope exits.
-  if (flags_.in_ngtcp2_callback_scope || flags_.in_nghttp3_callback_scope) {
+  if (in_deferral_scope()) {
     Debug(this, "Session destroy deferred (in callback scope)");
     flags_.destroy_deferred = true;
     return;
@@ -2722,6 +2837,20 @@ void Session::SetEarlyRemoteTransportParams(std::span<const uint8_t> params) {
       *this, params.data(), params.size()));
 }
 
+bool Session::RequireApplication() {
+  if (is_destroyed()) return false;
+  if (has_application()) return !flags_.application_start_failed;
+  // Nothing can use a connection that no session was started on, so it is
+  // closed. Inside an ngtcp2 callback, returning false fails that callback
+  // instead, and AfterNgtcp2Read() then closes with the error recorded here.
+  Debug(this, "No application started");
+  flags_.application_missing = 1;
+  SetLastError(QuicError::ForTransport(is_server() ? NGTCP2_CONNECTION_REFUSED
+                                                   : NGTCP2_APPLICATION_ERROR));
+  if (!flags_.in_ngtcp2_callback_scope) Close();
+  return false;
+}
+
 void Session::SetApplication(std::unique_ptr<Application> app) {
   DCHECK(!impl_->application_);
   impl_->state()->application_type = static_cast<uint8_t>(app->type());
@@ -2734,12 +2863,21 @@ void Session::SetApplication(std::unique_ptr<Application> app) {
                                : StreamCallbacksSupportState::UNSUPPORTED);
   // Surface the application's "no error" and "internal error" codes via
   // session state so that JS-side code (e.g. the stream writer's fail()
-  // path) can resolve the right wire code for the negotiated ALPN
+  // path) can resolve the right wire code for the installed application
   // without duplicating the per-application table.
   impl_->state()->no_error_code = app->GetNoErrorCode();
   impl_->state()->internal_error_code = app->GetInternalErrorCode();
   impl_->state()->request_rejected_code = app->GetRequestRejectedCode();
   impl_->application_ = std::move(app);
+
+  // A client can start its session after its keys were installed (from JS
+  // run when the handshake completes), in which case the key callbacks that
+  // would start the Application have already run, so we have to retrigger
+  // app.start() here:
+  if (keys_ready_ && !application().Start()) {
+    Debug(this, "Application start failed");
+    flags_.application_start_failed = 1;
+  }
 }
 
 const SocketAddress& Session::remote_address() const {
@@ -2948,15 +3086,16 @@ bool Session::AfterNgtcp2Read(int err) {
         if (is_destroyed()) return true;
 
         // The ClientHello has been processed: SNI and ALPN are selected and
-        // the Application is installed, but the handshake is stopped short
-        // of ticket decryption, so no early data exists yet. Surface the
-        // session, then let the handshake run on. The guard makes this fire
-        // exactly once, on whichever packet completed the ClientHello, so a
-        // ClientHello split across datagrams is handled correctly.
+        // the Application is installed (unless JS is to start one), but the
+        // handshake is stopped short of ticket decryption, so no early data
+        // exists yet. Surface the session, then let the handshake run on. The
+        // guard makes this fire exactly once, on whichever packet completed
+        // the ClientHello, so a ClientHello split across datagrams is handled
+        // correctly.
         if (is_server() && tls_session().early_selection() ==
                                TLSSession::EarlySelection::kSelected) {
           endpoint().EmitNewSession(BaseObjectPtr<Session>(this));
-          if (!is_destroyed()) ResumeHandshake();
+          if (has_application()) ResumeHandshake();
         }
       }
       return true;
@@ -3040,6 +3179,17 @@ bool Session::AfterNgtcp2Read(int err) {
       }
       return false;
     }
+    case NGTCP2_ERR_CALLBACK_FAILURE: {
+      Debug(this, "Receiving packet failed: Callback failure");
+      if (!is_destroyed()) [[likely]] {
+        if (!flags_.application_missing &&
+            impl_->last_error_.type() != QuicError::Type::APPLICATION) {
+          SetLastError(QuicError::ForNgtcp2Error(err));
+        }
+        Close();
+      }
+      return false;
+    }
   }
 
   // Shouldn't happen but just in case... handle other unknown errors
@@ -3048,7 +3198,10 @@ bool Session::AfterNgtcp2Read(int err) {
         "Unexpected error %d while receiving packet",
         err);
   if (!is_destroyed()) {
-    SetLastError(QuicError::ForNgtcp2Error(err));
+    // RequireApplication() has already recorded why its callback failed.
+    if (!flags_.application_missing) {
+      SetLastError(QuicError::ForNgtcp2Error(err));
+    }
     Close();
   }
   return false;
@@ -3084,9 +3237,12 @@ void Session::SendBatch(Packet::Ptr* packets,
       Endpoint* target = mgr.FindEndpointForAddress(local_addr);
       if (target != nullptr && target != &endpoint()) {
         SocketAddress remote_addr(paths[i].path.remote.addr);
-        packets[i]->Redirect(static_cast<Packet::Listener*>(target),
-                             remote_addr);
-        target->Send(std::move(packets[i]));
+        // The packet must come from the sending endpoint's pool; see
+        // Endpoint::AdoptPacket.
+        if (auto adopted = target->AdoptPacket(*packets[i], remote_addr)) {
+          target->Send(std::move(adopted));
+        }
+        packets[i].reset();
         redirected = true;
       }
     }
@@ -3096,7 +3252,9 @@ void Session::SendBatch(Packet::Ptr* packets,
     }
   }
 
-  if (primary_count == 0) return;
+  // A failed send on a redirect target destroys that endpoint, which calls
+  // into JavaScript that may in turn destroy this session.
+  if (primary_count == 0 || is_destroyed()) return;
 
   // Use batched send for the primary endpoint.
   if (flags_.prefer_try_send) {
@@ -3111,13 +3269,11 @@ void Session::SendBatch(Packet::Ptr* packets,
 
 void Session::FlushPendingData() {
   DCHECK(!is_destroyed());
-  if (impl_->application_) {
-    // Prefer synchronous sends during the deferred flush to avoid the
-    // one-tick latency of async uv_udp_send from the uv_check callback.
-    flags_.prefer_try_send = true;
-    SendPendingData();
-    flags_.prefer_try_send = false;
-  }
+  // Prefer synchronous sends during the deferred flush to avoid the
+  // one-tick latency of async uv_udp_send from the uv_check callback.
+  flags_.prefer_try_send = true;
+  SendPendingData();
+  flags_.prefer_try_send = false;
 }
 
 void Session::Send(Packet::Ptr packet) {
@@ -3164,16 +3320,16 @@ void Session::Send(Packet::Ptr packet, const PathStorage& path) {
     auto& mgr = BindingData::Get(env()).session_manager();
     Endpoint* target = mgr.FindEndpointForAddress(local_addr);
     if (target != nullptr && target != &endpoint()) {
-      // Redirect the packet to the target endpoint. This updates the
-      // listener (for pending_callbacks accounting in the ArenaPool
-      // completion callback) and the destination address.
+      // Send through the target endpoint. The packet is copied into the
+      // target's pool; see Endpoint::AdoptPacket.
       SocketAddress remote_addr(path.path.remote.addr);
-      packet->Redirect(static_cast<Packet::Listener*>(target), remote_addr);
       if (can_send_packets()) [[likely]] {
         Debug(this,
               "Sending via non-primary endpoint for path %s",
               local_addr.ToString());
-        target->Send(std::move(packet));
+        if (auto adopted = target->AdoptPacket(*packet, remote_addr)) {
+          target->Send(std::move(adopted));
+        }
       }
       return;
     }
@@ -3229,14 +3385,16 @@ datagram_id Session::SendDatagram(Store&& data) {
   if (max_pending > 0 && impl_->pending_datagrams_.size() >= max_pending) {
     auto drop_policy = impl_->config_.options.datagram_drop_policy;
     if (drop_policy == DatagramDropPolicy::DROP_OLDEST) {
-      auto& oldest = impl_->pending_datagrams_.front();
+      // Remove it before reporting: the status callback can call
+      // sendDatagram() again, which must see the updated queue.
+      datagram_id oldest_id = impl_->pending_datagrams_.front().id;
+      impl_->pending_datagrams_.pop_front();
       Debug(this,
             "Datagram queue full, dropping oldest datagram %" PRIu64,
-            oldest.id);
-      DatagramStatus(oldest.id, DatagramStatus::ABANDONED);
+            oldest_id);
+      DatagramStatus(oldest_id, DatagramStatus::ABANDONED);
       if (is_destroyed()) [[unlikely]]
         return 0;
-      impl_->pending_datagrams_.pop_front();
     } else {
       // DROP_NEWEST: reject the incoming datagram.
       Debug(
@@ -3457,7 +3615,7 @@ void Session::RemoveStream(stream_id id) {
   if (impl_->state()->closing && impl_->state()->graceful_close &&
       impl_->streams_.size() == 0) {
     FinishClose();
-    CHECK(is_destroyed());
+    DCHECK(is_destroyed());
   }
 }
 
@@ -3612,6 +3770,7 @@ void Session::ExtendMaxData(uint64_t max_data) {
 }
 
 void Session::Consume(stream_id id, size_t len) {
+  if (is_destroyed()) return;
   ExtendStreamOffset(id, len);
   ExtendOffset(len);
 }
@@ -3727,7 +3886,11 @@ void Session::CheckStreamIdleTimeout(uint64_t now) {
   auto all_streams = streams();
 
   for (const auto& [id, stream] : all_streams) {
-    if (!stream) continue;
+    // Destroying a stream below calls into JavaScript, which can destroy the
+    // session. This runs from the timer, outside any callback scope, so that
+    // takes effect immediately.
+    if (is_destroyed()) return;
+    if (!stream || stream->is_destroyed()) continue;
 
     // Only check peer-initiated streams. Locally-initiated streams
     // that haven't been written to are the application's concern.
@@ -3745,7 +3908,9 @@ void Session::CheckStreamIdleTimeout(uint64_t now) {
       auto error =
           QuicError::ForNgtcp2Error(NGTCP2_ERR_PROTO, "stream idle timeout");
       ShutdownStream(id, error);
+      if (is_destroyed()) return;
       stream->Destroy(error);
+      if (is_destroyed()) return;
       STAT_INCREMENT(Stats, streams_idle_timed_out);
     }
   }
@@ -3759,6 +3924,24 @@ void Session::SendConnectionClose() {
   // must still be sent to the endpoint.
   if (is_destroyed()) return;
 
+  // ngtcp2_conn_write_connection_close must not be called from inside an
+  // ngtcp2 callback or while another write is in progress (a DeferDestroyScope
+  // covers those). Write it as soon as that is allowed again.
+  if (in_deferral_scope()) {
+    flags_.connection_close_deferred = 1;
+    return;
+  }
+  SendConnectionCloseNow();
+}
+
+void Session::SendConnectionCloseNow() {
+  DCHECK(impl_);
+  DCHECK(!in_deferral_scope());
+  // ngtcp2 can emit qlog (JavaScript) from inside the write below.
+  DeferDestroyScope defer_destroy(this);
+  Endpoint* endpoint = impl_->endpoint_.get();
+  if (endpoint == nullptr) return;
+
   Debug(this, "Sending connection close packet to peer");
 
   auto ErrorAndSilentClose = [&] {
@@ -3769,11 +3952,12 @@ void Session::SendConnectionClose() {
 
   if (is_server()) {
     if (auto packet = Packet::CreateConnectionClosePacket(
-            endpoint(), impl_->remote_address_, *this, impl_->last_error_))
+            *endpoint, impl_->remote_address_, *this, impl_->last_error_))
         [[likely]] {
       // Send directly to endpoint, bypassing Session::Send which
       // would drop the packet because we're now in the closing period.
-      return endpoint().Send(std::move(packet));
+      return endpoint->Send(std::move(packet),
+                            Endpoint::SendPolicy::ALLOW_WHILE_CLOSING);
     }
 
     // If we are unable to create a connection close packet then
@@ -3785,9 +3969,9 @@ void Session::SendConnectionClose() {
     return ErrorAndSilentClose();
   }
 
-  auto packet = endpoint().CreatePacket(impl_->remote_address_,
-                                        kDefaultMaxPacketLength,
-                                        "immediate connection close (client)");
+  auto packet = endpoint->CreatePacket(impl_->remote_address_,
+                                       kDefaultMaxPacketLength,
+                                       "immediate connection close (client)");
   if (!packet) [[unlikely]] {
     return ErrorAndSilentClose();
   }
@@ -3805,12 +3989,12 @@ void Session::SendConnectionClose() {
   packet->Truncate(nwrite);
   // Send directly to endpoint — ngtcp2 has entered the closing period
   // at this point, so Session::Send() would drop the packet.
-  return endpoint().Send(std::move(packet));
+  return endpoint->Send(std::move(packet),
+                        Endpoint::SendPolicy::ALLOW_WHILE_CLOSING);
 }
 
 void Session::OnTimeout() {
   if (is_destroyed()) return;
-  if (!impl_->application_) return;
   // Hold a strong reference to prevent the Session from being freed during
   // re-entrant calls. SendPendingData's scope guard calls UpdateTimer(),
   // which can synchronously re-enter OnTimeout() when the timer has already
@@ -3978,14 +4162,21 @@ bool Session::HandshakeCompleted() {
   // tell ngtcp2 so it can retransmit the data as 1-RTT.
   // The status of early data will only be rejected if an
   // attempt was actually made to send early data.
-  if (!is_server() && tls_session().early_data_was_rejected())
+  if (!is_server() && tls_session().early_data_was_rejected()) {
     ngtcp2_conn_tls_early_data_rejected(*this);
+    // Rejecting early data destroys the 0-RTT streams and emits to
+    // JavaScript, which may have destroyed (deferred) the session.
+    if (is_destroyed()) return true;
+  }
 
   // When in a server session, handshake completed == handshake confirmed.
   if (is_server()) {
     HandshakeConfirmed();
 
     auto& ep = endpoint();
+    ep.ServerHandshakeEnded(this);
+    // Completing the handshake validates the client's address.
+    ep.CountSessionForHost(this);
 
     if (!ep.is_closed() && !ep.is_closing()) {
       auto token = ep.GenerateNewToken(version(), impl_->remote_address_);
@@ -4000,6 +4191,10 @@ bool Session::HandshakeCompleted() {
   }
 
   EmitHandshakeComplete();
+
+  // The handshake is complete and session.opened has resolved, with its
+  // microtasks run, so the session needs its Application now.
+  if (!RequireApplication()) return false;
 
   return true;
 }
@@ -4051,8 +4246,7 @@ CID Session::new_cid(size_t len) const {
 }
 
 void Session::ProcessPendingBidiStreams() {
-  // It shouldn't be possible to get here if can_create_streams() is false.
-  DCHECK(can_create_streams());
+  DCHECK(!is_destroyed());
 
   stream_id id;
 
@@ -4084,8 +4278,7 @@ void Session::ProcessPendingBidiStreams() {
 }
 
 void Session::ProcessPendingUniStreams() {
-  // It shouldn't be possible to get here if can_create_streams() is false.
-  DCHECK(can_create_streams());
+  DCHECK(!is_destroyed());
 
   stream_id id;
 
@@ -4132,8 +4325,12 @@ void Session::EmitClose(const QuicError& error) {
   if (!ToV8ErrorValue(error).ToLocal(&err)) return;
   MakeCallback(BindingData::Get(env()).session_close_callback(), 1, &err);
 
-  // Importantly, the session instance itself should have been destroyed!
-  CHECK(is_destroyed());
+  // The JavaScript side normally destroys the handle from this callback. It
+  // does not when it is already inside destroy() (for instance close() was
+  // called first and destroy() is now destroying the streams, the last of
+  // which brought us here); destroy() then finishes its own teardown and
+  // calls the handle's destroy() afterwards, which is a no-op by then.
+  if (!is_destroyed()) Destroy();
 }
 
 void Session::set_max_datagram_size(uint16_t size) {
@@ -4543,11 +4740,17 @@ void Session::InitPerContext(Realm* realm, Local<Object> target) {
       static_cast<uint8_t>(Direction::BIDIRECTIONAL);
   static constexpr auto STREAM_DIRECTION_UNIDIRECTIONAL =
       static_cast<uint8_t>(Direction::UNIDIRECTIONAL);
+  static constexpr auto QUIC_APPLICATION_DEFAULT =
+      static_cast<uint8_t>(Application::Type::DEFAULT);
+  static constexpr auto QUIC_APPLICATION_HTTP3 =
+      static_cast<uint8_t>(Application::Type::HTTP3);
   static constexpr auto QUIC_PROTO_MAX = NGTCP2_PROTO_VER_MAX;
   static constexpr auto QUIC_PROTO_MIN = NGTCP2_PROTO_VER_MIN;
 
   NODE_DEFINE_CONSTANT(target, STREAM_DIRECTION_BIDIRECTIONAL);
   NODE_DEFINE_CONSTANT(target, STREAM_DIRECTION_UNIDIRECTIONAL);
+  NODE_DEFINE_CONSTANT(target, QUIC_APPLICATION_DEFAULT);
+  NODE_DEFINE_CONSTANT(target, QUIC_APPLICATION_HTTP3);
   NODE_DEFINE_CONSTANT(target, DEFAULT_MAX_HEADER_LIST_PAIRS);
   NODE_DEFINE_CONSTANT(target, DEFAULT_MAX_HEADER_LENGTH);
   NODE_DEFINE_CONSTANT(target, QUIC_PROTO_MAX);

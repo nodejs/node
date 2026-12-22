@@ -84,8 +84,12 @@ const CID CID::kInvalid{};
 // ============================================================================
 // CID::Hash
 
+// CIDs are chosen or influenced by the remote peer and are looked up
+// before a packet is authenticated, so they are hashed with a secret key.
+// An unkeyed hash would let a peer plant colliding entries and make every
+// lookup walk them.
 size_t CID::Hash::operator()(const CID& cid) const {
-  return HashBytes(cid.ptr_->data, cid.length());
+  return KeyedHashBytes(GetPerProcessHashKey(), cid.ptr_->data, cid.length());
 }
 
 // ============================================================================

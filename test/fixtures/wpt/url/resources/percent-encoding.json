@@ -51,5 +51,13 @@
     "output": {
       "utf-8": "%C3%A1|"
     }
+  },
+  "Code points that windows-1252 cannot encode become HTML character references in the query",
+  {
+    "input": "\u4F60\u597D",
+    "output": {
+      "utf-8": "%E4%BD%A0%E5%A5%BD",
+      "windows-1252": "%26%2320320%3B%26%2322909%3B"
+    }
   }
 ]

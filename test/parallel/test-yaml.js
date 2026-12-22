@@ -6,6 +6,9 @@
 // errors. The YAML syntax itself is covered by the tests of igname.
 
 const common = require('../common');
+if (!common.hasYAML) {
+  common.skip('missing YAML');
+}
 const assert = require('node:assert');
 const { parse } = require('node:formats/yaml');
 

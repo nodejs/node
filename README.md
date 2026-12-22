@@ -373,6 +373,8 @@ For information about the governance of the Node.js project, see
   **Jan Martin** <<jan.krems@gmail.com>> (he/him)
 * [IlyasShabi](https://github.com/IlyasShabi) -
   **Ilyas Shabi** <<ilyasshabi94@gmail.com>> (he/him)
+* [inoway46](https://github.com/inoway46) -
+  **Yuya Inoue** <<inoueyuya416@gmail.com>> (he/him)
 * [islandryu](https://github.com/islandryu) -
   **Ryuhei Shima** <<shimaryuhei@gmail.com>> (he/him)
 * [jakecastelli](https://github.com/jakecastelli) -
@@ -413,6 +415,8 @@ For information about the governance of the Node.js project, see
   **Matteo Collina** <<matteo.collina@gmail.com>> (he/him) - [Support me](https://github.com/sponsors/mcollina)
 * [meixg](https://github.com/meixg) -
   **Xuguang Mei** <<meixuguang@gmail.com>> (he/him)
+* [mertcanaltin](https://github.com/mertcanaltin) -
+  **Mert Can Altin** <<mertgold60@gmail.com>> (he/him) - [Support me](https://github.com/sponsors/mertcanaltin)
 * [MikeMcC399](https://github.com/MikeMcC399) -
   **Mike McCready** <<66998419+MikeMcC399@users.noreply.github.com>> (he/him)
 * [MoLow](https://github.com/MoLow) -
@@ -921,6 +925,8 @@ releases on a rotation basis as outlined in the
 * [Platformatic](https://platformatic.dev/)
   * [mcollina](https://github.com/mcollina) - OpenJS Slack handle: `mcollina`
     **Matteo Collina** <<matteo.collina@gmail.com>> (he/him)
+  * [aduh95](https://github.com/aduh95) - OpenJS Slack handle: `aduh95`
+    **Antoine du Hamel** <<duhamelantoine1995@gmail.com>> (he/him)
 * [Red Hat](https://redhat.com) / [IBM](https://ibm.com)
   * [BethGriggs](https://github.com/BethGriggs) -
     **Beth Griggs** <<bethanyngriggs@gmail.com>> (she/her)

@@ -515,9 +515,6 @@ Mac::Mac(Environment* env,
   MakeWeak();
 }
 #elif defined(OPENSSL_IS_BORINGSSL)
-Mac::Mac(Environment* env, Local<Object> wrap) : BaseObject(env, wrap) {
-  MakeWeak();
-}
 #else
 #error "Unsupported crypto backend"
 #endif

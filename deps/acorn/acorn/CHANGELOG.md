@@ -1,3 +1,35 @@
+## 8.19.2 (2026-12-11)
+
+### Bug fixes
+
+Fix a regression that caused \`?.class\` (or \`function\`) to crash the parser.
+
+## 8.19.1 (2026-12-11)
+
+### Bug fixes
+
+Disallow class expressions with a name of `eval` or `arguments`.
+
+Make sure ad-hoc lookahead that skips whitespace also skips 'HTML' comments.
+
+Don't allow initializer-less `const` declarations followed by `in`/`of` unless in a `for` statement initializer.
+
+Accept use of `arguments` as label even in places where it cannot be used as an identifier.
+
+Don't parse `in` or `instanceof` as keywords when they contain character escapes.
+
+Recognize `"use strict"` when followed by a newline and a `++`/`--` operator or the word `in`/`instanceof` followed by a backslash.
+
+Fix an issue where including a default value could suppress errors in destructuring syntax.
+
+Make sure a slash after an async function literal is tokenized correctly.
+
+Improve error message for a `#` character at end of input.
+
+Properly recognize `"use strict"` when at the end of the input.
+
+Fix failure to parse a division operator after `?.return`, `?.of`, and similar.
+
 ## 8.19.0 (2026-10-05)
 
 ### New features

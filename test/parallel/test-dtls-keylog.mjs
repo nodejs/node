@@ -104,7 +104,14 @@ for (const versions of [V12, V13]) {
 for (const versions of [V12, V13]) {
   process.on('uncaughtException', mustNotCall('reached uncaughtException'));
 
-  const server = listen(mustCall(), {
+  // The client fails without telling the server, whose session is then
+  // either completed or torn down unopened by server.close(), depending on
+  // whether it has read the client's last flight by then. Neither is an error
+  // the server reports; the handler marks the opened rejection of a teardown
+  // handled.
+  const server = listen(mustCall((session) => {
+    session.onerror = mustNotCall();
+  }), {
     cert, key, port: 0, host: '127.0.0.1', ...versions,
   });
   const client = connect('127.0.0.1', server.address.port, {
@@ -124,6 +131,7 @@ for (const versions of [V12, V13]) {
 
   // The session fails rather than continuing with a handler that threw.
   await assert.rejects(client.opened, { message: 'thrown from onkeylog' });
+  await assert.rejects(client.closed, { message: 'thrown from onkeylog' });
 
   await server.close();
 

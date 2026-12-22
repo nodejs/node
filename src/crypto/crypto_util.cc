@@ -17,7 +17,6 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
-#include "math.h"
 
 #ifndef OPENSSL_IS_BORINGSSL
 #include <openssl/core_names.h>
@@ -592,6 +591,19 @@ bool CryptoErrorStore::Empty() const {
   return errors_.empty();
 }
 
+void CryptoErrorStore::Insert(const NodeCryptoError error) {
+  const char* error_string = nullptr;
+  switch (error) {
+#define V(CODE, DESCRIPTION)                                                   \
+  case NodeCryptoError::CODE:                                                  \
+    error_string = DESCRIPTION;                                                \
+    break;
+    NODE_CRYPTO_ERROR_CODES_MAP(V)
+#undef V
+  }
+  errors_.emplace_back(error_string);
+}
+
 MaybeLocal<Value> cryptoErrorListToException(Environment* env,
                                              const CryptoErrorList& errors) {
   // The CryptoErrorList contains a listing of zero or more errors.
@@ -639,7 +651,8 @@ MaybeLocal<Value> cryptoErrorListToException(Environment* env,
         v8::Array::New(env->isolate(), stack.data(), stack.size());
 
     if (exception_obj
-            ->Set(env->context(), env->openssl_error_stack(), stackArray)
+            ->CreateDataProperty(
+                env->context(), env->openssl_error_stack(), stackArray)
             .IsNothing()) {
       return {};
     }
@@ -683,7 +696,9 @@ MaybeLocal<Value> CryptoErrorStore::ToException(
   if (!Empty()) {
     Local<Value> stack;
     if (!ToV8Value(env->context(), errors_).ToLocal(&stack) ||
-        exception->Set(env->context(), env->openssl_error_stack(), stack)
+        exception
+            ->CreateDataProperty(
+                env->context(), env->openssl_error_stack(), stack)
             .IsNothing()) {
       return MaybeLocal<Value>();
     }
@@ -695,9 +710,10 @@ MaybeLocal<Value> CryptoErrorStore::ToException(
     }
   } else if (node_error_code_ != nullptr) {
     if (exception
-            ->Set(env->context(),
-                  env->code_string(),
-                  OneByteString(env->isolate(), node_error_code_))
+            ->CreateDataProperty(
+                env->context(),
+                env->code_string(),
+                OneByteString(env->isolate(), node_error_code_))
             .IsNothing()) {
       return MaybeLocal<Value>();
     }
@@ -812,22 +828,17 @@ ByteSource ByteSource::FromStringOrBuffer(Environment* env,
                                   : FromString(env, value.As<String>());
 }
 
-ByteSource ByteSource::FromString(Environment* env, Local<String> str,
-                                  bool ntc) {
+ByteSource ByteSource::FromString(Environment* env, Local<String> str) {
   CHECK(str->IsString());
   size_t size = str->Utf8LengthV2(env->isolate());
-  size_t alloc_size = ntc ? size + 1 : size;
-  auto out = DataPointer::Alloc(alloc_size);
-  int flags = String::WriteFlags::kNone;
-  if (ntc) flags |= String::WriteFlags::kNullTerminate;
-  str->WriteUtf8V2(
-      env->isolate(), static_cast<char*>(out.get()), alloc_size, flags);
+  auto out = DataPointer::Alloc(size);
+  str->WriteUtf8V2(env->isolate(), static_cast<char*>(out.get()), size);
   return ByteSource::Allocated(out.release());
 }
 
-ByteSource ByteSource::FromBuffer(Local<Value> buffer, bool ntc) {
+ByteSource ByteSource::FromBuffer(Local<Value> buffer) {
   ArrayBufferOrViewContents<char> buf(buffer);
-  return ntc ? buf.ToNullTerminatedCopy() : buf.ToByteSource();
+  return buf.ToByteSource();
 }
 
 ByteSource ByteSource::FromSecretKeyBytes(
@@ -839,12 +850,6 @@ ByteSource ByteSource::FromSecretKeyBytes(
   return value->IsString() || IsAnyBufferSource(value)
              ? ByteSource::FromStringOrBuffer(env, value)
              : ByteSource::FromSymmetricKeyObjectHandle(value);
-}
-
-ByteSource ByteSource::NullTerminatedCopy(Environment* env,
-                                          Local<Value> value) {
-  return Buffer::HasInstance(value) ? FromBuffer(value, true)
-                                    : FromString(env, value.As<String>(), true);
 }
 
 ByteSource ByteSource::FromSymmetricKeyObjectHandle(Local<Value> handle) {
@@ -884,20 +889,23 @@ Maybe<void> Decorate(Environment* env,
   Local<Context> context = isolate->GetCurrentContext();
 
   if (ls != nullptr) {
-    if (obj->Set(context, env->library_string(),
-                 OneByteString(isolate, ls)).IsNothing()) {
+    if (obj->CreateDataProperty(
+               context, env->library_string(), OneByteString(isolate, ls))
+            .IsNothing()) {
       return Nothing<void>();
     }
   }
   if (fs != nullptr) {
-    if (obj->Set(context, env->function_string(),
-                 OneByteString(isolate, fs)).IsNothing()) {
+    if (obj->CreateDataProperty(
+               context, env->function_string(), OneByteString(isolate, fs))
+            .IsNothing()) {
       return Nothing<void>();
     }
   }
   if (rs != nullptr) {
-    if (obj->Set(context, env->reason_string(),
-                 OneByteString(isolate, rs)).IsNothing()) {
+    if (obj->CreateDataProperty(
+               context, env->reason_string(), OneByteString(isolate, rs))
+            .IsNothing()) {
       return Nothing<void>();
     }
 
@@ -980,9 +988,10 @@ Maybe<void> Decorate(Environment* env,
     char code[128];
     snprintf(code, sizeof(code), "ERR_%s%s%s", prefix, lib, reason.c_str());
 
-    if (obj->Set(env->isolate()->GetCurrentContext(),
-             env->code_string(),
-             OneByteString(env->isolate(), code)).IsNothing())
+    if (obj->CreateDataProperty(env->isolate()->GetCurrentContext(),
+                                env->code_string(),
+                                OneByteString(env->isolate(), code))
+            .IsNothing())
       return Nothing<void>();
   }
 

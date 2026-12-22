@@ -91,8 +91,22 @@ const isLinux = process.platform === 'linux';
   });
 }
 
+// On Linux the privileged range is configurable and may be empty
+// (net.ipv4.ip_unprivileged_port_start=0 is common in containers).
+function isPrivilegedPort(port) {
+  if (!isLinux) return true;
+  try {
+    const start = fs.readFileSync(
+      '/proc/sys/net/ipv4/ip_unprivileged_port_start', 'utf8');
+    return port < Number.parseInt(start, 10);
+  } catch {
+    // The sysctl does not exist on older kernels; the range is fixed at 1024.
+    return true;
+  }
+}
+
 // Binding a privileged port without privilege throws EACCES synchronously.
-if (!common.isWindows && process.getuid() !== 0) {
+if (!common.isWindows && process.getuid() !== 0 && isPrivilegedPort(1)) {
   assert.throws(() => new net.BoundSocket({ host: '127.0.0.1', port: 1 }), {
     code: 'EACCES',
     syscall: 'bind',

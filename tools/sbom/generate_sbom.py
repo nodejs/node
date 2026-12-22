@@ -226,12 +226,37 @@ def get_compiler_package_version(binary_path):
 
 
 def _binary_path(command):
-  """Return the path of the executable in `command`, or None."""
+  """Return the compiler executable path in `command`, or None.
+
+  Looks through ccache, whether it prefixes the compiler (``ccache clang``) or
+  is a compiler-named symlink (``/usr/lib64/ccache/clang``), so the package
+  that owns the compiler is reported rather than the one that owns ccache.
+  Other launchers, such as sccache and distcc, are not recognised.
+  """
   try:
-    binary = shlex.split(command)[0] if command else None
-  except (ValueError, IndexError):
+    args = shlex.split(command)
+  except ValueError:
     return None
-  return shutil.which(binary) if binary else None
+  if not args:
+    return None
+
+  name = args[0]
+  if os.path.basename(name) == 'ccache':
+    # The compiler is the first argument that is not an option.
+    name = next((arg for arg in args[1:] if not arg.startswith('-')), name)
+
+  binary_path = shutil.which(name)
+  if (not binary_path or os.path.basename(name) == 'ccache' or
+      os.path.basename(os.path.realpath(binary_path)) != 'ccache'):
+    return binary_path
+
+  # `name` is a compiler-named ccache symlink: find the real compiler on a PATH
+  # without the directory that holds the symlink.
+  wrapper_dir = os.path.realpath(os.path.dirname(binary_path))
+  search_path = os.pathsep.join(
+      entry for entry in os.environ.get('PATH', '').split(os.pathsep)
+      if os.path.realpath(entry or os.curdir) != wrapper_dir)
+  return shutil.which(os.path.basename(name), path=search_path)
 
 
 def _configured_version(config_vars, key):
@@ -370,9 +395,9 @@ def version_from_cargo_toml(path):
   return _search(path, r'^version\s*=\s*"([^"]+)"', re.MULTILINE)
 
 
-def version_from_texi(path):
-  """Read `@set VERSION 1.2.3` from a Texinfo version file."""
-  return _search(path, r'^@set\s+VERSION\s+(.+)$', re.MULTILINE)
+def version_from_autoconf(path, package):
+  """Read a package version from an Autoconf AC_INIT declaration."""
+  return _search(path, rf'AC_INIT\(\[{re.escape(package)}\],\s*\[([^]]+)\]')
 
 
 def version_from_readme_node(path, field):
@@ -405,9 +430,9 @@ def version_from_openssl(root):
 #   purl_base       package URL, without the "@<version>" suffix appended here
 #   version_fn      callable(root: Path) -> version string
 #   component_type  CycloneDX component type, 'library' (default) or 'framework'
-#   scope           CycloneDX scope when the dependency is part of the build:
-#                   'required' (default), 'optional', or 'excluded' for
-#                   dependencies that are never linked into the binary
+#   scope           CycloneDX scope, either 'required' (default) or 'excluded'.
+#                   'excluded' marks dependencies that are never linked into
+#                   the binary; they are omitted from the generated SBOM
 #   use_flag        config.gypi variable that must not be 'false'
 #   shared_flag     config.gypi variable that is 'true' when a system library
 #                   is used instead of the bundled copy
@@ -418,8 +443,8 @@ def version_from_openssl(root):
 #
 # When adding a bundled dependency to deps/, add an entry here and point
 # version_fn at whichever file in the dependency records its version. Set
-# use_flag and shared_flag to match the variable names declared in the
-# 'variables' block of node.gyp.
+# use_flag and shared_flag to match the variable names that configure.py
+# writes to config.gypi.
 #
 # JavaScript files under lib/ do not need an entry: they are listed
 # automatically from node_library_files in config.gypi.
@@ -461,7 +486,26 @@ DEP_CATALOG = [
     'use_flag': 'node_use_bundled_v8',
     'version_fn': lambda root: version_from_c_macros(
       root / 'deps/v8/include/v8-version.h',
-      'V8_MAJOR_VERSION', 'V8_MINOR_VERSION', 'V8_BUILD_NUMBER'),
+      'V8_MAJOR_VERSION', 'V8_MINOR_VERSION', 'V8_BUILD_NUMBER',
+      'V8_PATCH_LEVEL'),
+  },
+  {
+    'name': 'abseil-cpp',
+    'description': 'Abseil C++ common libraries',
+    'purl_base': 'pkg:github/abseil/abseil-cpp',
+    'use_flag': 'node_use_bundled_v8',
+    'shared_flag': 'node_shared_abseil',
+    'version_fn': lambda root: version_from_readme_node(
+      root / 'deps/v8/third_party/abseil-cpp/README.chromium', 'Revision'),
+  },
+  {
+    'name': 'simdutf',
+    'description': 'SIMD-accelerated Unicode transcoding and base64 library',
+    'purl_base': 'pkg:github/simdutf/simdutf',
+    'use_flag': 'node_use_bundled_v8',
+    'shared_flag': 'node_shared_simdutf',
+    'version_fn': lambda root: version_from_string_macro(
+      root / 'deps/v8/third_party/simdutf/simdutf.h', 'SIMDUTF_VERSION'),
   },
   {
     'name': 'brotli',
@@ -501,7 +545,6 @@ DEP_CATALOG = [
     'name': 'ngtcp2',
     'description': 'QUIC protocol implementation',
     'purl_base': 'pkg:github/ngtcp2/ngtcp2',
-    'scope': 'optional',
     'use_flag': 'node_use_quic',
     'shared_flag': 'node_shared_ngtcp2',
     # QUIC is only built against the bundled OpenSSL.
@@ -514,7 +557,6 @@ DEP_CATALOG = [
     'name': 'nghttp3',
     'description': 'HTTP/3 library, bundled inside deps/ngtcp2',
     'purl_base': 'pkg:github/ngtcp2/nghttp3',
-    'scope': 'optional',
     'use_flag': 'node_use_quic',
     'shared_flag': 'node_shared_nghttp3',
     'excluded_when': [('node_shared_openssl', 'true')],
@@ -542,7 +584,6 @@ DEP_CATALOG = [
     'name': 'sqlite',
     'description': 'Self-contained SQL database engine',
     'purl_base': 'pkg:github/sqlite/sqlite',
-    'scope': 'optional',
     'use_flag': 'node_use_sqlite',
     'shared_flag': 'node_shared_sqlite',
     'version_fn': lambda root: version_from_string_macro(
@@ -580,7 +621,6 @@ DEP_CATALOG = [
     'name': 'perfetto',
     'description': 'Performance instrumentation and tracing SDK',
     'purl_base': 'pkg:github/google/perfetto',
-    'scope': 'optional',
     # Included only with --with-perfetto; omitted by default.
     'excluded_when': [('v8_use_perfetto', 0)],
     'shared_flag': 'node_shared_perfetto',
@@ -591,7 +631,6 @@ DEP_CATALOG = [
     'name': 'LIEF',
     'description': 'Library to Instrument Executable Formats',
     'purl_base': 'pkg:github/lief-project/LIEF',
-    'scope': 'optional',
     'use_flag': 'node_use_lief',
     'shared_flag': 'node_shared_lief',
     # LIEF_VERSION has a trailing '-', so build it from the numeric macros.
@@ -603,16 +642,17 @@ DEP_CATALOG = [
     'name': 'libffi',
     'description': 'Portable foreign-function interface library',
     'purl_base': 'pkg:github/libffi/libffi',
-    'scope': 'optional',
     'use_flag': 'node_use_ffi',
     'shared_flag': 'node_shared_ffi',
-    'version_fn': lambda root: version_from_texi(
-      root / 'deps/libffi/doc/version.texi'),
+    'version_fn': lambda root: version_from_autoconf(
+      root / 'deps/libffi/configure.ac', 'libffi'),
   },
   {
     'name': 'igname',
     'description': 'YAML 1.2 parser and emitter',
     'purl_base': 'pkg:github/jasnell/igname',
+    'scope': 'optional',
+    'use_flag': 'node_use_yaml',
     'version_fn': lambda root: version_from_c_macros(
       root / 'deps/igname/include/igname/igname.hpp',
       'IGNAME_VERSION_MAJOR', 'IGNAME_VERSION_MINOR', 'IGNAME_VERSION_PATCH'),
@@ -637,6 +677,7 @@ DEP_CATALOG = [
     'name': 'ncrypto',
     'description': 'Node.js cryptography helper library',
     'purl_base': 'pkg:generic/nodejs/ncrypto',
+    'use_flag': 'node_use_openssl',
     # ncrypto is maintained in this repository and released with Node.js.
     'version_fn': get_node_version,
   },
@@ -656,7 +697,6 @@ DEP_CATALOG = [
     'description': 'International Components for Unicode',
     'purl_base': 'pkg:github/unicode-org/icu',
     # Omitted when built with --with-intl=none.
-    'scope': 'optional',
     'excluded_when': [('v8_enable_i18n_support', 0)],
     'version_fn': lambda root: version_from_icu_dep(
       root / 'tools/icu/current_ver.dep'),
@@ -680,10 +720,17 @@ DEP_CATALOG = [
   },
   {
     'name': 'acorn',
-    'description': 'JavaScript AST parser, including acorn-walk',
+    'description': 'JavaScript parser',
     'purl_base': 'pkg:npm/acorn',
     'version_fn': lambda root: version_from_package_json(
       root / 'deps/acorn/acorn/package.json'),
+  },
+  {
+    'name': 'acorn-walk',
+    'description': 'JavaScript AST walker for acorn',
+    'purl_base': 'pkg:npm/acorn-walk',
+    'version_fn': lambda root: version_from_package_json(
+      root / 'deps/acorn/acorn-walk/package.json'),
   },
   {
     'name': 'logger',
@@ -696,7 +743,6 @@ DEP_CATALOG = [
     'name': 'amaro',
     'description': 'TypeScript type stripper for Node.js',
     'purl_base': 'pkg:npm/amaro',
-    'scope': 'optional',
     'use_flag': 'node_use_amaro',
     'version_fn': lambda root: version_from_package_json(
       root / 'deps/amaro/package.json'),
@@ -706,7 +752,6 @@ DEP_CATALOG = [
     'description': 'Package manager version management shim',
     'purl_base': 'pkg:npm/corepack',
     # Not bundled by default; included only with --with-corepack.
-    'scope': 'optional',
     'excluded_when': [('node_install_corepack', 'false')],
     'version_fn': lambda root: version_from_package_json(
       root / 'deps/corepack/package.json'),
@@ -720,7 +765,6 @@ DEP_CATALOG = [
     # Omitted with --v8-disable-temporal-support or when no Rust compiler is
     # present (configure auto-disables Temporal in that case), or when
     # --shared-temporal_capi links against a system-provided library.
-    'scope': 'optional',
     'use_flag': 'node_use_bundled_v8',
     'shared_flag': 'node_shared_temporal_capi',
     'excluded_when': [('v8_enable_temporal_support', 0)],
@@ -733,8 +777,8 @@ DEP_CATALOG = [
     'description': 'Google C++ testing and mocking framework, used by cctest',
     'purl_base': 'pkg:github/google/googletest',
     'scope': 'excluded',
-    # The vendored copy carries no version file.
-    'version_fn': lambda root: UNKNOWN,
+    'version_fn': lambda root: version_from_plain_file(
+      root / 'deps/googletest/VERSION.txt'),
   },
   {
     'name': 'postject',
@@ -750,37 +794,35 @@ DEP_CATALOG = [
 ]
 
 
-def resolve_scope(dep, config_vars):
-  """Return the CycloneDX scope for `dep` under the current build config."""
-  scope = dep.get('scope', 'required')
-  if scope == 'excluded':
-    return scope
+def is_excluded(dep, config_vars):
+  """Return whether `dep` is not linked into the build `config_vars` describes."""
+  if dep.get('scope') == 'excluded':
+    return True
 
   # The feature was turned off at configure time.
   use_flag = dep.get('use_flag')
   if use_flag and config_vars.get(use_flag, 'true') == 'false':
-    return 'excluded'
+    return True
 
   # A system-wide shared library is used instead of the bundled copy.
   shared_flag = dep.get('shared_flag')
   if shared_flag and config_vars.get(shared_flag, 'false') == 'true':
-    return 'excluded'
+    return True
 
-  for variable, value in dep.get('excluded_when', []):
-    if config_vars.get(variable) == value:
-      return 'excluded'
-
-  return scope
+  return any(config_vars.get(variable) == value
+             for variable, value in dep.get('excluded_when', []))
 
 
-def build_component(dep, version, scope):
+def build_component(dep, version):
+  # Excluded dependencies are omitted from the SBOM, so every component that
+  # reaches this point is linked into the configured build.
   return {
     'bom-ref': f'{dep["name"]}@{version}',
     'type': dep.get('component_type', 'library'),
     'name': dep['name'],
     'version': version,
     'description': dep['description'],
-    'scope': scope,
+    'scope': 'required',
     'purl': f'{dep["purl_base"]}@{version}',
   }
 
@@ -938,8 +980,7 @@ def validate_sbom(path):
 def generate_sbom(config_vars, node_version):
   components = []
   for dep in DEP_CATALOG:
-    scope = resolve_scope(dep, config_vars)
-    if scope == 'excluded':
+    if is_excluded(dep, config_vars):
       continue
     try:
       version = dep['version_fn'](REPO_ROOT)
@@ -948,7 +989,7 @@ def generate_sbom(config_vars, node_version):
       print(f'warning: cannot determine {dep["name"]} version: {exc}',
             file=sys.stderr)
       version = UNKNOWN
-    components.append(build_component(dep, version, scope))
+    components.append(build_component(dep, version))
 
   return build_sbom(node_version, components,
                     config_vars.get('node_library_files', []),

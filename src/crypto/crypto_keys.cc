@@ -1028,28 +1028,6 @@ KeyObjectData KeyObjectData::GetPublicOrPrivateKeyFromJs(
   return key->Data().addRef();
 }
 
-KeyObjectData KeyObjectData::GetParsedKey(KeyType type,
-                                          Environment* env,
-                                          EVPKeyPointer&& pkey,
-                                          ParseKeyResult ret,
-                                          const char* default_msg) {
-  MarkPopErrorOnReturn mark_pop_error_on_return;
-  switch (ret) {
-    case ParseKeyResult::kParseKeyOk: {
-      return CreateAsymmetric(type, std::move(pkey));
-    }
-    case ParseKeyResult::kParseKeyNeedPassphrase: {
-      THROW_ERR_MISSING_PASSPHRASE(env,
-                                   "Passphrase required for encrypted key");
-      return {};
-    }
-    default: {
-      ThrowCryptoError(env, mark_pop_error_on_return.peekError(), default_msg);
-      return {};
-    }
-  }
-}
-
 KeyObjectData::KeyObjectData(std::nullptr_t)
     : key_type_(KeyType::kKeyTypeSecret) {}
 
@@ -2200,7 +2178,6 @@ void Initialize(Environment* env, Local<Object> target) {
   NODE_DEFINE_CONSTANT(target, kWebCryptoKeyFormatRaw);
   NODE_DEFINE_CONSTANT(target, kWebCryptoKeyFormatPKCS8);
   NODE_DEFINE_CONSTANT(target, kWebCryptoKeyFormatSPKI);
-  NODE_DEFINE_CONSTANT(target, kWebCryptoKeyFormatJWK);
   SetMethodNoSideEffect(
       context, target, "isKeyAlgorithmAvailable", IsKeyAlgorithmAvailable);
   NODE_DEFINE_CONSTANT(target, kKeyEncodingPKCS1);

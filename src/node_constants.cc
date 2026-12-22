@@ -113,6 +113,8 @@ using v8::Isolate;
 using v8::Local;
 using v8::Null;
 using v8::Object;
+using v8::PropertyAttribute;
+using v8::Symbol;
 using v8::Value;
 
 namespace constants {
@@ -1237,6 +1239,31 @@ void DefineFsConstants(Local<Object> target) {
   NODE_DEFINE_CONSTANT(target, COPYFILE_FICLONE_FORCE);
 # undef COPYFILE_FICLONE_FORCE
 #endif
+
+  // Special values UTIME_NOW and UTIME_OMIT for the `atime` and `mtime`
+  // arguments of `fs.utimes()` and friends.
+  {
+    Isolate* isolate = Isolate::GetCurrent();
+    Local<Context> context = isolate->GetCurrentContext();
+    PropertyAttribute attributes =
+        static_cast<PropertyAttribute>(v8::ReadOnly | v8::DontDelete);
+    target
+        ->DefineOwnProperty(
+            context,
+            FIXED_ONE_BYTE_STRING(isolate, "UTIME_NOW"),
+            Symbol::For(isolate,
+                        FIXED_ONE_BYTE_STRING(isolate, "nodejs.fs.UTIME_NOW")),
+            attributes)
+        .Check();
+    target
+        ->DefineOwnProperty(
+            context,
+            FIXED_ONE_BYTE_STRING(isolate, "UTIME_OMIT"),
+            Symbol::For(isolate,
+                        FIXED_ONE_BYTE_STRING(isolate, "nodejs.fs.UTIME_OMIT")),
+            attributes)
+        .Check();
+  }
 }
 
 void DefineDLOpenConstants(Local<Object> target) {

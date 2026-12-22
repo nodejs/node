@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update zstd in the source tree to a specific version
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
@@ -11,7 +11,13 @@ DEPS_DIR="$BASE_DIR/deps"
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
-NEW_VERSION="$("$NODE" --input-type=module <<'EOF'
+CURRENT_MAJOR_VERSION=$(sed -nE 's/^#define ZSTD_VERSION_MAJOR +([0-9]+).*$/\1/p' "$DEPS_DIR/zstd/lib/zstd.h")
+CURRENT_MINOR_VERSION=$(sed -nE 's/^#define ZSTD_VERSION_MINOR +([0-9]+).*$/\1/p' "$DEPS_DIR/zstd/lib/zstd.h")
+CURRENT_PATCH_VERSION=$(sed -nE 's/^#define ZSTD_VERSION_RELEASE +([0-9]+).*$/\1/p' "$DEPS_DIR/zstd/lib/zstd.h")
+CURRENT_VERSION="$CURRENT_MAJOR_VERSION.$CURRENT_MINOR_VERSION.$CURRENT_PATCH_VERSION"
+
+NODE_OUT="$("$NODE" --input-type=module <<'EOF'
+import assert from 'node:assert';
 const res = await fetch('https://api.github.com/repos/facebook/zstd/releases/latest',
   process.env.GITHUB_TOKEN && {
     headers: {
@@ -19,15 +25,21 @@ const res = await fetch('https://api.github.com/repos/facebook/zstd/releases/lat
     },
   });
 if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
-const { tag_name } = await res.json();
-console.log(tag_name.replace('v', ''));
+const { tag_name, assets } = await res.json();
+const { browser_download_url, digest } = assets.find(({ name }) => name.endsWith('.tar.gz'));
+assert.match(digest, /^sha256:/);
+console.log(tag_name.replace(/^v/, ''));
+console.log(browser_download_url);
+console.log(digest.slice('sha256:'.length));
 EOF
 )"
-
-CURRENT_MAJOR_VERSION=$(grep "#define ZSTD_VERSION_MAJOR" ./deps/zstd/lib/zstd.h | sed -n "s/^.*MAJOR[[:space:]]\{1,\}\([[:digit:]]\{1,\}\)/\1/p")
-CURRENT_MINOR_VERSION=$(grep "#define ZSTD_VERSION_MINOR" ./deps/zstd/lib/zstd.h | sed -n "s/^.*MINOR[[:space:]]\{1,\}\([[:digit:]]\{1,\}\)/\1/p")
-CURRENT_PATCH_VERSION=$(grep "#define ZSTD_VERSION_RELEASE" ./deps/zstd/lib/zstd.h | sed -n "s/^.*RELEASE[[:space:]]\{1,\}\([[:digit:]]\{1,\}\)/\1/p")
-CURRENT_VERSION="$CURRENT_MAJOR_VERSION.$CURRENT_MINOR_VERSION.$CURRENT_PATCH_VERSION"
+{
+  IFS= read -r NEW_VERSION
+  IFS= read -r TARBALL_URL
+  IFS= read -r TARBALL_SHA256
+} <<EOF
+$NODE_OUT
+EOF
 
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "zstd" "$NEW_VERSION" "$CURRENT_VERSION"
@@ -35,6 +47,7 @@ compare_dependency_version "zstd" "$NEW_VERSION" "$CURRENT_VERSION"
 echo "Making temporary workspace"
 
 WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
+ZSTD_TARBALL="$WORKSPACE/out.tgz"
 
 cleanup () {
   EXIT_CODE=$?
@@ -44,29 +57,16 @@ cleanup () {
 
 trap cleanup INT TERM EXIT
 
-cd "$WORKSPACE"
-
-zstd_TARBALL="zstd-v$NEW_VERSION.tar.gz"
-
 echo "Fetching zstd source archive"
-curl -sL -o "$zstd_TARBALL" "https://github.com/facebook/zstd/archive/v$NEW_VERSION.tar.gz"
-log_and_verify_sha256sum "zstd" "$zstd_TARBALL"
-gzip -dc "$zstd_TARBALL" | tar xf -
-rm "$zstd_TARBALL"
-mv "zstd-$NEW_VERSION" "zstd"
+curl -fsSLo "$ZSTD_TARBALL" "$TARBALL_URL"
+log_and_verify_sha256sum "zstd" "$ZSTD_TARBALL" "$TARBALL_SHA256  $ZSTD_TARBALL"
 
-echo "Copying existing gyp file"
-cp "$DEPS_DIR/zstd/zstd.gyp" "$WORKSPACE/zstd"
-
-echo "Copying existing GN files"
-cp "$DEPS_DIR/zstd/"*.gn "$DEPS_DIR/zstd/"*.gni "$WORKSPACE/zstd"
-
-echo "Deleting existing zstd"
-rm -rf "$DEPS_DIR/zstd"
-mkdir "$DEPS_DIR/zstd"
-
-echo "Update c and LICENSE"
-mv "$WORKSPACE/zstd/"*.gn "$WORKSPACE/zstd/"*.gni "$WORKSPACE/zstd/lib" "$WORKSPACE/zstd/LICENSE" "$WORKSPACE/zstd/zstd.gyp" "$DEPS_DIR/zstd"
+tar -C "$WORKSPACE" -xzf "$ZSTD_TARBALL" --wildcards '*/LICENSE' '*/lib'
+LOCAL_COPY=$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)
+for p in LICENSE lib; do
+  rm -rf "$DEPS_DIR/zstd/$p"
+  mv "$LOCAL_COPY/$p" "$DEPS_DIR/zstd/."
+done
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need

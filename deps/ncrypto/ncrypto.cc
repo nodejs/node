@@ -8156,6 +8156,12 @@ bool EVPMDCtxPointer::digestUpdate(const Buffer<const void>& in) {
   return EVP_DigestUpdate(ctx_.get(), in.data, in.len) > 0;
 }
 
+DataPointer EVPMDCtxPointer::digestFinal() {
+  const auto length = getExpectedSize();
+  if (!length) return {};
+  return digestFinal(*length);
+}
+
 DataPointer EVPMDCtxPointer::digestFinal(size_t length) {
   if (!ctx_) return {};
 
@@ -8186,9 +8192,26 @@ bool EVPMDCtxPointer::digestFinalInto(Buffer<void>* buf) {
   return true;
 }
 
-size_t EVPMDCtxPointer::getExpectedSize() {
-  if (!ctx_) return 0;
-  return EVP_MD_CTX_size(ctx_.get());
+std::optional<size_t> EVPMDCtxPointer::getExpectedSize() const {
+  if (!ctx_) return std::nullopt;
+#if NCRYPTO_USE_BORINGSSL
+  // EVP_MD_CTX_size() crashes if no digest has been set.
+  if (EVP_MD_CTX_md(ctx_.get()) == nullptr) return std::nullopt;
+  const size_t size = EVP_MD_CTX_size(ctx_.get());
+  // BoringSSL's XOFs (e.g., SHAKE256) have a fixed default size, so this
+  // should not happen.
+  if (size == 0) return std::nullopt;
+  return size;
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  // EVP_MD_CTX_size() returns -1 if no digest has been set or for an XOF whose
+  // output length has not been set. It may return a cached value of 0 for an
+  // XOF whose provider does not report the output length.
+  const int size = EVP_MD_CTX_size(ctx_.get());
+  if (size <= 0) return std::nullopt;
+  return static_cast<size_t>(size);
+#else
+#error "Unsupported crypto backend"
+#endif
 }
 
 size_t EVPMDCtxPointer::getDigestSize() const {

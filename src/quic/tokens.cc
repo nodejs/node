@@ -103,6 +103,26 @@ StatelessResetToken::StatelessResetToken(const StatelessResetToken& other)
   }
 }
 
+StatelessResetToken::StatelessResetToken(StatelessResetToken&& other) noexcept
+    : StatelessResetToken(static_cast<const StatelessResetToken&>(other)) {}
+
+StatelessResetToken& StatelessResetToken::operator=(
+    const StatelessResetToken& other) {
+  if (this == &other) return *this;
+  if (other) {
+    memcpy(data, other.ptr_->data, kStatelessTokenLen);
+    ptr_ = this;
+  } else {
+    ptr_ = nullptr;
+  }
+  return *this;
+}
+
+StatelessResetToken& StatelessResetToken::operator=(
+    StatelessResetToken&& other) noexcept {
+  return *this = static_cast<const StatelessResetToken&>(other);
+}
+
 StatelessResetToken::operator const uint8_t*() const {
   return ptr_ != nullptr ? ptr_->data : data;
 }
@@ -144,7 +164,8 @@ std::string StatelessResetToken::ToString() const {
 size_t StatelessResetToken::Hash::operator()(
     const StatelessResetToken& token) const {
   if (token.ptr_ == nullptr) return 0;
-  return HashBytes(token.ptr_->data, kStatelessTokenLen);
+  return KeyedHashBytes(
+      GetPerProcessHashKey(), token.ptr_->data, kStatelessTokenLen);
 }
 
 StatelessResetToken StatelessResetToken::kInvalid;

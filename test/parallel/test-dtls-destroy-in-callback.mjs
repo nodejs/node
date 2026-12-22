@@ -75,7 +75,9 @@ for (const versions of [V12, V13]) {
     ...versions,
   });
 
-  await destroyed.promise;
+  // The server sent its last flight before onhandshake ran, so the client's
+  // handshake completes too. Closing it before then would reject opened.
+  await Promise.all([destroyed.promise, client.opened]);
 
   await client.close();
   await server.close();

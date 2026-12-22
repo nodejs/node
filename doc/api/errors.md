@@ -1530,6 +1530,17 @@ file in chunks.
 The number of file system events queued without being handled exceeded the size specified in
 `maxQueue` in `fs.watch()`.
 
+<a id="ERR_HEAP_PROFILE_HAVE_BEEN_STARTED"></a>
+
+### `ERR_HEAP_PROFILE_HAVE_BEEN_STARTED`
+
+<!-- YAML
+added: v24.9.0
+-->
+
+An attempt was made to start a sampling heap profile while one is already
+running in the same thread or worker.
+
 <a id="ERR_HEAP_PROFILE_NOT_STARTED"></a>
 
 ### `ERR_HEAP_PROFILE_NOT_STARTED`
@@ -2560,6 +2571,17 @@ building a startup snapshot.
 
 An attempt was made to use crypto features while Node.js was not compiled with
 OpenSSL crypto support.
+
+<a id="ERR_NO_FORMAT_SUPPORT"></a>
+
+### `ERR_NO_FORMAT_SUPPORT`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+An attempt was made to use a [`node:formats/*`][] module, but Node.js was not
+compiled with support for that format.
 
 <a id="ERR_NO_ICU"></a>
 
@@ -4907,6 +4929,7 @@ An error occurred trying to allocate memory. This should never happen.
 [`new URL(input)`]: url.md#new-urlinput-base
 [`new URLPattern(input)`]: url.md#new-urlpatternstring-baseurl-options
 [`new URLSearchParams(iterable)`]: url.md#new-urlsearchparamsiterable
+[`node:formats/*`]: formats.md
 [`node:sqlite`]: sqlite.md
 [`package.json`]: packages.md#nodejs-packagejson-field-definitions
 [`postMessage()`]: worker_threads.md#portpostmessagevalue-transferlist

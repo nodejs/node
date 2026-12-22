@@ -6,8 +6,6 @@
 #include "env.h"
 #include "v8.h"
 
-#include <openssl/evp.h>
-
 namespace node {
 namespace crypto {
 namespace SPKAC {

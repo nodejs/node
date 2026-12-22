@@ -30,14 +30,76 @@ namespace node::quic {
   DISALLOW_COPY(Name)                                                          \
   DISALLOW_MOVE(Name)
 
+// Reads the own data property |name| from |object| without running any
+// user JavaScript. The prototype chain is never consulted, and getters and
+// Proxy traps are never invoked. A missing property yields undefined. If
+// |object| is a Proxy or |name| is an accessor property, an
+// ERR_INVALID_ARG_TYPE / ERR_INVALID_ARG_VALUE error is thrown and an empty
+// MaybeLocal is returned.
+v8::MaybeLocal<v8::Value> GetOwnOption(Environment* env,
+                                       v8::Local<v8::Object> object,
+                                       v8::Local<v8::String> name);
+
+// Returns the enumerable, own string-keyed property names of |object|
+// (numeric keys converted to strings) without running user JavaScript.
+// Throws ERR_INVALID_ARG_TYPE if |object| is a Proxy.
+v8::MaybeLocal<v8::Array> GetOwnOptionNames(Environment* env,
+                                            v8::Local<v8::Object> object);
+
+// Calls |visitor| for each element of |array| without running user
+// JavaScript. Holes are visited as undefined. If reading an element would run
+// JavaScript (an accessor element, or a getter inherited through a modified
+// prototype), ERR_INVALID_ARG_VALUE is thrown using |label| and Nothing is
+// returned. Returns Just(false) if the visitor stopped the iteration by
+// returning kBreak, Just(true) otherwise.
+//
+// The visitor runs inside v8::Array::Iterate: each element handle is only
+// valid for the duration of its call, and the visitor must neither run
+// JavaScript nor throw. It records any error and returns kBreak instead; the
+// caller throws once iteration has returned.
+using ArrayElementVisitor = v8::Array::CallbackResult (*)(
+    uint32_t index, v8::Local<v8::Value> element, void* data);
+v8::Maybe<bool> IterateOwnArrayElements(Environment* env,
+                                        v8::Local<v8::Array> array,
+                                        std::string_view label,
+                                        ArrayElementVisitor visitor,
+                                        void* data);
+
+// Convenience wrapper around IterateOwnArrayElements for a callable taking
+// (uint32_t index, v8::Local<v8::Value> element) and returning true to
+// continue or false to stop.
+template <typename Fn>
+v8::Maybe<bool> ForEachOwnArrayElement(Environment* env,
+                                       v8::Local<v8::Array> array,
+                                       std::string_view label,
+                                       Fn&& fn) {
+  using F = std::remove_reference_t<Fn>;
+  return IterateOwnArrayElements(
+      env,
+      array,
+      label,
+      [](uint32_t index, v8::Local<v8::Value> element, void* data) {
+        return (*static_cast<F*>(data))(index, element)
+                   ? v8::Array::CallbackResult::kContinue
+                   : v8::Array::CallbackResult::kBreak;
+      },
+      &fn);
+}
+
 template <typename Opt, std::string Opt::*member>
 bool SetOption(Environment* env,
                Opt* options,
                const v8::Local<v8::Object>& object,
                const v8::Local<v8::String>& name) {
   v8::Local<v8::Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
+    if (!value->IsString()) {
+      Utf8Value nameStr(env->isolate(), name);
+      THROW_ERR_INVALID_ARG_TYPE(
+          env, "The %s option must be a string", nameStr);
+      return false;
+    }
     Utf8Value utf8(env->isolate(), value);
     options->*member = utf8.ToString();
   }
@@ -50,7 +112,7 @@ bool SetOption(Environment* env,
                const v8::Local<v8::Object>& object,
                const v8::Local<v8::String>& name) {
   v8::Local<v8::Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     options->*member = value->BooleanValue(env->isolate());
   }
@@ -63,7 +125,7 @@ bool SetOption(Environment* env,
                const v8::Local<v8::Object>& object,
                const v8::Local<v8::String>& name) {
   v8::Local<v8::Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     if (!value->IsUint32()) {
       Utf8Value nameStr(env->isolate(), name);
@@ -89,7 +151,7 @@ bool SetOption(Environment* env,
                const v8::Local<v8::Object>& object,
                const v8::Local<v8::String>& name) {
   v8::Local<v8::Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
   if (!value->IsUndefined()) {
     if (!value->IsUint32()) {
       Utf8Value nameStr(env->isolate(), name);
@@ -122,7 +184,7 @@ bool SetOption(Environment* env,
                const v8::Local<v8::Object>& object,
                const v8::Local<v8::String>& name) {
   v8::Local<v8::Value> value;
-  if (!object->Get(env->context(), name).ToLocal(&value)) return false;
+  if (!GetOwnOption(env, object, name).ToLocal(&value)) return false;
 
   if (!value->IsUndefined()) {
     if (!value->IsBigInt() && !value->IsNumber()) {
@@ -347,6 +409,8 @@ constexpr size_t kDefaultMaxPacketLength = NGTCP2_MAX_UDP_PAYLOAD_SIZE;
 constexpr uint64_t kMaxSizeT = std::numeric_limits<size_t>::max();
 constexpr uint64_t kMaxSafeJsInteger = 9007199254740991;
 constexpr auto kSocketAddressInfoTimeout = 60 * NGTCP2_SECONDS;
+// Minimum interval between stateless resets sent to the same remote address.
+constexpr auto kStatelessResetInterval = 1 * NGTCP2_SECONDS;
 constexpr size_t kMaxVectorCount = 16;
 constexpr stream_id kMaxStreamId = std::numeric_limits<stream_id>::max();
 
@@ -360,8 +424,12 @@ struct TokenBucket final {
   double burst;      // maximum tokens (bucket capacity)
   double tokens;     // current token count
   uint64_t last_ts;  // last refill timestamp (nanoseconds, uv_hrtime)
+  // True when the bucket was configured with a rate or burst of 0, which
+  // disables the limit. A default-constructed bucket that has not been
+  // configured is not disabled, and denies every request.
+  bool disabled;
 
-  TokenBucket() : rate(0), burst(0), tokens(0), last_ts(0) {}
+  TokenBucket() : rate(0), burst(0), tokens(0), last_ts(0), disabled(false) {}
   TokenBucket(double rate, double burst);
 
   // Reinitialize the bucket with new rate/burst parameters if it
@@ -371,7 +439,8 @@ struct TokenBucket final {
   void InitOnce(double r, double b, uint64_t now);
 
   // Try to consume one token. Refills based on elapsed time, then
-  // attempts to consume. Returns true if the request is allowed.
+  // attempts to consume. Returns true if the request is allowed, which
+  // is always the case when disabled.
   // The caller provides the current timestamp to avoid redundant
   // uv_hrtime() calls in hot paths.
   bool consume(uint64_t now);

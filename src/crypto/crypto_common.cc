@@ -1,29 +1,18 @@
 #include "crypto/crypto_common.h"
-#include "base_object-inl.h"
 #include "crypto/crypto_util.h"
 #include "crypto/crypto_x509.h"
 #include "env-inl.h"
-#include "memory_tracker-inl.h"
-#include "nbytes.h"
 #include "ncrypto.h"
 #include "node.h"
 #include "node_buffer.h"
 #include "node_crypto.h"
-#include "node_internals.h"
-#include "string_bytes.h"
 #include "v8.h"
 
 #include <openssl/ec.h>
-#include <openssl/ecdh.h>
 #include <openssl/evp.h>
-#include <openssl/pem.h>
 #include <openssl/x509v3.h>
-#include <openssl/hmac.h>
-#include <openssl/rand.h>
-#include <openssl/pkcs12.h>
 
 #include <string>
-#include <unordered_map>
 
 namespace node {
 
@@ -247,13 +236,31 @@ MaybeLocal<Object> GetEphemeralKey(Environment* env, const SSLPointer& ssl) {
     }
   }
   if (!found) {
-    if (auto name = ssl.getNegotiatedGroup()) {
+    if (auto name = GetNegotiatedGroupName(ssl)) {
       values[0] = env->tls_group_string();
-      values[1] = OneByteString(env->isolate(), name.value());
+      values[1] = OneByteString(env->isolate(), name->data(), name->length());
     }
   }
 
   return scope.EscapeMaybe(NewDictionaryInstance(env->context(), tmpl, values));
+}
+
+std::optional<std::string_view> GetNegotiatedGroupName(const SSLPointer& ssl) {
+  // Before the handshake there is no session. SSL_get0_group_name() before
+  // OpenSSL 4.1, and SSL_get_negotiated_group() in OpenSSL 3.0, read it
+  // without checking.
+  if (SSL_get_session(ssl.get()) == nullptr) return std::nullopt;
+
+  if (auto group = ssl.getNegotiatedGroup()) return group;
+
+#if !NCRYPTO_USE_BORINGSSL
+  // SSL_get0_group_name() requires OpenSSL 3.2.
+  const int nid = SSL_get_negotiated_group(ssl.get());
+  if (nid == NID_undef) return std::nullopt;
+  if (const char* name = SSL_group_to_name(ssl.get(), nid)) return name;
+#endif
+
+  return std::nullopt;
 }
 
 MaybeLocal<Object> ECPointToBuffer(Environment* env,

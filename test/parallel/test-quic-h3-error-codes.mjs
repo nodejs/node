@@ -33,6 +33,7 @@ const decoder = new TextDecoder();
       serverDone.resolve();
     });
   }), {
+    alpn: ['h3'],
     sni: { '*': { keys: [key], certs: [cert] } },
     onheaders: mustCall(function(headers) {
       this.sendHeaders({ ':status': '200' });
@@ -42,6 +43,7 @@ const decoder = new TextDecoder();
   });
 
   const clientSession = await connect(serverEndpoint.address, {
+    alpn: 'h3',
     servername: 'localhost',
     verifyPeer: 'manual',
   });
@@ -84,6 +86,7 @@ const decoder = new TextDecoder();
       serverDone.resolve();
     });
   }), {
+    alpn: ['h3'],
     sni: { '*': { keys: [key], certs: [cert] } },
     onheaders: mustCall(function(headers) {
       this.sendHeaders({ ':status': '200' });
@@ -93,6 +96,7 @@ const decoder = new TextDecoder();
   });
 
   const clientSession = await connect(serverEndpoint.address, {
+    alpn: 'h3',
     servername: 'localhost',
     verifyPeer: 'manual',
   });
@@ -129,6 +133,7 @@ const decoder = new TextDecoder();
   const reset = Promise.withResolvers();
 
   const serverEndpoint = await listen(mustCall(), {
+    alpn: ['h3'],
     sni: { '*': { keys: [key], certs: [cert] } },
     onheaders: mustCall(function() {
       this.resetStream(H3_NO_ERROR);
@@ -136,6 +141,7 @@ const decoder = new TextDecoder();
   });
 
   const clientSession = await connect(serverEndpoint.address, {
+    alpn: 'h3',
     servername: 'localhost',
     verifyPeer: 'manual',
     truncatedReads: 'ignore',
@@ -173,11 +179,13 @@ const decoder = new TextDecoder();
   const H3_NO_ERROR = 0x100n;
 
   const serverEndpoint = await listen(mustCall(), {
+    alpn: ['h3'],
     sni: { '*': { keys: [key], certs: [cert] } },
     onheaders: mustCall(),
   });
 
   const clientSession = await connect(serverEndpoint.address, {
+    alpn: 'h3',
     servername: 'localhost',
     verifyPeer: 'manual',
     truncatedReads: 'ignore',
@@ -200,5 +208,51 @@ const decoder = new TextDecoder();
   await stream.closed;
 
   await clientSession.close();
+  await serverEndpoint.close();
+}
+
+{
+  const H3_FRAME_UNEXPECTED = 0x105n;
+  const expected = {
+    code: 'ERR_QUIC_APPLICATION_ERROR',
+    errorCode: H3_FRAME_UNEXPECTED,
+  };
+  const serverDone = Promise.withResolvers();
+
+  const serverEndpoint = await listen(mustCall(async (ss) => {
+    await assert.rejects(ss.closed, expected);
+    serverDone.resolve();
+  }), {
+    alpn: ['h3'],
+    sni: { '*': { keys: [key], certs: [cert] } },
+    onheaders: mustCall(function() {
+      this.closed.catch(() => {});
+      this.sendHeaders({ ':status': '200' });
+      this.sendTrailers({ 'x-trailer': 'value' });
+      this.sendInformationalHeaders({ ':status': '103' });
+      this.writer.endSync();
+    }),
+  });
+
+  const clientSession = await connect(serverEndpoint.address, {
+    alpn: 'h3',
+    servername: 'localhost',
+    verifyPeer: 'manual',
+  });
+  await clientSession.opened;
+
+  const stream = clientSession.createBidirectionalStream({
+    headers: {
+      ':method': 'GET',
+      ':path': '/',
+      ':scheme': 'https',
+      ':authority': 'localhost',
+    },
+  });
+
+  await assert.rejects(stream.closed, expected);
+  await assert.rejects(clientSession.closed, expected);
+  await serverDone.promise;
+
   await serverEndpoint.close();
 }

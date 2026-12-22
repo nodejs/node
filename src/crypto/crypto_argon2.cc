@@ -20,24 +20,6 @@ using v8::Object;
 using v8::Uint32;
 using v8::Value;
 
-Argon2Config::Argon2Config(Argon2Config&& other) noexcept
-    : key{std::move(other.key)},
-      pass{std::move(other.pass)},
-      salt{std::move(other.salt)},
-      secret{std::move(other.secret)},
-      ad{std::move(other.ad)},
-      type{other.type},
-      iter{other.iter},
-      lanes{other.lanes},
-      memcost{other.memcost},
-      keylen{other.keylen} {}
-
-Argon2Config& Argon2Config::operator=(Argon2Config&& other) noexcept {
-  if (&other == this) return *this;
-  this->~Argon2Config();
-  return *new (this) Argon2Config(std::move(other));
-}
-
 void Argon2Config::MemoryInfo(MemoryTracker* tracker) const {
   if (key)
     tracker->TrackField("key", key);

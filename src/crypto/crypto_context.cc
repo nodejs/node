@@ -18,7 +18,6 @@
 #include <openssl/comp.h>
 #endif
 #include <openssl/evp.h>
-#include <openssl/rand.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #ifdef __APPLE__
@@ -1744,17 +1743,6 @@ void SecureContext::RegisterExternalReferences(
   registry->Register(GetCertificateCompressionAlgorithms);
 }
 
-SecureContext* SecureContext::Create(Environment* env) {
-  Local<Object> obj;
-  if (!GetConstructorTemplate(env)
-          ->InstanceTemplate()
-          ->NewInstance(env->context()).ToLocal(&obj)) {
-    return nullptr;
-  }
-
-  return new SecureContext(env, obj);
-}
-
 SecureContext::SecureContext(Environment* env, Local<Object> wrap)
     : BaseObject(env, wrap) {
   MakeWeak();
@@ -1964,21 +1952,6 @@ void SecureContext::SetSelectSNIContextCallback(SelectSNIContextCb cb) {
 
 void SecureContext::SetKeylogCallback(KeylogCb cb) {
   SSL_CTX_set_keylog_callback(ctx_.get(), cb);
-}
-
-Maybe<void> SecureContext::UseKey(Environment* env, const KeyObjectData& key) {
-  if (key.GetKeyType() != KeyType::kKeyTypePrivate) {
-    THROW_ERR_CRYPTO_INVALID_KEYTYPE(env);
-    return Nothing<void>();
-  }
-
-  ClearErrorOnReturn clear_error_on_return;
-  if (!SSL_CTX_use_PrivateKey(ctx_.get(), key.GetAsymmetricKey().get())) {
-    ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
-    return Nothing<void>();
-  }
-
-  return JustVoid();
 }
 
 void SecureContext::SetKey(const FunctionCallbackInfo<Value>& args) {
@@ -2912,12 +2885,16 @@ void SecureContext::GetCertificate(const FunctionCallbackInfo<Value>& args) {
     return args.GetReturnValue().SetNull();
 
   int size = i2d_X509(cert, nullptr);
+  if (size <= 0) [[unlikely]] {
+    return ThrowCryptoError(
+        env, ERR_get_error(), "Failed to encode certificate");
+  }
   Local<Object> buff;
   if (!Buffer::New(env, size).ToLocal(&buff))
     return;
   unsigned char* serialized = reinterpret_cast<unsigned char*>(
       Buffer::Data(buff));
-  i2d_X509(cert, &serialized);
+  CHECK_EQ(i2d_X509(cert, &serialized), size);
 
   args.GetReturnValue().Set(buff);
 }

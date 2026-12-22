@@ -26,17 +26,25 @@ namespace node::quic {
 // client and server simultaneously.
 class Endpoint final : public AsyncWrap, public Packet::Listener {
  public:
-  // The socket address LRU is used for tracking validated remote addresses.
+  // Maximum size of each of the LRU caches: validated remote addresses,
+  // per-host rate limiting state, and recent stateless resets.
   static constexpr uint64_t DEFAULT_MAX_SOCKETADDRESS_LRU_SIZE = 1024;
 
   // Default rate limits for stateless responses. These are global token
   // bucket limits that cap the total rate of each response type regardless
   // of source address. This prevents spoofed-source floods from bypassing
-  // per-host limits (which are keyed by source IP and trivially defeated
-  // by rotating spoofed addresses). The rate is in responses per second
-  // and the burst is the maximum tokens the bucket can hold.
-  static constexpr double DEFAULT_RETRY_RATE = 100;
-  static constexpr double DEFAULT_RETRY_BURST = 200;
+  // per-host limits (which are trivially defeated by rotating spoofed
+  // addresses). The rate is in responses per second and the burst is the
+  // maximum tokens the bucket can hold.
+  //
+  // The retry limit is much higher than the others. Every unvalidated client
+  // is sent a Retry when address validation is enabled or, with automatic
+  // validation, while the endpoint is under load, so a low global
+  // limit would let a flood of spoofed Initial packets stop all new clients
+  // from connecting. A Retry is smaller than the Initial that triggers it,
+  // so it cannot be used for amplification.
+  static constexpr double DEFAULT_RETRY_RATE = 10000;
+  static constexpr double DEFAULT_RETRY_BURST = 20000;
   static constexpr double DEFAULT_STATELESS_RESET_RATE = 100;
   static constexpr double DEFAULT_STATELESS_RESET_BURST = 200;
   static constexpr double DEFAULT_VERSION_NEGOTIATION_RATE = 100;
@@ -44,13 +52,32 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   static constexpr double DEFAULT_IMMEDIATE_CLOSE_RATE = 100;
   static constexpr double DEFAULT_IMMEDIATE_CLOSE_BURST = 200;
 
-  // Per-host session creation rate limit. This is tracked per validated
-  // remote address in the address LRU, preventing a single source from
-  // churning through sessions faster than the server can handle. Unlike
-  // the global stateless response buckets, this only applies after address
-  // validation (spoofed sources can't reach this path).
-  static constexpr double DEFAULT_SESSION_CREATION_RATE = 50;
+  // Per-host session creation rate limit, preventing a single host from
+  // churning through sessions faster than the server can handle. Disabled by
+  // default (a rate of 0) because many clients can share one address, such
+  // as behind a load balancer or carrier-grade NAT. The burst applies once a
+  // rate is set.
+  static constexpr double DEFAULT_SESSION_CREATION_RATE = 0;
   static constexpr double DEFAULT_SESSION_CREATION_BURST = 100;
+
+  // Default number of server sessions with handshakes in progress at which
+  // automatic address validation starts sending Retry packets.
+  static constexpr uint64_t DEFAULT_RETRY_THRESHOLD = 100;
+
+  // Returns the key that identifies the host a remote address belongs to,
+  // for per-host limits: the IP address with the port cleared. For IPv6,
+  // only the /64 prefix is kept, since a single host or subscriber is
+  // normally assigned a whole /64 and can use any address in it. IPv4-mapped
+  // IPv6 addresses (from dual-stack sockets) keep the full IPv4 address.
+  static SocketAddress HostKey(const SocketAddress& address);
+
+  // Returns true if the address's port is the source port of a UDP service
+  // that is commonly abused for reflection attacks (DNS, NTP, SSDP,
+  // memcached and others). A QUIC client does not send from these ports,
+  // but a spoofed packet from one could make the endpoint send a response
+  // to that service. The list matches the one used by other QUIC servers
+  // (see RFC 9308 Section 8.1).
+  static bool IsReflectionSourcePort(const SocketAddress& address);
 
   // Endpoint configuration options
   struct Options final : public MemoryRetainer {
@@ -91,17 +118,33 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
     double immediate_close_rate = DEFAULT_IMMEDIATE_CLOSE_RATE;
     double immediate_close_burst = DEFAULT_IMMEDIATE_CLOSE_BURST;
 
-    // Per-host session creation rate limit. Tracked per validated remote
-    // address in the address LRU. Set to high values for benchmarking
-    // where traffic comes from a single source.
+    // Per-host session creation rate limit. Tracked per remote host in the
+    // host LRU. Disabled by default; a rate or burst of 0 disables it.
     double session_creation_rate = DEFAULT_SESSION_CREATION_RATE;
     double session_creation_burst = DEFAULT_SESSION_CREATION_BURST;
 
-    // The validate_address parameter instructs the Endpoint to perform explicit
-    // address validation using retry tokens. This is strongly recommended and
-    // should only be disabled in trusted, closed environments as a performance
-    // optimization.
-    bool validate_address = true;
+    // Whether the Endpoint performs explicit address validation using Retry
+    // packets for clients that have not been validated. AUTO (the default)
+    // only sends Retry once retry_threshold server sessions have handshakes
+    // in progress, so that clients do not pay the extra round trip unless the
+    // endpoint is under load. ALWAYS sends Retry to every client that has not
+    // been validated. NEVER should only be used in trusted, closed
+    // environments as a performance optimization.
+    enum class AddressValidation : uint8_t {
+      NEVER,
+      ALWAYS,
+      AUTO,
+    };
+    AddressValidation validate_address = AddressValidation::AUTO;
+
+    // The number of server sessions with handshakes in progress at which an
+    // endpoint using AddressValidation::AUTO starts sending Retry packets.
+    uint64_t retry_threshold = DEFAULT_RETRY_THRESHOLD;
+
+    // When true, packets from source ports used by UDP services that are
+    // commonly abused for reflection attacks (see IsReflectionSourcePort)
+    // are dropped instead of being answered or creating a session.
+    bool block_reflection_ports = true;
 
     // The stateless reset mechanism can be disabled. This should rarely ever be
     // needed, and should only ever be done in trusted, closed environments as a
@@ -210,7 +253,7 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
                                                      const CID& cid) const;
 
   void AddSession(const CID& cid, BaseObjectPtr<Session> session);
-  void RemoveSession(const CID& cid, const SocketAddress& remote_address);
+  void RemoveSession(const CID& cid);
   BaseObjectPtr<Session> FindSession(const CID& cid);
 
   // A single session may be associated with multiple CIDs.
@@ -226,7 +269,16 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
                                     Session* session);
   void DisassociateStatelessResetToken(const StatelessResetToken& token);
 
-  void Send(Packet::Ptr packet);
+  enum class SendPolicy : uint8_t {
+    // Drop the packet once the endpoint is closing.
+    DEFAULT,
+    // Still send while the endpoint is closing (but not once it is closed).
+    // A session's CONNECTION_CLOSE must reach the peer while a graceful
+    // endpoint close waits for the sessions to finish.
+    ALLOW_WHILE_CLOSING,
+  };
+
+  void Send(Packet::Ptr packet, SendPolicy policy = SendPolicy::DEFAULT);
 
   // Attempt synchronous send via uv_udp_try_send. If the socket is
   // writable, the packet is sent immediately and the Ptr is released.
@@ -248,6 +300,14 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   Packet::Ptr CreatePacket(const SocketAddress& destination,
                            size_t length = kDefaultMaxPacketLength,
                            const char* diagnostic_label = nullptr);
+
+  // Copies |packet| into a Packet acquired from this endpoint's pool and
+  // addressed to |destination|. Used when a session sends a packet on a
+  // non-primary endpoint: a packet must always be owned by the pool of the
+  // endpoint that sends it, because only that endpoint keeps itself (and
+  // therefore its pool) alive until the send completes.
+  Packet::Ptr AdoptPacket(const Packet& packet,
+                          const SocketAddress& destination);
 
   // Generates and sends a retry packet. This is terminal for the connection.
   // Retry packets are used to force explicit path validation by issuing a token
@@ -391,6 +451,11 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
 
   void PacketDone(int status) override;
 
+  // Undoes the accounting done when a uv_udp_send() request was issued.
+  // Returns the self-reference held for in-flight sends when the last one
+  // completes; the caller drops it once it is done using |this|.
+  BaseObjectPtr<Endpoint> ReleasePendingSend();
+
   void EmitNewSession(const BaseObjectPtr<Session>& session);
   void EmitClose(CloseContext context, int status);
 
@@ -460,6 +525,35 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   // mapping is maintained by the SessionManager.
   size_t primary_session_count_ = 0;
 
+  // Server sessions whose handshake has not completed. Used to decide
+  // whether AddressValidation::AUTO sends Retry packets.
+  size_t handshaking_session_count_ = 0;
+
+  // Called when a server session counted in handshaking_session_count_
+  // completes its handshake or is destroyed before completing it.
+  void ServerHandshakeEnded(Session* session);
+
+  // Count a server session against its host in conn_counts_per_host_, once
+  // the session's address has been validated: when it is accepted with a
+  // valid token or a validated address, or when its handshake completes.
+  // Sessions from addresses that have not been validated are not counted,
+  // so that packets with a spoofed source address cannot use up another
+  // host's maxConnectionsPerHost. Does nothing if already counted.
+  void CountSessionForHost(Session* session);
+  // Called when a server session is destroyed, with the original remote
+  // address the session was counted against. It is passed in because the
+  // session's config is no longer reachable through the session at that
+  // point. Does nothing if the session was never counted.
+  void UncountSessionForHost(Session* session,
+                             const SocketAddress& remote_address);
+  // Returns true if the host the address belongs to has reached
+  // maxConnectionsPerHost.
+  bool IsHostAtConnectionLimit(const SocketAddress& remote_address) const;
+
+  // Returns true if Initial and 0-RTT packets from addresses that have not
+  // been validated should be answered with a Retry.
+  bool ShouldRetryUnvalidated() const;
+
   // Per-endpoint CID -> SCID mapping for peer-chosen CIDs from connection
   // establishment (config.dcid, config.ocid). These are kept per-endpoint
   // because peer-chosen values can collide across endpoints (e.g., a
@@ -476,11 +570,13 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
 
   SessionManager& session_manager() const;
 
+  // Validated remote addresses, keyed by the full address (IP and port).
+  // Entries are only added once an address has been validated, so a
+  // peer cannot evict them without completing address validation.
   struct SocketAddressInfoTraits final {
     struct Type final {
       uint64_t timestamp;
       bool validated;
-      TokenBucket session_creation_bucket;
     };
 
     static bool CheckExpired(const SocketAddress& address,
@@ -491,6 +587,45 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
 
   SocketAddressLRU<SocketAddressInfoTraits> addr_validation_lru_;
 
+  // Per-host rate limiting state, keyed by HostKey(). Keying by the full
+  // address would let a single host get a fresh budget by changing its
+  // source port (or, for IPv6, its address within its /64).
+  struct HostInfoTraits final {
+    struct Type final {
+      uint64_t timestamp;
+      TokenBucket session_creation_bucket;
+    };
+
+    static bool CheckExpired(const SocketAddress& address,
+                             const Type& type,
+                             uint64_t now);
+    static void Touch(const SocketAddress& address, Type* type, uint64_t now);
+  };
+
+  SocketAddressLRU<HostInfoTraits> host_lru_;
+
+  // Remote addresses (IP and port) recently sent a stateless reset, so that
+  // at most one is sent to each address per kStatelessResetInterval
+  // (RFC 9000 Section 10.3.3). Only stateless resets are limited per
+  // address: they go to unvalidated addresses, but a reset withheld because
+  // of a spoofed packet only means the real peer's connection waits for its
+  // idle timeout. Retry, version negotiation and immediate close are not
+  // limited per address, since a spoofed packet could then deny service to
+  // the real peer. Keyed by IP and port, not by host, so that peers behind
+  // the same NAT or load balancer do not share a limit.
+  struct RecentResetTraits final {
+    struct Type final {
+      uint64_t timestamp;
+    };
+
+    static bool CheckExpired(const SocketAddress& address,
+                             const Type& type,
+                             uint64_t now);
+    static void Touch(const SocketAddress& address, Type* type, uint64_t now);
+  };
+
+  SocketAddressLRU<RecentResetTraits> recent_reset_lru_;
+
   // Global token buckets for stateless response rate limiting.
   // These cap the total server-wide rate of each response type,
   // regardless of source address.
@@ -499,15 +634,26 @@ class Endpoint final : public AsyncWrap, public Packet::Listener {
   TokenBucket version_negotiation_bucket_;
   TokenBucket immediate_close_bucket_;
 
-  // Per-IP connection counts for maxConnectionsPerHost enforcement.
-  // Only populated when max_connections_per_host > 0. Entries are
-  // added in AddSession and removed when the count reaches 0 in
-  // RemoveSession. The map size is bounded by the number of active
+  // Per-host counts of validated server sessions for maxConnectionsPerHost
+  // enforcement, keyed by HostKey(). Kept whether or not the limit is
+  // enabled, so that it is accurate if the limit is set later. Entries are
+  // added in CountSessionForHost and removed when the count reaches 0 in
+  // UncountSessionForHost. The map size is bounded by the number of active
   // sessions (each entry has count >= 1).
-  SocketAddress::IpMap<uint16_t> conn_counts_per_host_;
+  SocketAddress::Map<uint32_t> conn_counts_per_host_;
 
   CloseContext close_context_ = CloseContext::CLOSE;
   int close_status_ = 0;
+
+  // Set for the duration of Destroy(). Destroy() calls into JavaScript
+  // (closing sessions, emitting close), which can synchronously reach
+  // MaybeDestroy(), Connect() or Listen() before the UDP handle is closed.
+  bool destroying_ = false;
+
+  // Strong self-reference held while any uv_udp_send() request is in flight.
+  // The completion callbacks (which also run, cancelled, after the UDP handle
+  // is closed) use this Endpoint and return their packets to packet_pool_.
+  BaseObjectPtr<Endpoint> pending_send_ref_;
 
   friend class UDP;
   friend class Packet;

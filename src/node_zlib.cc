@@ -659,7 +659,7 @@ class CompressionStream : public AsyncWrap,
     if (!in_buf.IsEmpty()) {
       Local<v8::ArrayBufferView> in_view = in_buf.As<v8::ArrayBufferView>();
       std::shared_ptr<v8::BackingStore> in_store =
-          in_view->Buffer()->GetBackingStore();
+          in_view->GetBuffer()->GetBackingStore();
       if (in_store->IsResizableByUserJavaScript()) {
         input_copy_ = std::make_unique<char[]>(in_len);
         memcpy(input_copy_.get(), Buffer::Data(in_buf) + in_off, in_len);
@@ -671,7 +671,7 @@ class CompressionStream : public AsyncWrap,
 
     Local<v8::ArrayBufferView> out_view = out_buf.As<v8::ArrayBufferView>();
     std::shared_ptr<v8::BackingStore> out_store =
-        out_view->Buffer()->GetBackingStore();
+        out_view->GetBuffer()->GetBackingStore();
     if (out_store->IsResizableByUserJavaScript()) {
       output_copy_ = std::make_unique<char[]>(out_len);
       output_copy_len_ = out_len;

@@ -103,7 +103,7 @@ $ node --permission --allow-fs-read=* index.js
 node:internal/child_process:388
   const err = this._handle.spawn(options);
                            ^
-Error: Access to this API has been restricted
+Error: Access to this API has been restricted. Use --allow-child-process to manage permissions.
     at ChildProcess.spawn (node:internal/child_process:388:28)
     at node:internal/main/run_main_module:17:47 {
   code: 'ERR_ACCESS_DENIED',
@@ -311,7 +311,7 @@ new WASI({
 .Bd -literal
 $ node --permission --allow-fs-read=* index.js
 
-Error: Access to this API has been restricted
+Error: Access to this API has been restricted. Use --allow-wasi to manage permissions.
     at node:internal/main/run_main_module:30:49 {
   code: 'ERR_ACCESS_DENIED',
   permission: 'WASI',
@@ -332,7 +332,7 @@ new Worker(__filename);
 .Bd -literal
 $ node --permission --allow-fs-read=* index.js
 
-Error: Access to this API has been restricted
+Error: Access to this API has been restricted. Use --allow-worker to manage permissions.
     at node:internal/main/run_main_module:17:47 {
   code: 'ERR_ACCESS_DENIED',
   permission: 'WorkerThreads'
@@ -947,6 +947,15 @@ collecting code coverage from tests for more details.
 .It Fl -experimental-test-module-mocks
 Enable module mocking in the test runner.
 This feature requires \fB--allow-worker\fR if used with the Permission Model.
+.
+.It Fl -experimental-test-repeat
+The total number of times to execute each selected test, including the first
+execution. The value must be an integer between \fB1\fR and \fB4294967295\fR. The
+default is \fB1\fR. Test and suite \fBrepeat\fR options take precedence over this
+value. See the documentation on repeating tests for more details.
+A value greater than \fB1\fR cannot be used with \fB--test-update-snapshots\fR. Snapshot
+update mode executes every test once, so run the tests again without
+\fB--test-update-snapshots\fR to check them across repetitions.
 .
 .It Fl -experimental-test-tag-filter Ns = Ns Ar '<expr>'
 Run only tests that match the provided boolean tag-filter expression. Tests
@@ -1812,6 +1821,7 @@ subtests inherit this value from their parent. The default value is \fBInfinity\
 .
 .It Fl -test-update-snapshots
 Regenerates the snapshot files used by the test runner for snapshot testing.
+It cannot be used with an \fB--experimental-test-repeat\fR value greater than \fB1\fR.
 .
 .It Fl -throw-deprecation
 Throw errors for deprecations.

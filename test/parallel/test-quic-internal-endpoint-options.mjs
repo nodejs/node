@@ -120,6 +120,16 @@ const cases = [
   },
   {
     key: 'validateAddress',
+    valid: [true, false, 0, 1, 'a', 'auto'],
+    invalid: [],
+  },
+  {
+    key: 'retryThreshold',
+    valid: [0, 1, 100, 1000, 100n],
+    invalid: [-1, -1n, 'a', null, false, true, {}, [], () => {}],
+  },
+  {
+    key: 'blockReflectionPorts',
     valid: [true, false, 0, 1, 'a'],
     invalid: [],
   },

@@ -30,16 +30,6 @@ enum KeyEncodingContext {
   kKeyContextGenerate
 };
 
-enum class ParseKeyResult {
-  kParseKeyNotRecognized =
-      static_cast<int>(ncrypto::EVPKeyPointer::PKParseError::NOT_RECOGNIZED),
-  kParseKeyNeedPassphrase =
-      static_cast<int>(ncrypto::EVPKeyPointer::PKParseError::NEED_PASSPHRASE),
-  kParseKeyFailed =
-      static_cast<int>(ncrypto::EVPKeyPointer::PKParseError::FAILED),
-  kParseKeyOk,
-};
-
 // Objects of this class can safely be shared among threads.
 class KeyObjectData final : public MemoryRetainer {
  public:
@@ -105,12 +95,6 @@ class KeyObjectData final : public MemoryRetainer {
  private:
   explicit KeyObjectData(ByteSource symmetric_key);
   explicit KeyObjectData(KeyType type, ncrypto::EVPKeyPointer&& pkey);
-
-  static KeyObjectData GetParsedKey(KeyType type,
-                                    Environment* env,
-                                    ncrypto::EVPKeyPointer&& pkey,
-                                    ParseKeyResult ret,
-                                    const char* default_msg);
 
   KeyType key_type_;
 
@@ -345,11 +329,6 @@ class NativeCryptoKey : public BaseObject {
       v8::Local<v8::Context> context,
       v8::ValueDeserializer* deserializer) override;
 
-  const KeyObjectData& handle_data() const { return handle_data_; }
-  const KeyObjectData& secondary_handle_data() const {
-    return secondary_handle_data_;
-  }
-
  private:
   NativeCryptoKey(Environment* env,
                   v8::Local<v8::Object> wrap,
@@ -376,7 +355,6 @@ enum WebCryptoKeyFormat {
   kWebCryptoKeyFormatRaw,
   kWebCryptoKeyFormatPKCS8,
   kWebCryptoKeyFormatSPKI,
-  kWebCryptoKeyFormatJWK
 };
 
 namespace Keys {

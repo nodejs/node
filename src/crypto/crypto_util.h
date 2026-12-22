@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <array>
 #include <climits>
-#include <cstdio>
 #include <memory>
 #include <optional>
 #include <string>
@@ -54,7 +53,6 @@ constexpr size_t kSizeOf_EVP_CIPHER_CTX = 168;
 constexpr size_t kSizeOf_EVP_MAC_CTX = 16;
 constexpr size_t kSizeOf_EVP_MD_CTX = 48;
 constexpr size_t kSizeOf_EVP_PKEY = 72;
-constexpr size_t kSizeOf_EVP_PKEY_CTX = 80;
 constexpr size_t kSizeOf_HMAC_CTX = 32;
 constexpr size_t kSizeOf_SSL_CTX = 240;
 constexpr size_t kSizeOf_X509 = 128;
@@ -74,8 +72,6 @@ void InstallFipsIndicatorCallback();
 
 bool InitCryptoOnce(v8::Isolate* isolate);
 void InitCryptoOnce();
-
-void InitCrypto(v8::Local<v8::Object> target);
 
 extern void UseExtraCaCerts(std::string_view file);
 void CleanupCachedRootCertificates();
@@ -112,12 +108,10 @@ void Decode(const v8::FunctionCallbackInfo<v8::Value>& args,
   V(CONTEXT_UNSUPPORTED, "Context parameter is unsupported")                   \
   V(DECAPSULATION_FAILED, "Decapsulation failed")                              \
   V(DERIVING_BITS_FAILED, "Deriving bits failed")                              \
-  V(ECDH_FAILED, "ECDH key agreement failed")                                  \
   V(ENCAPSULATION_FAILED, "Encapsulation failed")                              \
   V(HKDF_FAILED, "HKDF derivation failed")                                     \
   V(INVALID_KEY_TYPE, "Invalid key type")                                      \
   V(KEY_GENERATION_JOB_FAILED, "Key generation job failed")                    \
-  V(KMAC_FAILED, "KMAC derivation failed")                                     \
   V(OK, "Ok")                                                                  \
   V(PBKDF2_FAILED, "PBKDF2 derivation failed")                                 \
   V(SCRYPT_FAILED, "scrypt derivation failed")                                 \
@@ -131,21 +125,6 @@ enum class NodeCryptoError {
 #undef V
 };
 
-template <typename... Args>
-std::string getNodeCryptoErrorString(const NodeCryptoError error,
-                                     Args&&... args) {
-  const char* error_string = nullptr;
-  switch (error) {
-#define V(CODE, DESCRIPTION)                                                   \
-  case NodeCryptoError::CODE:                                                  \
-    error_string = DESCRIPTION;                                                \
-    break;
-    NODE_CRYPTO_ERROR_CODES_MAP(V)
-#undef V
-  }
-  return SPrintF(error_string, std::forward<Args>(args)...);
-}
-
 // Utility struct used to harvest error information from openssl's error stack
 struct CryptoErrorStore final : public MemoryRetainer {
  public:
@@ -153,8 +132,7 @@ struct CryptoErrorStore final : public MemoryRetainer {
 
   bool Empty() const;
 
-  template <typename... Args>
-  void Insert(const NodeCryptoError error, Args&&... args);
+  void Insert(const NodeCryptoError error);
 
   v8::MaybeLocal<v8::Value> ToException(
       Environment* env,
@@ -171,19 +149,6 @@ struct CryptoErrorStore final : public MemoryRetainer {
   unsigned long primary_openssl_error_ = 0;  // NOLINT(runtime/int)
   const char* node_error_code_ = nullptr;
 };
-
-template <typename... Args>
-void CryptoErrorStore::Insert(const NodeCryptoError error, Args&&... args) {
-  const char* error_string = nullptr;
-  switch (error) {
-#define V(CODE, DESCRIPTION) \
-    case NodeCryptoError::CODE: error_string = DESCRIPTION; break;
-    NODE_CRYPTO_ERROR_CODES_MAP(V)
-#undef V
-  }
-  errors_.emplace_back(SPrintF(error_string,
-                               std::forward<Args>(args)...));
-}
 
 v8::MaybeLocal<v8::Value> cryptoErrorListToException(
     Environment* env, const ncrypto::CryptoErrorList& errors);
@@ -265,17 +230,11 @@ class ByteSource final {
   static ByteSource FromStringOrBuffer(Environment* env,
                                        v8::Local<v8::Value> value);
 
-  static ByteSource FromString(Environment* env,
-                               v8::Local<v8::String> str,
-                               bool ntc = false);
+  static ByteSource FromString(Environment* env, v8::Local<v8::String> str);
 
-  static ByteSource FromBuffer(v8::Local<v8::Value> buffer,
-                               bool ntc = false);
+  static ByteSource FromBuffer(v8::Local<v8::Value> buffer);
 
   static ByteSource FromBIO(const ncrypto::BIOPointer& bio);
-
-  static ByteSource NullTerminatedCopy(Environment* env,
-                                       v8::Local<v8::Value> value);
 
   static ByteSource FromSymmetricKeyObjectHandle(v8::Local<v8::Value> handle);
 
@@ -767,14 +726,6 @@ class ArrayBufferOrViewContents final {
     return ByteSource::Allocated(buf.release());
   }
 
-  inline ByteSource ToNullTerminatedCopy() const {
-    if (empty()) return {};
-    auto buf = ncrypto::DataPointer::Alloc(size() + 1);
-    memcpy(buf.get(), data(), size());
-    static_cast<char*>(buf.get())[size()] = 0;
-    return ByteSource::Allocated(buf.release());
-  }
-
   inline ncrypto::DataPointer ToDataPointer() const {
     if (empty()) return {};
     if (auto dp = ncrypto::DataPointer::Alloc(size())) {
@@ -782,15 +733,6 @@ class ArrayBufferOrViewContents final {
       return dp;
     }
     return {};
-  }
-
-  template <typename M>
-    requires(sizeof(M) == 1)
-  void CopyTo(M* dest, size_t len) const {
-    len = std::min(len, size());
-    if (len > 0 && data() != nullptr) {
-      memcpy(dest, data(), len);
-    }
   }
 
  private:

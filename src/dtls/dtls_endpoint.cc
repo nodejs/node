@@ -514,6 +514,16 @@ void DTLSEndpoint::OnRecv(uv_udp_t* handle,
       endpoint->stats_.Data());
 
   SocketAddress remote(addr);
+  // One callback scope for everything this datagram causes, as for any other
+  // unit of I/O. JavaScript run inside OpenSSL -- keylog, psk and sni
+  // callbacks -- uses Call() rather than MakeCallback(), since draining the
+  // task queues there could re-enter the SSL mid-handshake. Without an
+  // enclosing scope nothing drained what that JavaScript queued until some
+  // unrelated callback ran, which could be a retransmission timeout a second
+  // later. Closing this scope drains the microtask and tick queues once
+  // OpenSSL has returned, and the MakeCallback()s nested inside defer to it.
+  HandleScope handle_scope(endpoint->env()->isolate());
+  InternalCallbackScope callback_scope(endpoint);
   endpoint->ProcessDatagram(
       reinterpret_cast<const uint8_t*>(buf->base), nread, remote);
 }

@@ -1,15 +1,12 @@
 #include "crypto/crypto_sig.h"
 #include "async_wrap-inl.h"
 #include "base_object-inl.h"
-#include "crypto/crypto_ec.h"
 #include "crypto/crypto_hash.h"
 #include "crypto/crypto_keys.h"
 #include "crypto/crypto_util.h"
 #include "env-inl.h"
 #include "memory_tracker-inl.h"
-#include "openssl/ec.h"
 #if !NCRYPTO_USE_BORINGSSL
-#include <openssl/core_names.h>
 #include <openssl/evp.h>
 #endif
 #include "threadpoolwork-inl.h"
@@ -86,7 +83,7 @@ std::unique_ptr<BackingStore> Node_SignFinal(Environment* env,
                                              const EVPKeyPointer& pkey,
                                              int padding,
                                              std::optional<int> pss_salt_len) {
-  auto data = mdctx.digestFinal(mdctx.getExpectedSize());
+  auto data = mdctx.digestFinal();
   if (!data) [[unlikely]]
     return nullptr;
 
@@ -203,10 +200,6 @@ void CheckThrow(Environment* env, SignBase::Error error) {
     case SignBase::Error::MalformedSignature:
       return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Malformed signature");
 
-    case SignBase::Error::ContextUnsupported:
-      return THROW_ERR_CRYPTO_OPERATION_FAILED(
-          env, "Context parameter is unsupported");
-
     case SignBase::Error::Init:
     case SignBase::Error::Update:
     case SignBase::Error::PrivateKey:
@@ -265,7 +258,7 @@ ByteSource SignPrehashed(Environment* env,
     return {};
   }
 
-  auto data = context.digestFinal(context.getExpectedSize());
+  auto data = context.digestFinal();
   if (!data) [[unlikely]] {
     return {};
   }
@@ -302,7 +295,7 @@ bool VerifyPrehashed(const EVPKeyPointer& key,
     return false;
   }
 
-  auto data = context.digestFinal(context.getExpectedSize());
+  auto data = context.digestFinal();
   if (!data) [[unlikely]] {
     return false;
   }
@@ -539,7 +532,7 @@ SignBase::Error Verify::VerifyFinal(const EVPKeyPointer& pkey,
   *verify_result = false;
   EVPMDCtxPointer mdctx = std::move(mdctx_);
 
-  auto data = mdctx.digestFinal(mdctx.getExpectedSize());
+  auto data = mdctx.digestFinal();
   if (!data) [[unlikely]]
     return Error::PublicKey;
 

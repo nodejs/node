@@ -44,7 +44,7 @@
         'v8.gyp:v8_snapshot',
       ],
       'sources': [
-        '<!@pymod_do_main(GN-scraper "<(V8_ROOT)/tools/debug_helper/BUILD.gn"  "\"v8_debug_helper_internal\".*?sources = ")',
+        '<!@pymod_do_main(GN-scraper "<(V8_ROOT)/tools/debug_helper/BUILD.gn"  "_debug_helper_sources = ")',
         "<(SHARED_INTERMEDIATE_DIR)/torque-generated/class-debug-readers.cc",
         "<(SHARED_INTERMEDIATE_DIR)/torque-generated/class-debug-readers.h",
         "<(SHARED_INTERMEDIATE_DIR)/torque-generated/debug-macros.cc",
@@ -72,6 +72,11 @@
         },
       },
       'conditions': [
+        ['v8_use_perfetto==1 and node_shared_perfetto=="false"', {
+          'dependencies': [
+            '../../deps/perfetto/perfetto.gyp:perfetto_sdk',
+          ],
+        }],
         ['node_shared_abseil=="false"', {
           'dependencies': ['abseil.gyp:abseil'],
         }],
@@ -165,6 +170,11 @@
         'v8.gyp:run_torque#target',
       ],
       'conditions': [
+        ['v8_use_perfetto==1 and node_shared_perfetto=="false"', {
+          'dependencies': [
+            '../../deps/perfetto/perfetto.gyp:perfetto_sdk',
+          ],
+        }],
         ['node_shared_abseil=="false"', {
           'dependencies': ['abseil.gyp:abseil'],
         }],

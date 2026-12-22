@@ -4,6 +4,7 @@
   "description": "Formatting C++ files for Node.js core",
   "license": "MIT",
   "dependencies": {
-    "clang-format": "^1.8.0"
+    "clang-format-git-python": "^4.0.6",
+    "clang-format-node": "^4.0.6"
   }
 }

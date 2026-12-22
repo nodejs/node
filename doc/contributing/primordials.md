@@ -734,7 +734,7 @@ Object.defineProperty(RegExp.prototype, 'global', { value: false });
 
 // Core
 console.log(RegExpPrototypeSymbolReplace(/o/g, 'foo', 'a')); // 'fao'
-console.log(RegExpPrototypeSymbolReplace(hardenRegExp(/o/g), 'foo', 'a')); // 'faa'
+console.log(RegExpPrototypeSymbolReplace(new SafeRegExp(/o/g), 'foo', 'a')); // 'faa'
 ```
 
 ### Defining object own properties

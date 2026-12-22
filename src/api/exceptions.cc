@@ -90,19 +90,19 @@ Local<Value> ErrnoException(Isolate* isolate,
 
   Local<Context> context = env->context();
   Local<Object> obj = e.As<Object>();
-  obj->Set(context,
-           env->errno_string(),
-           Integer::New(isolate, errorno)).Check();
-  obj->Set(context, env->code_string(), estring).Check();
+  obj->CreateDataProperty(
+         context, env->errno_string(), Integer::New(isolate, errorno))
+      .Check();
+  obj->CreateDataProperty(context, env->code_string(), estring).Check();
 
   if (path_string.IsEmpty() == false) {
-    obj->Set(context, env->path_string(), path_string).Check();
+    obj->CreateDataProperty(context, env->path_string(), path_string).Check();
   }
 
   if (syscall != nullptr) {
-    obj->Set(context,
-             env->syscall_string(),
-             OneByteString(isolate, syscall)).Check();
+    obj->CreateDataProperty(
+           context, env->syscall_string(), OneByteString(isolate, syscall))
+        .Check();
   }
 
   return e;
@@ -158,15 +158,15 @@ Local<Value> UVException(Isolate* isolate,
       .ToLocalChecked();
 
   Local<Context> context = env->context();
-  e->Set(context,
-         env->errno_string(),
-         Integer::New(isolate, errorno)).Check();
-  e->Set(context, env->code_string(), js_code).Check();
-  e->Set(context, env->syscall_string(), js_syscall).Check();
+  e->CreateDataProperty(
+       context, env->errno_string(), Integer::New(isolate, errorno))
+      .Check();
+  e->CreateDataProperty(context, env->code_string(), js_code).Check();
+  e->CreateDataProperty(context, env->syscall_string(), js_syscall).Check();
   if (!js_path.IsEmpty())
-    e->Set(context, env->path_string(), js_path).Check();
+    e->CreateDataProperty(context, env->path_string(), js_path).Check();
   if (!js_dest.IsEmpty())
-    e->Set(context, env->dest_string(), js_dest).Check();
+    e->CreateDataProperty(context, env->dest_string(), js_dest).Check();
 
   return e;
 }
@@ -234,20 +234,20 @@ Local<Value> WinapiErrnoException(Isolate* isolate,
 
   Local<Context> context = env->context();
   Local<Object> obj = e.As<Object>();
-  obj->Set(context, env->errno_string(), Integer::New(isolate, errorno))
+  obj->CreateDataProperty(
+         context, env->errno_string(), Integer::New(isolate, errorno))
       .Check();
 
   if (path != nullptr) {
-    obj->Set(context,
-             env->path_string(),
-             String::NewFromUtf8(isolate, path).ToLocalChecked())
+    obj->CreateDataProperty(context,
+                            env->path_string(),
+                            String::NewFromUtf8(isolate, path).ToLocalChecked())
         .Check();
   }
 
   if (syscall != nullptr) {
-    obj->Set(context,
-             env->syscall_string(),
-             OneByteString(isolate, syscall))
+    obj->CreateDataProperty(
+           context, env->syscall_string(), OneByteString(isolate, syscall))
         .Check();
   }
 

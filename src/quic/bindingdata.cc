@@ -503,8 +503,10 @@ JS_METHOD_IMPL(BindingData::SetCallbacks) {
 #define V(name, key)                                                           \
   do {                                                                         \
     Local<Value> val;                                                          \
-    if (!obj->Get(env->context(), state.on_##name##_string()).ToLocal(&val) || \
-        !val->IsFunction()) {                                                  \
+    if (!GetOwnOption(env, obj, state.on_##name##_string()).ToLocal(&val)) {   \
+      return;                                                                  \
+    }                                                                          \
+    if (!val->IsFunction()) {                                                  \
       return THROW_ERR_MISSING_ARGS(isolate, "Missing Callback: on" #key);     \
     }                                                                          \
     state.set_##name##_callback(val.As<Function>());                           \
@@ -522,10 +524,7 @@ NgTcp2CallbackScope::NgTcp2CallbackScope(Session* session) : session(session) {
 
 NgTcp2CallbackScope::~NgTcp2CallbackScope() {
   session->flags_.in_ngtcp2_callback_scope = false;
-  if (session->flags_.destroy_deferred) {
-    session->flags_.destroy_deferred = false;
-    session->Destroy();
-  }
+  session->RunDeferredActions();
 }
 
 NgHttp3CallbackScope::NgHttp3CallbackScope(Session* session)
@@ -536,10 +535,7 @@ NgHttp3CallbackScope::NgHttp3CallbackScope(Session* session)
 
 NgHttp3CallbackScope::~NgHttp3CallbackScope() {
   session->flags_.in_nghttp3_callback_scope = false;
-  if (session->flags_.destroy_deferred) {
-    session->flags_.destroy_deferred = false;
-    session->Destroy();
-  }
+  session->RunDeferredActions();
 }
 
 CallbackScopeBase::CallbackScopeBase(Environment* env)

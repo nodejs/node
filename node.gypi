@@ -473,10 +473,23 @@
     }, {
       'defines': [ 'HAVE_FFI=0' ]
     }],
+    [ 'node_use_yaml=="true"', {
+      'defines': [ 'HAVE_YAML=1' ],
+    }, {
+      'defines': [ 'HAVE_YAML=0' ]
+    }],
     [ 'node_shared_ffi=="true"', {
       'defines': [ 'NODE_SHARED_FFI=1' ],
     }, {
       'defines': [ 'NODE_SHARED_FFI=0' ]
+    }],
+    # HAVE_DTLS changes the layout of IsolateData (via
+    # NODE_BINDINGS_WITH_PER_ISOLATE_INIT), so every target that includes
+    # Node.js internals must agree on it.
+    [ 'node_use_dtls=="true"', {
+      'defines': [ 'HAVE_DTLS=1' ],
+    }, {
+      'defines': [ 'HAVE_DTLS=0' ]
     }],
     [ 'node_use_quic=="true"', {
       'conditions': [

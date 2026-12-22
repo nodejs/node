@@ -45,32 +45,33 @@ if (fips30) {
                                      'instance when called without `new`');
 }
 
-// Test handling of exceptional conditions
+// Properties of OpenSSL errors are defined on the error itself, without
+// running setters for those names found on the prototype chain.
 {
-  const library = {
+  // eslint-disable-next-line accessor-pairs
+  Object.defineProperty(Object.prototype, 'library', {
     configurable: true,
-    set() {
-      throw new Error('bye, bye, library');
-    }
-  };
-  Object.defineProperty(Object.prototype, 'library', library);
+    set: common.mustNotCall('library setter'),
+  });
 
   assert.throws(() => {
     crypto.createSign('sha1').sign(
       `-----BEGIN RSA PRIVATE KEY-----
       AAAAAAAAAAAA
       -----END RSA PRIVATE KEY-----`);
-  }, { message: 'bye, bye, library' });
+  }, (err) => {
+    assert.ok(Object.hasOwn(err, 'library'));
+    assert.strictEqual(typeof err.library, 'string');
+    return true;
+  });
 
   delete Object.prototype.library;
 
-  const errorStack = {
+  // eslint-disable-next-line accessor-pairs
+  Object.defineProperty(Object.prototype, 'opensslErrorStack', {
     configurable: true,
-    set() {
-      throw new Error('bye, bye, error stack');
-    }
-  };
-  Object.defineProperty(Object.prototype, 'opensslErrorStack', errorStack);
+    set: common.mustNotCall('opensslErrorStack setter'),
+  });
 
   assert.throws(() => {
     crypto.createSign('SHA256')
@@ -600,6 +601,24 @@ for (const pair of [
         crypto.verify(algo, data, { key: pair.public, context: crypto.randomBytes(30) }, crypto.randomBytes(32));
       }, { message: 'Context parameter is unsupported' });
     }
+  }
+}
+
+// Since OpenSSL 3.4, SHAKE has no default output length. Finalizing the digest must fail without attempting a huge
+// allocation (previously ERR_OSSL_CRYPTO_MALLOC_FAILURE).
+if (!isBoringSSL && hasOpenSSL(3, 4)) {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', {
+    namedCurve: 'P-256',
+  });
+  const expectedError = { code: 'ERR_CRYPTO_OPERATION_FAILED' };
+  for (const algorithm of ['shake128', 'shake256']) {
+    assert.throws(() => {
+      crypto.createSign(algorithm).update('foo').sign(privateKey);
+    }, expectedError);
+    assert.throws(() => {
+      crypto.createVerify(algorithm).update('foo')
+        .verify(publicKey, Buffer.alloc(64));
+    }, expectedError);
   }
 }
 
