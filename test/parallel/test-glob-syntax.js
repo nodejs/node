@@ -511,6 +511,19 @@ const windowsCases = /* [path, pattern, matches] */ [
   ['//other/share/z', '//HOST/SHARE/*', false],
   ['//HOST/share/z', '//h*/share/*', false],
   ['//h/s/../H', '//h/S', false],
+
+  // Windows roots are not optimized out by ...
+  ['/', 'C:/foo/../..', false],
+  ['C:/x', 'C:/../x', false],
+  ['/x', 'C:/a/../../x', false],
+  ['x', 'C:/a/../../x', false],
+  ['//srv/x', '//srv/share/../x', false],
+  ['C:/c', 'C:/a/b/../../c', true],
+  ['//srv/share/y', '//srv/share/x/../y', true],
+  ['C:/a/../../x', 'x', false],
+  ['C:/a/../../x', 'C:/../x', true],
+  ['//srv/share/a/../../x', '//srv/x', false],
+  ['C:/a/b/../x', 'C:/a/x', true],
 ];
 
 for (const [subject, pattern, expected] of windowsCases) {
