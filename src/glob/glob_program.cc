@@ -153,7 +153,7 @@ struct PosixClassDef {
   std::span<const CharSet::Range> extra;
   // The class needs the `u` flag (property escapes require it).
   bool uflag;
-  // '[:graph:]' is emitted negated: [^\p{Z}\p{C}].
+  // '[:graph:]' and '[:print:]' are emitted negated, e.g. [^\p{Z}\p{C}].
   bool negated;
 };
 
@@ -192,7 +192,7 @@ const PosixClassDef kPosixClasses[] = {
     {u"[:digit:]", kDigit, {}, true, false},
     {u"[:graph:]", kGraph, {}, true, true},
     {u"[:lower:]", kLower, {}, true, false},
-    {u"[:print:]", kPrint, {}, true, false},
+    {u"[:print:]", kPrint, {}, true, true},
     {u"[:punct:]", kPunct, {}, true, false},
     {u"[:space:]", kSpace, kSpaceExtras, true, false},
     {u"[:upper:]", kUpper, {}, true, false},
