@@ -460,8 +460,8 @@ const windowsCases = /* [path, pattern, matches] */ [
   ['C:/x/a/y', '//?/c:/x/**/y', true],
   ['//?/C:/x/y', '//?/c:/x/**/y', true],
   ['d:/x/a/y', '//?/c:/x/**/y', false],
+
   // **/X/** and Windows drive/UNC forms.
-  // https://github.com/isaacs/minimatch/commit/b2c859dab500eb896c5c9276cf8d882ef5927654
   ['C:\\src\\a.js', 'c:/src/*.js', true],
   ['c:\\src\\a.js', 'C:/src/*.js', true],
   ['D:\\src\\a.js', 'c:/src/*.js', false],
@@ -482,12 +482,23 @@ const windowsCases = /* [path, pattern, matches] */ [
   ['a/b\\c.js', '**/*.js', true],
   ['a\\.b/c.js', '**/*.js', false],
   ['a/.b\\c.js', '**/*.js', false],
+
   // Drive and UNC equality after unused API removal.
-  // https://github.com/isaacs/minimatch/commit/5e4bb5bcda388615b563014e3ca68ef59bbb6e0b
   ['//host/share/x', '//host/share/*', true],
   ['//host/share/./x', '//host/share/x', true],
   ['C:/x', 'c:/x', true],
   ['d:/x', 'c:/x', false],
+
+  // UNC host/share compared without case.
+  ['//HOST/SHARE/z', '//host/share/*', true],
+  ['//host/share/z', '//Host/Share/z', true],
+  ['//host/share', '//HOST/SHARE', true],
+  ['//host/share/a/b', '//HOST/SHARE/**', true],
+  ['//host/share/Z', '//HOST/SHARE/z', false],
+  ['//host/other/z', '//HOST/SHARE/*', false],
+  ['//other/share/z', '//HOST/SHARE/*', false],
+  ['//HOST/share/z', '//h*/share/*', false],
+  ['//h/s/../H', '//h/S', false],
 ];
 
 for (const [subject, pattern, expected] of windowsCases) {
