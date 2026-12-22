@@ -57,19 +57,28 @@ bool IsLongUnc(std::basic_string_view<Char> s) {
          AsciiLower(static_cast<uint32_t>(s[2])) == 'c';
 }
 
-// A row or split path that starts with a Windows UNC root like
-// `//host/share`, with a string host and share. `//?/...` is not one.
-// (minimatch's isUNC before long-UNC support.)
+// The index of the host in a row or split path that starts with a
+// Windows UNC root: 2 for `//host/share`, and 4 for `//?/UNC/host/share`.
+// Otherwise -1. `//?/c:` is not one. Host and share must be present and
+// non-empty (GLOBSTAR is rejected by the PartMatcher overload).
 template <typename Char>
-bool IsUncRoot(const std::vector<std::basic_string<Char>>& p) {
-  return p.size() > 3 && p[0].empty() && p[1].empty() && !p[2].empty() &&
-         !(p[2].size() == 1 && p[2][0] == static_cast<Char>('?')) &&
-         !p[3].empty();
+ptrdiff_t UncHostIndex(const std::vector<std::basic_string<Char>>& p) {
+  if (p.size() < 2 || !p[0].empty() || !p[1].empty()) return -1;
+  const ptrdiff_t h =
+      p.size() > 2 && !(p[2].size() == 1 && p[2][0] == static_cast<Char>('?'))
+          ? 2
+          : (p.size() > 3 && IsLongUnc(std::basic_string_view<Char>(p[3]))
+                 ? 4
+                 : -1);
+  if (h == -1) return -1;
+  if (static_cast<size_t>(h + 1) >= p.size()) return -1;
+  if (p[h].empty() || p[h + 1].empty()) return -1;
+  return h;
 }
 
 // On Windows, the index of the last root portion of a row, as MatchOne
-// finds it: 0 for `c:/...`, 3 for `//?/c:/...` and `//host/share/...`.
-// Otherwise -1. Extended later for `//?/UNC/host/share`.
+// finds it: 0 for `c:/...`, 3 for `//?/c:/...` and `//host/share/...`,
+// and 5 for `//?/UNC/host/share/...`. Otherwise -1.
 template <typename Char>
 ptrdiff_t RootIndex(const std::vector<std::basic_string<Char>>& row,
                     bool windows) {
@@ -77,11 +86,13 @@ ptrdiff_t RootIndex(const std::vector<std::basic_string<Char>>& row,
   if (!row.empty() && IsWindowsDrive(std::basic_string_view<Char>(row[0]))) {
     return 0;
   }
-  const bool unc_drive =
-      row.size() > 3 && row[0].empty() && row[1].empty() &&
-      row[2].size() == 1 && row[2][0] == static_cast<Char>('?') &&
-      IsWindowsDrive(std::basic_string_view<Char>(row[3]));
-  return unc_drive || IsUncRoot(row) ? 3 : -1;
+  const bool unc_drive = row.size() > 3 && row[0].empty() && row[1].empty() &&
+                         row[2].size() == 1 &&
+                         row[2][0] == static_cast<Char>('?') &&
+                         IsWindowsDrive(std::basic_string_view<Char>(row[3]));
+  if (unc_drive) return 3;
+  const ptrdiff_t h = UncHostIndex(row);
+  return h == -1 ? -1 : h + 1;
 }
 
 // Caps on what one pattern may cost, inherited from minimatch

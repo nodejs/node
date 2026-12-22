@@ -517,26 +517,7 @@ class PathMatcher {
            PatternView(p.literal) == text;
   }
 
-  static bool IsStringUnc(Parts file) {
-    return file.size() > 3 && file[0].empty() && file[1].empty() &&
-           !file[2].empty() &&
-           !(file[2].size() == 1 && file[2][0] == static_cast<Char>('?')) &&
-           !file[3].empty();
-  }
-
-  static bool IsPatternUnc(const RowParts& pattern) {
-    return pattern.size() > 3 && PartIsLiteral(pattern[0], u"") &&
-           PartIsLiteral(pattern[1], u"") &&
-           pattern[2].kind == PartMatcher::Kind::kLiteral &&
-           !pattern[2].literal.empty() && pattern[2].literal != u"?" &&
-           pattern[3].kind == PartMatcher::Kind::kLiteral &&
-           !pattern[3].literal.empty();
-  }
-
   static bool EqualsFoldedFull(View a, PatternView b) {
-    if (a.size() != b.size()) {
-      // Length can differ after case mapping for non-ASCII; fall through.
-    }
     if (IsAsciiString(a) && IsAsciiString(b)) {
       if (a.size() != b.size()) return false;
       return std::ranges::equal(a, b, [](Char x, char16_t y) {
@@ -551,19 +532,74 @@ class PathMatcher {
     return al == bl;
   }
 
+  // Index of the UNC host in a split path, or -1.
+  static ptrdiff_t FileUncHost(Parts file) {
+    if (file.size() < 2 || !file[0].empty() || !file[1].empty()) return -1;
+    const ptrdiff_t h =
+        file.size() > 2 &&
+                !(file[2].size() == 1 && file[2][0] == static_cast<Char>('?'))
+            ? 2
+            : (file.size() > 3 && IsLongUnc(file[3]) ? 4 : -1);
+    if (h == -1 || static_cast<size_t>(h + 1) >= file.size()) return -1;
+    if (file[h].empty() || file[h + 1].empty()) return -1;
+    return h;
+  }
+
+  // Index of the UNC host in a pattern row, or -1. Host/share may be
+  // magic (non-literal); GLOBSTAR is rejected.
+  static ptrdiff_t PatternUncHost(const RowParts& pattern) {
+    if (pattern.size() < 2 || !PartIsLiteral(pattern[0], u"") ||
+        !PartIsLiteral(pattern[1], u"")) {
+      return -1;
+    }
+    const ptrdiff_t h =
+        !PartIsLiteral(pattern[2], u"?")
+            ? 2
+            : (pattern.size() > 3 &&
+                       pattern[3].kind == PartMatcher::Kind::kLiteral &&
+                       IsLongUnc(PatternView(pattern[3].literal))
+                   ? 4
+                   : -1);
+    if (h == -1 || static_cast<size_t>(h + 1) >= pattern.size()) return -1;
+    if (pattern[h].kind == PartMatcher::Kind::kGlobstar ||
+        pattern[h + 1].kind == PartMatcher::Kind::kGlobstar) {
+      return -1;
+    }
+    if (pattern[h].kind == PartMatcher::Kind::kLiteral &&
+        pattern[h].literal.empty()) {
+      return -1;
+    }
+    if (pattern[h + 1].kind == PartMatcher::Kind::kLiteral &&
+        pattern[h + 1].literal.empty()) {
+      return -1;
+    }
+    return h;
+  }
+
   bool MatchOne(Parts file, const CompiledPattern::Row& row) {
     size_t file_start = 0;
     size_t pattern_start = 0;
     const RowParts& pattern = row.parts;
 
     if (pat_->flags.windows) {
-      // Drive letters in absolute drive or unc paths, and the host and
-      // share of UNC paths like //host/share/..., are always compared
-      // case-insensitively.
-      if (IsStringUnc(file) && IsPatternUnc(pattern)) {
-        if (EqualsFoldedFull(file[2], pattern[2].literal) &&
-            EqualsFoldedFull(file[3], pattern[3].literal)) {
-          pattern_start = file_start = 4;
+      // UNC paths like //?/X:/... can match X:/... and vice versa, and
+      // //?/UNC/host/share/... can match //host/share/... and vice versa.
+      // Drive letters, and the host and share of UNC paths, are always
+      // compared case-insensitively.
+      const ptrdiff_t fh = FileUncHost(file);
+      const ptrdiff_t ph = fh == -1 ? -1 : PatternUncHost(pattern);
+      if (ph != -1) {
+        const PartMatcher& host = pattern[ph];
+        const PartMatcher& share = pattern[ph + 1];
+        if (host.kind != PartMatcher::Kind::kLiteral ||
+            share.kind != PartMatcher::Kind::kLiteral) {
+          // a host or share with magic is matched as usual
+          file_start = static_cast<size_t>(fh);
+          pattern_start = static_cast<size_t>(ph);
+        } else if (EqualsFoldedFull(file[fh], host.literal) &&
+                   EqualsFoldedFull(file[fh + 1], share.literal)) {
+          file_start = static_cast<size_t>(fh + 2);
+          pattern_start = static_cast<size_t>(ph + 2);
         }
       } else {
         const bool file_drive = !file.empty() && IsWindowsDrive<Char>(file[0]);

@@ -1282,7 +1282,9 @@ ParseResult ParsePattern(PatternView raw, const CompileFlags& flags) {
   const bool windows_no_magic_root = flags.windows && flags.nocase;
 
   // '//server/share/' splits into ['', '', 'server', 'share'].
+  // '//?/UNC/host/share/' uses 6 portions for the root.
   constexpr size_t kUncRootParts = 4;
+  constexpr size_t kLongUncRootParts = 6;
 
   auto magic_at = [](const std::vector<PatternString>& s, size_t i) {
     return i < s.size() ? HasGlobMagic(s[i]) : false;
@@ -1292,13 +1294,25 @@ ParseResult ParsePattern(PatternView raw, const CompileFlags& flags) {
     ParsedPattern::Row row;
     size_t literal_prefix = 0;
     if (windows_no_magic_root) {
+      // The root of a long UNC path, //?/UNC/host/share, is 6 portions.
+      const size_t n =
+          s.size() > 3 && s[2] == u"?" && IsLongUnc(PatternView(s[3]))
+              ? kLongUncRootParts
+              : kUncRootParts;
+      bool unc_tail_ok = true;
+      for (size_t i = 3; i < n; i++) {
+        if (magic_at(s, i)) {
+          unc_tail_ok = false;
+          break;
+        }
+      }
       const bool is_unc = s.size() >= 2 && s[0].empty() && s[1].empty() &&
                           ((s.size() > 2 && s[2] == u"?") || !magic_at(s, 2)) &&
-                          !magic_at(s, 3);
+                          unc_tail_ok;
       const bool is_drive =
           !s.empty() && StartsWithWindowsDrive(PatternView(s[0]));
       if (is_unc) {
-        literal_prefix = std::min(kUncRootParts, s.size());
+        literal_prefix = std::min(n, s.size());
       } else if (is_drive) {
         literal_prefix = 1;
       }
@@ -1328,11 +1342,16 @@ ParseResult ParsePattern(PatternView raw, const CompileFlags& flags) {
       }
       row.parts.push_back(std::move(part));
     }
-    // The UNC '?' restore quirk: //?/c:/... keeps its '?' literal even when
-    // the root was not literalized wholesale.
+    // The UNC '?' restore quirk: //?/c:/... and //?/UNC/... keep their '?'
+    // literal even when the root was not literalized wholesale. Long UNC
+    // also normalizes the UNC portion to uppercase.
     if (row.parts.size() >= kUncRootParts && row.parts[0].source.empty() &&
         row.parts[1].source.empty() && row.parts[2].source == u"?" &&
-        IsWindowsDrive(PatternView(row.parts[3].source))) {
+        (IsWindowsDrive(PatternView(row.parts[3].source)) ||
+         IsLongUnc(PatternView(row.parts[3].source)))) {
+      if (IsLongUnc(PatternView(row.parts[3].source))) {
+        row.parts[3].source = u"UNC";
+      }
       row.parts[2].segment = SegmentTree();  // literal '?'
       row.parts[2].kind = PathPart::Kind::kSegment;
     }
