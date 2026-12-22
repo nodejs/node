@@ -648,8 +648,10 @@ template void LevelTwoFileOptimize<char8_t>(
 
 namespace {
 
-void FirstPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts,
-                          const CompileFlags& flags) {
+CompileError FirstPhasePreProcess(
+    std::vector<std::vector<PatternString>>* glob_parts,
+    const CompileFlags& flags) {
+  // each **/.. split doubles the patterns, so stop at the brace max
   bool did_something;
   do {
     did_something = false;
@@ -680,7 +682,9 @@ void FirstPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts,
                            !(*parts)[gs + 3].empty() &&
                            (*parts)[gs + 3] != u"." &&
                            (*parts)[gs + 3] != u"..";
-        if (!p_ok || !p2_ok) continue;
+        if (!p_ok || !p2_ok || glob_parts->size() >= kBraceExpansionMax) {
+          continue;
+        }
         did_something = true;
         // <pre>/**/../<p>/<p>/<rest>
         //   -> {<pre>/../<p>/<p>/<rest>, <pre>/**/<p>/<p>/<rest>}
@@ -713,6 +717,7 @@ void FirstPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts,
       }
     }
   } while (did_something);
+  return CompileError::kNone;
 }
 
 // partsMatch(a, b, emptyGSMatch=true)
@@ -773,6 +778,9 @@ void MergeIntoLaterRow(std::vector<std::vector<PatternString>>* glob_parts,
 
 void SecondPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts,
                            const CompileFlags& flags) {
+  // each pattern is compared to each other one, so skip this for
+  // large sets. The patterns match the same paths either way.
+  if (glob_parts->size() > kMaxDedupeRows) return;
   std::vector<PatternString> matched;
   for (size_t i = 0; i + 1 < glob_parts->size(); i++) {
     MergeIntoLaterRow(glob_parts, i, flags.dot, &matched);
@@ -784,10 +792,13 @@ void SecondPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts,
 
 }  // namespace
 
-void PreprocessLevel2(std::vector<std::vector<PatternString>>* glob_parts,
-                      const CompileFlags& flags) {
-  FirstPhasePreProcess(glob_parts, flags);
+CompileError PreprocessLevel2(
+    std::vector<std::vector<PatternString>>* glob_parts,
+    const CompileFlags& flags) {
+  const CompileError err = FirstPhasePreProcess(glob_parts, flags);
+  if (err != CompileError::kNone) return err;
   SecondPhasePreProcess(glob_parts, flags);
+  return CompileError::kNone;
 }
 
 namespace {
@@ -1276,7 +1287,8 @@ ParseResult ParsePattern(PatternView raw, const CompileFlags& flags) {
   for (const PatternString& s : glob_set) {
     glob_parts.push_back(SlashSplit(s, flags));
   }
-  PreprocessLevel2(&glob_parts, flags);
+  result.error = PreprocessLevel2(&glob_parts, flags);
+  if (result.error != CompileError::kNone) return result;
 
   // windowsNoMagicRoot = isWindows && nocase
   const bool windows_no_magic_root = flags.windows && flags.nocase;
