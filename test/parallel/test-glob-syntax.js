@@ -651,6 +651,19 @@ assert.strictEqual(path.matchesGlob('a/'.repeat(500), '**/'.repeat(500)), true);
   );
 }
 
+// Incomplete **/.. split expansions are rejected rather than matched.
+{
+  const within = Array(14).fill('**/../a/b').join('/');
+  const pathWithin = Array(14).fill('a/b').join('/');
+  assert.strictEqual(path.posix.matchesGlob(pathWithin, within), true);
+  assert.strictEqual(path.posix.matchesGlob(`${pathWithin}/x`, within), false);
+  const tooMany = Array(15).fill('**/../a/b').join('/');
+  assert.throws(() => path.posix.matchesGlob('a', tooMany), {
+    name: 'RangeError',
+    message: "too many patterns from '**/..'",
+  });
+}
+
 // The walker has to agree with the matcher, so run a few of the same rules
 // against a real directory tree.
 tmpdir.refresh();
