@@ -6,6 +6,8 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "simdutf.h"
@@ -731,74 +733,87 @@ CompileError FirstPhasePreProcess(
   return CompileError::kNone;
 }
 
-// partsMatch(a, b, emptyGSMatch=true)
-bool PartsMatch(const std::vector<PatternString>& a,
-                const std::vector<PatternString>& b,
-                bool dot,
-                std::vector<PatternString>* result) {
-  size_t ai = 0;
-  size_t bi = 0;
-  result->clear();
-  char which = 0;
-  while (ai < a.size() && bi < b.size()) {
-    if (a[ai] == b[bi]) {
-      result->push_back(which == 'b' ? b[bi] : a[ai]);
-      ai++;
-      bi++;
-    } else if (a[ai] == u"**" && bi < b.size() && ai + 1 < a.size() &&
-               b[bi] == a[ai + 1]) {
-      result->push_back(a[ai]);
-      ai++;
-    } else if (b[bi] == u"**" && ai < a.size() && bi + 1 < b.size() &&
-               a[ai] == b[bi + 1]) {
-      result->push_back(b[bi]);
-      bi++;
-    } else if (a[ai] == u"*" && !b[bi].empty() && (dot || b[bi][0] != u'.') &&
-               b[bi] != u"**") {
-      if (which == 'b') return false;
-      which = 'a';
-      result->push_back(a[ai]);
-      ai++;
-      bi++;
-    } else if (b[bi] == u"*" && !a[ai].empty() && (dot || a[ai][0] != u'.') &&
-               a[ai] != u"**") {
-      if (which == 'a') return false;
-      which = 'b';
-      result->push_back(b[bi]);
-      ai++;
-      bi++;
-    } else {
-      return false;
-    }
+// Join path portions with '/' for use as a dedupe key.
+PatternString JoinPartsKey(const std::vector<PatternString>& parts) {
+  PatternString key;
+  size_t n = parts.empty() ? 0 : parts.size() - 1;
+  for (const PatternString& p : parts) n += p.size();
+  key.reserve(n);
+  for (size_t i = 0; i < parts.size(); i++) {
+    if (i != 0) key.push_back(u'/');
+    key.append(parts[i]);
   }
-  return a.size() == b.size();
+  return key;
 }
 
-void MergeIntoLaterRow(std::vector<std::vector<PatternString>>* glob_parts,
-                       size_t i,
-                       bool dot,
-                       std::vector<PatternString>* matched) {
-  for (size_t j = i + 1; j < glob_parts->size(); j++) {
-    if (PartsMatch((*glob_parts)[i], (*glob_parts)[j], dot, matched)) {
-      (*glob_parts)[i].clear();
-      (*glob_parts)[j] = *matched;
-      return;
-    }
-  }
-}
-
+// second phase: multi-pattern dedupes
+// {<pre>/<rest>,<pre>/<rest>} -> <pre>/<rest>
+// {<pre>/*/<rest>,<pre>/<p>/<rest>} -> <pre>/*/<rest>
 void SecondPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts,
                            const CompileFlags& flags) {
-  // each pattern is compared to each other one, so skip this for
-  // large sets. The patterns match the same paths either way.
-  if (glob_parts->size() > kMaxDedupeRows) return;
-  std::vector<PatternString> matched;
-  for (size_t i = 0; i + 1 < glob_parts->size(); i++) {
-    MergeIntoLaterRow(glob_parts, i, flags.dot, &matched);
+  std::unordered_set<PatternString> keys;
+  std::vector<std::vector<PatternString>> rows;
+  rows.reserve(glob_parts->size());
+  for (std::vector<PatternString>& parts : *glob_parts) {
+    PatternString key = JoinPartsKey(parts);
+    if (keys.contains(key)) continue;
+    keys.insert(std::move(key));
+    rows.push_back(std::move(parts));
   }
-  std::erase_if(*glob_parts, [](const std::vector<PatternString>& gs) {
-    return gs.empty();
-  });
+
+  // A row is covered by another row that has `*` at some positions,
+  // and is the same at all others. Collect each distinct set of `*`
+  // positions, then look up each row with `*` put at those positions.
+  std::unordered_map<std::string, std::vector<size_t>> stars;
+  for (const std::vector<PatternString>& parts : rows) {
+    std::vector<size_t> s;
+    for (size_t i = 0; i < parts.size(); i++) {
+      if (parts[i] == u"*") s.push_back(i);
+    }
+    if (s.empty()) continue;
+    std::string sk;
+    for (size_t i = 0; i < s.size(); i++) {
+      if (i != 0) sk.push_back(',');
+      sk.append(std::to_string(s[i]));
+    }
+    stars.emplace(std::move(sk), std::move(s));
+  }
+  // Each row is checked against each set of `*` positions, so skip
+  // this if there are too many. The patterns match the same paths
+  // either way.
+  if (stars.empty() || rows.size() * stars.size() > 100'000) {
+    *glob_parts = std::move(rows);
+    return;
+  }
+
+  const bool dot = flags.dot;
+  std::vector<std::vector<PatternString>> kept;
+  kept.reserve(rows.size());
+  for (std::vector<PatternString>& parts : rows) {
+    bool covered = false;
+    for (const auto& [_, s] : stars) {
+      if (s.back() >= parts.size()) continue;
+      std::vector<PatternString> c = parts;
+      bool ok = true;
+      bool changed = false;
+      for (size_t i : s) {
+        const PatternString& p = parts[i];
+        if (p == u"*") continue;
+        if (p.empty() || p == u"**" || (!dot && p.starts_with(u'.'))) {
+          ok = false;
+          break;
+        }
+        c[i] = u"*";
+        changed = true;
+      }
+      if (ok && changed && keys.contains(JoinPartsKey(c))) {
+        covered = true;
+        break;
+      }
+    }
+    if (!covered) kept.push_back(std::move(parts));
+  }
+  *glob_parts = std::move(kept);
 }
 
 }  // namespace
