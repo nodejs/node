@@ -161,9 +161,9 @@ class SegmentEvaluator {
   // only then is the polarity applied.
   bool ClassMatches(const RxNode::CharClass& k, uint32_t c) const {
     if (p_.nocase && !p_.uflag) c = Canonicalize(c, /*fold=*/false);
-    if (k.has_positive && (k.positive.Contains(c) != k.negate)) return true;
-    if (k.has_negative && (k.negative.Contains(c) == k.negate)) return true;
-    return false;
+    const bool matched = (k.has_positive && k.positive.Contains(c)) ||
+                         (k.has_negative && !k.negative.Contains(c));
+    return matched != k.negate;
   }
 
   // [^/]*? expansion from position p into `out`

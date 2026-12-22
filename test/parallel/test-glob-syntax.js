@@ -59,6 +59,10 @@ const cases = /* [path, pattern, matches] */ [
   ['a', '[[:digit:]]', false],
   ['a', '[![:digit:]]', true],
   ['5', '[![:digit:]]', false],
+  ['a', '[![:graph:][:digit:]]', false],  // Negation covers every member.
+  ['a', '[![:graph:] ]', false],
+  [' ', '[![:graph:] ]', false],
+  ['\t', '[![:graph:] ]', true],
   ['a', '[[:alpha:]]', true],
   ['é', '[[:alpha:]]', true],
   ['é', '[a-zA-Z]', false],
