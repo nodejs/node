@@ -99,7 +99,9 @@ v8.startupSnapshot.setDeserializeMainFunction(() => {
 });
 `, 'utf8');
 
+  // Suppress async_hooks snapshot warning during build so --disable-warning is not frozen empty.
   spawnSyncAndExitWithoutError(process.execPath, [
+    '--no-warnings',
     '--expose-internals',
     '--snapshot-blob',
     blobPath,
