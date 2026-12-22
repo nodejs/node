@@ -6,6 +6,7 @@
 #include <ranges>
 #include <span>
 
+#include "glob/glob_ascii.h"
 #include "glob/glob_parser.h"
 #include "glob/glob_unicode.h"
 #include "util-inl.h"
@@ -318,9 +319,7 @@ bool EndsWith(std::basic_string_view<Char> s, PatternView suffix) {
 // `f.toLowerCase().endsWith(ext.toLowerCase())`
 template <typename Char>
 bool EndsWithLowered(std::basic_string_view<Char> f, PatternView lowered_ext) {
-  const bool ascii = std::ranges::all_of(
-      f, [](Char c) { return static_cast<uint32_t>(c) <= kMaxAsciiCodePoint; });
-  if (ascii) {
+  if (IsAsciiString(f)) {
     return f.size() >= lowered_ext.size() &&
            std::ranges::equal(lowered_ext,
                               f.substr(f.size() - lowered_ext.size()),
@@ -517,37 +516,84 @@ class PathMatcher {
            PatternView(p.literal) == text;
   }
 
+  static bool IsStringUnc(Parts file) {
+    return file.size() > 3 && file[0].empty() && file[1].empty() &&
+           !file[2].empty() &&
+           !(file[2].size() == 1 && file[2][0] == static_cast<Char>('?')) &&
+           !file[3].empty();
+  }
+
+  static bool IsPatternUnc(const RowParts& pattern) {
+    return pattern.size() > 3 && PartIsLiteral(pattern[0], u"") &&
+           PartIsLiteral(pattern[1], u"") &&
+           pattern[2].kind == PartMatcher::Kind::kLiteral &&
+           !pattern[2].literal.empty() && pattern[2].literal != u"?" &&
+           pattern[3].kind == PartMatcher::Kind::kLiteral &&
+           !pattern[3].literal.empty();
+  }
+
+  static bool EqualsFoldedFull(View a, PatternView b) {
+    if (a.size() != b.size()) {
+      // Length can differ after case mapping for non-ASCII; fall through.
+    }
+    if (IsAsciiString(a) && IsAsciiString(b)) {
+      if (a.size() != b.size()) return false;
+      return std::ranges::equal(a, b, [](Char x, char16_t y) {
+        return AsciiLower(static_cast<uint32_t>(x)) ==
+               AsciiLower(static_cast<uint32_t>(y));
+      });
+    }
+    PatternString aw(a.begin(), a.end());
+    PatternString al, bl;
+    AppendLowered(aw, &al);
+    AppendLowered(PatternString(b), &bl);
+    return al == bl;
+  }
+
   bool MatchOne(Parts file, const CompiledPattern::Row& row) {
     size_t file_start = 0;
     size_t pattern_start = 0;
     const RowParts& pattern = row.parts;
 
     if (pat_->flags.windows) {
-      const bool file_drive = !file.empty() && IsWindowsDrive<Char>(file[0]);
-      const bool file_unc = !file_drive && file.size() > 3 && file[0].empty() &&
-                            file[1].empty() && file[2].size() == 1 &&
-                            file[2][0] == '?' && IsWindowsDrive<Char>(file[3]);
-      const bool pattern_drive =
-          !pattern.empty() && pattern[0].kind == PartMatcher::Kind::kLiteral &&
-          IsWindowsDrive<char16_t>(pattern[0].literal);
-      const bool pattern_unc = !pattern_drive && pattern.size() > 3 &&
-                               PartIsLiteral(pattern[0], u"") &&
-                               PartIsLiteral(pattern[1], u"") &&
-                               PartIsLiteral(pattern[2], u"?") &&
-                               pattern[3].kind == PartMatcher::Kind::kLiteral &&
-                               IsWindowsDrive<char16_t>(pattern[3].literal);
-      const ptrdiff_t fdi = file_unc ? 3 : file_drive ? 0 : -1;
-      const ptrdiff_t pdi = pattern_unc ? 3 : pattern_drive ? 0 : -1;
-      if (fdi >= 0 && pdi >= 0) {
-        const View fd = file[fdi];
-        const PatternString& pd = pattern[pdi].literal;
-        if (fd.size() == pd.size() && AsciiLower(fd[0]) == AsciiLower(pd[0]) &&
-            static_cast<uint32_t>(fd[1]) == static_cast<uint32_t>(pd[1])) {
-          // minimatch rewrites its compiled drive letter to the file's and
-          // matches on from there; comparing here and stepping past both is
-          // the same thing without mutating the shared compiled pattern.
-          pattern_start = pdi + 1;
-          file_start = fdi + 1;
+      // Drive letters in absolute drive or unc paths, and the host and
+      // share of UNC paths like //host/share/..., are always compared
+      // case-insensitively.
+      if (IsStringUnc(file) && IsPatternUnc(pattern)) {
+        if (EqualsFoldedFull(file[2], pattern[2].literal) &&
+            EqualsFoldedFull(file[3], pattern[3].literal)) {
+          pattern_start = file_start = 4;
+        }
+      } else {
+        const bool file_drive = !file.empty() && IsWindowsDrive<Char>(file[0]);
+        const bool file_unc = !file_drive && file.size() > 3 &&
+                              file[0].empty() && file[1].empty() &&
+                              file[2].size() == 1 && file[2][0] == '?' &&
+                              IsWindowsDrive<Char>(file[3]);
+        const bool pattern_drive =
+            !pattern.empty() &&
+            pattern[0].kind == PartMatcher::Kind::kLiteral &&
+            IsWindowsDrive<char16_t>(pattern[0].literal);
+        const bool pattern_unc =
+            !pattern_drive && pattern.size() > 3 &&
+            PartIsLiteral(pattern[0], u"") && PartIsLiteral(pattern[1], u"") &&
+            PartIsLiteral(pattern[2], u"?") &&
+            pattern[3].kind == PartMatcher::Kind::kLiteral &&
+            IsWindowsDrive<char16_t>(pattern[3].literal);
+        const ptrdiff_t fdi = file_unc ? 3 : file_drive ? 0 : -1;
+        const ptrdiff_t pdi = pattern_unc ? 3 : pattern_drive ? 0 : -1;
+        if (fdi >= 0 && pdi >= 0) {
+          const View fd = file[fdi];
+          const PatternString& pd = pattern[pdi].literal;
+          if (fd.size() == pd.size() &&
+              AsciiLower(fd[0]) == AsciiLower(pd[0]) &&
+              static_cast<uint32_t>(fd[1]) == static_cast<uint32_t>(pd[1])) {
+            // minimatch rewrites its compiled drive letter to the file's and
+            // matches on from there; comparing here and stepping past both is
+            // the same thing without mutating the shared compiled pattern.
+            pattern_start = pdi + 1;
+            file_start = fdi + 1;
+          }
         }
       }
     }

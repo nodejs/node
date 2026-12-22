@@ -9,6 +9,8 @@
 #include <unicode/ustring.h>
 #endif  // NODE_HAVE_I18N_SUPPORT
 
+#include "glob/glob_ascii.h"
+
 namespace node::glob {
 
 namespace {
