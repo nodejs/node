@@ -18,6 +18,7 @@ const { spawnSync } = require('child_process');
 
 // Every thread stack takes 256 MB of address space and the process may only
 // use 2 GB of it, so not all of the 16 platform workers can be created.
+// The child may still run out of memory later, only the hang matters here.
 const child = spawnSync('/bin/sh', [
   '-c',
   'ulimit -c 0 && ulimit -s 262144 && ulimit -v 2097152 && ' +

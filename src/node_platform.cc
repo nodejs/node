@@ -277,6 +277,7 @@ WorkerThreadsTaskRunner::WorkerThreadsTaskRunner(
     std::unique_ptr<uv_thread_t> t { new uv_thread_t() };
     if (uv_thread_create(t.get(), PlatformWorkerThread, worker_data.get()) !=
         0) {
+      CHECK_GT(i, 0);
       pending_platform_workers -= thread_pool_size - i;
       break;
     }
