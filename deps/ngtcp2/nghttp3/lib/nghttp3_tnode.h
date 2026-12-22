@@ -35,6 +35,11 @@
 
 #define NGHTTP3_TNODE_MAX_CYCLE_GAP (1ULL << 24)
 
+typedef struct nghttp3_sched {
+  nghttp3_pq spq;
+  uint64_t max_cycle;
+} nghttp3_sched;
+
 typedef struct nghttp3_tnode {
   nghttp3_pq_entry pe;
   int64_t id;
@@ -46,19 +51,19 @@ void nghttp3_tnode_init(nghttp3_tnode *tnode, int64_t id);
 
 void nghttp3_tnode_free(nghttp3_tnode *tnode);
 
-void nghttp3_tnode_unschedule(nghttp3_tnode *tnode, nghttp3_pq *pq);
+void nghttp3_tnode_unschedule(nghttp3_tnode *tnode, nghttp3_sched *sched);
 
 /*
  * nghttp3_tnode_schedule schedules |tnode| using |nwrite| as penalty.
  * If |tnode| has already been scheduled, it is rescheduled by the
  * amount of |nwrite|.
  */
-int nghttp3_tnode_schedule(nghttp3_tnode *tnode, nghttp3_pq *pq,
+int nghttp3_tnode_schedule(nghttp3_tnode *tnode, nghttp3_sched *sched,
                            uint64_t nwrite);
 
 /*
  * nghttp3_tnode_is_scheduled returns nonzero if |tnode| is scheduled.
  */
-int nghttp3_tnode_is_scheduled(const nghttp3_tnode *tnode);
+int nghttp3_tnode_is_scheduled(const nghttp3_tnode *node);
 
 #endif /* !defined(NGHTTP3_TNODE_H) */

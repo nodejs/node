@@ -91,9 +91,7 @@ struct nghttp3_conn {
      streams. */
   size_t qpack_blocked_streams_cancelled;
   nghttp3_ratelim glitch_rlim;
-  struct {
-    nghttp3_pq spq;
-  } sched[NGHTTP3_URGENCY_LEVELS];
+  nghttp3_sched sched[NGHTTP3_URGENCY_LEVELS];
   const nghttp3_mem *mem;
   void *user_data;
   int server;
@@ -174,10 +172,18 @@ struct nghttp3_conn {
     struct {
       nghttp3_buf rbuf;
       nghttp3_buf ebuf;
+      /* blocked_streams contains the streams that are blocked by
+         QPACK encoder stream.  To avoid the deadlock due to the
+         connection flow control if the remote endpoint does not
+         extend it while buffering stream data, we need to send QPACK
+         encoder stream before stream data. */
+      nghttp3_pq blocked_streams;
     } qpack;
     nghttp3_stream *ctrl;
     nghttp3_stream *qenc;
     nghttp3_stream *qdec;
+    nghttp3_stream *strmq_head;
+    nghttp3_stream **strmq_tail;
     /* goaway_id is the latest ID sent in GOAWAY frame. */
     int64_t goaway_id;
   } tx;
@@ -234,6 +240,16 @@ void nghttp3_conn_qpack_blocked_streams_pop(nghttp3_conn *conn);
 void nghttp3_conn_qpack_blocked_streams_remove(nghttp3_conn *conn,
                                                nghttp3_stream *stream);
 
+int nghttp3_conn_qenc_blocked_streams_push(nghttp3_conn *conn,
+                                           nghttp3_stream *stream);
+
+void nghttp3_conn_qenc_blocked_streams_pop(nghttp3_conn *conn);
+
+void nghttp3_conn_qenc_blocked_streams_remove(nghttp3_conn *conn,
+                                              nghttp3_stream *stream);
+
+int nghttp3_conn_unblock_qenc_blocked_streams(nghttp3_conn *conn);
+
 int nghttp3_conn_schedule_stream(nghttp3_conn *conn, nghttp3_stream *stream);
 
 int nghttp3_conn_ensure_stream_scheduled(nghttp3_conn *conn,
@@ -251,6 +267,10 @@ int nghttp3_conn_abort_stream(nghttp3_conn *conn, nghttp3_stream *stream,
  * returns NULL if there is no such stream.
  */
 nghttp3_stream *nghttp3_conn_get_next_tx_stream(nghttp3_conn *conn);
+
+void nghttp3_conn_strmq_push(nghttp3_conn *conn, nghttp3_stream *stream);
+
+void nghttp3_conn_strmq_remove(nghttp3_conn *conn, nghttp3_stream *stream);
 
 int nghttp3_conn_open_wt_session(nghttp3_conn *conn, nghttp3_stream *stream);
 

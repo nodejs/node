@@ -366,6 +366,13 @@ typedef uint64_t nghttp3_duration;
 /**
  * @macro
  *
+ * :macro:`NGHTTP3_ERR_WT_MESSAGE_ERROR` indicates that a message in
+ * WebTransport capsule was malformed.
+ */
+#define NGHTTP3_ERR_WT_MESSAGE_ERROR -614
+/**
+ * @macro
+ *
  * :macro:`NGHTTP3_ERR_FATAL` indicates that error codes less than
  * this value is fatal error.  When this error is returned, an
  * endpoint should drop connection immediately.
@@ -1456,7 +1463,8 @@ NGHTTP3_EXTERN size_t nghttp3_qpack_encoder_get_num_blocked_streams2(
  * `nghttp3_qpack_encoder_set_max_concurrent_streams` tells |encoder|
  * the maximum number of concurrent request streams that |encoder|
  * encodes QPACK field block concurrently.  This limits the number of
- * streams that waits for acknowledgement from the decoder.
+ * field sections, and thus streams, that wait for acknowledgement
+ * from the decoder.
  *
  * .. version-added:: 1.20.0
  */
@@ -3017,6 +3025,8 @@ NGHTTP3_EXTERN int nghttp3_conn_is_stream_writable(nghttp3_conn *conn,
  *   :type:`nghttp3_read_data_callback`); or,
  * - the stream is half-closed local (e.g.,
  *   `nghttp3_conn_shutdown_stream_write` is called).
+ * - QPACK encoder stream data that this stream depends on is not
+ *   written yet.
  *
  * .. version-added:: 1.16.0
  */
@@ -3030,6 +3040,8 @@ NGHTTP3_EXTERN int nghttp3_conn_is_stream_writable2(const nghttp3_conn *conn,
  * further write operation to stream identified by |stream_id| is
  * prohibited.  This works like `nghttp3_conn_block_stream`, but it
  * cannot be unblocked by `nghttp3_conn_unblock_stream`.
+ *
+ * This function must not be called from any nghttp3 callbacks.
  */
 NGHTTP3_EXTERN void nghttp3_conn_shutdown_stream_write(nghttp3_conn *conn,
                                                        int64_t stream_id);
@@ -3048,6 +3060,8 @@ NGHTTP3_EXTERN void nghttp3_conn_shutdown_stream_write(nghttp3_conn *conn,
  *
  * This function does not fail if a stream denoted by |stream_id| is
  * not found, although it may fail with the other reasons.
+ *
+ * This function must not be called from any nghttp3 callbacks.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
@@ -3086,6 +3100,8 @@ NGHTTP3_EXTERN int nghttp3_conn_resume_stream(nghttp3_conn *conn,
  * identified by |stream_id| has been closed.  QUIC application error
  * code |app_error_code| is the reason of the closure.
  *
+ * This function must not be called from any nghttp3 callbacks.
+ *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
  *
@@ -3120,6 +3136,8 @@ NGHTTP3_EXTERN int nghttp3_conn_close_stream(nghttp3_conn *conn,
  * For stream close callback, prefer
  * :member:`nghttp3_callbacks.stream_close2` to
  * :member:`nghttp3_callbacks.stream_close`.
+ *
+ * This function must not be called from any nghttp3 callbacks.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
@@ -3827,6 +3845,11 @@ NGHTTP3_EXTERN int64_t nghttp3_conn_get_stream_wt_session_id(
 /**
  * @function
  *
+ * .. warning::
+ *
+ *   .. version-deprecated:: 1.20.0
+ *     Use `nghttp3_pri_parse_priority2` instead.
+ *
  * `nghttp3_pri_parse_priority` parses Priority header field value
  * pointed by |value| of length |len|, and stores the result in the
  * object pointed by |dest|.  Priority header field is defined in
@@ -3846,6 +3869,42 @@ NGHTTP3_EXTERN int nghttp3_pri_parse_priority_versioned(int pri_version,
                                                         nghttp3_pri *dest,
                                                         const uint8_t *value,
                                                         size_t len);
+
+/**
+ * @function
+ *
+ * `nghttp3_pri_parse_priority2` parses Priority header field value
+ * pointed by |value| of length |len|, and stores the result in the
+ * object pointed by |dest|.  Priority header field is defined in
+ * :rfc:`9218`.
+ *
+ * This function does not initialize the object pointed by |dest|
+ * before storing the result.  If any invalid value is found in ``u``
+ * or it is not of type integer, |ini|->urgency is assigned to
+ * :member:`dest->urgency <nghttp3_pri.urgency>`.  Likewise, if ``i``
+ * is not of type boolean, |ini|->inc is assigned to
+ * :member:`dest->inc <nghttp3_pri.inc>`.
+ *
+ * When parsing Priority field, first initialize |*dest| with |*ini|.
+ * When calling this function multiple times (e.g., multiple Priority
+ * fields), keep using |dest| without initializing it in 2nd or later
+ * invocation of this function.  That is initialize |dest| just once,
+ * and keep using the same |ini|.  |dest| and |ini| must not point to
+ * the same object.
+ *
+ * This function returns 0 if it succeeds, or one of the following
+ * negative error codes:
+ *
+ * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
+ *     Failed to parse the header field value.
+ *
+ * .. version-added:: 1.20.0
+ */
+NGHTTP3_EXTERN int nghttp3_pri_parse_priority2_versioned(int pri_version,
+                                                         nghttp3_pri *dest,
+                                                         const nghttp3_pri *ini,
+                                                         const uint8_t *value,
+                                                         size_t len);
 
 /**
  * @macrosection
@@ -4044,6 +4103,15 @@ NGHTTP3_EXTERN size_t nghttp3_put_uvarintlen(uint64_t n);
 #define nghttp3_pri_parse_priority(DEST, VALUE, LEN)                           \
   nghttp3_pri_parse_priority_versioned(NGHTTP3_PRI_VERSION, (DEST), (VALUE),   \
                                        (LEN))
+
+/*
+ * `nghttp3_pri_parse_priority2` is a wrapper around
+ * `nghttp3_pri_parse_priority2_versioned` to set the correct struct
+ * version.
+ */
+#define nghttp3_pri_parse_priority2(DEST, INI, VALUE, LEN)                     \
+  nghttp3_pri_parse_priority2_versioned(NGHTTP3_PRI_VERSION, (DEST), (INI),    \
+                                        (VALUE), (LEN))
 
 #ifdef __cplusplus
 }

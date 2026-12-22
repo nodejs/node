@@ -78,10 +78,14 @@ const char *nghttp3_strerror(int liberr) {
     return "ERR_H3_STREAM_CREATION_ERROR";
   case NGHTTP3_ERR_H3_EXCESSIVE_LOAD:
     return "ERR_H3_EXCESSIVE_LOAD";
+  case NGHTTP3_ERR_H3_MESSAGE_ERROR:
+    return "ERR_H3_MESSAGE_ERROR";
   case NGHTTP3_ERR_WT_SESSION_GONE:
     return "ERR_WT_SESSION_GONE";
   case NGHTTP3_ERR_WT_BUFFERED_STREAM_REJECTED:
     return "ERR_WT_BUFFERED_STREAM_REJECTED";
+  case NGHTTP3_ERR_WT_MESSAGE_ERROR:
+    return "ERR_WT_MESSAGE_ERROR";
   case NGHTTP3_ERR_NOMEM:
     return "ERR_NOMEM";
   case NGHTTP3_ERR_CALLBACK_FAILURE:
@@ -129,6 +133,7 @@ uint64_t nghttp3_err_infer_quic_app_error_code(int liberr) {
   case NGHTTP3_ERR_MALFORMED_HTTP_HEADER:
   case NGHTTP3_ERR_MALFORMED_HTTP_MESSAGING:
   case NGHTTP3_ERR_H3_MESSAGE_ERROR:
+  case NGHTTP3_ERR_WT_MESSAGE_ERROR:
     return NGHTTP3_H3_MESSAGE_ERROR;
   case NGHTTP3_ERR_WT_SESSION_GONE:
     return NGHTTP3_WT_SESSION_GONE;
@@ -142,6 +147,12 @@ uint64_t nghttp3_err_infer_quic_app_error_code(int liberr) {
 int nghttp3_err_is_fatal(int liberr) { return liberr < NGHTTP3_ERR_FATAL; }
 
 int nghttp3_err_is_wt(int liberr) {
-  return liberr == NGHTTP3_ERR_WT_SESSION_GONE ||
-         liberr == NGHTTP3_ERR_WT_BUFFERED_STREAM_REJECTED;
+  switch (liberr) {
+  case NGHTTP3_ERR_WT_SESSION_GONE:
+  case NGHTTP3_ERR_WT_BUFFERED_STREAM_REJECTED:
+  case NGHTTP3_ERR_WT_MESSAGE_ERROR:
+    return 1;
+  default:
+    return 0;
+  }
 }
