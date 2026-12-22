@@ -653,12 +653,12 @@ void LevelTwoFileOptimize(std::vector<std::basic_string<Char>>* parts,
     did_something = SqueezeEmptiesAndDots(parts, flags.windows);
     // <pre>/<p>/../<rest> -> <pre>/<rest>
     // .. can not remove the root of a Windows path
+    // in a path, ** is a plain directory name, so .. removes it
     const ptrdiff_t root = RootIndex(*parts, flags.windows) + 1;
     ptrdiff_t dd = root;
     while (kNone != (dd = IndexOfPart(*parts, "..", dd + 1))) {
       const std::basic_string<Char>& p = (*parts)[dd - 1];
-      if (!p.empty() && !PartIs(p, ".") && !PartIs(p, "..") &&
-          !PartIs(p, "**")) {
+      if (!p.empty() && !PartIs(p, ".") && !PartIs(p, "..")) {
         did_something = true;
         parts->erase(parts->begin() + (dd - 1), parts->begin() + (dd + 1));
         dd = std::max(dd - 2, root);
