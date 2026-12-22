@@ -701,6 +701,26 @@ class Http3ApplicationImpl final : public Session::Application {
       if (ret < 0) {
         return static_cast<int>(ret);
       }
+      // If on_read_data_callback signaled EOF+NO_END_STREAM with 0 bytes
+      // (after the body was already committed in an earlier packet),
+      // nghttp3_conn_writev_stream returns 0 so StreamCommit will not be
+      // called. Emit want-trailers now and retry writev_stream so the
+      // queued TRAILERS frame can be sent immediately.
+      if (ret == 0 && fin == 0 && pending_trailers_stream_ >= 0) {
+        auto id = pending_trailers_stream_;
+        pending_trailers_stream_ = -1;
+        auto stream = session().FindStream(id);
+        if (stream) EmitWantTrailers(*stream);
+        ret = nghttp3_conn_writev_stream(
+            *this,
+            &data->id,
+            &fin,
+            reinterpret_cast<nghttp3_vec*>(data->data),
+            kMaxVectorCount);
+        if (ret < 0) {
+          return static_cast<int>(ret);
+        }
+      }
       data->fin = fin != 0;
 
       data->count = static_cast<size_t>(ret);
@@ -773,6 +793,7 @@ class Http3ApplicationImpl final : public Session::Application {
         if (!session().is_server()) return false;
         Debug(&session(),
               "Submitting %" PRIu64 " early hints for stream %" PRIu64,
+              nva.length(),
               stream.id());
         return nghttp3_conn_submit_info(
                    *this, stream.id(), nva.data(), nva.length()) == 0;
