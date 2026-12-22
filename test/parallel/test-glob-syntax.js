@@ -366,6 +366,18 @@ const minimatchCases = [
   ['a/b/c', 'a/**', true],
   ['x/b/c', 'a/**', false],
   ['a/c/', '**/b', false],
+
+  // Literal prefixes in globstar patterns.
+  ['src/a.js', 'src/**', true],
+  ['xsrc/a.js', 'src/**', false],
+  ['a/srcx/b', '**/src/**', false],
+  ['a/src/b', '**/src/**', true],
+  ['a/test/b/c.js', '**/test/**/*.js', true],
+  ['a/tests/b/c.js', '**/test/**/*.js', false],
+  ['b/x/c', '{a,b}/x/*', true],
+  ['c/x/c', '{a,b}/x/*', false],
+  ['x/../src/a', 'src/a', true],
+  ['x/src/../a', 'src/a', false],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
