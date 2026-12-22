@@ -525,6 +525,10 @@ const minimatchCases = [
   // Literal caret does not negate the class.
   ['^', '[z-a^]', true],
   ['b', '[z-a^]', false],
+
+  // A * does not cover a . or .. row during level-2 dedupe.
+  ['./a', '{.,*}/a', true],
+  ['../a', '{..,*}/a', true],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
