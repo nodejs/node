@@ -524,6 +524,11 @@ const windowsCases = /* [path, pattern, matches] */ [
   ['C:/a/../../x', 'C:/../x', true],
   ['//srv/share/a/../../x', '//srv/x', false],
   ['C:/a/b/../x', 'C:/a/x', true],
+
+  // Long UNC //?/UNC/host/share forms.
+  ['//?/UNC/HOST/SHARE/x', '//?/unc/host/share/*', true],
+  ['//HOST/share/x', '//?/unc/host/share/*', true],
+  ['//x/UNC/host/share/x', '//?/unc/host/share/*', false],
 ];
 
 for (const [subject, pattern, expected] of windowsCases) {
