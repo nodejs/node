@@ -53,6 +53,7 @@ declare namespace InternalHttpParserBinding {
     resume(): void;
     consume(stream: Stream): void;
     unconsume(): void;
+    ignoreUpgrade(): void;
     getCurrentBuffer(): Buffer;
   }
 }
