@@ -452,7 +452,6 @@ void EnvPermission::Drop(Environment* env,
     if (param.empty()) {
       dropped_all_ = true;
       patterns_.clear();
-      dropped_.clear();
     } else {
       dropped_.insert(NormalizeEnvName(param));
     }

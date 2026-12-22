@@ -50,6 +50,23 @@ spawnSyncAndAssert(
   { env },
   {});
 
+// Dropping the whole scope does not restore a dropped default variable.
+spawnSyncAndAssert(
+  process.execPath,
+  [
+    '--permission', '--allow-env=TZ', '-e',
+    `
+    const assert = require('assert');
+    process.permission.drop('env', 'TZ');
+    assert.strictEqual(process.permission.has('env', 'TZ'), false);
+    process.permission.drop('env');
+    assert.strictEqual(process.permission.has('env', 'TZ'), false);
+    assert.strictEqual(process.env.TZ, undefined);
+    `,
+  ],
+  { env },
+  {});
+
 // Dropping a variable when every variable is accessible.
 spawnSyncAndAssert(
   process.execPath,
