@@ -22,9 +22,9 @@ if (build_with_chromium) {
       "zip_writer.h",
     ]
     deps = [
-      "..:minizip",
       "//base",
       "//base:i18n",
+      "//third_party/minizip",
     ]
   }
 

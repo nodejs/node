@@ -616,10 +616,10 @@ endif()
 #============================================================================
 # TODO(cavalcantii): get it working on Windows.
 if (BUILD_MINIZIP_BIN)
-  add_executable(minizip_bin contrib/minizip/minizip.c contrib/minizip/ioapi.c
-    contrib/minizip/ioapi.h contrib/minizip/unzip.c
-    contrib/minizip/unzip.h contrib/minizip/zip.c contrib/minizip/zip.h
-    contrib/minizip/ints.h contrib/minizip/skipset.h
+  add_executable(minizip_bin ../minizip/src/minizip.c ../minizip/src/ioapi.c
+    ../minizip/src/ioapi.h ../minizip/src/unzip.c
+    ../minizip/src/unzip.h ../minizip/src/zip.c ../minizip/src/zip.h
+    ../minizip/src/ints.h ../minizip/src/skipset.h
     )
   target_link_libraries(minizip_bin zlib)
 endif()

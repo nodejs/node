@@ -1,5 +1,5 @@
 include_rules = [
     "+testing/gtest",
-    "+third_party/zlib/contrib/minizip",
+    "+third_party/minizip/src",
     "+base",
 ]
