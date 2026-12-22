@@ -414,6 +414,12 @@ const minimatchCases = [
   ['a/b.js/..', '**/*.js', false],
   ['src/x/../a.js', 'src/*.js', true],
   ['src/a.js', 'src/*.md', false],
+
+  // **/node_modules/** middle-segment matching.
+  ['node_modules/x', '**/node_modules/**', true],
+  ['a/node_modules/x', '**/node_modules/**', true],
+  ['a/b/node_modules/x/y', '**/node_modules/**', true],
+  ['a/node_modules', '**/node_modules/**', false],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
@@ -441,6 +447,28 @@ const windowsCases = /* [path, pattern, matches] */ [
   ['C:/x/a/y', '//?/c:/x/**/y', true],
   ['//?/C:/x/y', '//?/c:/x/**/y', true],
   ['d:/x/a/y', '//?/c:/x/**/y', false],
+  // **/X/** and Windows drive/UNC forms.
+  // https://github.com/isaacs/minimatch/commit/b2c859dab500eb896c5c9276cf8d882ef5927654
+  ['C:\\src\\a.js', 'c:/src/*.js', true],
+  ['c:\\src\\a.js', 'C:/src/*.js', true],
+  ['D:\\src\\a.js', 'c:/src/*.js', false],
+  ['C:\\lib\\a.js', 'c:/src/*.js', false],
+  ['C:', 'c:', true],
+  ['C:\\', 'c:/', true],
+  ['//?/C:/src/a.js', 'c:/src/*.js', true],
+  ['C:/src/a.js', '//?/c:/src/*.js', true],
+  ['\\\\?\\C:\\src\\a.js', '//?/c:/src/*.js', true],
+  ['//?/C:', '//?/c:', true],
+  ['//host/share/a.js', '//host/share/*.js', true],
+  ['a\\b\\c.js', '**/*.js', true],
+  ['a\\.b\\c.js', '**/*.js', false],
+  ['C:\\a\\c.js', '**/*.js', true],
+  ['//?/C:/a/c.js', '**/*.js', true],
+  ['a\\b\\c.md', '**/*.js', false],
+  ['a\\b/c.js', '**/*.js', true],
+  ['a/b\\c.js', '**/*.js', true],
+  ['a\\.b/c.js', '**/*.js', false],
+  ['a/.b\\c.js', '**/*.js', false],
 ];
 
 for (const [subject, pattern, expected] of windowsCases) {
