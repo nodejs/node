@@ -529,6 +529,17 @@ const minimatchCases = [
   // A * does not cover a . or .. row during level-2 dedupe.
   ['./a', '{.,*}/a', true],
   ['../a', '{..,*}/a', true],
+
+  // A portion of only ?(), *(), +(), or @() is literal.
+  ['?()', '?()', true],
+  ['*()', '*()', true],
+  ['+()', '+()', true],
+  ['@()', '@()', true],
+  ['a/?()', 'a/?()', true],
+  ['a/*()', 'a/*()', true],
+  ['x()', '?()', false],
+  ['ab()', '*()', false],
+  ['a/x()', 'a/?()', false],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
