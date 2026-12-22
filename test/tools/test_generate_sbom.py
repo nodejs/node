@@ -1,6 +1,7 @@
 import contextlib
 import io
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,40 @@ CONFIGURED_TOOLS = {'cc_version': '13.2.1', 'cc_compiler': 'gcc',
                     'cxx_version': '13.2.1', 'cxx_compiler': 'gcc',
                     'rustc_version': '1.88.0', 'cargo_version': '1.88.1',
                     'nasm_version': '2.16'}
+
+
+# Names, from any of the sources below, that differ from the DEP_CATALOG
+# name of the dependency they refer to.
+COVERAGE_ALIASES = {
+  'ares': 'c-ares',                            # process.versions
+  'cares': 'c-ares',                           # deps/
+  'cldr': 'icu',                               # process.versions, ICU data
+  'crates': 'v8-crates',                       # deps/
+  'histogram': 'hdr_histogram',                # deps/, updater
+  'icu-small': 'icu',                          # deps/, bundled subset of ICU
+  'inspector-protocol': 'inspector_protocol',  # updater
+  'lief': 'LIEF',                              # updater, process.versions
+  'timezone': 'icu',                           # updater, ICU time zone data
+  'tz': 'icu',                                 # process.versions, ICU data
+  'unicode': 'icu',                            # process.versions, ICU data
+  'uv': 'libuv',                               # deps/, process.versions
+  'v8-patch': 'v8',                            # updater, V8 patch level
+}
+
+# Names, from any of the sources below, that are not bundled dependencies.
+COVERAGE_NON_DEPS = {
+  'icu-tmp',           # deps/, temporary ICU download target
+  'gyp-next',          # updater, build tool in tools/gyp
+  'nixpkgs-pin',       # updater, build environment in tools/nix
+  'test426-fixtures',  # updater, test fixtures
+  # Updater for Mozilla's root CA store, compiled into
+  # src/node_root_certs.h. It is in the binary but not yet described by
+  # the SBOM.
+  'root-certs',
+  'node',              # process.versions, Node.js itself
+  'modules',           # process.versions, NODE_MODULE_VERSION (addon ABI)
+  'napi',              # process.versions, Node-API version
+}
 
 
 class TestDepCatalog(unittest.TestCase):
@@ -59,32 +94,70 @@ class TestDepCatalog(unittest.TestCase):
       'DEP_CATALOG contains duplicate names: %r' %
       [n for n in names if names.count(n) > 1])
 
-  def test_deps_dir_coverage(self):
-    """Every first-level subdirectory of deps/ needs a DEP_CATALOG entry."""
+  def _coverage_sources(self):
+    """Return (name, where) pairs for every place a dependency can appear.
+
+    `where` is the file or key the name came from, for the failure message.
+    Sources that are not present in this checkout are left out.
+    """
+    found = []
+
+    # Every first-level subdirectory of deps/.
     deps_dir = path.join(ROOT, 'deps')
-    if not path.isdir(deps_dir):
-      self.skipTest('deps/ directory not present')
-    # Directories that are not dependencies in their own right.
-    known_non_deps = {
-      'icu-tmp',    # temporary download target
-      'icu-small',  # bundled subset of ICU, covered by the 'icu' entry
-    }
-    # Directory names that differ from the canonical dependency name.
-    dir_to_catalog = {
-      'uv': 'libuv',
-      'cares': 'c-ares',
-      'histogram': 'hdr_histogram',
-      'crates': 'v8-crates',
-    }
+    if path.isdir(deps_dir):
+      found.extend((entry, 'deps/%s/' % entry)
+                   for entry in os.listdir(deps_dir)
+                   if path.isdir(path.join(deps_dir, entry)))
+
+    # Every tools/dep_updaters/update-* script.
+    updaters_dir = path.join(ROOT, 'tools', 'dep_updaters')
+    if path.isdir(updaters_dir):
+      for entry in os.listdir(updaters_dir):
+        stem, _ = path.splitext(entry)
+        if stem.startswith('update-'):
+          found.append((stem[len('update-'):],
+                        'tools/dep_updaters/%s' % entry))
+
+    # Every process.versions key, read from the NODE_VERSIONS_KEY* macros in
+    # src/node_metadata.h so that keys only some builds report are included.
+    # The key lists come before the first `#define V(key) ...` that expands
+    # them.
+    header = path.join(ROOT, 'src', 'node_metadata.h')
+    if path.isfile(header):
+      with open(header, encoding='utf-8') as f:
+        keys_text = f.read().split('#define V(', 1)[0]
+      keys = re.findall(r'\bV\((\w+)\)', keys_text)
+      self.assertIn('node', keys,
+        'no process.versions keys found in src/node_metadata.h')
+      found.extend((key, 'process.versions.%s' % key) for key in keys)
+
+    return found
+
+  def test_catalog_coverage(self):
+    """Every bundled dependency needs a DEP_CATALOG entry.
+
+    Dependencies are found in deps/, tools/dep_updaters/ and
+    process.versions. Each source catches dependencies the others miss: for
+    example acorn-walk shares deps/acorn and has no process.versions key,
+    and simdutf lives under deps/v8 and has no updater.
+    """
+    sources = self._coverage_sources()
+    if not sources:
+      self.skipTest('no dependency sources present')
     catalog_names = {dep['name'] for dep in sbom.DEP_CATALOG}
-    missing = []
-    for entry in sorted(os.listdir(deps_dir)):
-      if not path.isdir(path.join(deps_dir, entry)) or entry in known_non_deps:
-        continue
-      if dir_to_catalog.get(entry, entry) not in catalog_names:
-        missing.append(entry)
-    self.assertEqual(missing, [],
-      'deps/ subdirectories with no DEP_CATALOG entry: %r' % missing)
+    missing = sorted(
+      (where, COVERAGE_ALIASES.get(name, name))
+      for name, where in sources
+      if name not in COVERAGE_NON_DEPS and
+      COVERAGE_ALIASES.get(name, name) not in catalog_names)
+    if missing:
+      self.fail(
+        'These dependencies have no DEP_CATALOG entry:\n' +
+        ''.join('  %s (looked for %r)\n' % entry for entry in missing) +
+        'Add an entry to DEP_CATALOG in tools/sbom/generate_sbom.py. If the '
+        'name differs from the catalog name, add it to COVERAGE_ALIASES in '
+        'test/tools/test_generate_sbom.py; if it is not a bundled '
+        'dependency, add it to COVERAGE_NON_DEPS there.')
 
   def test_v8_version_includes_patch_level(self):
     v8 = next(dep for dep in sbom.DEP_CATALOG if dep['name'] == 'v8')
