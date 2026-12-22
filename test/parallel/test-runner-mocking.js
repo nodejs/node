@@ -1185,6 +1185,20 @@ test('spies on a symbol property', (t) => {
   assert.strictEqual(obj[symbol], 123);
 });
 
+test('restores a method mocked with a symbol key', (t) => {
+  const symbol = Symbol('greet');
+  const original = () => 'hello';
+  const obj = { [symbol]: original };
+  const method = t.mock.method(obj, symbol, () => 'mocked');
+
+  assert.strictEqual(obj[symbol](), 'mocked');
+  assert.strictEqual(method.mock.callCount(), 1);
+
+  method.mock.restore();
+  assert.strictEqual(obj[symbol], original);
+  assert.strictEqual(obj[symbol](), 'hello');
+});
+
 test('changes mocked property value dynamically', (t) => {
   const obj = { foo: 1 };
 
