@@ -84,6 +84,15 @@ struct AESCipherTraits final {
 
   using AdditionalParameters = AESCipherConfig;
 
+  static bool ShouldRunInline(const AESCipherConfig& params,
+                              const ByteSource& in) {
+    return in.size() <= kCryptoJobInlineMaxSize &&
+           params.iv.size() <= kCryptoJobInlineMaxSize &&
+           params.additional_data.size() <= kCryptoJobInlineMaxSize &&
+           params.cipher && !params.cipher.isWrapMode() &&
+           !params.cipher.isOcbMode();
+  }
+
   static v8::Maybe<void> AdditionalConfig(
       CryptoJobMode mode,
       const v8::FunctionCallbackInfo<v8::Value>& args,
