@@ -16,6 +16,8 @@ if (process.argv[2] === 'child') {
     assert.strictEqual(stdout, expectedStdout);
     assert.strictEqual(stderr, expectedStderr);
   }));
+  assert.notStrictEqual(child.stdout, null);
+  assert.notStrictEqual(child.stderr, null);
   child.stdout.setEncoding('utf-8');
   child.stderr.setEncoding('utf-8');
 }
