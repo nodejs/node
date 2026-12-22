@@ -46,12 +46,14 @@ MutablePage::MutablePage(Heap* heap, BaseSpace* space, size_t chunk_size,
   static constexpr auto kOffsetOfLastFastField =
       offsetof(MutablePage, slot_set_) +
       sizeof(SlotSet*) * RememberedSetType::OLD_TO_NEW;
-  // This assert is merely necessary but not sufficient to guarantee that the
-  // fields sit on the same cacheline as the metadata object itself is
-  // dynamically allocated without alignment restrictions.
-  static_assert(
-      kOffsetOfFirstFastField / std::hardware_destructive_interference_size ==
-      kOffsetOfLastFastField / std::hardware_destructive_interference_size);
+  // The fast fields can span multiple blocks for interference sizes below 64.
+  // Even when the check passes, the metadata object's allocation does not
+  // guarantee cache-line alignment.
+  static constexpr size_t kInterferenceSize =
+      std::hardware_destructive_interference_size;
+  static_assert(kInterferenceSize < 64 ||
+                kOffsetOfFirstFastField / kInterferenceSize ==
+                    kOffsetOfLastFastField / kInterferenceSize);
 }
 
 // static
