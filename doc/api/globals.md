@@ -721,21 +721,25 @@ This variable may appear to be global but is not. See [`module`][].
 
 <!-- YAML
 added: v21.0.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: This API is no longer experimental.
 -->
 
-> Stability: 1.1 - Active development. Disable this API with the
-> [`--no-experimental-global-navigator`][] CLI flag.
-
 A partial implementation of the [Navigator API][].
+
+Disable this API with the [`--no-global-navigator`][] CLI flag.
 
 ## `navigator`
 
 <!-- YAML
 added: v21.0.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: This API is no longer experimental.
 -->
-
-> Stability: 1.1 - Active development. Disable this API with the
-> [`--no-experimental-global-navigator`][] CLI flag.
 
 A partial implementation of [`window.navigator`][].
 
@@ -1654,8 +1658,8 @@ A browser-compatible implementation of [`WritableStreamDefaultWriter`][].
 [`--experimental-eventsource`]: cli.md#--experimental-eventsource
 [`--experimental-web-worker`]: cli.md#--experimental-web-worker
 [`--localstorage-file`]: cli.md#--localstorage-filefile
-[`--no-experimental-global-navigator`]: cli.md#--no-experimental-global-navigator
 [`--no-experimental-webstorage`]: cli.md#--no-experimental-webstorage
+[`--no-global-navigator`]: cli.md#--no-global-navigator
 [`ByteLengthQueuingStrategy`]: webstreams.md#class-bytelengthqueuingstrategy
 [`CompressionStream`]: webstreams.md#class-compressionstream
 [`CountQueuingStrategy`]: webstreams.md#class-countqueuingstrategy
