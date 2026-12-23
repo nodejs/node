@@ -5,3 +5,6 @@ throw ({ name: 'MyCustomError', message: 'This is a custom message' });
 { name: 'MyCustomError', message: 'This is a custom message' }
 
 Node.js <node-version>
+
+
+exit code: 1

@@ -6,3 +6,6 @@ Failed tests:
   Error: fail
       at TestContext.eval (eval at <anonymous> (<project-root>/test/fixtures/test-runner/output/eval_dot.js:3:1), <anonymous>:6:11)
       at <node-internal-frames>
+
+
+exit code: 1

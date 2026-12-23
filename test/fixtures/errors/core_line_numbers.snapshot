@@ -7,3 +7,6 @@ RangeError: Invalid input
     at Object.<anonymous> (<project-root>/test/fixtures/errors/core_line_numbers.js:13:10)
 
 Node.js <node-version>
+
+
+exit code: 1

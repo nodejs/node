@@ -7,3 +7,6 @@ ReferenceError: undefined_reference_error_maker is not defined
     at <node-internal-frames>
 
 Node.js <node-version>
+
+
+exit code: 1

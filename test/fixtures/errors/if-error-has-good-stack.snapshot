@@ -24,3 +24,6 @@ AssertionError [ERR_ASSERTION]: ifError got unwanted exception: test error
 }
 
 Node.js <node-version>
+
+
+exit code: 1
