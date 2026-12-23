@@ -686,6 +686,10 @@ sending it to the associated `stream`.
 
 <!-- YAML
 added: v17.0.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68295
+    description: The `bracketedPaste` option is supported now.
 -->
 
 * `options` {Object}
@@ -724,6 +728,12 @@ added: v17.0.0
   * `tabSize` {integer} The number of spaces a tab is equal to (minimum 1).
     **Default:** `8`.
   * `signal` {AbortSignal} Allows closing the interface using an AbortSignal.
+  * `bracketedPaste` {boolean} If `true`, enables the terminal's bracketed
+    paste mode while the input is in raw mode, so that the start and end of
+    pasted text are reported as `'keypress'` events whose `key.name` is
+    `'paste-start'` and `'paste-end'`. Only used when `terminal` is `true`, the
+    `output` is a TTY, and the `TERM` environment variable is not `dumb`.
+    **Default:** `false`.
 * Returns: {readlinePromises.Interface}
 
 The `readlinePromises.createInterface()` method creates a new `readlinePromises.Interface`
@@ -924,6 +934,9 @@ the current position of the cursor down.
 <!-- YAML
 added: v0.1.98
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68295
+    description: The `bracketedPaste` option is supported now.
   - version:
       - v15.14.0
       - v14.18.0
@@ -990,6 +1003,12 @@ changes:
     **Default:** `8`.
   * `signal` {AbortSignal} Allows closing the interface using an AbortSignal.
     Aborting the signal will internally call `close` on the interface.
+  * `bracketedPaste` {boolean} If `true`, enables the terminal's bracketed
+    paste mode while the input is in raw mode, so that the start and end of
+    pasted text are reported as `'keypress'` events whose `key.name` is
+    `'paste-start'` and `'paste-end'`. Only used when `terminal` is `true`, the
+    `output` is a TTY, and the `TERM` environment variable is not `dumb`.
+    **Default:** `false`.
 * Returns: {readline.Interface}
 
 The `readline.createInterface()` method creates a new `readline.Interface`
