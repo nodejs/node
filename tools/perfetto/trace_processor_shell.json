@@ -7,6 +7,10 @@
     "crossSystem": "musl-power",
     "storePath": "/nix/store/qpx33n5j1y3850zcx1m4y243xf4n0hdw-perfetto-static-powerpc64le-unknown-linux-musl-60.0-tools/bin/trace_processor_shell"
   },
+  "linux-s390x": {
+    "crossSystem": "s390x",
+    "storePath": "/nix/store/24zhmq1nlx0a208nasaxv2xsczhkc0gb-perfetto-static-s390x-unknown-linux-musl-60.0-tools/bin/trace_processor_shell"
+  },
   "linux-x86_64": {
     "crossSystem": "musl64",
     "storePath": "/nix/store/0h5w0bhgkr1xlgzy6sflq2hh61c2skvl-perfetto-static-x86_64-unknown-linux-musl-60.0-tools/bin/trace_processor_shell"

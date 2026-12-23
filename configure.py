@@ -2488,12 +2488,7 @@ def configure_lief(o):
   configure_library('lief', o, pkgname='LIEF')
 
 def perfetto_supported():
-  if flavor in ('aix', 'cloudabi', 'openbsd', 'os400', 'solaris'):
-    return False
-  if flavor == 'mac' and (options.dest_cpu or host_arch_cc()) in ('x86', 'x64'):
-    return False
-
-  return (options.dest_cpu or host_arch_cc()) != "s390x"
+  return flavor not in ('aix', 'cloudabi', 'openbsd', 'os400', 'solaris') and not (flavor == 'mac' and (options.dest_cpu or host_arch_cc()) in ('x86', 'x64'))
 
 def configure_perfetto(o):
   if options.without_perfetto:
