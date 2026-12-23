@@ -68,6 +68,27 @@ assert.strictEqual(result, 123);
   }));
 }
 
+if (!process.env.NODE_TEST_WITH_ASYNC_HOOKS) {
+  // Enabling a hook later must not change the snapshot's execution resource.
+  const snapshot = asyncLocalStorage.run('captured', AsyncLocalStorage.snapshot);
+  const caller = executionAsyncId();
+  const read = () => [executionAsyncId(), asyncLocalStorage.getStore()];
+  assert.deepStrictEqual(snapshot(read), [caller, 'captured']);
+
+  const events = [];
+  const hook = createHook({
+    init(id) { events.push(id); },
+    before(id) { events.push(id); },
+    after(id) { events.push(id); },
+  }).enable();
+  try {
+    assert.deepStrictEqual(snapshot(read), [caller, 'captured']);
+    assert.deepStrictEqual(events, []);
+  } finally {
+    hook.disable();
+  }
+}
+
 {
   // Hooks must see the snapshot's own resource when it runs.
   const events = [];
