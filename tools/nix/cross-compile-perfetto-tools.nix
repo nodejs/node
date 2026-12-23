@@ -21,53 +21,30 @@ let
           nativeInstallCheckInputs = [ ];
         });
       })
-      (
-        final: prev:
-        prev.lib.optionalAttrs (prev.stdenv.hostPlatform.system == system) {
-          # Force cross-compilation mode (should be upstreamed)
-          perfetto = prev.perfetto.overrideAttrs (old: {
-            nativeBuildInputs = old.nativeBuildInputs ++ [
-              final.protobuf
-              final.expat
-              final.linenoise
-              final.sqlite
-              final.re2
-              final.zlib
-              final.zstd
-            ];
-            gnFlags = old.gnFlags ++ [
-              ''target_triplet="${final.stdenv.hostPlatform.config}"''
-
-              ''cc="gcc"''
-              ''cxx="g++"''
-              ''ar="ar"''
-
-              ''target_cc="${final.stdenv.cc.targetPrefix}gcc"''
-              ''target_cxx="${final.stdenv.cc.targetPrefix}g++"''
-              ''target_ar="${final.stdenv.cc.targetPrefix}ar"''
-            ];
-
-          });
-        }
-      )
     ];
     crossOverlays = [
       (
         final: prev:
-        prev.lib.optionalAttrs (prev.stdenv.hostPlatform.system == "powerpc64le-linux") {
-          perfetto = prev.perfetto.overrideAttrs (
-            old:
-            let
-              patch = final.fetchpatch2 {
-                url = "https://github.com/google/perfetto/commit/a7c43b904ba74e90e8971357b90fb6c98d6a47d1.patch?full_index=1";
-                hash = "sha256-ERtRmwBsfNmVl+h8eoEnIDDFKVBXxnEn3/m/u1A5ywU=";
-              };
-            in
-            {
-              patches = (old.patches or [ ]) ++ final.lib.optional (!(builtins.elem patch old.patches)) patch;
-            }
-          );
-        }
+        prev.lib.optionalAttrs (prev.stdenv.hostPlatform.system == "s390x-linux") (
+          let
+            zlib = prev.zlib.overrideAttrs (old: {
+              postPatch =
+                old.postPatch
+                # musl only defines HWCAP_S390_VXRS; glibc defines HWCAP_S390_VX as its alias.
+                + ''
+                  substituteInPlace contrib/crc32vx/crc32_vx.c \
+                    --replace-fail 'HWCAP_S390_VX)' 'HWCAP_S390_VXRS)'
+                '';
+            });
+          in
+          {
+            protobuf = prev.protobuf.override { inherit zlib; };
+            perfetto = prev.perfetto.override {
+              inherit zlib;
+              sqlite = prev.sqlite.override { inherit zlib; };
+            };
+          }
+        )
       )
     ];
   };
