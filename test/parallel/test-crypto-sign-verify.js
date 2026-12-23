@@ -604,21 +604,17 @@ for (const pair of [
   }
 }
 
-// Since OpenSSL 3.4, SHAKE has no default output length. Finalizing the digest must fail without attempting a huge
-// allocation (previously ERR_OSSL_CRYPTO_MALLOC_FAILURE).
+// Since OpenSSL 3.4, SHAKE has no default output length, and Sign and Verify have no way to set it.
+// Such digests should be rejected upfront instead of failing when the digest is finalized.
 if (!isBoringSSL && hasOpenSSL(3, 4)) {
-  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', {
-    namedCurve: 'P-256',
-  });
-  const expectedError = { code: 'ERR_CRYPTO_OPERATION_FAILED' };
-  for (const algorithm of ['shake128', 'shake256']) {
-    assert.throws(() => {
-      crypto.createSign(algorithm).update('foo').sign(privateKey);
-    }, expectedError);
-    assert.throws(() => {
-      crypto.createVerify(algorithm).update('foo')
-        .verify(publicKey, Buffer.alloc(64));
-    }, expectedError);
+  const invalidXofLength = {
+    code: 'ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH',
+    name: 'Error',
+    message: /not XOF or invalid length/,
+  };
+  for (const algorithm of ['shake128', 'SHAKE128', 'shake256', 'SHAKE256']) {
+    assert.throws(() => crypto.createSign(algorithm), invalidXofLength);
+    assert.throws(() => crypto.createVerify(algorithm), invalidXofLength);
   }
 }
 

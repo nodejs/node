@@ -320,6 +320,14 @@ SignBase::Error SignBase::Init(const char* digest) {
     return Error::Init;
   }
 
+  // Sign and Verify cannot set the output length of an XOF. Reject XOFs that
+  // have no default output length (e.g., SHAKE since OpenSSL 3.4) here.
+  if (!mdctx_.getExpectedSize()) [[unlikely]] {
+    mdctx_.reset();
+    MarkInvalidXofLength();
+    return Error::Init;
+  }
+
   return Error::Ok;
 }
 

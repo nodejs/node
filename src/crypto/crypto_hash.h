@@ -24,6 +24,8 @@ const ncrypto::Digest GetDigestForJob(Environment* env,
                                       CryptoJobMode mode,
                                       const char* name);
 
+void MarkInvalidXofLength();
+
 // Returns an HMAC context to be keyed with md. Contexts for digests from
 // GetDigest() are duplicated from a cached template, so keying them does not
 // fetch HMAC or md again.
