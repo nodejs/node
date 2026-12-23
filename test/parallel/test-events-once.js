@@ -265,19 +265,19 @@ async function manyWaiters() {
   ee.on('error', onError);
 
   const ac = new AbortController();
-  const waiters = Array.from({ length: 20 }, (_, i) =>
+  const waiters = Array.from({ length: 100 }, (_, i) =>
     once(ee, 'myevent').then(() => order.push(i)));
   const aborted = once(ee, 'myevent', { signal: ac.signal });
-  waiters.push(once(ee, 'myevent').then(() => order.push(20)));
+  waiters.push(once(ee, 'myevent').then(() => order.push(100)));
 
   ac.abort();
   await assert.rejects(aborted, { name: 'AbortError' });
-  assert.strictEqual(ee.listenerCount('myevent'), 21);
-  assert.strictEqual(ee.listenerCount('error'), 22);
+  assert.strictEqual(ee.listenerCount('myevent'), 101);
+  assert.strictEqual(ee.listenerCount('error'), 102);
 
   ee.emit('myevent');
   await Promise.all(waiters);
-  assert.deepStrictEqual(order, Array.from({ length: 21 }, (_, i) => i));
+  assert.deepStrictEqual(order, Array.from({ length: 101 }, (_, i) => i));
   assert.strictEqual(ee.listenerCount('myevent'), 0);
   assert.deepStrictEqual(ee.listeners('error'), [onError]);
 }

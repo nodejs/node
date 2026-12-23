@@ -69,7 +69,8 @@ e.emit('e');
   }
 }
 
-{
+// Lists of more than 32 listeners are searched in another way.
+for (const length of [3, 32, 33, 34, 100]) {
   // Every once() listener is removed right before it runs. The ones that stay,
   // before and after them, keep their order.
   const ee = new EventEmitter();
@@ -78,8 +79,9 @@ e.emit('e');
   const onces = [];
   const removed = [];
 
+  ee.setMaxListeners(0);
   ee.on('foo', first);
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < length - 2; i++) {
     const listener = common.mustCall(() => {
       assert.deepStrictEqual(ee.listeners('foo'), [first, ...onces.slice(i + 1), last]);
     });
@@ -88,27 +90,49 @@ e.emit('e');
   }
   ee.on('foo', last);
   ee.on('removeListener', (name, listener) => removed.push(listener));
+  assert.strictEqual(ee.listenerCount('foo'), length);
 
   ee.emit('foo');
   assert.deepStrictEqual(removed, onces);
   ee.emit('foo');
 }
 
-{
-  // A wrapper that was added again runs its listener only once.
+for (const length of [3, 32, 33, 34, 100]) {
+  // The same function, added with both on() and once().
   const ee = new EventEmitter();
-  const other = common.mustCall(2);
+  const listener = common.mustCall(length + 1);
 
-  ee.once('foo', common.mustCall());
-  const wrapper = ee.rawListeners('foo')[0];
-  ee.on('foo', other);
-  ee.on('foo', wrapper);
+  ee.setMaxListeners(0);
+  ee.on('foo', listener);
+  for (let i = 0; i < length - 2; i++)
+    ee.once('foo', listener);
+  ee.on('foo', listener);
+  ee.once('foo', listener);
 
-  // Before it fires, the most recently added instance is removed first.
-  ee.removeListener('foo', wrapper);
-  assert.deepStrictEqual(ee.rawListeners('foo'), [wrapper, other]);
+  // The most recently added instance is removed first.
+  ee.removeListener('foo', listener);
+  assert.strictEqual(ee.listenerCount('foo'), length);
+  assert.strictEqual(ee.rawListeners('foo').at(-1), listener);
 
-  ee.on('foo', wrapper);
   ee.emit('foo');
+  assert.deepStrictEqual(ee.rawListeners('foo'), [listener, listener]);
+  ee.removeListener('foo', listener);
+  ee.emit('foo');
+}
+
+for (const length of [3, 32, 33, 34, 100]) {
+  // A listener that is removed while emitting still runs that time, although
+  // it is no longer in the list when it tries to remove itself.
+  const ee = new EventEmitter();
+  const removed = common.mustCall();
+
+  ee.setMaxListeners(0);
+  ee.on('foo', common.mustCall(() => ee.removeListener('foo', removed), 2));
+  for (let i = 0; i < length - 2; i++)
+    ee.once('foo', common.mustCall());
+  ee.once('foo', removed);
+
+  ee.emit('foo');
+  assert.strictEqual(ee.listenerCount('foo'), 1);
   ee.emit('foo');
 }
