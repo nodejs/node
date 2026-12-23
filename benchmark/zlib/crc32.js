@@ -3,14 +3,15 @@
 const common = require('../common.js');
 const zlib = require('zlib');
 
-// Benchmark crc32 and crc32c on Buffer and String inputs across sizes.
+// Benchmark crc32, crc32c and crc64nvme on Buffer and String inputs across
+// sizes.
 // Iteration count is scaled inversely with input length to keep runtime sane.
 // Example:
 //   node benchmark/zlib/crc32.js algorithm=crc32c type=buffer len=4096 n=4000000
 //   ./out/Release/node benchmark/zlib/crc32.js --test
 
 const bench = common.createBenchmark(main, {
-  algorithm: ['crc32', 'crc32c'],
+  algorithm: ['crc32', 'crc32c', 'crc64nvme'],
   type: ['buffer', 'string'],
   len: [32, 256, 4096, 65536],
   n: [4e6],
@@ -38,13 +39,16 @@ function main({ algorithm, type, len, n }) {
 
   const data = type === 'buffer' ? makeBuffer(len) : makeAsciiString(len);
 
-  let acc = 0;
-  for (let i = 0; i < Math.min(iters, 10000); i++) acc ^= crc(data, 0);
+  // crc64nvme takes and returns a bigint.
+  const zero = algorithm === 'crc64nvme' ? 0n : 0;
+
+  let acc = zero;
+  for (let i = 0; i < Math.min(iters, 10000); i++) acc ^= crc(data, zero);
 
   bench.start();
-  let sum = 0;
-  for (let i = 0; i < iters; i++) sum ^= crc(data, 0);
+  let sum = zero;
+  for (let i = 0; i < iters; i++) sum ^= crc(data, zero);
   bench.end(iters);
 
-  if (sum === acc - 1) process.stderr.write('');
+  if (sum === ~acc) process.stderr.write('');
 }
