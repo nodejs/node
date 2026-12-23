@@ -68,3 +68,47 @@ e.emit('e');
     EventEmitter.prototype.emit.apply(ee, args);
   }
 }
+
+{
+  // Every once() listener is removed right before it runs. The ones that stay,
+  // before and after them, keep their order.
+  const ee = new EventEmitter();
+  const first = common.mustCall(2);
+  const last = common.mustCall(2);
+  const onces = [];
+  const removed = [];
+
+  ee.on('foo', first);
+  for (let i = 0; i < 20; i++) {
+    const listener = common.mustCall(() => {
+      assert.deepStrictEqual(ee.listeners('foo'), [first, ...onces.slice(i + 1), last]);
+    });
+    onces.push(listener);
+    ee.once('foo', listener);
+  }
+  ee.on('foo', last);
+  ee.on('removeListener', (name, listener) => removed.push(listener));
+
+  ee.emit('foo');
+  assert.deepStrictEqual(removed, onces);
+  ee.emit('foo');
+}
+
+{
+  // A wrapper that was added again runs its listener only once.
+  const ee = new EventEmitter();
+  const other = common.mustCall(2);
+
+  ee.once('foo', common.mustCall());
+  const wrapper = ee.rawListeners('foo')[0];
+  ee.on('foo', other);
+  ee.on('foo', wrapper);
+
+  // Before it fires, the most recently added instance is removed first.
+  ee.removeListener('foo', wrapper);
+  assert.deepStrictEqual(ee.rawListeners('foo'), [wrapper, other]);
+
+  ee.on('foo', wrapper);
+  ee.emit('foo');
+  ee.emit('foo');
+}

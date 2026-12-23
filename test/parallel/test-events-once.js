@@ -257,6 +257,31 @@ async function eventTargetAbortSignalAfterEvent() {
   await once(et, 'foo', { signal: ac.signal });
 }
 
+async function manyWaiters() {
+  const ee = new EventEmitter();
+  const onError = common.mustNotCall();
+  const order = [];
+  ee.setMaxListeners(0);
+  ee.on('error', onError);
+
+  const ac = new AbortController();
+  const waiters = Array.from({ length: 20 }, (_, i) =>
+    once(ee, 'myevent').then(() => order.push(i)));
+  const aborted = once(ee, 'myevent', { signal: ac.signal });
+  waiters.push(once(ee, 'myevent').then(() => order.push(20)));
+
+  ac.abort();
+  await assert.rejects(aborted, { name: 'AbortError' });
+  assert.strictEqual(ee.listenerCount('myevent'), 21);
+  assert.strictEqual(ee.listenerCount('error'), 22);
+
+  ee.emit('myevent');
+  await Promise.all(waiters);
+  assert.deepStrictEqual(order, Array.from({ length: 21 }, (_, i) => i));
+  assert.strictEqual(ee.listenerCount('myevent'), 0);
+  assert.deepStrictEqual(ee.listeners('error'), [onError]);
+}
+
 Promise.all([
   onceAnEvent(),
   onceAnEventWithInvalidOptions(),
@@ -277,4 +302,5 @@ Promise.all([
   eventTargetAbortSignalBeforeEvenWhenSignalPropagationStopped(),
   eventTargetAbortSignalAfter(),
   eventTargetAbortSignalAfterEvent(),
+  manyWaiters(),
 ]).then(common.mustCall());

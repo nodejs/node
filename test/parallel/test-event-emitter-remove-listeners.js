@@ -209,3 +209,18 @@ function listener2() {}
   stream.once('finish', common.mustCall());
   stream.end();
 }
+
+{
+  // The order of the other listeners is kept, whatever the position removed.
+  const length = 7;
+
+  for (let position = 0; position < length; position++) {
+    const ee = new EventEmitter();
+    const listeners = Array.from({ length }, () => () => {});
+
+    for (const listener of listeners)
+      ee.on('foo', listener);
+    ee.removeListener('foo', listeners[position]);
+    assert.deepStrictEqual(ee.listeners('foo'), listeners.toSpliced(position, 1));
+  }
+}
