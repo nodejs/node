@@ -8,6 +8,7 @@ const experimentalBuiltins = [
   ['bench', '--experimental-bench', true],
   ['bench/reporters', '--experimental-bench', true],
   ['dtls', '--experimental-dtls', common.hasDtls],
+  ['formats/json5', '--experimental-json5', true],
   ['formats/jsonc', '--experimental-jsonc', true],
   ['formats/yaml', '--experimental-yaml', common.hasYAML],
   ['logger', '--experimental-logger', true],

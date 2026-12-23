@@ -27,6 +27,7 @@ on:
           - icu
           - igname
           - inspector_protocol
+          - json5-tests
           - libffi
           - libuv
           - lief
@@ -175,6 +176,14 @@ jobs:
             requires-python: true
             run: |
               ./tools/dep_updaters/update-inspector-protocol.sh > temp-output
+              cat temp-output
+              tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
+              rm temp-output
+          - id: json5-tests
+            subsystem: test
+            label: test
+            run: |
+              bash tools/dep_updaters/update-json5-tests.sh > temp-output
               cat temp-output
               tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
               rm temp-output

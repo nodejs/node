@@ -180,6 +180,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
       "bench/reporters",  // Experimental.
       "dtls",             // Experimental.
       "ffi",              // Experimental.
+      "formats/json5",    // Experimental.
       "formats/jsonc",    // Experimental.
       "formats/yaml",     // Experimental.
       "logger",           // Experimental.
