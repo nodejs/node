@@ -5,6 +5,7 @@
 
 require('../common');
 const assert = require('assert');
+const { createHook } = require('async_hooks');
 const fs = require('fs');
 const zlib = require('zlib');
 
@@ -94,6 +95,31 @@ for (const params of [
   // The parameters only apply to that call.
   check('zstdCompressSync', text, { maxOutputLength: 1e6 });
 }
+// They are validated before the other option and the input.
+check('zstdCompressSync', 42, { params: { 'invalid': 1 } });
+check('zstdCompressSync', text, { params: { 'invalid': 1 }, maxOutputLength: 0 });
+{
+  // A call from an async hook doesn't change the parameters of the outer one.
+  const expected = zlib.zstdCompressSync(text, { chunkSize });
+  const params = { [ZSTD_c_checksumFlag]: true };
+  const expectedWithParams = zlib.zstdCompressSync(text, { params, chunkSize });
+  let nested = false;
+  const hook = createHook({
+    init(id, type) {
+      if (type === 'ZLIB' && !nested) {
+        nested = true;
+        zlib.zstdCompressSync(text, { params: { [ZSTD_c_windowLog]: 10 } });
+        nested = false;
+      }
+    },
+  }).enable();
+  // Not reused, so this creates a handle.
+  zlib.zstdCompressSync(Buffer.alloc(1024 * 1024));
+  assert.deepStrictEqual(zlib.zstdCompressSync(text, { params }), expectedWithParams);
+  assert.deepStrictEqual(zlib.zstdCompressSync(text), expected);
+  hook.disable();
+  assert.deepStrictEqual(zlib.zstdCompressSync(text), expected);
+}
 {
   const compressed = zlib.zstdCompressSync(inputs[4], { params: { [ZSTD_c_windowLog]: 15 } });
   assert.strictEqual(
@@ -102,6 +128,28 @@ for (const params of [
   assert.deepStrictEqual(
     check('zstdDecompressSync', compressed, { params: { [ZSTD_d_windowLogMax]: 15 } }).result,
     inputs[4]);
+}
+
+// The window size in the header is respected, and it's not kept for later calls.
+for (const [compress, decompress] of [
+  ['deflateSync', 'inflateSync'],
+  ['deflateSync', 'unzipSync'],
+]) {
+  // The distance between repetitions is larger than the smallest window.
+  const input = Buffer.alloc(4 * chunkSize);
+  for (let i = 0; i < 4096; i++)
+    input[i] = (i * i * 31 + i * 7) >>> 3;
+  for (let i = 4096; i < input.length; i++)
+    input[i] = input[i - 4096];
+  const compressed = zlib[compress](input);
+  const invalid = Buffer.from(compressed);
+  invalid[0] = 0x08;
+  invalid[1] = 31 - ((invalid[0] << 8) % 31);
+  const small = zlib[compress](text, { windowBits: 9 });
+
+  assert.deepStrictEqual(check(decompress, small, { maxOutputLength: 1e6 }).result, text);
+  assert.strictEqual(check(decompress, invalid, { maxOutputLength: 1e6 }).code, 'Z_DATA_ERROR');
+  assert.deepStrictEqual(check(decompress, compressed, { maxOutputLength: 1e6 }).result, input);
 }
 
 // Any other option is still honored, wherever it's defined.
