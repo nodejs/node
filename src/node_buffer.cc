@@ -825,7 +825,7 @@ void SlowByteLengthUtf8(const FunctionCallbackInfo<Value>& args) {
 
   // Below ~512 units, or for one-byte, V8's Utf8LengthV2 is faster.
   if (str->Length() >= 512 && !str->IsOneByte()) {
-    String::ValueView view(isolate, str);
+    StringValueView view(isolate, str);
     if (!view.is_one_byte()) {
       // with_replacement matches Buffer.from's U+FFFD for lone surrogates.
       size_t result =
