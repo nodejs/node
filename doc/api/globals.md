@@ -1443,8 +1443,6 @@ The WHATWG `URL` class. See the [`URL`][] section.
 added: v24.0.0
 -->
 
-> Stability: 1 - Experimental
-
 The WHATWG `URLPattern` class. See the [`URLPattern`][] section.
 
 ## Class: `URLSearchParams`
