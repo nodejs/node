@@ -13,6 +13,10 @@ The modules are only available under the `node:` scheme.
 | `node:formats/jsonc` | JSON with comments (JSONC) |
 | `node:formats/yaml`  | [YAML 1.2][]               |
 
+The modules are designed to read data the application trusts, such as its own
+configuration files. An application that reads data from another source is
+responsible for limiting its size and validating the input.
+
 ## JSONC
 
 <!-- YAML
