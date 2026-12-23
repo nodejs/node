@@ -2072,8 +2072,6 @@ changes:
     description: Type stripping is now stable.
 -->
 
-> Stability: 1.2 - Release candidate
-
 * Type: {boolean|string}
 
 A value that is `"strip"` by default, and `false` if
