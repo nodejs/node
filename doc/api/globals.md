@@ -811,7 +811,7 @@ This variable may appear to be global but is not. See [`module`][].
 added: v21.0.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/00000
+    pr-url: https://github.com/nodejs/node/pull/68555
     description: This API is no longer experimental.
 -->
 
@@ -825,7 +825,7 @@ Disable this API with the [`--no-global-navigator`][] CLI flag.
 added: v21.0.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/00000
+    pr-url: https://github.com/nodejs/node/pull/68555
     description: This API is no longer experimental.
 -->
 

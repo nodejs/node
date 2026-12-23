@@ -2409,7 +2409,7 @@ This flag is only available in builds with FFI support.
 added: v21.2.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/00000
+    pr-url: https://github.com/nodejs/node/pull/68555
     description: This API is no longer experimental.
 -->
 
