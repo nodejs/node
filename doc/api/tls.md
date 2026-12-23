@@ -872,6 +872,13 @@ added: v0.5.3
 The `server.addContext()` method adds a secure context that will be used if
 the client request's SNI name matches the supplied `hostname` (or wildcard).
 
+Only the certificate, private key, certificate chain, `ca`, `crl`, and
+`certificateCompression` of a context selected through SNI are used. Other
+options, such as `ciphers`, `sigalgs`, `ecdhCurve`, `dhparam`, `minVersion`,
+`maxVersion`, `secureOptions`, `honorCipherOrder`, `ticketKeys`,
+`sessionTimeout`, and `sessionIdContext`, are taken from the server's own
+context, so set them in the options passed to [`tls.createServer()`][].
+
 When there are multiple matching contexts, the most recently added one is
 used.
 
@@ -2442,6 +2449,7 @@ changes:
     If `callback` is called with a falsy `ctx` argument, the default secure
     context of the server will be used. If `SNICallback` wasn't provided the
     default callback with high-level API will be used (see below).
+    Only some options of `ctx` are used (see [`server.addContext()`][]).
   * `ticketKeys` {Buffer} 48-bytes of cryptographically strong pseudorandom
     data. See [Session Resumption][] for more information.
   * `pskCallback` {Function} For TLS-PSK negotiation, see [Pre-shared keys][].
