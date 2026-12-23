@@ -75,6 +75,11 @@ and pull requests. It adds the `stale` label after 90 days without activity and
 closes the item after another 30 days without activity. New activity removes
 the `stale` label automatically.
 
+For pull requests, only activity from people counts: comments, reviews, commits,
+force-pushes to the pull request, reopening it, or marking it as ready for
+review. Bot comments, label changes, and updates to the base branch do not.
+Removing the `stale` label by hand also restarts the 90 days.
+
 The `never-stale` label exempts both issues and pull requests from this
 automation. The `confirmed-bug` label also exempts issues. Reserve
 `never-stale` for items that need a permanent exemption. Otherwise, leave an
