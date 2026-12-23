@@ -4750,7 +4750,7 @@ const server = http2.createServer((req, res) => {
 #### `response.closed`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.5.0
 -->
 
 * Type: {boolean}
@@ -4824,7 +4824,7 @@ It does nothing if the response was already destroyed.
 #### `response.destroyed`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.5.0
 -->
 
 * Type: {boolean}

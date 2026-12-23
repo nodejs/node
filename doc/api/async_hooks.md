@@ -148,7 +148,7 @@ function promiseResolve(asyncId) { }
 
 <!-- YAML
 added: v8.1.0
-deprecated: REPLACEME
+deprecated: v27.0.0-alpha.0.5.0
 -->
 
 > Stability: 0 - Deprecated: Use [`AsyncLocalStorage`][] or
