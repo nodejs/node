@@ -160,7 +160,14 @@ std::string_view trim_spaces(std::string_view input) {
   return input.substr(pos_start, pos_end - pos_start + 1);
 }
 
-void Dotenv::ParseContent(const std::string_view input) {
+void Dotenv::ParseContent(std::string_view input) {
+  // Strip a leading UTF-8 byte order mark, if present. Editors on Windows
+  // commonly prepend it, and it would otherwise become part of the first key.
+  constexpr std::string_view kUtf8Bom = "\xEF\xBB\xBF";
+  if (input.starts_with(kUtf8Bom)) {
+    input.remove_prefix(kUtf8Bom.size());
+  }
+
   std::string lines(input);
 
   // Handle windows newlines "\r\n": remove "\r" and keep only "\n"
