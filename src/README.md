@@ -1422,6 +1422,11 @@ static void Chdir(const FunctionCallbackInfo<Value>& args) {
 }
 ```
 
+To read the characters of a JavaScript string without copying them, use
+`StringValueView` rather than `v8::String::ValueView`. If a memory allocation
+fails while a `StringValueView` is alive, Node.js does not ask V8 to collect
+garbage before retrying, because that could move the string.
+
 ### Assertions
 
 Node.js provides a few macros that behave similar to `assert()`:

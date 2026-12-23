@@ -355,6 +355,7 @@ _ERROR_CATEGORIES = [
     "runtime/threadsafe_fn",
     "runtime/vlog",
     "runtime/v8_persistent",
+    "runtime/v8_string_value",
     "whitespace/blank_line",
     "whitespace/braces",
     "whitespace/comma",
@@ -7428,7 +7429,7 @@ def CheckLocalVectorUsage(filename, lines, error):
 
 
 def CheckStringValueUsage(filename, lines, error):
-  """Logs an error if v8's String::Value/Utf8Value are used.
+  """Logs an error if v8's String::Value/Utf8Value/ValueView are used.
   Args:
     filename: The name of the current file.
     lines: An array of strings, each representing a line of the file.
@@ -7446,6 +7447,10 @@ def CheckStringValueUsage(filename, lines, error):
       error(filename, linenum, 'runtime/v8_string_value', 5,
             'Do not use v8::String::Value. '
             'Use node::TwoByteValue instead.')
+    if re.search(r'\bString::ValueView\b', line.split('//', 1)[0]):
+      error(filename, linenum, 'runtime/v8_string_value', 5,
+            'Do not use v8::String::ValueView. '
+            'Use node::StringValueView instead.')
 
 
 def CheckThreadLocalUsage(filename, lines, error):

@@ -281,7 +281,7 @@ size_t StringBytes::Write(Isolate* isolate,
   buflen = keep_buflen_in_range(buflen);
   CHECK(val->IsString() == true);
   Local<String> str = val.As<String>();
-  String::ValueView input_view(isolate, str);
+  StringValueView input_view(isolate, str);
 
   switch (encoding) {
     case ASCII:
@@ -520,7 +520,7 @@ Maybe<size_t> StringBytes::Size(Isolate* isolate,
   Local<String> str;
   if (!val->ToString(isolate->GetCurrentContext()).ToLocal(&str))
     return Nothing<size_t>();
-  String::ValueView view(isolate, str);
+  StringValueView view(isolate, str);
 
   switch (encoding) {
     case ASCII:

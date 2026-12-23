@@ -825,7 +825,7 @@ void SlowByteLengthUtf8(const FunctionCallbackInfo<Value>& args) {
 
   // Below ~512 units, or for one-byte, V8's Utf8LengthV2 is faster.
   if (str->Length() >= 512 && !str->IsOneByte()) {
-    String::ValueView view(isolate, str);
+    StringValueView view(isolate, str);
     if (!view.is_one_byte()) {
       // with_replacement matches Buffer.from's U+FFFD for lone surrogates.
       size_t result =
@@ -1451,7 +1451,7 @@ static bool FastIsLatin1(Local<Value> receiver, Local<Value> value) {
 static CFunction fast_is_latin1(CFunction::Make(FastIsLatin1));
 
 // Returns 0 if a two-byte string has lone surrogates.
-static size_t ConvertToUtf8(const String::ValueView& view, char* out) {
+static size_t ConvertToUtf8(const StringValueView& view, char* out) {
   return view.is_one_byte()
              ? simdutf::convert_latin1_to_utf8(
                    reinterpret_cast<const char*>(view.data8()),
@@ -1471,15 +1471,13 @@ template <typename Fn>
 static V8_NOINLINE uint64_t HashString(Isolate* isolate,
                                        Local<String> string,
                                        Fn&& fn) {
-  // A ValueView points into the string, which garbage collection can move.
-  // Creating the view flattens the string before taking the pointer, but
-  // nothing may allocate while the view is alive. That includes the UTF-8
-  // buffer: if malloc() fails, garbage collection runs before it is retried.
+  // The UTF-8 buffer is allocated between two views, as LowMemoryNotification()
+  // does nothing while a view is alive.
   MaybeStackBuffer<char> utf8;
   size_t max_utf8_length;
   size_t utf8_length = 0;
   {
-    String::ValueView view(isolate, string);
+    StringValueView view(isolate, string);
     const size_t length = view.length();
     if (view.is_one_byte()) {
       const char* data = reinterpret_cast<const char*>(view.data8());
@@ -1497,7 +1495,7 @@ static V8_NOINLINE uint64_t HashString(Isolate* isolate,
   }
   if (max_utf8_length > utf8.capacity()) {
     utf8.AllocateSufficientStorage(max_utf8_length);
-    String::ValueView view(isolate, string);
+    StringValueView view(isolate, string);
     utf8_length = ConvertToUtf8(view, utf8.out());
   }
   if (utf8_length == 0) {
