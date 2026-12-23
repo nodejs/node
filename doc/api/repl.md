@@ -262,6 +262,22 @@ or <kbd>Ctrl</kbd>+<kbd>C</kbd>.
 Changing the direction immediately searches for the next entry in the expected
 direction from the current position on.
 
+### Pasting input
+
+<!-- YAML
+added: REPLACEME
+-->
+
+When the REPL reads from and writes to a terminal, it enables the terminal's
+bracketed paste mode, so that the terminal marks the start and end of pasted
+text. The REPL waits until a paste has fully arrived before processing it, line
+by line as if it had been typed. Tab characters in pasted text are inserted
+rather than triggering completion. The mode is disabled whenever the terminal
+leaves raw mode, for example while code is evaluated with `breakEvalOnSigint`
+enabled or while the process is suspended, and when the REPL closes.
+
+Terminals that do not support bracketed paste are unaffected.
+
 ### Custom evaluation functions
 
 When a new [`repl.REPLServer`][] is created, a custom evaluation function may be

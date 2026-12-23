@@ -38,6 +38,7 @@ from functools import reduce
 FLAGS_PATTERN = re.compile(r"//\s+Flags:(.*)")
 PTY_HELPER = join(dirname(__file__), '../../tools/pseudo-tty.py')
 ENV_PATTERN = re.compile(r"//\s+Env:(.*)")
+INPUT_AFTER_PATTERN = re.compile(r"//\s+Input-After:(.*)")
 
 class TTYTestCase(test.TestCase):
 
@@ -57,6 +58,10 @@ class TTYTestCase(test.TestCase):
     else: return str_arg.startswith('==') or str_arg.startswith('**')
 
   def IsFailureOutput(self, output):
+    # A test that skips itself (e.g. with common.skipIfInspectorDisabled())
+    # prints a TAP skip line instead of its expected output.
+    if test.skip_regex.search(output.stdout):
+      return False
     f = open(self.expected)
     # Convert output lines to regexps that we can match
     env = { 'basename': basename(self.file) }
@@ -129,7 +134,12 @@ class TTYTestCase(test.TestCase):
     if self.input is not None and exists(self.input):
       fd = os.open(self.input, os.O_RDONLY)
     full_command = self.context.processor(command)
-    full_command = [sys.executable, PTY_HELPER] + full_command
+    helper = [sys.executable, PTY_HELPER]
+    with open(self.file) as f:
+      input_after = INPUT_AFTER_PATTERN.search(f.read())
+    if input_after:
+      helper.append('--input-after=' + input_after.group(1).strip())
+    full_command = helper + full_command
     output = test.Execute(full_command,
                      self.context,
                      self.context.GetTimeout(self.mode),
