@@ -29,3 +29,5 @@ test at test/fixtures/test-runner/output/default_output.js:13:5
   [90m    at <node-internal-frames>[39m
       at TestContext.<anonymous> [90m(<project-root>/[39mtest/fixtures/test-runner/output/default_output.js:13:5[90m)[39m
   [90m    at <node-internal-frames>[39m
+
+exit code: 1

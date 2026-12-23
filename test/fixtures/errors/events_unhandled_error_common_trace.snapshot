@@ -10,3 +10,5 @@ Emitted 'error' event at:
     at Object.<anonymous> (<project-root>/test/fixtures/errors/events_unhandled_error_common_trace.js:22:1)
 
 Node.js <node-version>
+
+exit code: 1

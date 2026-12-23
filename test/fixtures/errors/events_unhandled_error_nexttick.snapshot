@@ -8,3 +8,5 @@ Emitted 'error' event at:
     at <project-root>/test/fixtures/errors/events_unhandled_error_nexttick.js:8:22
 
 Node.js <node-version>
+
+exit code: 1

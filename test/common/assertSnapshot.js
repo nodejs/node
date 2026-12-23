@@ -175,7 +175,7 @@ async function assertSnapshot(actual, filename = process.argv[1]) {
 }
 
 /**
- * Spawn a process and assert its output against a snapshot.
+ * Spawn a process and snapshot its output and any nonzero exit code or signal.
  * if you want to automatically update the snapshot, run tests with NODE_REGENERATE_SNAPSHOTS=1
  * transform is a function that takes the output and returns a string that will be compared against the snapshot
  * this is useful for normalizing output such as stack traces
@@ -200,12 +200,22 @@ async function spawnAndAssert(filename, transform = (x) => x, { tty = false, ...
   }
 
   const executable = tty ? (process.env.PYTHON || 'python3') : process.execPath;
-  const args =
-    tty ?
-      [path.join(__dirname, '../..', 'tools/pseudo-tty.py'), process.execPath, ...flags, filename] :
-      [...flags, filename];
-  const { stdout, stderr } = await common.spawnPromisified(executable, args, options);
-  await assertSnapshot(transform(`${stdout}${stderr}`), filename);
+  const args = tty ? [
+    path.join(__dirname, '../..', 'tools/pseudo-tty.py'),
+    '--propagate-exit-status',
+    process.execPath,
+    ...flags,
+    filename,
+  ] : [...flags, filename];
+  const { stdout, stderr, code, signal } = await common.spawnPromisified(executable, args, options);
+  let output = transform(`${stdout}${stderr}`);
+  if (code) {
+    output += `\nexit code: ${code}\n`;
+  }
+  if (signal) {
+    output += `\nexit signal: ${signal}\n`;
+  }
+  await assertSnapshot(output, filename);
 }
 
 function replaceTestDuration(str) {

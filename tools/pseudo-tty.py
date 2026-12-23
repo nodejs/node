@@ -46,6 +46,10 @@ def pipe(sfd, dfd):
 
 if __name__ == '__main__':
   argv = sys.argv[1:]
+  # The pseudo-tty suite checks output even for programs that crash.
+  propagate_exit_status = argv[:1] == ['--propagate-exit-status']
+  if propagate_exit_status:
+    argv = argv[1:]
 
   # Make select() interruptible by SIGCHLD.
   signal.signal(signal.SIGCHLD, lambda nr, _: None)
@@ -92,8 +96,9 @@ if __name__ == '__main__':
     except select.error as e:
       if e[0] != errno.EINTR:
         raise
-      if pid == os.waitpid(pid, os.WNOHANG)[0]:
+      if not propagate_exit_status and pid == os.waitpid(pid, os.WNOHANG)[0]:
         break
+      continue
 
     if STDIN in rfds:
       if pipe(STDIN, parent_fd):
@@ -102,3 +107,13 @@ if __name__ == '__main__':
     if parent_fd in rfds:
       if pipe(parent_fd, STDOUT):
         break
+
+  if propagate_exit_status:
+    _, status = os.waitpid(pid, 0)
+    if os.WIFSIGNALED(status):
+      signum = os.WTERMSIG(status)
+      if signum != signal.SIGKILL:
+        signal.signal(signum, signal.SIG_DFL)
+      os.kill(os.getpid(), signum)
+    else:
+      sys.exit(os.WEXITSTATUS(status))

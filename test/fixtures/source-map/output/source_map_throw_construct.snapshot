@@ -8,3 +8,5 @@ Error: message
     at <node-internal-frames>
 
 Node.js <node-version>
+
+exit code: 1

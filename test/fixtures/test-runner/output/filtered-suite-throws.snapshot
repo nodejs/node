@@ -49,3 +49,5 @@ not ok 2 - suite 2
 # skipped 0
 # todo 0
 # duration_ms *
+
+exit code: 1
