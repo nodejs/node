@@ -4,6 +4,7 @@
 #include <atomic>
 #include <deque>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -873,23 +874,15 @@ class WalkerState {
     return PathResolve(env_, {cwd});
   }
 
-  // cacheKey(index): globStrings[index..].join('/'), interned to an id so
-  // the visited set stores integers instead of rebuilt strings.
+  // The rest of the pattern from each index, interned to an id so the visited
+  // set stores integers instead of strings: the part there and the id of what
+  // follows it, or 0 at the end of the pattern.
   std::vector<uint32_t> InternSuffixes(const CompiledPattern::Row& row) {
-    std::vector<uint32_t> ids;
-    ids.reserve(row.parts.size() + 1);
-    for (size_t index = 0; index <= row.parts.size(); index++) {
-      std::string key;
-      for (size_t i = index; i < row.parts.size(); i++) {
-        key += Utf16ToUtf8(row.parts[i].source);
-        if (i != row.parts.size() - 1) key += '/';
-      }
-      auto it = suffix_ids_.find(key);
-      if (it == suffix_ids_.end()) {
-        const uint32_t id = static_cast<uint32_t>(suffix_ids_.size());
-        it = suffix_ids_.emplace(std::move(key), id).first;
-      }
-      ids.push_back(it->second);
+    std::vector<uint32_t> ids(row.parts.size() + 1);
+    for (size_t i = row.parts.size(); i-- > 0;) {
+      const uint32_t id = static_cast<uint32_t>(suffix_ids_.size()) + 1;
+      ids[i] = suffix_ids_.try_emplace({row.parts[i].source, ids[i + 1]}, id)
+                   .first->second;
     }
     return ids;
   }
@@ -1021,38 +1014,44 @@ class WalkerState {
     prefetcher_.Submit(std::move(fullpath));
   }
 
-  // Cache#add
-  bool MarkSeen(const std::string& path, const PatternState& pattern) {
-    std::unordered_set<uint32_t>& keys = seen_[path];
-    const size_t original = keys.size();
+  // An id for all that a visit depends on besides its path: the rest of the
+  // pattern from each live index, whether that index saw a symlink, whether
+  // the pattern starts with '.', whether its first part is still to be
+  // resolved ('../x' is, but not that rest of 'a/**/../../x'), and the real
+  // paths a followSymlinks walk came through. Left out are whether the
+  // pattern is absolute, which shows in the path, and whether it is a lone
+  // "**", which returns "." as well but always visits it first.
+  uint32_t StateId(const PatternState& pattern) {
+    std::vector<uint32_t> live;
+    live.reserve(pattern.indexes.size() + 2);
     for (size_t index : pattern.indexes.values()) {
       const size_t clamped = std::min(index, pattern.row->parts.size());
-      keys.insert((*pattern.suffix_ids)[clamped]);
+      live.push_back(2 * (*pattern.suffix_ids)[clamped] +
+                     pattern.symlinks.Has(index));
     }
-    return keys.size() != original + pattern.indexes.size();
+    std::ranges::sort(live);
+    live.push_back(IsDotFirstPart(pattern));
+    live.push_back(pattern.IsFirst() && IsLiteral(pattern.At(0)));
+    std::vector<uint32_t> realpaths;
+    for (const std::string& real : *pattern.realpaths) {
+      const uint32_t id = static_cast<uint32_t>(realpath_ids_.size());
+      realpaths.push_back(realpath_ids_.try_emplace(real, id).first->second);
+    }
+    const uint32_t id = static_cast<uint32_t>(state_ids_.size());
+    return state_ids_.try_emplace({std::move(live), std::move(realpaths)}, id)
+        .first->second;
+  }
+
+  // Whether the same visit was made before. Sharing an index with an earlier
+  // visit is not enough: the other indexes still have work to do.
+  bool MarkSeen(const std::string& path, const PatternState& pattern) {
+    return !seen_[path].insert(StateId(pattern)).second;
   }
 
   // MarkSeen() without the insertion
-  bool PeekSeen(const std::string& path, const PatternState& pattern) const {
+  bool PeekSeen(const std::string& path, const PatternState& pattern) {
     auto it = seen_.find(path);
-    std::unordered_set<uint32_t> fresh;
-    size_t added = 0;
-    for (size_t index : pattern.indexes.values()) {
-      const size_t clamped = std::min(index, pattern.row->parts.size());
-      const uint32_t key = (*pattern.suffix_ids)[clamped];
-      if (it != seen_.end() && it->second.contains(key)) continue;
-      if (fresh.insert(key).second) added++;
-    }
-    return added != pattern.indexes.size();
-  }
-
-  bool Seen(const std::string& path,
-            const PatternState& pattern,
-            size_t index) const {
-    auto it = seen_.find(path);
-    if (it == seen_.end()) return false;
-    const size_t clamped = std::min(index, pattern.row->parts.size());
-    return it->second.contains((*pattern.suffix_ids)[clamped]);
+    return it != seen_.end() && it->second.contains(StateId(pattern));
   }
 
   // options.maxDepthh
@@ -1199,6 +1198,11 @@ class WalkerState {
       const bool excluded = PathExcluded(path);
       if (aborted_ || excluded) return;
     }
+    Queue(path, std::move(pattern));
+  }
+
+  // AddSubpattern() without the exclude checks.
+  void Queue(const std::string& path, PatternState pattern) {
     auto it = subpatterns_.find(path);
     if (it == subpatterns_.end()) {
       subpatterns_.emplace(path, std::vector<PatternState>{std::move(pattern)});
@@ -1520,6 +1524,7 @@ class WalkerState {
     if (children == nullptr) children = ctx.Listing(fullpath);
 
     Subject name;
+    IndexSet hopped;
     for (const DirEntry& entry : *children) {
       if (ctx.Aborted()) return;
       ctx.BeginEntry();
@@ -1597,39 +1602,19 @@ class WalkerState {
           // A probe records questions only; this raises none.
           if constexpr (Ctx::kSerial && !Ctx::kProbe) {
             if (IsLiteral(next) && next->literal == u".." &&
-                entry_is_directory) {
-              // "**/..": both this directory and its parent stay live.
+                entry_is_directory && !hopped.Has(index)) {
+              // "**/..": both this directory and its parent stay live, which
+              // is the same for every entry.
+              hopped.Add(index);
               const std::string parent = Join(path, "..");
               if (next_index < last) {
                 IndexSet forward;
                 forward.Add(next_index + 1);
-                if (!subpatterns_.contains(path) &&
-                    !Seen(path, pattern, next_index + 1)) {
-                  subpatterns_.emplace(
-                      path, std::vector<PatternState>{pattern.Child(forward)});
-                  subpatterns_order_.push_back(path);
-                }
-                if (!subpatterns_.contains(parent) &&
-                    !Seen(parent, pattern, next_index + 1)) {
-                  subpatterns_.emplace(
-                      parent,
-                      std::vector<PatternState>{pattern.Child(forward)});
-                  subpatterns_order_.push_back(parent);
-                }
+                Queue(path, pattern.Child(forward));
+                Queue(parent, pattern.Child(forward));
               } else {
-                IndexSet at_next;
-                at_next.Add(next_index);
-                if (!Seen(path, pattern, next_index)) {
-                  PatternState child = pattern.Child(at_next);
-                  MarkSeen(path, child);
-                  AddResult(path, DirentTypeOf(stat));
-                }
-                if (!Seen(path, pattern, next_index) ||
-                    !Seen(parent, pattern, next_index)) {
-                  PatternState child = pattern.Child(at_next);
-                  MarkSeen(parent, child);
-                  AddResult(parent, TypeOfResolved(parent));
-                }
+                AddResult(path, DirentTypeOf(stat));
+                AddResult(parent, TypeOfResolved(parent));
               }
             }
           }
@@ -1701,7 +1686,7 @@ class WalkerState {
   // Rows of the include patterns
   std::vector<const CompiledPattern::Row*> rows_;
   std::vector<std::vector<uint32_t>> row_suffix_ids_;
-  std::unordered_map<std::string, uint32_t> suffix_ids_;
+  std::map<std::pair<PatternString, uint32_t>, uint32_t> suffix_ids_;
 
   bool free_ = false;
 
@@ -1711,6 +1696,9 @@ class WalkerState {
   std::vector<std::string> subpatterns_order_;
   ListingPrefetcher prefetcher_;
   std::unordered_map<std::string, std::unordered_set<uint32_t>> seen_;
+  std::map<std::pair<std::vector<uint32_t>, std::vector<uint32_t>>, uint32_t>
+      state_ids_;
+  std::unordered_map<std::string, uint32_t> realpath_ids_;
   std::unordered_map<std::string, StatInfo> stat_cache_;
   std::unordered_map<std::string, bool> follow_stat_cache_;
   std::unordered_map<std::string, std::string> realpath_cache_;
