@@ -284,6 +284,25 @@ test('es6 Maps and Sets', () => {
   assertNotDeepOrStrict(new Set([undefined, {}, {}]), new Set([{}, {}, {}]));
 
   {
+    const x = { k: 1 };
+    const a = new Set([x, undefined]);
+    const b = new Set([x, { k: 1 }]);
+
+    assert.strictEqual(util.isDeepStrictEqual(a, b), false);
+    assert.strictEqual(util.isDeepStrictEqual(b, a), false);
+    assert.throws(() => assert.deepStrictEqual(a, b), { code: 'ERR_ASSERTION' });
+
+    // Reversing the insertion order of a must not change the result.
+    assertNotDeepOrStrict(new Set([undefined, x]), b);
+    // Once x matches by identity, the remaining objects are deeply equal.
+    assertDeepAndStrictEqual(new Set([x, { k: 1 }]), b);
+    // Both sets contain an actual undefined entry.
+    assertDeepAndStrictEqual(a, new Set([{ k: 1 }, undefined]));
+    // Loose equality must not match null against an exhausted iterator.
+    assert.notDeepEqual(new Set([x, null]), b);
+  }
+
+  {
     const a = [ 1, 2 ];
     const b = [ 3, 4 ];
     const c = [ 1, 2 ];
