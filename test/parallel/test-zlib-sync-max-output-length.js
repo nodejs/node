@@ -35,7 +35,11 @@ function check(method, input, opts) {
     }
   };
   const actual = run(opts);
-  assert.deepStrictEqual(actual, run({ ...opts, chunkSize }));
+  const expected = run({ ...opts, chunkSize });
+  // Don't let assert print the difference between large buffers.
+  assert.deepStrictEqual({ ...actual, result: actual.result?.length },
+                         { ...expected, result: expected.result?.length });
+  assert.ok(actual.result === undefined || actual.result.equals(expected.result));
   return actual;
 }
 
@@ -156,6 +160,19 @@ for (const [compress, decompress] of [
   assert.deepStrictEqual(check(decompress, small, { maxOutputLength: 1e6 }).result, text);
   assert.strictEqual(check(decompress, invalid, { maxOutputLength: 1e6 }).code, 'Z_DATA_ERROR');
   assert.deepStrictEqual(check(decompress, compressed, { maxOutputLength: 1e6 }).result, input);
+
+  // The header is also read correctly from other kinds of views.
+  for (const View of [DataView, Uint16Array, Float64Array, BigInt64Array]) {
+    const view = (data) => {
+      const bytes = new Uint8Array(Math.ceil(data.length / 8) * 8 + 8);
+      bytes.set(data, 8);
+      return new View(bytes.buffer, 8);
+    };
+    assert.deepStrictEqual(
+      check(decompress, view(compressed), { maxOutputLength: 1e6 }).result, input);
+    assert.strictEqual(
+      check(decompress, view(invalid), { maxOutputLength: 1e6 }).code, 'Z_DATA_ERROR');
+  }
 }
 
 // Any other option is still honored, wherever it's defined.
