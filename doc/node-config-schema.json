@@ -361,7 +361,7 @@
             },
             "experimental-global-navigator": {
               "type": "boolean",
-              "description": "expose experimental Navigator API on the global scope"
+              "description": "alias for --global-navigator"
             },
             "experimental-import-meta-resolve": {
               "type": "boolean",
@@ -442,6 +442,10 @@
             "frozen-intrinsics": {
               "type": "boolean",
               "description": "experimental frozen intrinsics support"
+            },
+            "global-navigator": {
+              "type": "boolean",
+              "description": "expose Navigator API on the global scope"
             },
             "global-search-paths": {
               "type": "boolean",

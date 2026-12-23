@@ -892,9 +892,14 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             "file used to persist localStorage data",
             &EnvironmentOptions::localstorage_file,
             kAllowedInEnvvar);
+  AddOption("--global-navigator",
+            "expose Navigator API on the global scope",
+            BOOL_FIELD(global_navigator),
+            kAllowedInEnvvar,
+            true);
   AddOption("--experimental-global-navigator",
-            "expose experimental Navigator API on the global scope",
-            BOOL_FIELD(experimental_global_navigator),
+            "alias for --global-navigator",
+            BOOL_FIELD(global_navigator),
             kAllowedInEnvvar,
             true);
   AddOption("--experimental-global-webcrypto", "", NoOp{}, kAllowedInEnvvar);
