@@ -101,6 +101,9 @@ check('zstdCompressSync', text, { params: { 'invalid': 1 }, maxOutputLength: 0 }
 {
   // A call from an async hook doesn't change the parameters of the outer one.
   const expected = zlib.zstdCompressSync(text, { chunkSize });
+  // Too large for the handle to be reused, so every call creates one.
+  const large = Buffer.alloc(1024 * 1024, text);
+  const expectedLarge = zlib.zstdCompressSync(large, { chunkSize });
   const params = { [ZSTD_c_checksumFlag]: true };
   const expectedWithParams = zlib.zstdCompressSync(text, { params, chunkSize });
   let nested = false;
@@ -108,13 +111,16 @@ check('zstdCompressSync', text, { params: { 'invalid': 1 }, maxOutputLength: 0 }
     init(id, type) {
       if (type === 'ZLIB' && !nested) {
         nested = true;
-        zlib.zstdCompressSync(text, { params: { [ZSTD_c_windowLog]: 10 } });
+        // Passing chunkSize creates a stream, which uses the shared parameters.
+        const params = { [ZSTD_c_checksumFlag]: true, [ZSTD_c_windowLog]: 10 };
+        zlib.zstdCompressSync(text, { params, chunkSize });
+        zlib.zstdCompressSync(text, { params });
         nested = false;
       }
     },
   }).enable();
-  // Not reused, so this creates a handle.
-  zlib.zstdCompressSync(Buffer.alloc(1024 * 1024));
+  // Not deepStrictEqual(), which is slow to print the difference.
+  assert.ok(zlib.zstdCompressSync(large).equals(expectedLarge));
   assert.deepStrictEqual(zlib.zstdCompressSync(text, { params }), expectedWithParams);
   assert.deepStrictEqual(zlib.zstdCompressSync(text), expected);
   hook.disable();
