@@ -112,7 +112,8 @@ extern bool v8_initialized;
 
 // Used by the allocation functions when allocation fails.
 // Thin wrapper around v8::Isolate::LowMemoryNotification() that checks
-// whether V8 is initialized.
+// whether V8 is initialized. Does nothing while a StringValueView is alive on
+// the current thread, as the garbage collection could move the viewed string.
 void LowMemoryNotification();
 
 // The reason that Assert() takes a struct argument instead of individual
@@ -656,6 +657,38 @@ std::unique_ptr<v8::BackingStore> AdoptIntoBackingStore(
     size_t byte_length,
     v8::BackingStore::DeleterCallback deleter,
     void* deleter_data);
+
+// Use this instead of v8::String::ValueView, which points directly into the V8
+// heap and dangles if a garbage collection moves the string. V8 does not
+// prevent an explicitly requested collection from doing so in release builds,
+// and Node.js requests one when an allocation fails. While a StringValueView is
+// alive, LowMemoryNotification() skips that request.
+//
+// This makes it safe to allocate native memory while a view is alive, but the
+// allocation is then more likely to fail. Prefer closing the view before
+// allocating an amount of memory that depends on the length of the string.
+// Allocating on the V8 heap while a view is alive is still not allowed.
+class StringValueView {
+ public:
+  StringValueView(v8::Isolate* isolate, v8::Local<v8::String> string);
+  ~StringValueView();
+
+  StringValueView(const StringValueView&) = delete;
+  StringValueView& operator=(const StringValueView&) = delete;
+
+  const uint8_t* data8() const { return view_.data8(); }
+  const uint16_t* data16() const { return view_.data16(); }
+  uint32_t length() const { return view_.length(); }
+  bool is_one_byte() const { return view_.is_one_byte(); }
+
+ private:
+  // The count of live views is per-thread, so views must stay on the stack.
+  void* operator new(size_t size) = delete;
+  void* operator new[](size_t size) = delete;
+
+  // NOLINTNEXTLINE(runtime/v8_string_value)
+  v8::String::ValueView view_;
+};
 
 class Utf8Value : public MaybeStackBuffer<char> {
  public:

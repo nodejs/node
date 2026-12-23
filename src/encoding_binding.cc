@@ -226,7 +226,7 @@ void BindingData::EncodeInto(const FunctionCallbackInfo<Value>& args) {
     return;
   }
 
-  v8::String::ValueView view(isolate, source);
+  StringValueView view(isolate, source);
   size_t length_that_fits =
       std::min(static_cast<size_t>(view.length()), dest_length);
 
@@ -336,14 +336,14 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
   // Inspect the string's flat content directly to determine the encoding and
   // the exact UTF-8 output size, without copying it out of the V8 heap.
   //
-  // v8::String::ValueView holds a DisallowGarbageCollection scope, so it must
-  // be released before allocating the backing store below. Flattening is cached
+  // StringValueView holds a DisallowGarbageCollection scope, so it must be
+  // released before allocating the backing store below. Flattening is cached
   // on the string, so re-acquiring the view for the conversion pass is cheap.
   bool is_one_byte;
   bool is_ascii = false;
   bool is_well_formed = true;
   {
-    v8::String::ValueView view(isolate, source);
+    StringValueView view(isolate, source);
     is_one_byte = view.is_one_byte();
     if (is_one_byte) {
       auto data = reinterpret_cast<const char*>(view.data8());
@@ -389,7 +389,7 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
   CHECK(bs);
   char* out = static_cast<char*>(bs->Data());
   {
-    v8::String::ValueView view(isolate, source);
+    StringValueView view(isolate, source);
     if (is_one_byte) {
       auto data = reinterpret_cast<const char*>(view.data8());
       if (is_ascii) {
