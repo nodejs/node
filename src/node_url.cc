@@ -48,7 +48,7 @@ ada::result<ada::url_aggregator> ParseUrlFromV8String(
     const ada::url_aggregator* base_url,
     bool* reuse_input = nullptr) {
   {
-    String::ValueView view(isolate, input);
+    StringValueView view(isolate, input);
     if (view.is_one_byte()) {
       const char* data = reinterpret_cast<const char*>(view.data8());
       const size_t length = static_cast<size_t>(view.length());
