@@ -2,6 +2,9 @@
 
 const common = require('../common');
 
+// Replacing a watched directory with a file must not throw, and the recursive
+// watcher must continue reporting subsequent changes.
+
 if (!common.isLinux)
   common.skip('this test exercises Linux directory watch events');
 
@@ -20,10 +23,14 @@ const timeout = setTimeout(() => {
   throw new Error('Timed out waiting for the watcher to report a subsequent change');
 }, common.platformTimeout(30_000));
 
+let closeScheduled = false;
 const watcher = fs.watch(root, { recursive: true }, (eventType, filename) => {
-  if (filename === 'probe') {
-    clearTimeout(timeout);
-    watcher.close();
+  if (filename === 'probe' && !closeScheduled) {
+    closeScheduled = true;
+    setImmediate(() => {
+      clearTimeout(timeout);
+      watcher.close();
+    });
   }
 });
 watcher.on('error', common.mustNotCall());
