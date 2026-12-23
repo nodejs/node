@@ -797,7 +797,7 @@ added:
  - v26.2.0
  - v24.20.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68226
     description: The default changed from `100` to `0` (unlimited).
 -->
@@ -1024,7 +1024,7 @@ added: v23.8.0
 ### `endpointStats.reflectionPacketsBlocked`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.5.0
 -->
 
 * Type: {bigint} The total number of incoming packets dropped because they
@@ -3019,7 +3019,7 @@ If no block list is configured, this option has no effect.
 #### `endpointOptions.blockReflectionPorts`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.5.0
 -->
 
 * Type: {boolean}
@@ -3124,7 +3124,7 @@ bind will fail with an error.
 <!-- YAML
 added: v23.8.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68226
     description: The default changed from `100` to `0` (unlimited).
 -->
@@ -3181,7 +3181,7 @@ This limit can also be changed dynamically after construction via
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68226
     description: The default changed from `100` to `10000`.
 -->
@@ -3198,7 +3198,7 @@ Setting this or [`endpointOptions.retryBurst`][] to `0` disables the limit.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68226
     description: The default changed from `200` to `20000`.
 -->
@@ -3271,7 +3271,7 @@ added:
   - v26.3.0
   - v24.20.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68226
     description: The default changed from `50` to `0` (disabled).
 -->
@@ -3368,7 +3368,7 @@ added: v23.8.0
 <!-- YAML
 added: v23.8.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68226
     description: Added the `'auto'` value and made it the default.
 -->
@@ -3394,7 +3394,7 @@ from an earlier connection is not sent a retry packet.
 #### `endpointOptions.retryThreshold`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.5.0
 -->
 
 * Type: {number|bigint}

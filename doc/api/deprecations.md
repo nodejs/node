@@ -4975,7 +4975,7 @@ changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/67271
     description: Runtime deprecation.
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68523
     description: Documentation-only.
 -->
@@ -5002,7 +5002,7 @@ changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68009
     description: Runtime deprecation.
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68523
     description: Documentation-only.
 -->
@@ -5018,7 +5018,7 @@ the `_events` object will be removed in a future version.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68247
     description: Documentation-only deprecation.
 -->

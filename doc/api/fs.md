@@ -901,14 +901,14 @@ If `len` is negative then `0` will be used.
 added: v10.0.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/68377
-    description: The `atime` and `mtime` arguments can be
-                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
-  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
                  epoch.
+  - version: v27.0.0-alpha.0.5.0
+    pr-url: https://github.com/nodejs/node/pull/68377
+    description: The `atime` and `mtime` arguments can be
+                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
 -->
 
 * `atime` {number|string|Date|symbol}
@@ -1554,14 +1554,14 @@ added:
   - v12.19.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/68377
-    description: The `atime` and `mtime` arguments can be
-                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
-  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
                  epoch.
+  - version: v27.0.0-alpha.0.5.0
+    pr-url: https://github.com/nodejs/node/pull/68377
+    description: The `atime` and `mtime` arguments can be
+                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
 -->
 
 * `path` {string|Buffer|URL}
@@ -2304,14 +2304,14 @@ documentation for more detail.
 added: v10.0.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/68377
-    description: The `atime` and `mtime` arguments can be
-                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
-  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
                  epoch.
+  - version: v27.0.0-alpha.0.5.0
+    pr-url: https://github.com/nodejs/node/pull/68377
+    description: The `atime` and `mtime` arguments can be
+                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
 -->
 
 * `path` {string|Buffer|URL}
@@ -3722,14 +3722,14 @@ If `len` is negative then `0` will be used.
 added: v0.4.2
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/68377
-    description: The `atime` and `mtime` arguments can be
-                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
-  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
                  epoch.
+  - version: v27.0.0-alpha.0.5.0
+    pr-url: https://github.com/nodejs/node/pull/68377
+    description: The `atime` and `mtime` arguments can be
+                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
   - version: v18.0.0
     pr-url: https://github.com/nodejs/node/pull/41678
     description: Passing an invalid callback to the `callback` argument
@@ -3915,14 +3915,14 @@ added:
   - v12.19.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/68377
-    description: The `atime` and `mtime` arguments can be
-                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
-  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
                  epoch.
+  - version: v27.0.0-alpha.0.5.0
+    pr-url: https://github.com/nodejs/node/pull/68377
+    description: The `atime` and `mtime` arguments can be
+                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
   - version: v18.0.0
     pr-url: https://github.com/nodejs/node/pull/41678
     description: Passing an invalid callback to the `callback` argument
@@ -5459,14 +5459,14 @@ and `fs.unwatchFile()` when possible.
 added: v0.4.2
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/68377
-    description: The `atime` and `mtime` arguments can be
-                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
-  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
                  epoch.
+  - version: v27.0.0-alpha.0.5.0
+    pr-url: https://github.com/nodejs/node/pull/68377
+    description: The `atime` and `mtime` arguments can be
+                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
   - version: v18.0.0
     pr-url: https://github.com/nodejs/node/pull/41678
     description: Passing an invalid callback to the `callback` argument
@@ -6493,14 +6493,14 @@ this API: [`fs.ftruncate()`][].
 added: v0.4.2
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/68377
-    description: The `atime` and `mtime` arguments can be
-                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
-  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
                  epoch.
+  - version: v27.0.0-alpha.0.5.0
+    pr-url: https://github.com/nodejs/node/pull/68377
+    description: The `atime` and `mtime` arguments can be
+                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
   - version: v4.1.0
     pr-url: https://github.com/nodejs/node/pull/2387
     description: Numeric strings, `NaN`, and `Infinity` are now allowed
@@ -6622,14 +6622,14 @@ added:
   - v12.19.0
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/68377
-    description: The `atime` and `mtime` arguments can be
-                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
-  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
                  epoch.
+  - version: v27.0.0-alpha.0.5.0
+    pr-url: https://github.com/nodejs/node/pull/68377
+    description: The `atime` and `mtime` arguments can be
+                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
 -->
 
 * `path` {string|Buffer|URL}
@@ -7363,14 +7363,14 @@ Synchronous unlink(2). Returns `undefined`.
 added: v0.4.2
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/68377
-    description: The `atime` and `mtime` arguments can be
-                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
-  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
                  epoch.
+  - version: v27.0.0-alpha.0.5.0
+    pr-url: https://github.com/nodejs/node/pull/68377
+    description: The `atime` and `mtime` arguments can be
+                 `fs.constants.UTIME_NOW` and `fs.constants.UTIME_OMIT`.
   - version: v8.0.0
     pr-url: https://github.com/nodejs/node/pull/11919
     description: "`NaN`, `Infinity`, and `-Infinity` are no longer valid time
@@ -9159,7 +9159,7 @@ The definitions are also available on Windows.
 ##### File timestamp constants
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.5.0
 -->
 
 The following constants are meant for use as the `atime` and `mtime` arguments

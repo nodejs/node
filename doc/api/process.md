@@ -1743,7 +1743,7 @@ added:
   - v23.11.0
   - v22.15.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68454
     description: The API is no longer experimental.
   - version: v26.1.0
