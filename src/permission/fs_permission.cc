@@ -30,24 +30,30 @@ std::string WildcardIfDir(const std::string& res) noexcept {
   return res;
 }
 
+#ifdef _WIN32
+bool NormalizeWindowsUNCPath(std::string* path) {
+  // Convert extended-length UNC prefix "\\?\UNC\server\share" to
+  // "\\server\share" so grants, revocations, and checks use the same form.
+  constexpr std::string_view kExtendedUNCPrefix = "\\\\?\\UNC\\";
+  if (path->starts_with(kExtendedUNCPrefix)) {
+    path->replace(0, kExtendedUNCPrefix.size(), "\\\\");
+    return true;
+  }
+  return false;
+}
+#endif
+
 bool is_tree_granted(
     node::Environment* env,
     const node::permission::FSPermission::RadixTree* granted_tree,
     std::string_view param) {
   std::string resolved_param = node::PathResolve(env, {param});
 #ifdef _WIN32
-  // Remove leading "\\?\" from UNC path
-  if (resolved_param.starts_with("\\\\?\\")) {
+  // Normalize extended-length UNC paths ("\\?\UNC\...") to "\\..." and
+  // strip "\\?\" from extended-length drive paths ("\\?\C:\...").
+  if (!NormalizeWindowsUNCPath(&resolved_param) &&
+      resolved_param.starts_with("\\\\?\\")) {
     resolved_param.erase(0, 4);
-  }
-
-  // Remove leading "UNC\" from UNC path
-  if (resolved_param.starts_with("UNC\\")) {
-    resolved_param.erase(0, 4);
-  }
-  // Remove leading "//" from UNC path
-  if (resolved_param.starts_with("//")) {
-    resolved_param.erase(0, 2);
   }
 #endif
   auto _is_granted = granted_tree->Lookup(resolved_param, true);
@@ -132,7 +138,11 @@ void FSPermission::Apply(Environment* env,
       }
       return;
     }
-    GrantAccess(scope, PathResolve(env, {res}));
+    std::string resolved = PathResolve(env, {res});
+#ifdef _WIN32
+    NormalizeWindowsUNCPath(&resolved);
+#endif
+    GrantAccess(scope, resolved);
   }
 }
 
@@ -161,6 +171,9 @@ void FSPermission::Drop(Environment* env,
 
   // When allowed with *, you can only drop * (no specific paths)
   std::string resolved = PathResolve(env, {param});
+#ifdef _WIN32
+  NormalizeWindowsUNCPath(&resolved);
+#endif
   if (scope == PermissionScope::kFileSystemRead ||
       scope == PermissionScope::kFileSystem) {
     if (!allow_all_in_) {
