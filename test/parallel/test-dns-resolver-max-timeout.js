@@ -61,9 +61,19 @@ server.bind(0, common.mustCall(async () => {
   assert.strictEqual(timeout1 !== undefined && timeout2 !== undefined, true);
   assert.strictEqual(timeout1 > timeout2, true);
 
-  // maxTimeout also caps the first try.
-  const timeout3 = await timeout(address, { timeout: 1500, tries: 1, maxTimeout: 250 });
-  assert(timeout3 < 750, `${timeout3}`);
+  // maxTimeout also caps the first try. Don't put an upper bound on the elapsed
+  // time, a busy machine can exceed any. Check that the query times out before a
+  // 750 ms timer instead. DNS results are delivered from a native immediate,
+  // which runs before this one if both timers expire in the same loop iteration.
+  const query = timeout(address, { timeout: 1500, tries: 1, maxTimeout: 250 });
+  let immediate;
+  const timer = setTimeout(() => {
+    immediate = setImmediate(common.mustNotCall('maxTimeout did not cap the first try'));
+  }, 750);
+  const timeout3 = await query;
+  clearTimeout(timer);
+  clearImmediate(immediate);
+  assert.notStrictEqual(timeout3, undefined);
   server.close();
 }));
 
