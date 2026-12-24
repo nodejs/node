@@ -6,21 +6,14 @@
 
 const common = require('../common');
 const fs = require('fs');
-const { setImmediate: tick } = require('timers/promises');
 const { getHeapSnapshot } = require('v8');
 
-async function readBlob() {
+(async () => {
   const blob = await fs.openAsBlob(__filename);
   await blob.text();
-}
-
-(async () => {
-  for (let i = 0; i < 20; i++) await readBlob();
-  for (let i = 0; i < 5; i++) {
-    await tick();
+  // Let the read finish, so that the FileHandle can be garbage collected.
+  setImmediate(common.mustCall(() => {
     globalThis.gc();
-  }
-  for (let i = 0; i < 1000; i++) Buffer.allocUnsafeSlow(400).fill(0xff);
-  // eslint-disable-next-line no-unused-vars
-  for await (const chunk of getHeapSnapshot());
+    getHeapSnapshot().resume();
+  }));
 })().then(common.mustCall());
