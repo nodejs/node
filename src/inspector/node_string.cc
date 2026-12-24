@@ -126,9 +126,15 @@ Binary Binary::concat(const std::vector<Binary>& binaries) {
   for (const auto& binary : binaries) {
     total_size += binary.size();
   }
+  if (total_size == 0) {
+    return Binary();
+  }
   auto bytes = std::make_shared<std::vector<uint8_t>>(total_size);
   uint8_t* data_ptr = bytes->data();
   for (const auto& binary : binaries) {
+    if (binary.size() == 0) {
+      continue;
+    }
     memcpy(data_ptr, binary.data(), binary.size());
     data_ptr += binary.size();
   }

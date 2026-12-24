@@ -165,6 +165,7 @@ async function testRequest(url) {
   const requestBody = await session.post('Network.getRequestPostData', {
     requestId: responseReceived.requestId,
   });
+  assert.strictEqual(requestBody.base64Encoded, false);
   assert.strictEqual(requestBody.postData, 'foobar');
 
   const responseBody = await session.post('Network.getResponseBody', {

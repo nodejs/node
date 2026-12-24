@@ -376,6 +376,7 @@ async function testHttpPostRequestBody() {
   const requestBody = await session.post('Network.getRequestPostData', {
     requestId: requestWillBeSent.requestId,
   });
+  assert.strictEqual(requestBody.base64Encoded, false);
   assert.strictEqual(requestBody.postData, 'foobar');
   await assertResponseBody(responseReceived, JSON.stringify({
     method: 'POST',
@@ -419,11 +420,14 @@ async function testHttpPostBinaryRequestBody() {
   const requestWillBeSent = await requestWillBeSentFuture;
   await responseReceivedFuture;
   await loadingFinishedFuture;
-  await assert.rejects(session.post('Network.getRequestPostData', {
+  const requestBody = await session.post('Network.getRequestPostData', {
     requestId: requestWillBeSent.requestId,
-  }), {
-    code: 'ERR_INSPECTOR_COMMAND',
   });
+  assert.strictEqual(requestBody.base64Encoded, true);
+  assert.deepStrictEqual(
+    Buffer.from(requestBody.postData, 'base64'),
+    Buffer.from([0xff, 0x00, 0x7f])
+  );
 }
 
 async function testHttpsGet() {
@@ -491,6 +495,7 @@ async function testHttpsPostRequestBody() {
   const requestBody = await session.post('Network.getRequestPostData', {
     requestId: requestWillBeSent.requestId,
   });
+  assert.strictEqual(requestBody.base64Encoded, false);
   assert.strictEqual(requestBody.postData, 'secure body');
   await assertResponseBody(responseReceived, JSON.stringify({
     method: 'POST',
