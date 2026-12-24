@@ -401,6 +401,70 @@ describe('Object Comparison Tests', () => {
           })(),
         },
         {
+          description: 'throws when sparse actual has non-index property matching expected element',
+          actual: (() => {
+            const array = new Array(3);
+            array[0] = 1;
+            array[2] = 3;
+            array.extra = 99;
+            return array;
+          })(),
+          expected: [1, 99],
+        },
+        {
+          description: 'throws when empty sparse actual has non-index property matching expected element',
+          actual: (() => {
+            const array = new Array(5);
+            array.foo = 'bar';
+            return array;
+          })(),
+          expected: ['bar'],
+        },
+        {
+          description: 'throws when sparse actual non-index property matches trailing expected element',
+          actual: (() => {
+            const array = new Array(3);
+            array[0] = 1;
+            array[2] = 3;
+            array.foo = 2;
+            return array;
+          })(),
+          expected: [1, 3, 2],
+        },
+        {
+          description: 'throws when sparse actual has symbol and non-index properties matching expected element',
+          actual: (() => {
+            const array = new Array(3);
+            array[0] = 1;
+            array[2] = 3;
+            array[Symbol.for('sym')] = 1;
+            array.foo = 2;
+            return array;
+          })(),
+          expected: [1, 2],
+        },
+        {
+          description: 'throws when sparse actual has numeric non-index key matching expected element',
+          actual: (() => {
+            const array = new Array(3);
+            array[0] = 1;
+            array[2] = 3;
+            array['4294967295'] = 99;
+            return array;
+          })(),
+          expected: [1, 99],
+        },
+        {
+          description: 'throws when sparse expected has hole after index 0 and non-matching order',
+          actual: [1, 2, 3],
+          expected: (() => {
+            const array = new Array(3);
+            array[0] = 3;
+            array[2] = 2;
+            return array;
+          })(),
+        },
+        {
           description: 'throws when comparing an array with symbol properties matching but other enumerability',
           actual: (() => {
             const array = [1, 2, 3];
@@ -886,6 +950,113 @@ describe('Object Comparison Tests', () => {
           array[1] = 2;
           array[200_000] = 3;
           array[1_200_000] = 4;
+          return array;
+        })(),
+      },
+      {
+        description: 'compares sparse arrays with non-index properties in different insertion order',
+        actual: (() => {
+          const array = new Array(3);
+          array[0] = 1;
+          array[2] = 3;
+          array.foo = 'x';
+          array.bar = 'y';
+          return array;
+        })(),
+        expected: (() => {
+          const array = new Array(3);
+          array[0] = 1;
+          array[2] = 3;
+          array.bar = 'y';
+          array.foo = 'x';
+          return array;
+        })(),
+      },
+      {
+        description: 'compares empty sparse arrays with non-index properties in different insertion order',
+        actual: (() => {
+          const array = new Array(3);
+          array.foo = 'x';
+          array.bar = 'y';
+          return array;
+        })(),
+        expected: (() => {
+          const array = new Array(3);
+          array.bar = 'y';
+          array.foo = 'x';
+          return array;
+        })(),
+      },
+      {
+        description: 'compares sparse actual with dense expected and non-index properties in different order',
+        actual: (() => {
+          const array = new Array(4);
+          array[0] = 1;
+          array[2] = 2;
+          array[3] = 3;
+          array.foo = 'x';
+          array.bar = 'y';
+          return array;
+        })(),
+        expected: (() => {
+          const array = [1, 2];
+          array.bar = 'y';
+          array.foo = 'x';
+          return array;
+        })(),
+      },
+      {
+        description: 'compares dense actual with sparse expected having a middle hole',
+        actual: [1, 2, 3],
+        expected: (() => {
+          const array = new Array(3);
+          array[0] = 2;
+          array[2] = 3;
+          return array;
+        })(),
+      },
+      {
+        description: 'compares dense actual with sparse expected having trailing holes',
+        actual: [1, 2, 3],
+        expected: (() => {
+          const array = new Array(3);
+          array[0] = 2;
+          array[1] = 3;
+          return array;
+        })(),
+      },
+      {
+        description: 'compares dense actual with sparse expected having a single element and trailing holes',
+        actual: [1, 2, 3],
+        expected: (() => {
+          const array = new Array(3);
+          array[0] = 3;
+          return array;
+        })(),
+      },
+      {
+        description: 'compares sparse actual with sparse expected having holes after index 0',
+        actual: (() => {
+          const array = new Array(4);
+          array[0] = 1;
+          array[2] = 2;
+          array[3] = 3;
+          return array;
+        })(),
+        expected: (() => {
+          const array = new Array(4);
+          array[0] = 2;
+          array[3] = 3;
+          return array;
+        })(),
+      },
+      {
+        description: 'compares dense actual with sparse expected matching after first element',
+        actual: [1, 2, 3],
+        expected: (() => {
+          const array = new Array(3);
+          array[0] = 1;
+          array[1] = 3;
           return array;
         })(),
       },
