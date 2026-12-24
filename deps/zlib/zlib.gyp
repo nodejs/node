@@ -225,7 +225,11 @@
               'defines': [ 'DEFLATE_SLIDE_HASH_SSE2' ],
               'conditions': [
                 ['target_arch=="x64"', {
-                  'defines': [ 'INFLATE_CHUNK_READ_64LE' ],
+                  'defines': [
+                    'INFLATE_CHUNK_READ_64LE',
+                    'DEFLATE_COMPARE256_64LE',
+                    'DEFLATE_CHUNK_WRITE_64LE',
+                  ],
                 }],
               ],
             }],
