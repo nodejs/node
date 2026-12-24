@@ -104,7 +104,9 @@ bool TryWasmInlining(int fct_index, wasm::NativeModule* native_module,
 
 void BuildInlinedJSToWasmWrapper(Zone* zone, MachineGraph* mcgraph,
                                  const wasm::CanonicalSig* signature,
-                                 Isolate* isolate, Node* frame_state);
+                                 Isolate* isolate, Node* frame_state,
+                                 Handle<TrustedObject> implicit_arg,
+                                 WasmCodePointer call_target);
 
 AssemblerOptions WasmAssemblerOptions();
 AssemblerOptions WasmStubAssemblerOptions();

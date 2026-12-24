@@ -992,8 +992,8 @@ class ApiCallbackExitFrame : public ExitFrame {
 
   // In case function slot contains FunctionTemplateInfo, instantiate the
   // function, stores it in the function slot and returns JSFunction handle.
-  // Returns an empty handle if allow_allocation is kNever and instantiation
-  // would be required.
+  // Returns an empty handle if instantiation would be required and either
+  // allow_allocation is false or interrupt-handler side effects are disallowed.
   DirectHandle<JSFunction> GetFunction(
       AllowAllocation allow_allocation = AllowAllocation{true}) const;
 

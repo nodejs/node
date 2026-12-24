@@ -371,25 +371,20 @@ class WasmWrapperGraphBuilder {
     SetEffectControl(check.EffectPhi(old_effect, effect()), check.merge);
   }
 
-  Node* BuildCallAndReturn(Node* js_context, Node* function_data,
+  Node* BuildCallAndReturn(Handle<TrustedObject> implicit_arg_handle,
+                           WasmCodePointer call_target,
                            base::SmallVector<Node*, 16> args,
                            Node* frame_state) {
     const int rets_count = static_cast<int>(wrapper_sig_->return_count());
     base::SmallVector<Node*, 1> rets(rets_count);
 
-    // Call to an import or a wasm function defined in this module.
-    // The (cached) call target is the jump table slot for that function.
-    // We do not use the imports dispatch table here so that the wrapper is
-    // target independent, in particular for tier-up.
-    Node* internal = gasm_.LoadImmutableProtectedPointerFromObject(
-        function_data,
-        offsetof(WasmFunctionData, protected_internal_) - kHeapObjectTag);
-    args[0] = gasm_.LoadImmutableFromObject(
-        MachineType::Uint32(), internal,
-        offsetof(WasmInternalFunction, call_target_) - kHeapObjectTag);
-    Node* implicit_arg = gasm_.LoadImmutableProtectedPointerFromObject(
-        internal, offsetof(WasmInternalFunction, protected_implicit_arg_) -
-                      kHeapObjectTag);
+    // The target Wasm function is statically known when inlining into JS, so
+    // embed its permanent WasmCodePointer and implicit_arg as constants
+    // instead of reloading them through the in-sandbox SharedFunctionInfo at
+    // runtime.
+    args[0] = mcgraph_->Uint32Constant(call_target.value());
+    Node* implicit_arg = graph()->NewNode(
+        mcgraph_->common()->TrustedHeapConstant(implicit_arg_handle));
     BuildWasmCall(base::VectorOf(args), base::VectorOf(rets), implicit_arg,
                   frame_state);
 
@@ -404,7 +399,9 @@ class WasmWrapperGraphBuilder {
     return jsval;
   }
 
-  void BuildJSToWasmWrapper(Node* frame_state) {
+  void BuildJSToWasmWrapper(Node* frame_state,
+                            Handle<TrustedObject> implicit_arg_handle,
+                            WasmCodePointer call_target) {
     const int wasm_param_count =
         static_cast<int>(wrapper_sig_->parameter_count());
 
@@ -416,11 +413,9 @@ class WasmWrapperGraphBuilder {
     // static_assert
     Start(wasm_param_count + 6);
 
-    // Create the js_closure and js_context parameters.
-    Node* js_closure = Param(Linkage::kJSCallClosureParamIndex, "%closure");
+    // Create the js_context parameter.
     Node* js_context = Param(
         Linkage::GetJSCallContextParamIndex(wasm_param_count + 1), "%context");
-    Node* function_data = gasm_.LoadFunctionDataFromJSFunction(js_closure);
 
     if (!wasm::IsJSCompatibleSignature(wrapper_sig_)) {
       // Throw a TypeError. Use the js_context of the calling javascript
@@ -468,7 +463,7 @@ class WasmWrapperGraphBuilder {
     }
 
     Node* jsval =
-        BuildCallAndReturn(js_context, function_data, args, frame_state);
+        BuildCallAndReturn(implicit_arg_handle, call_target, args, frame_state);
 
 #if V8_ENABLE_DRUMBRAKE
     if (v8_flags.wasm_enable_exec_time_histograms && v8_flags.slow_histograms &&
@@ -496,9 +491,11 @@ class WasmWrapperGraphBuilder {
 
 void BuildInlinedJSToWasmWrapper(Zone* zone, MachineGraph* mcgraph,
                                  const wasm::CanonicalSig* signature,
-                                 Isolate* isolate, Node* frame_state) {
+                                 Isolate* isolate, Node* frame_state,
+                                 Handle<TrustedObject> implicit_arg,
+                                 WasmCodePointer call_target) {
   WasmWrapperGraphBuilder builder(zone, mcgraph, signature, isolate);
-  builder.BuildJSToWasmWrapper(frame_state);
+  builder.BuildJSToWasmWrapper(frame_state, implicit_arg, call_target);
 }
 
 std::unique_ptr<OptimizedCompilationJob> NewJSToWasmCompilationJob(

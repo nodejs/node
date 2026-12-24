@@ -948,7 +948,7 @@ class JSWasmCallParameters final {
   explicit JSWasmCallParameters(
       wasm::NativeModule* native_module, int function_index,
       SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback,
-      IndirectHandle<WasmInternalFunction> internal_function = {});
+      IndirectHandle<WasmInternalFunction> internal_function);
 
   wasm::NativeModule* native_module() const { return native_module_; }
   int function_index() const { return function_index_; }
@@ -1117,10 +1117,10 @@ class V8_EXPORT_PRIVATE JSOperatorBuilder final
       Operator::Properties properties = Operator::kNoProperties);
 
 #if V8_ENABLE_WEBASSEMBLY
-  const Operator* CallWasm(wasm::NativeModule* native_module,
-                           int wasm_function_index,
-                           SharedFunctionInfoRef shared_fct_info,
-                           FeedbackSource const& feedback);
+  const Operator* CallWasm(
+      wasm::NativeModule* native_module, int wasm_function_index,
+      SharedFunctionInfoRef shared_fct_info, FeedbackSource const& feedback,
+      IndirectHandle<WasmInternalFunction> internal_function);
 #endif  // V8_ENABLE_WEBASSEMBLY
 
   const Operator* ConstructForwardVarargs(size_t arity, uint32_t start_index);

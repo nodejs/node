@@ -19,6 +19,7 @@
 #include "src/codegen/maglev-safepoint-table.h"
 #include "src/codegen/register-configuration.h"
 #include "src/codegen/safepoint-table.h"
+#include "src/common/assert-scope.h"
 #include "src/common/globals.h"
 #include "src/deoptimizer/deoptimizer.h"
 #include "src/execution/frame-constants.h"
@@ -1354,8 +1355,9 @@ DirectHandle<JSFunction> ApiCallbackExitFrame::GetFunction(
   if (IsJSFunction(maybe_function)) {
     return DirectHandle<JSFunction>::FromSlot(target_slot().location());
   }
-  if (!allow_allocation) {
-    // Instantiation would allocate, return empty handle.
+  if (!allow_allocation ||
+      !AllowSideEffectsInInterruptHandler::IsAllowed(isolate())) {
+    // Instantiation would allocate and mutate JSObjects, return empty handle.
     return {};
   }
   DCHECK(IsFunctionTemplateInfo(maybe_function));

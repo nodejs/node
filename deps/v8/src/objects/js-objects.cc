@@ -192,8 +192,16 @@ Handle<Object> JSReceiver::GetDataProperty(LookupIterator* it,
       case LookupIterator::ACCESSOR: {
         auto accessors = it->GetAccessors();
         // Special handling for AccessorInfo, which behaves like a data
-        // property.
-        if (allow_allocation && IsAccessorInfo(*accessors)) {
+        // property. Skip it when interrupt-handler side effects are disallowed
+        // (during non-kAnyEffect interrupts, where optimized code assumes no
+        // heap writes): even kHasNoSideEffect getters (JS-observable
+        // side-effect free) can mutate V8-internal object/map state — such as
+        // lazy FunctionPrototypeGetter, replace_on_access reconfiguring the
+        // holder, or error construction migrating slow Error prototypes when a
+        // getter throws (e.g. TDZ ModuleNamespaceEntryGetter).
+        if (allow_allocation &&
+            AllowSideEffectsInInterruptHandler::IsAllowed(it->isolate()) &&
+            IsAccessorInfo(*accessors)) {
           auto info = Cast<AccessorInfo>(accessors);
           if (info->getter_side_effect_type() ==
               SideEffectType::kHasNoSideEffect) {
@@ -232,6 +240,9 @@ Handle<Object> JSReceiver::GetDataProperty(LookupIterator* it,
 
 // static
 MaybeHandle<Object> JSReceiver::TryGetDataProperty(LookupIterator* it) {
+  Isolate* isolate = it->isolate();
+  const bool allow_side_effects =
+      AllowSideEffectsInInterruptHandler::IsAllowed(isolate);
   for (;; it->Next()) {
     switch (it->state()) {
       case LookupIterator::TRANSITION:
@@ -249,6 +260,7 @@ MaybeHandle<Object> JSReceiver::TryGetDataProperty(LookupIterator* it) {
         if (JSDeferredModuleNamespace::TriggersEvaluation(it)) return {};
         continue;
       case LookupIterator::ACCESSOR: {
+        if (!allow_side_effects) return {};
         // Only AccessorInfos can behave like data properties. Getters of
         // AccessorPairs are never called, not even API functions declared
         // side-effect free, as script can install them on arbitrary objects.
@@ -259,7 +271,7 @@ MaybeHandle<Object> JSReceiver::TryGetDataProperty(LookupIterator* it) {
             SideEffectType::kHasNoSideEffect) {
           return {};
         }
-        v8::TryCatch try_catch(reinterpret_cast<v8::Isolate*>(it->isolate()));
+        v8::TryCatch try_catch(reinterpret_cast<v8::Isolate*>(isolate));
         try_catch.SetVerbose(false);
         try_catch.SetCaptureMessage(false);
         Handle<Object> result;
@@ -268,9 +280,15 @@ MaybeHandle<Object> JSReceiver::TryGetDataProperty(LookupIterator* it) {
         }
         return result;
       }
-      case LookupIterator::DATA:
+      case LookupIterator::DATA: {
+        if (!allow_side_effects) {
+          Handle<Object> value = it->GetDataValue();
+          if (IsSharedFunctionInfo(*value)) return {};
+          return value;
+        }
         // Unlike GetDataValue(), this also instantiates lazy closures.
         return Object::GetProperty(it);
+      }
       case LookupIterator::TYPED_ARRAY_INDEX_NOT_FOUND:
       case LookupIterator::NOT_FOUND:
         return {};
