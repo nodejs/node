@@ -5,19 +5,19 @@
 	<testcase name="async expect fail (method)" time="*" classname="test" file="*"/>
 	<testcase name="async expect fail (options)" time="*" classname="test" file="*"/>
 	<testcase name="sync todo with expect fail" time="*" classname="test" file="*">
-		<skipped type="todo" message="true"/>
+		<skipped type="todo"/>
 	</testcase>
 	<testcase name="sync skip expect fail" time="*" classname="test" file="*">
-		<skipped type="skipped" message="true"/>
+		<skipped type="skipped"/>
 	</testcase>
 	<testcase name="sync pass todo" time="*" classname="test" file="*">
-		<skipped type="todo" message="true"/>
+		<skipped type="todo"/>
 	</testcase>
 	<testcase name="sync pass todo with message" time="*" classname="test" file="*">
 		<skipped type="todo" message="this is a passing todo"/>
 	</testcase>
 	<testcase name="sync fail todo" time="*" classname="test" file="*">
-		<skipped type="todo" message="true"/>
+		<skipped type="todo"/>
 		<failure type="testCodeFailure" message="thrown from sync fail todo">
 [Error [ERR_TEST_FAILURE]: thrown from sync fail todo] {
   code: 'ERR_TEST_FAILURE',
@@ -41,7 +41,7 @@
 		</failure>
 	</testcase>
 	<testcase name="sync skip pass" time="*" classname="test" file="*">
-		<skipped type="skipped" message="true"/>
+		<skipped type="skipped"/>
 	</testcase>
 	<testcase name="sync skip pass with message" time="*" classname="test" file="*">
 		<skipped type="skipped" message="this is skipped"/>
@@ -60,7 +60,7 @@
 		</failure>
 	</testcase>
 	<testcase name="async skip pass" time="*" classname="test" file="*">
-		<skipped type="skipped" message="true"/>
+		<skipped type="skipped"/>
 	</testcase>
 	<testcase name="async pass" time="*" classname="test" file="*"/>
 	<testcase name="async throw fail" time="*" classname="test" file="*">
@@ -75,7 +75,7 @@
 		</failure>
 	</testcase>
 	<testcase name="async skip fail" time="*" classname="test" file="*">
-		<skipped type="skipped" message="true"/>
+		<skipped type="skipped"/>
 		<failure type="testCodeFailure" message="thrown from async throw fail">
 [Error [ERR_TEST_FAILURE]: thrown from async throw fail] {
   code: 'ERR_TEST_FAILURE',
@@ -164,7 +164,7 @@ Error [ERR_TEST_FAILURE]: thrown from subtest sync throw fail
 	</testsuite>
 	<testcase name="invalid subtest - pass but subtest fails" time="*" classname="test" file="*"/>
 	<testcase name="sync skip option" time="*" classname="test" file="*">
-		<skipped type="skipped" message="true"/>
+		<skipped type="skipped"/>
 	</testcase>
 	<testcase name="sync skip option with message" time="*" classname="test" file="*">
 		<skipped type="skipped" message="this is skipped"/>
@@ -186,13 +186,13 @@ Error [ERR_TEST_FAILURE]: thrown from subtest sync throw fail
 	<testcase name="test with only a name provided" time="*" classname="test" file="*"/>
 	<testcase name="&lt;anonymous>" time="*" classname="test" file="*"/>
 	<testcase name="&lt;anonymous>" time="*" classname="test" file="*">
-		<skipped type="skipped" message="true"/>
+		<skipped type="skipped"/>
 	</testcase>
 	<testcase name="test with a name and options provided" time="*" classname="test" file="*">
-		<skipped type="skipped" message="true"/>
+		<skipped type="skipped"/>
 	</testcase>
 	<testcase name="functionAndOptions" time="*" classname="test" file="*">
-		<skipped type="skipped" message="true"/>
+		<skipped type="skipped"/>
 	</testcase>
 	<testcase name="callback pass" time="*" classname="test" file="*"/>
 	<testcase name="callback fail" time="*" classname="test" file="*">
