@@ -3188,8 +3188,7 @@ ValueNode* MaglevGraphBuilder::LoadAndCacheContextSlot(
           << "]: " << PrintNode(cached_value));
     return cached_value;
   }
-  if (slot_mutability == kMutable &&
-      !known_node_aspects().IsContextCacheEmpty(slot_mutability)) {
+  if (slot_mutability == kMutable) {
     known_node_aspects().UpdateMayHaveAliasingContexts(
         broker(), local_isolate(), context);
   }
