@@ -692,8 +692,10 @@ added:
 -->
 
 * `input` {string} The absolute or relative input URL to parse. If `input`
-  is relative, then `base` is required. If `input` is absolute, the `base`
-  is ignored. If `input` is not a string, it is [converted to a string][] first.
+  is relative, then `base` is required. If provided, `base` must be a valid
+  URL even when `input` is absolute. If `input` is not a string, it is
+  [converted to a string][] first.
+  
 * `base` {string} The base URL to resolve against if the `input` is not
   absolute. If `base` is not a string, it is [converted to a string][] first.
 * Returns: {boolean}
@@ -713,8 +715,9 @@ added: v22.1.0
 -->
 
 * `input` {string} The absolute or relative input URL to parse. If `input`
-  is relative, then `base` is required. If `input` is absolute, the `base`
-  is ignored. If `input` is not a string, it is [converted to a string][] first.
+  is relative, then `base` is required. If provided, `base` must be a valid
+  URL even when `input` is absolute. If `input` is not a string, it is
+  [converted to a string][] first.
 * `base` {string} The base URL to resolve against if the `input` is not
   absolute. If `base` is not a string, it is [converted to a string][] first.
 * Returns: {URL|null}
