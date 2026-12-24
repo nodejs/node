@@ -13,6 +13,10 @@ const {
     addAbortSignal('INVALID_SIGNAL');
   }, /ERR_INVALID_ARG_TYPE/);
 
+  assert.throws(() => {
+    addAbortSignal(null, new Readable({ read: () => {} }));
+  }, { code: 'ERR_INVALID_ARG_TYPE' });
+
   const ac = new AbortController();
   assert.throws(() => {
     addAbortSignal(ac.signal, 'INVALID_STREAM');
@@ -24,4 +28,5 @@ const {
     read: () => {},
   });
   assert.deepStrictEqual(r, addAbortSignalNoValidate('INVALID_SIGNAL', r));
+  assert.strictEqual(r, addAbortSignalNoValidate(null, r));
 }
