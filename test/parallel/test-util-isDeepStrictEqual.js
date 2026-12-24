@@ -96,6 +96,15 @@ function notUtilIsDeepStrict(a, b) {
 
 // Handle `skipPrototype` for isDeepStrictEqual
 {
+  test('util.isDeepStrictEqual rejects invalid skipPrototype values', () => {
+    for (const value of [{ skipPrototype: false }, 'false', 1, 0, []]) {
+      assert.throws(() => util.isDeepStrictEqual({}, Object.create(null), value), {
+        code: 'ERR_INVALID_ARG_TYPE',
+        message: /skipPrototype/,
+      });
+    }
+  });
+
   test('util.isDeepStrictEqual with skipPrototype', () => {
     function ClassA(value) { this.value = value; }
 
