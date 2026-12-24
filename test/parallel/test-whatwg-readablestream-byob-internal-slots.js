@@ -86,16 +86,17 @@ async function testRespondWithNewView(tamper) {
   assert.deepStrictEqual(value, new Uint8Array([1, 1]));
 }
 
+// The result is an instance of the intrinsic constructor, even if the view is
+// an instance of a subclass, including Buffer.
 async function testSubclasses() {
   class CustomUint8Array extends Uint8Array {}
-  const { value } = await createReader().read(new CustomUint8Array(4));
-  assert.strictEqual(Object.getPrototypeOf(value), Uint8Array.prototype);
 
-  // As an extension to the spec, reading into a Buffer produces a Buffer.
   for (const close of [false, true]) {
-    const { value } = await createReader(close).read(Buffer.alloc(4));
-    assert.strictEqual(Object.getPrototypeOf(value), Buffer.prototype);
-    assert.strictEqual(value.length, close ? 0 : 4);
+    for (const view of [new CustomUint8Array(4), Buffer.alloc(4)]) {
+      const { value } = await createReader(close).read(view);
+      assert.strictEqual(Object.getPrototypeOf(value), Uint8Array.prototype);
+      assert.strictEqual(value.length, close ? 0 : 4);
+    }
   }
 }
 

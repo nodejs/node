@@ -644,7 +644,7 @@ async function read(stream) {
   const chunks = [];
   let result;
   do {
-    result = await reader.read(Buffer.alloc(100));
+    result = await reader.read(new Uint8Array(100));
     if (result.value !== undefined)
       chunks.push(Buffer.from(result.value));
   } while (!result.done);
@@ -694,6 +694,9 @@ added: v16.5.0
 <!-- YAML
 added: v16.5.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Passing a `Buffer` now produces a `Uint8Array`.
   - version:
     - v21.7.0
     - v20.17.0
@@ -715,16 +718,18 @@ Requests the next chunk of data from the underlying {ReadableStream}
 and returns a promise that is fulfilled with the data once it is
 available.
 
-Do not pass a pooled {Buffer} object instance in to this method.
-Pooled `Buffer` objects are created using `Buffer.allocUnsafe()`,
-or `Buffer.from()`, or are often returned by various `node:fs` module
-callbacks. These types of `Buffer`s use a shared underlying
-{ArrayBuffer} object that contains all of the data from all of
-the pooled `Buffer` instances. When a `Buffer`, {TypedArray},
-or {DataView} is passed in to `readableStreamBYOBReader.read()`,
-the view's underlying `ArrayBuffer` is _detached_, invalidating
-all existing views that may exist on that `ArrayBuffer`. This
-can have disastrous consequences for your application.
+The `value` is a new view of the same built-in type as `view`. If `view` is an
+instance of a subclass, such as {Buffer}, `value` is an instance of the
+built-in class it extends, such as {Uint8Array}.
+
+Calling this method immediately _detaches_ the whole {ArrayBuffer} underlying
+`view`, invalidating all existing views on that `ArrayBuffer`, and not only the
+one passed in. To reuse the memory for another read, create a new view on
+`value.buffer`.
+
+Pooled `Buffer` objects, such as those created using `Buffer.allocUnsafe()`,
+cannot be passed to this method, because the `ArrayBuffer` they share cannot be
+detached. The returned promise is rejected with a {TypeError} in that case.
 
 #### `readableStreamBYOBReader.releaseLock()`
 
@@ -835,6 +840,12 @@ added: v16.5.0
 
 Appends a new chunk of data to the {ReadableStream}'s queue.
 
+Calling this method _detaches_ the whole {ArrayBuffer} underlying `chunk`,
+invalidating all existing views on that `ArrayBuffer`. Pooled `Buffer` objects,
+such as those created using `Buffer.allocUnsafe()` or `Buffer.from()`, share an
+`ArrayBuffer` that cannot be detached, so passing one throws a {TypeError}. Pass
+a copy, such as `new Uint8Array(chunk)`, instead.
+
 #### `readableByteStreamController.error([error])`
 
 <!-- YAML
@@ -893,7 +904,10 @@ to a new `Buffer`, `TypedArray`, or `DataView`.
 added: v16.5.0
 -->
 
-* Type: {Buffer|TypedArray|DataView}
+* Type: {Uint8Array|null}
+
+The view to write the data to, or `null` if the request is no longer valid, for
+example because it has already been responded to.
 
 ### Class: `WritableStream`
 
