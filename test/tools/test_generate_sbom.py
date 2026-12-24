@@ -33,7 +33,7 @@ class TestDepCatalog(unittest.TestCase):
         'version_fn for %r must be callable' % dep['name'])
 
   def test_scope_values(self):
-    valid_scopes = {'required', 'excluded'}
+    valid_scopes = {'required', 'optional', 'excluded'}
     for dep in sbom.DEP_CATALOG:
       scope = dep.get('scope', 'required')
       self.assertIn(scope, valid_scopes,
