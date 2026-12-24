@@ -158,4 +158,10 @@ addlicense "on-exit-leak-free" "lib/internal/process/finalization" "$licenseText
 licenseText="$(curl -sL https://raw.githubusercontent.com/pinojs/sonic-boom/refs/heads/master/LICENSE)"
 addlicense "sonic-boom" "lib/internal/streams/fast-utf8-stream.js" "$licenseText"
 
+licenseText="$(cat "${rootdir}/lib/internal/webtransport/common/LICENSE")"
+addlicense "@fails-components/webtransport-common" "lib/internal/webtransport/common" "$licenseText"
+
+licenseText="$(cat "${rootdir}/lib/internal/webtransport/client/LICENSE")"
+addlicense "@fails-components/webtransport-nodeclient" "lib/internal/webtransport/client" "$licenseText"
+
 mv "$tmplicense" "$licensefile"
