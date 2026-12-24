@@ -9,6 +9,7 @@
 #include "src/maglev/maglev-interpreter-frame-state.h"
 #include "src/maglev/maglev-ir-inl.h"
 #include "src/maglev/maglev-ir.h"
+#include "src/maglev/maglev-known-node-aspects.h"
 #include "src/maglev/maglev-tracer.h"
 
 namespace v8::internal::maglev {
@@ -291,6 +292,9 @@ void RetargetControlSuccessors(ControlNode* control, BasicBlock* from,
 void MaglevLoopPeeler::ResolveLoopHeader() {
   for (BasicBlock* block : graph_->blocks()) {
     if (!block->is_loop()) continue;
+    if (!block->is_dead() && !block->state()->is_resumable_loop()) {
+      loop_headers_.push_back(block);
+    }
     int header_offset = LoopHeaderBytecodeOffset(block);
     const MaglevCompilationUnit& unit = block->state()->unit();
     auto it = std::find_if(
@@ -444,24 +448,22 @@ std::optional<MaglevLoopPeeler::LoopInfo> MaglevLoopPeeler::BuildLoopInfo(
   return loop;
 }
 
-bool MaglevLoopPeeler::IsCloneable(const LoopInfo& loop) const {
+bool MaglevLoopPeeler::IsCloneable(LoopInfo& loop) const {
   int header_offset = LoopHeaderBytecodeOffset(loop.header());
   DCHECK(!loop.preheader->control_node()->Is<BranchControlNode>() &&
          !loop.preheader->control_node()->Is<Switch>());
   DCHECK(loop.preheader->control_node()->Is<Jump>() ||
          loop.preheader->control_node()->Is<CheckpointedJump>());
 
-
   // Collect every value defined in the loop body so the walk further below can
   // reject any body value that is used outside the body (peeling would break
-  // its dominance on the body-skipped path).
-  // TODO(victorgomes): Is this whole collecting body value nodes needed? Add a
-  // test to cover these cases.
-  ZoneAbslFlatHashSet<ValueNode*> body_values(zone());
+  // its dominance on the body-skipped path), and so PeelLoop can prune them
+  // from other loops' saved backedge KNAs.
+  DCHECK(loop.body_values.empty());
   for (BasicBlock* block : loop.body) {
     if (!block->is_loop() && block->has_phi()) {
       for (Phi* phi : *block->phis()) {
-        body_values.insert(phi);
+        loop.body_values.insert(phi);
       }
     }
     for (Node* node : block->nodes()) {
@@ -486,7 +488,7 @@ bool MaglevLoopPeeler::IsCloneable(const LoopInfo& loop) const {
                             << "untrackable side state)");
         return false;
       }
-      if (auto* v = node->TryCast<ValueNode>()) body_values.insert(v);
+      if (auto* v = node->TryCast<ValueNode>()) loop.body_values.insert(v);
     }
     ControlNode* control = block->control_node();
     if (block == loop.backedge()) {
@@ -521,9 +523,11 @@ bool MaglevLoopPeeler::IsCloneable(const LoopInfo& loop) const {
   // peeler rewires their downstream uses to the matching PEM phi.
   // Follow-up work: we could use Identities to relax this invariant and
   // avoid iterating the entire graph.
+  if (loop.body_values.empty()) return true;
   auto is_body_value = [&](ValueNode* in) -> bool {
     if (in == nullptr) return false;
-    return body_values.contains(in);
+    return loop.body_values.contains(in) ||
+           loop.body_values.contains(in->UnwrapIdentitiesAndPhis());
   };
   for (BasicBlock* b : graph_->blocks()) {
     DCHECK_NOT_NULL(b);
@@ -656,6 +660,9 @@ void MaglevLoopPeeler::PeelLoop(const LoopInfo& loop) {
     graph_->RemoveUnreachableBlocks();
   }
 
+  for (ValueNode* v : loop.body_values) {
+    peeled_body_values_.emplace(v, loop.header());
+  }
   loop.header()->state()->set_is_loop_with_peeled_iteration();
   TRACE_PEEL_PEELED("@" << LoopHeaderBytecodeOffset(loop.header())
                         << ": peeled (body=" << loop.body.size()
@@ -1358,6 +1365,27 @@ void MaglevLoopPeeler::RewireDownstreamPhiRefs(PeelContext& ctx) {
   }
 }
 
+// Before peeling, any path exiting an inner loop had to enter its body first.
+// After peeling, the cloned first iteration can exit straight to the PEM
+// without entering the remaining loop body, so non-header values defined in
+// that body no longer dominate code after the loop. Remove them from other
+// loops' saved backedge KNAs.
+void MaglevLoopPeeler::RemovePeeledBodyValuesFromBackedgeKNAs() {
+  if (peeled_body_values_.empty() || loop_headers_.size() <= 1) return;
+  // TODO(victorgomes): Only loops whose backedge is dominated by a peeled
+  // loop's header can reference that loop's body values in their backedge KNA.
+  for (BasicBlock* block : loop_headers_) {
+    if (block->is_dead() || !block->is_loop()) continue;
+    block->state()
+        ->AsLoopHeader()
+        ->backedge_known_node_aspects()
+        ->RemoveBackedgeNodesIf([&](ValueNode* node) {
+          auto it = peeled_body_values_.find(node);
+          return it != peeled_body_values_.end() && it->second != block;
+        });
+  }
+}
+
 // Splice cloned body / edge-splits / PEM into graph_->blocks().
 // Cloned body and cloned_es blocks go immediately before the original
 // loop header. Freshly-allocated original_es and the PEM go before the
@@ -1434,6 +1462,10 @@ bool MaglevLoopPeeler::Run() {
     if (!IsCloneable(*loop)) continue;
     PeelLoop(*loop);
     mutated = true;
+  }
+
+  if (mutated) {
+    RemovePeeledBodyValuesFromBackedgeKNAs();
   }
   return mutated;
 }

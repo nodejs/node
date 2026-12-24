@@ -1670,7 +1670,7 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       }
       break;
     }
-    case kLoong64Mov:
+    case kLoong64Mov64:
       // TODO(LOONG_dev): Should we combine mov/li, or use separate instr?
       //    - Also see x64 ASSEMBLE_BINOP & RegisterOrOperandType
       if (HasRegisterInput(instr, 0)) {
@@ -1679,7 +1679,13 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
         __ li(i.OutputRegister(), i.InputOperand(0));
       }
       break;
-
+    case kLoong64Mov32:
+      if (instr->InputAt(0)->IsRegister()) {
+        __ slli_w(i.OutputRegister(), i.InputRegister(0), 0);
+      } else {
+        __ Ld_w(i.OutputRegister(), i.ToMemOperand(instr->InputAt(0)));
+      }
+      break;
     case kLoong64Float32Cmp: {
       FPURegister left = i.InputOrZeroSingleRegister(0);
       FPURegister right = i.InputOrZeroSingleRegister(1);
@@ -2089,8 +2095,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
       RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
       break;
     case kLoong64LoadDecompressTagged:
-      __ DecompressTagged(i.OutputRegister(), i.MemoryOperand(), &trap_pc);
-      RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
+      if (AddressingModeField::decode(instr->opcode()) != kMode_None) {
+        __ DecompressTagged(i.OutputRegister(), i.MemoryOperand(), &trap_pc);
+        RecordTrapInfoIfNeeded(zone(), this, opcode, instr, trap_pc);
+      } else if (instr->InputAt(0)->IsRegister()) {
+        __ DecompressTagged(i.OutputRegister(), i.InputRegister(0));
+      } else {
+        __ DecompressTagged(i.OutputRegister(),
+                            i.ToMemOperand(instr->InputAt(0)));
+      }
       break;
     case kLoong64LoadDecompressProtected:
       __ DecompressProtected(i.OutputRegister(), i.MemoryOperand(), &trap_pc);
@@ -5513,6 +5526,13 @@ void CodeGenerator::SetPendingMove(MoveOperands* move) {
     Register temp = temps.Acquire();
     move_cycle_.scratch_regs.set(temp);
   }
+  if (src->IsFPStackSlot() && dst->IsFPStackSlot()) {
+    // Floating-point stack-to-stack moves go through a scratch FP register in
+    // {AssembleMove}; reserve one so that it cannot be picked as the temporary
+    // location of the move cycle.
+    DoubleRegister temp = temps.AcquireFp();
+    move_cycle_.scratch_fpregs.set(temp);
+  }
   if (src->IsAnyStackSlot() || dst->IsAnyStackSlot()) {
     Loong64OperandConverter g(this, nullptr);
     bool src_need_scratch = false;
@@ -5667,49 +5687,68 @@ void CodeGenerator::AssembleMove(InstructionOperand* source,
       }
     }
   } else if (source->IsFPRegister()) {
-    MachineRepresentation rep = LocationOperand::cast(source)->representation();
-    if (rep == MachineRepresentation::kSimd128) {
-      CpuFeatureScope lsx_scope(masm(), LSX);
-      VRegister src = g.ToSimd128Register(source);
-      if (destination->IsSimd128Register()) {
-        VRegister dst = g.ToSimd128Register(destination);
-        __ Vmove(dst, src);
+    MachineRepresentation src_rep =
+        LocationOperand::cast(source)->representation();
+    if (destination->IsFPRegister()) {
+      FPURegister src = g.ToDoubleRegister(source);
+      FPURegister dst = g.ToDoubleRegister(destination);
+      if (src_rep == MachineRepresentation::kSimd128) {
+        CpuFeatureScope lsx_scope(masm(), LSX);
+        __ Vmove(dst.toV(), src.toV());
       } else {
-        DCHECK(destination->IsSimd128StackSlot());
-        __ Vst(src, g.ToMemOperand(destination));
+        __ Move(dst, src);
       }
     } else {
-      FPURegister src = g.ToDoubleRegister(source);
-      if (destination->IsFPRegister()) {
-        FPURegister dst = g.ToDoubleRegister(destination);
-        __ Move(dst, src);
+      DCHECK(destination->IsFPStackSlot());
+      MemOperand dst = g.ToMemOperand(destination);
+      MachineRepresentation dst_rep =
+          LocationOperand::cast(destination)->representation();
+      MachineRepresentation rep =
+          ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
+                                                                    : src_rep;
+      if (rep == MachineRepresentation::kSimd128) {
+        CpuFeatureScope lsx_scope(masm(), LSX);
+        __ Vst(g.ToSimd128Register(source), dst);
+      } else if (rep == MachineRepresentation::kFloat32) {
+        __ Fst_s(g.ToSingleRegister(source), dst);
       } else {
-        CHECK(destination->IsFPStackSlot());
-        __ Fst_d(src, g.ToMemOperand(destination));
+        __ Fst_d(g.ToDoubleRegister(source), dst);
       }
     }
   } else if (source->IsFPStackSlot()) {
     DCHECK(destination->IsFPRegister() || destination->IsFPStackSlot());
     MemOperand src = g.ToMemOperand(source);
-    MachineRepresentation rep = LocationOperand::cast(source)->representation();
-    if (rep == MachineRepresentation::kSimd128) {
-      CpuFeatureScope lsx_scope(masm(), LSX);
-      if (destination->IsSimd128Register()) {
-        __ Vld(g.ToSimd128Register(destination), src);
+    MachineRepresentation src_rep =
+        LocationOperand::cast(source)->representation();
+    if (destination->IsFPRegister()) {
+      if (src_rep == MachineRepresentation::kSimd128) {
+        CpuFeatureScope lsx_scope(masm(), LSX);
+        __ Vld(g.ToDoubleRegister(destination).toV(), src);
+      } else if (src_rep == MachineRepresentation::kFloat32) {
+        __ Fld_s(g.ToSingleRegister(destination), src);
       } else {
-        DCHECK(destination->IsSimd128StackSlot());
-        VRegister temp = kSimd128ScratchReg;
-        __ Vld(temp, src);
-        __ Vst(temp, g.ToMemOperand(destination));
+        __ Fld_d(g.ToDoubleRegister(destination), src);
       }
     } else {
-      if (destination->IsFPRegister()) {
-        __ Fld_d(g.ToDoubleRegister(destination), src);
+      DCHECK(destination->IsFPStackSlot());
+      MemOperand dst = g.ToMemOperand(destination);
+      MachineRepresentation dst_rep =
+          LocationOperand::cast(destination)->representation();
+      MachineRepresentation rep =
+          ElementSizeInBytes(dst_rep) < ElementSizeInBytes(src_rep) ? dst_rep
+                                                                   : src_rep;
+      UseScratchRegisterScope temps(masm());
+      FPURegister temp = temps.AcquireFp();
+      if (rep == MachineRepresentation::kSimd128) {
+        CpuFeatureScope lsx_scope(masm(), LSX);
+        __ Vld(temp.toV(), src);
+        __ Vst(temp.toV(), dst);
+      } else if (rep == MachineRepresentation::kFloat32) {
+        __ Fld_s(temp, src);
+        __ Fst_s(temp, dst);
       } else {
-        DCHECK(destination->IsFPStackSlot());
-        FPURegister temp = kScratchDoubleReg;
         __ Fld_d(temp, src);
-        __ Fst_d(temp, g.ToMemOperand(destination));
+        __ Fst_d(temp, dst);
       }
     }
   } else {
