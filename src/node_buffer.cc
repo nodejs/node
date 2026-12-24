@@ -599,13 +599,29 @@ void StringSlice(const FunctionCallbackInfo<Value>& args) {
 
 void CopyImpl(Local<Value> source_obj,
               Local<Value> target_obj,
-              const uint32_t target_start,
-              const uint32_t source_start,
-              const uint32_t to_copy) {
+              const size_t target_start,
+              const size_t source_start,
+              const size_t to_copy) {
   ArrayBufferViewContents<char> source(source_obj);
   SPREAD_BUFFER_ARG(target_obj, target);
 
   memmove(target_data + target_start, source.data() + source_start, to_copy);
+}
+
+// Overload kept for the existing fast-API path which is still registered
+// with uint32_t offsets. _copyActual guards against overflow in JS and
+// routes larger copies through CopyLargeSlow below, so this overload
+// only runs with offsets and lengths that fit in uint32_t.
+void CopyImpl(Local<Value> source_obj,
+              Local<Value> target_obj,
+              const uint32_t target_start,
+              const uint32_t source_start,
+              const uint32_t to_copy) {
+  CopyImpl(source_obj,
+           target_obj,
+           static_cast<size_t>(target_start),
+           static_cast<size_t>(source_start),
+           static_cast<size_t>(to_copy));
 }
 
 // Assume caller has properly validated args.
@@ -638,6 +654,42 @@ uint32_t FastCopy(Local<Value> receiver,
 }
 
 static CFunction fast_copy(CFunction::Make(FastCopy));
+
+// Slow-only binding used when any offset or length is at or above 2^32.
+// Registered without SetFastMethod so V8 cannot silently truncate the
+// arguments to uint32_t before the callback runs.
+// Refs: https://github.com/nodejs/node/issues/55422
+void CopyLargeSlow(const FunctionCallbackInfo<Value>& args) {
+  Environment* env = Environment::GetCurrent(args);
+  Local<Context> ctx = env->context();
+
+  Local<Value> source_obj = args[0];
+  Local<Value> target_obj = args[1];
+
+  // Read offsets as int64_t (always available in V8) and widen to
+  // size_t after a non-negative bound check. _copyActual has already
+  // clamped these to the source and target lengths, so a negative value
+  // here indicates the binding was called outside the intended path.
+  int64_t raw_target_start, raw_source_start, raw_to_copy;
+  if (!args[2]->IntegerValue(ctx).To(&raw_target_start) ||
+      !args[3]->IntegerValue(ctx).To(&raw_source_start) ||
+      !args[4]->IntegerValue(ctx).To(&raw_to_copy) ||
+      raw_target_start < 0 ||
+      raw_source_start < 0 ||
+      raw_to_copy < 0) {
+    return args.GetReturnValue().Set(0);
+  }
+
+  const size_t target_start = static_cast<size_t>(raw_target_start);
+  const size_t source_start = static_cast<size_t>(raw_source_start);
+  const size_t to_copy      = static_cast<size_t>(raw_to_copy);
+
+  CopyImpl(source_obj, target_obj, target_start, source_start, to_copy);
+
+  // JS Numbers are exact for integers up to 2^53, which is well above
+  // any size a Node process can allocate on the platforms this targets.
+  args.GetReturnValue().Set(static_cast<double>(to_copy));
+}
 
 void Fill(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
@@ -1817,6 +1869,7 @@ void Initialize(Local<Object> target,
                             SlowByteLengthUtf8,
                             &fast_byte_length_utf8);
   SetFastMethod(context, target, "copy", SlowCopy, &fast_copy);
+  SetMethod(context, target, "copyLarge", CopyLargeSlow);
   SetFastMethodNoSideEffect(context, target, "compare", Compare, &fast_compare);
   SetMethodNoSideEffect(context, target, "compareOffset", CompareOffset);
   SetMethod(context, target, "fill", Fill);
@@ -1899,6 +1952,7 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(fast_byte_length_utf8);
   registry->Register(SlowCopy);
   registry->Register(fast_copy);
+  registry->Register(CopyLargeSlow);
   registry->Register(Compare);
   registry->Register(fast_compare);
   registry->Register(CompareOffset);
