@@ -4424,8 +4424,10 @@ EVPKeyPointer::ParseKeyResult TryParsePublicKeyInner(const BIOPointer& bp,
   // OpenSSL might modify the pointer, so we need to make a copy before parsing.
   const unsigned char* p = der_data;
   EVPKeyPointer pkey(parse(&p, der_len));
-  if (!pkey)
-    return EVPKeyPointer::ParseKeyResult(EVPKeyPointer::PKParseError::FAILED);
+  if (!pkey) {
+    return EVPKeyPointer::ParseKeyResult(EVPKeyPointer::PKParseError::FAILED,
+                                         ERR_peek_error());
+  }
   return EVPKeyPointer::ParseKeyResult(std::move(pkey));
 }
 
@@ -4491,7 +4493,8 @@ EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryParsePublicKeyPEM(
           "PUBLIC KEY",
           [](const unsigned char** p, long l) {  // NOLINT(runtime/int)
             return d2i_PUBKEY(nullptr, p, l);
-          })) {
+          });
+      ret || ret.error != PKParseError::NOT_RECOGNIZED) {
     return ret;
   }
 
@@ -4501,7 +4504,8 @@ EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryParsePublicKeyPEM(
           "RSA PUBLIC KEY",
           [](const unsigned char** p, long l) {  // NOLINT(runtime/int)
             return DecodeRsaPublicKey(p, l);
-          })) {
+          });
+      ret || ret.error != PKParseError::NOT_RECOGNIZED) {
     return ret;
   }
 
@@ -4512,7 +4516,8 @@ EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryParsePublicKeyPEM(
           [](const unsigned char** p, long l) {  // NOLINT(runtime/int)
             X509Pointer x509(d2i_X509(nullptr, p, l));
             return x509 ? X509_get_pubkey(x509.get()) : nullptr;
-          })) {
+          });
+      ret || ret.error != PKParseError::NOT_RECOGNIZED) {
     return ret;
   };
 
