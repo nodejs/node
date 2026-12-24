@@ -5,23 +5,31 @@ const { Database } = require('node:sqlite');
 const { suite, test } = require('node:test');
 
 suite('Database limits', () => {
+  const limits = {
+    length: 500000,
+    sqlLength: 50000,
+    column: 100,
+    exprDepth: 50,
+    compoundSelect: 10,
+    vdbeOp: 10000,
+    functionArg: 8,
+    attach: 5,
+    likePatternLength: 1000,
+    variableNumber: 100,
+    triggerDepth: 5,
+  };
+
+  // Some limits are version-dependent. Only test these on non-shared builds.
+  if (!process.config.variables.node_shared_sqlite) {
+    Object.assign(limits, {
+      ctes: 50000,
+    });
+  }
+
   test('limits object has expected properties with positive values', (t) => {
     const db = new Database(':memory:');
-    const expectedProperties = [
-      'length',
-      'sqlLength',
-      'column',
-      'exprDepth',
-      'compoundSelect',
-      'vdbeOp',
-      'functionArg',
-      'attach',
-      'likePatternLength',
-      'variableNumber',
-      'triggerDepth',
-    ];
 
-    for (const prop of expectedProperties) {
+    for (const prop of Object.keys(limits)) {
       t.assert.strictEqual(typeof db.limits[prop], 'number',
                            `${prop} should be a number`);
       t.assert.ok(db.limits[prop] > 0,
@@ -30,33 +38,11 @@ suite('Database limits', () => {
   });
 
   test('constructor accepts limits option', (t) => {
-    const db = new Database(':memory:', {
-      limits: {
-        length: 500000,
-        sqlLength: 50000,
-        column: 100,
-        exprDepth: 50,
-        compoundSelect: 10,
-        vdbeOp: 10000,
-        functionArg: 8,
-        attach: 5,
-        likePatternLength: 1000,
-        variableNumber: 100,
-        triggerDepth: 5,
-      }
-    });
+    const db = new Database(':memory:', { limits });
 
-    t.assert.strictEqual(db.limits.length, 500000);
-    t.assert.strictEqual(db.limits.sqlLength, 50000);
-    t.assert.strictEqual(db.limits.column, 100);
-    t.assert.strictEqual(db.limits.exprDepth, 50);
-    t.assert.strictEqual(db.limits.compoundSelect, 10);
-    t.assert.strictEqual(db.limits.vdbeOp, 10000);
-    t.assert.strictEqual(db.limits.functionArg, 8);
-    t.assert.strictEqual(db.limits.attach, 5);
-    t.assert.strictEqual(db.limits.likePatternLength, 1000);
-    t.assert.strictEqual(db.limits.variableNumber, 100);
-    t.assert.strictEqual(db.limits.triggerDepth, 5);
+    for (const prop of Object.keys(limits)) {
+      t.assert.strictEqual(db.limits[prop], limits[prop]);
+    }
   });
 
   test('getter returns current limit value', (t) => {
@@ -157,18 +143,7 @@ suite('Database limits', () => {
 
   test('limits object is enumerable', (t) => {
     const db = new Database(':memory:');
-    const keys = Object.keys(db.limits);
-    t.assert.ok(keys.includes('length'));
-    t.assert.ok(keys.includes('sqlLength'));
-    t.assert.ok(keys.includes('column'));
-    t.assert.ok(keys.includes('exprDepth'));
-    t.assert.ok(keys.includes('compoundSelect'));
-    t.assert.ok(keys.includes('vdbeOp'));
-    t.assert.ok(keys.includes('functionArg'));
-    t.assert.ok(keys.includes('attach'));
-    t.assert.ok(keys.includes('likePatternLength'));
-    t.assert.ok(keys.includes('variableNumber'));
-    t.assert.ok(keys.includes('triggerDepth'));
+    t.assert.partialDeepStrictEqual(Object.keys(db.limits), Object.keys(limits));
   });
 
   test('throws on invalid limits option type', (t) => {

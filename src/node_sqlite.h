@@ -36,7 +36,7 @@ struct LimitInfo {
   int sqlite_limit_id;
 };
 
-inline constexpr std::array<LimitInfo, 11> kLimitMapping = {{
+inline constexpr auto kLimitMapping = std::to_array<LimitInfo>({
     {"length", SQLITE_LIMIT_LENGTH},
     {"sqlLength", SQLITE_LIMIT_SQL_LENGTH},
     {"column", SQLITE_LIMIT_COLUMN},
@@ -48,19 +48,10 @@ inline constexpr std::array<LimitInfo, 11> kLimitMapping = {{
     {"likePatternLength", SQLITE_LIMIT_LIKE_PATTERN_LENGTH},
     {"variableNumber", SQLITE_LIMIT_VARIABLE_NUMBER},
     {"triggerDepth", SQLITE_LIMIT_TRIGGER_DEPTH},
-}};
-
-constexpr bool CheckLimitIndices() {
-  for (size_t i = 0; i < kLimitMapping.size(); ++i) {
-    if (kLimitMapping[i].sqlite_limit_id != static_cast<int>(i)) {
-      return false;
-    }
-  }
-  return true;
-}
-static_assert(
-    CheckLimitIndices(),
-    "Each kLimitMapping entry's sqlite_limit_id must match its index");
+#ifdef SQLITE_LIMIT_CTES
+    {"ctes", SQLITE_LIMIT_CTES},
+#endif
+});
 
 // Mapping from JavaScript counter names to SQLite statement status constants
 struct StatusInfo {
@@ -146,13 +137,10 @@ class DatabaseOpenConfiguration {
   inline bool get_enable_wal() const { return enable_wal_; }
 
   inline void set_limit(int sqlite_limit_id, int value) {
-    limits_.at(sqlite_limit_id) = value;
+    limits_[sqlite_limit_id] = value;
   }
 
-  inline const std::array<std::optional<int>, kLimitMapping.size()>& limits()
-      const {
-    return limits_;
-  }
+  inline const std::unordered_map<int, int>& limits() const { return limits_; }
 
  private:
   std::string location_;
@@ -166,7 +154,7 @@ class DatabaseOpenConfiguration {
   bool allow_unknown_named_params_ = false;
   bool defensive_ = true;
   bool enable_wal_ = false;
-  std::array<std::optional<int>, kLimitMapping.size()> limits_{};
+  std::unordered_map<int, int> limits_{kLimitMapping.size()};
 };
 
 class Database;
