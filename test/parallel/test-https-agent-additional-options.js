@@ -27,8 +27,13 @@ const server = https.Server(options, (req, res) => {
   res.end('hello world\n');
 });
 
+// Unlike https.globalAgent, this agent has no timeout. Otherwise, idle sockets
+// could be evicted from the pool before the test completes on slow machines.
+const agent = new https.Agent({ keepAlive: true });
+
 function getBaseOptions(port) {
   const baseOptions = {
+    agent,
     path: '/',
     port: port,
     ca: options.ca,
@@ -63,15 +68,15 @@ let expectedNames = 1;
 function variations(iter, port, cb) {
   return common.mustCall((res) => {
     res.resume();
-    https.globalAgent.once('free', common.mustCall(() => {
+    agent.once('free', common.mustCall(() => {
       // Verify that the connections are in the freeSockets pool, one name for
       // each distinct set of options.
-      const keys = Object.keys(https.globalAgent.freeSockets);
+      const keys = Object.keys(agent.freeSockets);
       assert.strictEqual(keys.length, expectedNames, `unexpected ${keys}`);
       const next = iter.next();
 
       if (next.done) {
-        https.globalAgent.destroy();
+        agent.destroy();
         server.close();
       } else {
         const [key, val] = next.value;
@@ -88,7 +93,6 @@ function variations(iter, port, cb) {
 
 server.listen(0, common.mustCall(() => {
   const port = server.address().port;
-  https.globalAgent.keepAlive = true;
   const all = [...updatedValues.entries()];
   const entries = [...all, all[0]];
   https.get(getBaseOptions(port), variations(entries.values(), port));
