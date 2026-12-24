@@ -1445,6 +1445,10 @@ behavior is similar to `cp dir1/ dir2/`.
 <!-- YAML
 added: v22.0.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68576
+    description: On Windows and macOS, pattern segments without wildcards are
+                 now matched case-insensitively after a `**` as well.
   - version: v26.9.0
     pr-url: https://github.com/nodejs/node/pull/64003
     description: Add support for the `maxDepth` option.
@@ -3763,6 +3767,10 @@ descriptor. See [`fs.utimes()`][].
 <!-- YAML
 added: v22.0.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68576
+    description: On Windows and macOS, pattern segments without wildcards are
+                 now matched case-insensitively after a `**` as well.
   - version: v26.9.0
     pr-url: https://github.com/nodejs/node/pull/64003
     description: Add support for the `maxDepth` option.
@@ -6518,6 +6526,10 @@ Synchronous version of [`fs.futimes()`][]. Returns `undefined`.
 <!-- YAML
 added: v22.0.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68576
+    description: On Windows and macOS, pattern segments without wildcards are
+                 now matched case-insensitively after a `**` as well.
   - version: v26.9.0
     pr-url: https://github.com/nodejs/node/pull/64003
     description: Add support for the `maxDepth` option.
@@ -9763,7 +9775,8 @@ path.matchesGlob('.env', '.*'); // true
 #### Case sensitivity
 
 Matching is case-sensitive, except on Windows and macOS, where the file system
-is not case-sensitive itself.
+is not case-sensitive itself. [`path.matchesGlob()`][] is case-insensitive only
+on Windows.
 
 ### File descriptors
 

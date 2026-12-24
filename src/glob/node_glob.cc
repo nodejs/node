@@ -48,20 +48,13 @@ constexpr uint32_t kFlagDot = 4;
 constexpr uint32_t kFlagFollowSymlinks = 8;
 constexpr uint32_t kFlagWithFileTypes = 16;
 constexpr uint32_t kFlagMatchBase = 32;
-// Not sent from JavaScript, only distinguishes cache keys
-constexpr uint32_t kFlagNocaseLiterals = 64;
 
-// The host's own facts are not sent from JavaScript. Matching keeps the
-// caller's `windows` choice (path.win32/posix work from anywhere), so only
-// case sensitivity is the host's; a walk always follows the host's rules.
+// A walk always follows the host's rules.
 #ifdef _WIN32
-constexpr uint32_t kHostMatchFlags = kFlagNocase;
 constexpr uint32_t kHostWalkFlags = kFlagWindows | kFlagNocase;
 #elif defined(__APPLE__)
-constexpr uint32_t kHostMatchFlags = kFlagNocase;
 constexpr uint32_t kHostWalkFlags = kFlagNocase;
 #else
-constexpr uint32_t kHostMatchFlags = 0;
 constexpr uint32_t kHostWalkFlags = 0;
 #endif
 
@@ -80,8 +73,7 @@ void BuildCacheKey(PatternView pattern,
                    PatternString* key) {
   const uint32_t packed =
       (flags.windows ? kFlagWindows : 0) | (flags.nocase ? kFlagNocase : 0) |
-      (flags.dot ? kFlagDot : 0) | (flags.match_base ? kFlagMatchBase : 0) |
-      (flags.nocase_magic_only ? 0 : kFlagNocaseLiterals);
+      (flags.dot ? kFlagDot : 0) | (flags.match_base ? kFlagMatchBase : 0);
   key->assign(1, static_cast<char16_t>(packed));
   key->append(pattern);
 }
@@ -224,8 +216,7 @@ void BindingData::MatchesGlob(const FunctionCallbackInfo<Value>& args) {
   CHECK(args[1]->IsString());  // pattern
   CHECK(args[2]->IsUint32());  // packed flags
 
-  const CompileFlags flags =
-      UnpackFlags(args[2].As<Uint32>()->Value() | kHostMatchFlags);
+  const CompileFlags flags = UnpackFlags(args[2].As<Uint32>()->Value());
 
   TwoByteValue pattern(isolate, args[1]);
   CompileError error = CompileError::kNone;
@@ -294,11 +285,6 @@ bool BindingData::ReadWalkArguments(const FunctionCallbackInfo<Value>& args,
 
   const uint32_t packed = args[3].As<Uint32>()->Value() | kHostWalkFlags;
   const CompileFlags flags = UnpackFlags(packed);
-  // Exclude matching is a pure string comparison with no filesystem lookups,
-  // so unlike include patterns, literal segments must also match
-  // case-insensitively on case-insensitive platforms.
-  CompileFlags exclude_flags = flags;
-  exclude_flags.nocase_magic_only = false;
 
   options->follow_symlinks = (packed & kFlagFollowSymlinks) != 0;
   options->with_file_types = (packed & kFlagWithFileTypes) != 0;
@@ -329,9 +315,8 @@ bool BindingData::ReadWalkArguments(const FunctionCallbackInfo<Value>& args,
       CHECK(value->IsString());
       TwoByteValue pattern(isolate, value);
       CompileError error = CompileError::kNone;
-      CompiledPatternPtr compiled = Lookup(pattern.ToU16StringView(),
-                                           which == 0 ? flags : exclude_flags,
-                                           &error);
+      CompiledPatternPtr compiled =
+          Lookup(pattern.ToU16StringView(), flags, &error);
       if (compiled == nullptr) {
         ThrowCompileError(isolate, error);
         return false;
@@ -664,9 +649,9 @@ void BindingData::CreatePerContextProperties(Local<Object> target,
                                              void* priv) {
   Realm* realm = Realm::GetCurrent(context);
   realm->AddBindingData<BindingData>(target);
-  // The flag bits JavaScript may pass back in; the host-only bits stay
-  // private to this file.
+  // The flag bits JavaScript may pass back in.
   NODE_DEFINE_CONSTANT(target, kFlagWindows);
+  NODE_DEFINE_CONSTANT(target, kFlagNocase);
   NODE_DEFINE_CONSTANT(target, kFlagDot);
   NODE_DEFINE_CONSTANT(target, kFlagFollowSymlinks);
   NODE_DEFINE_CONSTANT(target, kFlagWithFileTypes);

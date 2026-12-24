@@ -19,6 +19,11 @@ const globs = {
     ['a\\b\\c\\d\\e', '**/a/b/c/**/d/**', true], // Globstar sections of different lengths
     ['x\\a\\b\\c\\d\\e', '**/a/b/c/**/d/**/e', true], // Globstar sections of different lengths
     ['a\\b\\c\\d', '**/a/b/c/**/d/**', false], // Trailing globstar needs a segment
+    ['FOO\\BAR.JS', 'foo/bar.js', true], // Case-insensitive on every host
+    ['FOO\\BAR.JS', 'f*/@(bar|baz).js', true],
+    ['a\\FOO\\b', '**/foo/b', true],
+    ['\\\\HOST\\Share\\FOO', '//host/share/foo', true],
+    ['\u00c9', '\u00e9', true],
   ],
   posix: [
     ['foo/bar/baz', 'foo/[bcr]ar/baz', true], // Matches 'bar' or 'car' in 'foo/bar'
@@ -34,6 +39,8 @@ const globs = {
     ['a/b/c/d/e', '**/a/b/c/**/d/**', true], // Globstar sections of different lengths
     ['x/a/b/c/d/e', '**/a/b/c/**/d/**/e', true], // Globstar sections of different lengths
     ['a/b/c/d', '**/a/b/c/**/d/**', false], // Trailing globstar needs a segment
+    ['FOO/BAR.JS', 'foo/bar.js', false], // Case-sensitive on every host
+    ['FOO/BAR.JS', 'f*/*.js', false],
   ],
 };
 

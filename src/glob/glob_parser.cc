@@ -1320,8 +1320,7 @@ ParseResult ParsePattern(PatternView raw, const CompileFlags& flags) {
           if (result.error != CompileError::kNone) return result;
         }
       } else {
-        // Forced-literal Windows root part: matched with '===' semantics
-        // (segment.root stays null).
+        // Forced-literal Windows root part (segment.root stays null).
         part.kind = PathPart::Kind::kSegment;
       }
       row.parts.push_back(std::move(part));
