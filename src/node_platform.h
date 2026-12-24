@@ -3,9 +3,10 @@
 
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
+#include <array>
 #include <concepts>
+#include <deque>
 #include <functional>
-#include <queue>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -54,34 +55,25 @@ class TaskQueue {
   Locked Lock() { return Locked(this); }
 
  private:
-  struct Item {
-    std::unique_ptr<T> task;
-    uint64_t sequence;
-  };
-  // Higher priority first if the entry type has one; posting order otherwise
-  // and among equal priorities (a sequence number breaks the tie).
-  struct ItemCompare {
-    bool operator()(const Item& a, const Item& b) const {
-      if constexpr (has_priority<T>) {
-        if (a.task->priority != b.task->priority) {
-          return a.task->priority < b.task->priority;
-        }
-      }
-      return a.sequence > b.sequence;
-    }
-  };
-  using PriorityQueue =
-      std::priority_queue<Item, std::vector<Item>, ItemCompare>;
+  static constexpr size_t kNumPriorities =
+      static_cast<size_t>(v8::TaskPriority::kMaxPriority) + 1;
+  // One FIFO queue per priority if the entry type has a priority, or a single
+  // FIFO queue otherwise.
+  using Storage = std::conditional_t<
+      has_priority<T>,
+      std::array<std::deque<std::unique_ptr<T>>, kNumPriorities>,
+      std::deque<std::unique_ptr<T>>>;
 
   std::unique_ptr<T> PopTask();
 
   Mutex lock_;
   ConditionVariable tasks_available_;
   ConditionVariable outstanding_tasks_drained_;
-  int outstanding_tasks_;
-  bool stopped_;
-  uint64_t next_sequence_ = 0;
-  PriorityQueue task_queue_;
+  int outstanding_tasks_ = 0;
+  // Total number of queued tasks across all priorities.
+  size_t size_ = 0;
+  bool stopped_ = false;
+  Storage task_queue_;
 };
 
 struct TaskQueueEntry {
@@ -194,6 +186,7 @@ class WorkerThreadsTaskRunner {
  public:
   explicit WorkerThreadsTaskRunner(int thread_pool_size,
                                    PlatformDebugLogLevel debug_log_level);
+  ~WorkerThreadsTaskRunner();
 
   void PostTask(v8::TaskPriority priority,
                 std::unique_ptr<v8::Task> task,
@@ -208,6 +201,8 @@ class WorkerThreadsTaskRunner {
    * finished their current tasks for a while. */
   void Shutdown(const std::function<void()>& on_stalled = nullptr);
 
+  // Does not include the DelayedTaskScheduler thread, which runs no V8
+  // tasks.
   int NumberOfWorkerThreads() const;
 
  private:
@@ -223,7 +218,9 @@ class WorkerThreadsTaskRunner {
 
   class DelayedTaskScheduler;
   std::unique_ptr<DelayedTaskScheduler> delayed_task_scheduler_;
+  std::unique_ptr<uv_thread_t> delayed_task_scheduler_thread_;
 
+  // The platform worker threads.
   std::vector<std::unique_ptr<uv_thread_t>> threads_;
   // Number of platform worker threads that have not exited yet.
   Mutex running_workers_mutex_;
