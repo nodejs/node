@@ -293,6 +293,9 @@ changes:
     * `likePatternLength` {number} Maximum length of a LIKE pattern.
     * `variableNumber` {number} Maximum number of SQL variables.
     * `triggerDepth` {number} Maximum trigger recursion depth.
+    * `ctes` {number} Maximum number of [common table expressions][] allowed in
+      a single SQL statement. This property may be absent if Node.js is built
+      with a version of SQLite that does not support this limit.
 
 Constructs a new `Database` instance.
 
@@ -653,6 +656,10 @@ added:
 added:
  - v25.8.0
  - v24.15.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68378
+    description: Added the `ctes` limit.
 -->
 
 * Type: {Object}
@@ -675,7 +682,7 @@ db.limits.sqlLength = Infinity;
 
 Available properties: `length`, `sqlLength`, `column`, `exprDepth`,
 `compoundSelect`, `vdbeOp`, `functionArg`, `attach`, `likePatternLength`,
-`variableNumber`, `triggerDepth`.
+`variableNumber`, `triggerDepth`, `ctes`.
 
 Setting a property to `Infinity` resets the limit to its compile-time maximum value.
 
@@ -2246,6 +2253,7 @@ callback function to indicate what type of operation is being authorized.
 [`statement.setAllowUnknownNamedParameters()`]: #statementsetallowunknownnamedparametersenabled
 [`statement.stat()`]: #statementstatcounter
 [busy timeout]: https://sqlite.org/c3ref/busy_timeout.html
+[common table expressions]: https://www.sqlite.org/lang_with.html
 [connection]: https://www.sqlite.org/c3ref/sqlite3.html
 [data types]: https://www.sqlite.org/datatype3.html
 [double-quoted string literals]: https://www.sqlite.org/quirks.html#dblquote

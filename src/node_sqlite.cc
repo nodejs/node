@@ -1809,11 +1809,8 @@ bool Database::Open() {
     return false;
   }
 
-  for (const auto& [js_name, sqlite_limit_id] : kLimitMapping) {
-    const auto& limit_value = open_config_.limits()[sqlite_limit_id];
-    if (limit_value.has_value()) {
-      sqlite3_limit(connection_.get(), sqlite_limit_id, *limit_value);
-    }
+  for (const auto& [sqlite_limit_id, value] : open_config_.limits()) {
+    sqlite3_limit(connection_.get(), sqlite_limit_id, value);
   }
 
   if (enable_load_extension_) {
