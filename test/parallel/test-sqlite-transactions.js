@@ -6,6 +6,7 @@ const { Database, constants } = require('node:sqlite');
 const { suite, test } = require('node:test');
 const { once } = require('node:events');
 const { Worker } = require('node:worker_threads');
+const vm = require('node:vm');
 
 function createDb() {
   const db = new Database(':memory:');
@@ -511,6 +512,112 @@ suite('database.transaction()', () => {
     await once(worker, 'message');
     await worker.terminate();
     t.assert.deepStrictEqual(messages, ['ready']);
+  });
+
+  suite('termination that the isolate survives', () => {
+    function timeOut(t, db, code) {
+      t.assert.throws(() => {
+        vm.runInContext(code, vm.createContext({ db }), { timeout: 50 });
+      }, { code: 'ERR_SCRIPT_EXECUTION_TIMEOUT' });
+    }
+
+    test('rolls back', (t) => {
+      using db = createDb();
+      timeOut(t, db, `db.transaction(() => {
+        db.exec('INSERT INTO data (key) VALUES (1)');
+        while (true);
+      })`);
+      t.assert.strictEqual(db.isTransaction, false);
+      t.assert.deepStrictEqual(keys(db), []);
+
+      db.transaction(() => db.exec('INSERT INTO data (key) VALUES (2)'));
+      t.assert.strictEqual(db.isTransaction, false);
+      t.assert.deepStrictEqual(keys(db), [2]);
+    });
+
+    test('rolls back nested calls', (t) => {
+      using db = createDb();
+      timeOut(t, db, `db.transaction(() => {
+        db.exec('INSERT INTO data (key) VALUES (1)');
+        db.transaction(() => {
+          db.exec('INSERT INTO data (key) VALUES (2)');
+          while (true);
+        });
+      })`);
+      t.assert.strictEqual(db.isTransaction, false);
+      t.assert.deepStrictEqual(keys(db), []);
+    });
+
+    test('rolls back only its own changes in a manual transaction', (t) => {
+      using db = createDb();
+      db.exec('BEGIN; INSERT INTO data (key) VALUES (1)');
+      timeOut(t, db, `db.transaction(() => {
+        db.exec('INSERT INTO data (key) VALUES (2)');
+        while (true);
+      })`);
+      t.assert.strictEqual(db.isTransaction, true);
+      db.exec('COMMIT');
+      t.assert.deepStrictEqual(keys(db), [1]);
+    });
+
+    test('rolls back without calling the authorizer', (t) => {
+      using db = createDb();
+      const operations = [];
+      let deny = false;
+      db.setAuthorizer((actionCode, operation) => {
+        if (actionCode === constants.SQLITE_TRANSACTION) {
+          operations.push(operation);
+        }
+        return deny ? constants.SQLITE_DENY : constants.SQLITE_OK;
+      });
+      timeOut(t, db, `db.transaction(() => {
+        db.exec('INSERT INTO data (key) VALUES (1)');
+        while (true);
+      })`);
+      t.assert.deepStrictEqual(operations, ['BEGIN']);
+      t.assert.strictEqual(db.isTransaction, false);
+      t.assert.deepStrictEqual(keys(db), []);
+
+      // The authorizer is still installed.
+      deny = true;
+      t.assert.throws(() => db.exec('INSERT INTO data (key) VALUES (2)'), {
+        code: 'ERR_SQLITE_ERROR',
+        message: /not authorized/,
+      });
+    });
+
+    test('rolls back when the authorizer is terminated', (t) => {
+      using db = createDb();
+      db.exec('BEGIN');
+      db.setAuthorizer((actionCode, operation) => {
+        if (actionCode === constants.SQLITE_SAVEPOINT &&
+            operation === 'ROLLBACK') {
+          while (true);
+        }
+        return constants.SQLITE_OK;
+      });
+      timeOut(t, db, `db.transaction(() => {
+        db.exec('INSERT INTO data (key) VALUES (1)');
+        throw new Error('boom');
+      })`);
+      db.setAuthorizer(null);
+      t.assert.strictEqual(db.isTransaction, true);
+      db.exec('COMMIT');
+      t.assert.deepStrictEqual(keys(db), []);
+    });
+
+    test('does not publish the rollback', (t) => {
+      using db = createDb();
+      const statements = [];
+      const handler = ({ sql }) => statements.push(sql);
+      dc.subscribe('sqlite.db.query', handler);
+      t.after(() => dc.unsubscribe('sqlite.db.query', handler));
+
+      timeOut(t, db, 'db.transaction(() => { while (true); })');
+      t.assert.strictEqual(db.isTransaction, false);
+      db.exec('SELECT 1');
+      t.assert.deepStrictEqual(statements, ['BEGIN DEFERRED', 'SELECT 1']);
+    });
   });
 
   test('commits while a read iterator is still open', (t) => {

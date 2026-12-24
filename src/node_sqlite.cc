@@ -2471,6 +2471,21 @@ static MaybeLocal<Value> CallAndCommit(Environment* env,
   return result;
 }
 
+// Rolls back without calling into JavaScript, which a terminating isolate
+// cannot do: the authorizer would fail and thereby deny the rollback.
+static void RollbackWithoutCallbacks(Database* db, bool nested) {
+  TraceEventSuppressionGuard trace_guard(db);
+  sqlite3_set_authorizer(db->Connection(), nullptr, nullptr);
+  USE(ExecTransactionSql(db, nested ? kTransactionRollbackToSql : "ROLLBACK"));
+  if (db->object()
+          ->GetInternalField(Database::kAuthorizerCallback)
+          .As<Value>()
+          ->IsFunction()) {
+    sqlite3_set_authorizer(db->Connection(), Database::AuthorizerCallback, db);
+  }
+  db->SetIgnoreNextSQLiteError(false);
+}
+
 void Database::Transaction(const FunctionCallbackInfo<Value>& args) {
   Database* db;
   ASSIGN_OR_RETURN_UNWRAP(&db, args.This());
@@ -2508,6 +2523,7 @@ void Database::Transaction(const FunctionCallbackInfo<Value>& args) {
   // the rollback can call into JavaScript through the authorizer and the
   // diagnostics channel, which must not happen with an exception pending.
   Local<Value> exception;
+  bool terminated;
   {
     TryCatch try_catch(isolate);
     Local<Value> result;
@@ -2517,21 +2533,29 @@ void Database::Transaction(const FunctionCallbackInfo<Value>& args) {
       return;
     }
 
-    // A termination is not an exception that can be rethrown.
-    if (!try_catch.HasCaught() || try_catch.HasTerminated()) return;
-    exception = try_catch.Exception();
+    if (!try_catch.HasCaught()) return;
+    // A termination is not an exception that can be rethrown, but the isolate
+    // may outlive it, so the transaction is still rolled back.
+    terminated = try_catch.HasTerminated();
+    if (!terminated) exception = try_catch.Exception();
   }
 
   // Best effort: a failed rollback must not replace the caught exception.
   if (db->IsOpen() && InTransaction(db)) {
-    TryCatch rollback_try_catch(isolate);
-    USE(ExecTransactionSql(db,
-                           nested ? kTransactionRollbackToSql : "ROLLBACK"));
-    db->SetIgnoreNextSQLiteError(false);
-    if (rollback_try_catch.HasTerminated()) return;
+    if (!terminated) {
+      TryCatch rollback_try_catch(isolate);
+      USE(ExecTransactionSql(db,
+                             nested ? kTransactionRollbackToSql : "ROLLBACK"));
+      db->SetIgnoreNextSQLiteError(false);
+      terminated = rollback_try_catch.HasTerminated();
+    }
+    // Also reached when the rollback above was itself terminated.
+    if (terminated && db->IsOpen() && InTransaction(db)) {
+      RollbackWithoutCallbacks(db, nested);
+    }
   }
 
-  isolate->ThrowException(exception);
+  if (!terminated) isolate->ThrowException(exception);
 }
 
 void Database::CustomFunction(const FunctionCallbackInfo<Value>& args) {

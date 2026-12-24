@@ -861,6 +861,10 @@ authorizer that denies the rollback leaves the transaction open, and one that
 returns `SQLITE_IGNORE` for a savepoint statement of a nested call leaves the
 changes of that call to the enclosing transaction.
 
+If execution is terminated while `fn` is running, for example by the `timeout`
+option of the [`node:vm`][] module, the transaction is rolled back without
+calling the authorizer or publishing to the channel.
+
 ```mjs
 import { Database } from 'node:sqlite';
 
@@ -2334,6 +2338,7 @@ callback function to indicate what type of operation is being authorized.
 [`database.serialize()`]: #databaseserializedbname
 [`database.setAuthorizer()`]: #databasesetauthorizercallback
 [`diagnostics_channel`]: diagnostics_channel.md
+[`node:vm`]: vm.md
 [`session.close()`]: #sessionclose
 [`sqlite3_backup_finish()`]: https://www.sqlite.org/c3ref/backup_finish.html#sqlite3backupfinish
 [`sqlite3_backup_init()`]: https://www.sqlite.org/c3ref/backup_finish.html#sqlite3backupinit
