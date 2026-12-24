@@ -64,14 +64,24 @@ for (const timeout of [250, 500, 1000, 1500]) {
     });
     resolver.setServers([`127.0.0.1:${server.address().port}`]);
     const start = Date.now();
+    let immediate;
     resolver.resolve4('nodejs.org').catch(common.mustCall((err) => {
+      clearTimeout(timer);
+      clearImmediate(immediate);
       const elapsed = Date.now() - start;
-      assert(Math.abs(elapsed - timeout) < 100, `${timeout} ${elapsed}`);
+      assert(elapsed > timeout - 100, `${timeout} ${elapsed}`);
       assert.throws(() => { throw err; }, {
         code: 'ETIMEOUT',
         name: 'Error',
       });
       server.close();
     }));
+    // Don't put an upper bound on the elapsed time, a busy machine can exceed
+    // any. Check that the query times out before a timer that is due 100 ms
+    // later instead. DNS results are delivered from a native immediate, which
+    // runs before this one if both timers expire in the same loop iteration.
+    const timer = setTimeout(() => {
+      immediate = setImmediate(common.mustNotCall(`${timeout} ms timeout is late`));
+    }, timeout + 100);
   }));
 }
