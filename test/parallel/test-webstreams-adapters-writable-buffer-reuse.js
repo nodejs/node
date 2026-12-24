@@ -7,7 +7,7 @@ const net = require('node:net');
 const { Writable } = require('node:stream');
 const { buffer } = require('node:stream/consumers');
 const test = require('node:test');
-const { createGzip, gunzipSync } = require('node:zlib');
+const { createDeflate, createGzip, gunzipSync, inflateSync } = require('node:zlib');
 const tmpdir = require('../common/tmpdir');
 
 tmpdir.refresh();
@@ -74,12 +74,17 @@ test('net.Socket preserves batched writes on buffer reuse', async (t) => {
   assert.strictEqual(writev.mock.calls[0].arguments[0].length, 2);
 });
 
-test('Gzip preserves buffered writes on buffer reuse', async () => {
-  const gzip = createGzip();
-  const compressed = buffer(gzip);
-  const writer = await writeWithReusedBuffer(gzip);
-  assert.strictEqual(gzip.writableLength, 2);
-  await writer.close();
+for (const [name, create, decompress] of [
+  ['Gzip', createGzip, gunzipSync],
+  ['Deflate', createDeflate, inflateSync],
+]) {
+  test(`${name} preserves buffered writes on buffer reuse`, async () => {
+    const stream = create();
+    const compressed = buffer(stream);
+    const writer = await writeWithReusedBuffer(stream);
+    assert.strictEqual(stream.writableLength, 2);
+    await writer.close();
 
-  assert.deepStrictEqual(gunzipSync(await compressed), Buffer.from([1, 2]));
-});
+    assert.deepStrictEqual(decompress(await compressed), Buffer.from([1, 2]));
+  });
+}
