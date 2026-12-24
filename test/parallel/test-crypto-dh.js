@@ -12,9 +12,15 @@ const {
 } = require('../common/crypto');
 
 {
-  const size = hasFIPS(3) ?
-    2048 : (crypto.getFips() === 1 || !isBoringSSL ? 1024 : 256);
-  const dh1 = crypto.createDiffieHellman(size);
+  let dh1;
+  if (isBoringSSL) {
+    const size = hasFIPS(3) ? 2048 : (crypto.getFips() === 1 ? 1024 : 256);
+    dh1 = crypto.createDiffieHellman(size);
+  } else {
+    const group = crypto.getDiffieHellman('modp14');
+    dh1 = crypto.createDiffieHellman(group.getPrime(), group.getGenerator());
+  }
+
   const p1 = dh1.getPrime('buffer');
   const dh2 = crypto.createDiffieHellman(p1, 'buffer');
   const key1 = dh1.generateKeys();
