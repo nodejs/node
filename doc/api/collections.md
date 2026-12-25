@@ -29,6 +29,7 @@ which provides the same modules to versions of Node.js without them.
 | `node:collections/filter`      | Bloom and binary fuse filters              |
 | `node:collections/sketch`      | Distinct counts, key counts, top keys      |
 | `node:collections/trie`        | Prefix trees and pattern matching          |
+| `node:collections/weak`        | Weak-valued maps and iterable weak sets    |
 
 The modules follow these conventions:
 
@@ -41,7 +42,8 @@ The modules follow these conventions:
   returned `done: true`, it stays done. Iterators inherit from
   `Iterator.prototype`, so the iterator helpers such as `map()` and
   `toArray()` are available.
-* The size of a structure is its `size` property.
+* The size of a structure is its `size` property, except for the weak
+  collections, whose size can change at any time.
 * Classes with a `Float64` prefix only accept numbers, and store them
   unboxed, so the garbage collector does not need to visit the items they
   hold.
@@ -8200,6 +8202,397 @@ To match several parameters in one segment, such as `/:from-:to`, use one
 parameter with `names` and a `pattern` with a group for each, such as
 `/^(.+?)-(.+)$/`.
 
+## Weak collections
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+<!-- source_link=lib/collections/weak.js -->
+
+The `node:collections/weak` module provides a map and a set that do not keep
+their values alive. When nothing else refers to a value any more, the garbage
+collector can reclaim it, and its entry is then gone. Unlike a `WeakMap` or a
+`WeakSet`, these collections can be iterated, and a [`WeakValueMap`][] finds
+values by any key. Use them to share one object for each ID while it is in use,
+or to find all objects that are still in use.
+
+```mjs
+import { WeakValueMap } from 'node:collections/weak';
+
+const documents = new WeakValueMap();
+
+// Everyone who opens a document while it is in use gets the same object.
+function open(path) {
+  let document = documents.get(path);
+  if (document === undefined) {
+    document = { path, changes: [] };
+    documents.set(path, document);
+  }
+  return document;
+}
+
+const document = open('/a.txt');
+console.log(open('/a.txt') === document); // true
+```
+
+```cjs
+const { WeakValueMap } = require('node:collections/weak');
+
+const documents = new WeakValueMap();
+
+// Everyone who opens a document while it is in use gets the same object.
+function open(path) {
+  let document = documents.get(path);
+  if (document === undefined) {
+    document = { path, changes: [] };
+    documents.set(path, document);
+  }
+  return document;
+}
+
+const document = open('/a.txt');
+console.log(open('/a.txt') === document); // true
+```
+
+To write this with a `Map` of `WeakRef`s takes a `FinalizationRegistry` to remove
+the entries whose values have been collected. Its callback can run after the key
+has been given a new value, which it must not remove, and values that are removed
+or replaced must be unregistered, as each registration takes memory for as long
+as its value lives. These collections do both.
+
+A value can be an object, a function, or a symbol that is not registered with
+[`Symbol.for()`][].
+
+When a value is collected depends on the garbage collector, which can take long
+or never happen before the process exits. For a cache that keeps values which
+are not in use, use an [`LRUCache`][] or a [`SieveCache`][], which can also hold
+evicted entries weakly. To release a resource, use an explicit method.
+
+### Collected values
+
+An entry whose value has been collected is absent for all methods: they never
+return `undefined` in place of a value. The memory that the entry itself takes is
+released a little later, without a call to any method.
+
+JavaScript keeps an object that was read from a weak reference alive until the
+current job ends, which is when the synchronous code that is running and its
+microtasks have finished. This has two consequences:
+
+* A value does not disappear between two calls in the same job. After `has()`
+  returned `true`, `get()` returns the value.
+* Going through a collection keeps all the values that were visited alive until
+  the job ends, whether or not the loop has finished with them. To go through a
+  large collection without this, pause between parts of it, for example with
+  [`setImmediate()`][].
+
+An iterator does not keep any values alive itself, neither the last one that it
+returned nor the next one. If the values that remain are collected while it is
+paused, it skips them.
+
+There is no `size` property, because the number of entries can change without
+any call, and a number that includes values which have been collected would
+differ from the number of items that iteration visits. The `count()` methods
+count the entries by visiting each one. As they read the values, the result stays
+exact until the current job ends, unless the collection is changed.
+
+A `WeakValueMap` keeps its keys alive until their values have been collected. A
+key that refers to its value, directly or through other objects, keeps it alive
+as well, so the entry is never removed.
+
+### Class: `IterableWeakSet`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A set of values that it does not keep alive, as a `WeakSet`, and that can be
+iterated over in insertion order. Iterators follow the rules for `Set` iterators,
+and skip values that have been collected.
+
+As it has no `size`, it can't be passed to the methods of {Set} that take another
+set, such as `union()`. Pass a `Set` of its values instead.
+
+```mjs
+import { IterableWeakSet } from 'node:collections/weak';
+
+const connections = new IterableWeakSet();
+
+class Connection {
+  constructor() {
+    connections.add(this);
+  }
+
+  ping() {
+    return 'pong';
+  }
+}
+
+const connection = new Connection();
+for (const each of connections) console.log(each.ping()); // 'pong'
+console.log(connections.has(connection)); // true
+```
+
+```cjs
+const { IterableWeakSet } = require('node:collections/weak');
+
+const connections = new IterableWeakSet();
+
+class Connection {
+  constructor() {
+    connections.add(this);
+  }
+
+  ping() {
+    return 'pong';
+  }
+}
+
+const connection = new Connection();
+for (const each of connections) console.log(each.ping()); // 'pong'
+console.log(connections.has(connection)); // true
+```
+
+#### `new IterableWeakSet()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty set.
+
+#### Static method: `IterableWeakSet.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} Values.
+* Returns: {IterableWeakSet}
+
+Creates a set and adds each item of `iterable` to it.
+
+#### `iterableWeakSet.add(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {Object|Function|symbol}
+* Returns: {IterableWeakSet} The set.
+
+Throws [`ERR_INVALID_ARG_TYPE`][] when `value` is of another type, and
+[`ERR_INVALID_ARG_VALUE`][] when it is a registered symbol.
+
+#### `iterableWeakSet.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all values.
+
+#### `iterableWeakSet.count()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {integer} The number of values that have not been collected.
+
+Takes time proportional to the number of values. See [Collected values][].
+
+#### `iterableWeakSet.delete(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {boolean} Whether `value` was in the set.
+
+#### `iterableWeakSet.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} A `[value, value]` pair for each value, as for
+  [`set.entries()`][].
+
+#### `iterableWeakSet.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {Object|Function|symbol}
+  * `sameValue` {Object|Function|symbol} The same value again.
+  * `iterableWeakSet` {IterableWeakSet}
+* `thisArg` {any}
+
+Calls `callback` for each value, in insertion order.
+
+#### `iterableWeakSet.has(value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `value` {any}
+* Returns: {boolean}
+
+#### `iterableWeakSet.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The same as [`iterableWeakSet.values()`][].
+
+#### `iterableWeakSet.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, in insertion order.
+
+`iterableWeakSet[Symbol.iterator]()` is the same function.
+
+### Class: `WeakValueMap`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+A map from keys of any type to values that it does not keep alive. Entries are
+in insertion order, and replacing the value of a key does not move it, unless the
+old value has been collected. Iterators follow the rules for `Map` iterators, and
+skip entries whose values have been collected.
+
+#### `new WeakValueMap()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Creates an empty map.
+
+#### Static method: `WeakValueMap.from(iterable)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `iterable` {Iterable} `[key, value]` pairs.
+* Returns: {WeakValueMap}
+
+Creates a map and sets each entry of `iterable` in it.
+
+#### `weakValueMap.clear()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Removes all entries.
+
+#### `weakValueMap.count()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {integer} The number of entries whose values have not been collected.
+
+Takes time proportional to the number of entries. See [Collected values][].
+
+#### `weakValueMap.delete(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean} Whether `key` was present.
+
+#### `weakValueMap.entries()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The `[key, value]` pairs, in insertion order.
+
+`weakValueMap[Symbol.iterator]()` is the same function.
+
+#### `weakValueMap.forEach(callback[, thisArg])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `callback` {Function}
+  * `value` {Object|Function|symbol}
+  * `key` {any}
+  * `weakValueMap` {WeakValueMap}
+* `thisArg` {any}
+
+Calls `callback` for each entry, in insertion order.
+
+#### `weakValueMap.get(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {Object|Function|symbol|undefined} The value of `key`, or `undefined`
+  when it is absent or its value has been collected.
+
+#### `weakValueMap.has(key)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* Returns: {boolean}
+
+#### `weakValueMap.keys()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The keys, in insertion order.
+
+#### `weakValueMap.set(key, value)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `key` {any}
+* `value` {Object|Function|symbol}
+* Returns: {WeakValueMap} The map.
+
+Throws [`ERR_INVALID_ARG_TYPE`][] when `value` is of another type, and
+[`ERR_INVALID_ARG_VALUE`][] when it is a registered symbol.
+
+#### `weakValueMap.values()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Iterator} The values, in insertion order.
+
+[Collected values]: #collected-values
 [MQTT topic filters]: https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html
 [Pattern syntax functions]: #pattern-syntax-functions
 [Roaring bitmap]: https://roaringbitmap.org/
@@ -8261,6 +8654,7 @@ parameter with `names` and a `pattern` with a group for each, such as
 [`Symbol.for()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Symbol/for
 [`TopK`]: #class-topk
 [`Trie`]: #class-trie
+[`WeakValueMap`]: #class-weakvaluemap
 [`binaryFuseFilter.toUint8Array()`]: #binaryfusefiltertouint8array
 [`bitSet.add()`]: #bitsetaddindex
 [`bitSet.union()`]: #bitsetunionother
@@ -8275,6 +8669,7 @@ parameter with `names` and a `pattern` with a group for each, such as
 [`hyperLogLog.reduce()`]: #hyperloglogreduceprecision
 [`hyperLogLog.toUint8Array()`]: #hyperloglogtouint8array
 [`intervalTree.overlapping()`]: #intervaltreeoverlappinglow-high
+[`iterableWeakSet.values()`]: #iterableweaksetvalues
 [`linkedList.has()`]: #linkedlisthashandle
 [`lruCache.set()`]: #lrucachesetkey-value-options
 [`multiMap.count()`]: #multimapcountkey
@@ -8306,6 +8701,7 @@ parameter with `names` and a `pattern` with a group for each, such as
 [`rangeSet.ranges()`]: #rangesetrangesstart-end
 [`rangeSet.size`]: #rangesetsize
 [`set.entries()`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Set/entries
+[`setImmediate()`]: timers.md#setimmediatecallback-args
 [`setMultiMap.count()`]: #setmultimapcountkey
 [`setMultiMap.get()`]: #setmultimapgetkey
 [`setMultiMap.has()`]: #setmultimaphaskey-value

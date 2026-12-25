@@ -211,6 +211,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
       "collections/sketch",
       "collections/sortedmap",
       "collections/trie",
+      "collections/weak",
   };
 
   auto source = source_.read();
