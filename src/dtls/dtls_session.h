@@ -295,6 +295,10 @@ class DTLSSession final : public AsyncWrap {
   // CanStartKeyUpdate().
   void StartDeferredKeyUpdate();
 
+  // Server: send the second DTLS 1.3 session ticket once the first has been
+  // acknowledged.
+  void SendSecondTicket();
+
   // Set confidentiality_limit_ and integrity_limit_ for the negotiated
   // cipher once the handshake has completed.
   void SetUsageLimits();
@@ -369,6 +373,11 @@ class DTLSSession final : public AsyncWrap {
   // marking it as not resumable.
   ncrypto::SSLSessionPointer ticket_;
   std::vector<ncrypto::SSLSessionPointer> pending_tickets_;
+
+  // Server: whether OpenSSL sent a ticket as the handshake completed, and
+  // whether SendSecondTicket() has another to send.
+  bool first_ticket_sent_ = false;
+  bool second_ticket_due_ = false;
 
   // The handshake message_seq of the last KeyUpdate counted as sent. OpenSSL
   // reports a retransmission through the message callback exactly as it does

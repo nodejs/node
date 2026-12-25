@@ -577,6 +577,10 @@ void DTLSSession::CycleInner() {
       handshake_complete_ = true;
       count_records_ = true;
       SetUsageLimits();
+      // OpenSSL never sends more than one ticket after a resumption, and
+      // sends none at all to a client that cannot use them.
+      second_ticket_due_ =
+          first_ticket_sent_ && SSL_session_reused(ssl_.get()) == 0;
       state_->handshaking = 0;
       state_->open = 1;
       DTLS_STAT_RECORD_TIMESTAMP(DTLSSessionStats, handshake_completed_at);
@@ -599,6 +603,7 @@ void DTLSSession::CycleInner() {
   // awaited the ACK that has now arrived.
   AnswerKeyUpdateRequest();
   StartDeferredKeyUpdate();
+  SendSecondTicket();
   if (!FlushDeferredSends()) return;
   // Flush any pending encrypted output.
   EncOut();
@@ -1346,6 +1351,32 @@ bool DTLSSession::CheckUsageLimits() {
   return !destroyed_;
 }
 
+void DTLSSession::SendSecondTicket() {
+  // Left to itself OpenSSL sends both tickets at once, right behind the ACK
+  // of the client's Finished. If the second overtakes the ACK and the first,
+  // an OpenSSL client sets it aside as a future message, discards it when it
+  // completes the handshake (dtls1_clear_received_buffer(), called from
+  // tls_finish_handshake() in statem_lib.c), and then acknowledges it. It is
+  // never sent again, and the client processes no handshake message after
+  // it, so neither side can update the server's keys. Once the client has
+  // acknowledged the first ticket it has completed the handshake, and the
+  // second is safe. The first is safe too, even in fragments: the client
+  // acknowledges none of them before it has read the whole ticket.
+  //
+  // TODO(@jasnell): Remove this, and SSL_CTX_set_num_tickets() in
+  // dtls_context.cc, once OpenSSL no longer acknowledges what it discards
+  // there. test/known_issues/test-dtls-ticket-overtakes-ack.mjs, where a
+  // server sends both at once, passes when it does not.
+  if (!second_ticket_due_ || destroyed_ || closed_ || !CanStartKeyUpdate()) {
+    return;
+  }
+  // Refused only while a key update is completing. Try again after it.
+  if (SSL_new_session_ticket(ssl_.get()) != 1) return;
+  second_ticket_due_ = false;
+  // As in UpdateKey(): SSL_read() writes the ticket.
+  ClearOut();
+}
+
 bool DTLSSession::UpdateKey(bool request_peer) {
   // As in Send(), a guard: JavaScript refuses a destroyed session first.
   if (destroyed_ || closed_) {
@@ -1546,6 +1577,13 @@ void DTLSSession::SSLMsgCallback(int write_p,
   DTLSSession* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
   if (session == nullptr || session->destroyed_) return;
   const uint8_t* msg = static_cast<const uint8_t*>(buf);
+
+  if (write_p && session->is_server_ && !session->handshake_complete_ &&
+      content_type == SSL3_RT_HANDSHAKE && len > 0 &&
+      msg[0] == SSL3_MT_NEWSESSION_TICKET &&
+      SSL_version(ssl) == DTLS1_3_VERSION) {
+    session->first_ticket_sent_ = true;
+  }
 
   // Count records for the AEAD usage limits; see CheckUsageLimits().
   //
