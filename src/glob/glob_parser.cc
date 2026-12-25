@@ -713,47 +713,31 @@ void FirstPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts) {
   } while (did_something);
 }
 
-// partsMatch(a, b, emptyGSMatch=true)
+// Only merge alternatives when one covers the other. Skipping a globstar
+// can discard a trailing part or combine globstars from different rows.
 bool PartsMatch(const std::vector<PatternString>& a,
                 const std::vector<PatternString>& b,
                 bool dot,
                 std::vector<PatternString>* result) {
-  size_t ai = 0;
-  size_t bi = 0;
-  result->clear();
+  if (a.size() != b.size()) return false;
+
   char which = 0;
-  while (ai < a.size() && bi < b.size()) {
-    if (a[ai] == b[bi]) {
-      result->push_back(which == 'b' ? b[bi] : a[ai]);
-      ai++;
-      bi++;
-    } else if (a[ai] == u"**" && bi < b.size() && ai + 1 < a.size() &&
-               b[bi] == a[ai + 1]) {
-      result->push_back(a[ai]);
-      ai++;
-    } else if (b[bi] == u"**" && ai < a.size() && bi + 1 < b.size() &&
-               a[ai] == b[bi + 1]) {
-      result->push_back(b[bi]);
-      bi++;
-    } else if (a[ai] == u"*" && !b[bi].empty() && (dot || b[bi][0] != u'.') &&
-               b[bi] != u"**") {
+  for (size_t i = 0; i < a.size(); i++) {
+    if (a[i] == b[i]) continue;
+    if (a[i] == u"*" && !b[i].empty() && (dot || b[i][0] != u'.') &&
+        b[i] != u"**") {
       if (which == 'b') return false;
       which = 'a';
-      result->push_back(a[ai]);
-      ai++;
-      bi++;
-    } else if (b[bi] == u"*" && !a[ai].empty() && (dot || a[ai][0] != u'.') &&
-               a[ai] != u"**") {
+    } else if (b[i] == u"*" && !a[i].empty() && (dot || a[i][0] != u'.') &&
+               a[i] != u"**") {
       if (which == 'a') return false;
       which = 'b';
-      result->push_back(b[bi]);
-      ai++;
-      bi++;
     } else {
       return false;
     }
   }
-  return a.size() == b.size();
+  *result = which == 'b' ? b : a;
+  return true;
 }
 
 void MergeIntoLaterRow(std::vector<std::vector<PatternString>>* glob_parts,
