@@ -33,15 +33,15 @@
         '<(V8_ROOT)',
         '<(V8_ROOT)/include',
       ],
+      # The helper only reads the debuggee's memory via a callback, so
+      # it needs the V8 headers and generated files but not the V8 library itself.
+      # Keep static libraries out of the dependencies, because gyp links all static
+      # library dependencies of a shared library with --whole-archive.
       'dependencies': [
         'gen_heap_constants',
-
+        'v8_debug_helper_headers',
         'v8.gyp:generate_bytecode_builtins_list#target',
         'v8.gyp:run_torque#target',
-        'v8.gyp:v8_maybe_icu',
-        'v8.gyp:fp16',
-        'v8.gyp:v8_libbase',
-        'v8.gyp:v8_snapshot',
       ],
       'sources': [
         '<!@pymod_do_main(GN-scraper "<(V8_ROOT)/tools/debug_helper/BUILD.gn"  "_debug_helper_sources = ")',
@@ -72,19 +72,6 @@
         },
       },
       'conditions': [
-        ['v8_use_perfetto==1 and node_shared_perfetto=="false"', {
-          'dependencies': [
-            '../../deps/perfetto/perfetto.gyp:perfetto_sdk',
-          ],
-        }],
-        ['node_shared_abseil=="false"', {
-          'dependencies': ['abseil.gyp:abseil'],
-        }],
-        [ 'v8_enable_temporal_support==1 and node_shared_temporal_capi=="false"', {
-          'dependencies': [
-            '../../deps/crates/crates.gyp:temporal_capi',
-          ],
-        }],
         [ 'v8_debug_helper_type=="shared_library"', {
           # The entry points in debug-helper.h are only given default
           # visibility, or dllexport on Windows, when this is defined. Node
@@ -95,8 +82,55 @@
             'defines': [ 'USING_V8_DEBUG_HELPER' ],
           },
         }],
+        [ 'v8_debug_helper_type=="shared_library" and OS!="win"', {
+          # The executable is built with -fPIE, which is not enough for a
+          # shared library.
+          'cflags!': [ '-fPIE' ],
+          'cflags': [ '-fPIC' ],
+        }],
       ],
     },  # v8_debug_helper
+    {
+      # Header-only view of the libraries whose headers are included by the helper.
+      'target_name': 'v8_debug_helper_headers',
+      'type': 'none',
+      # Don't link the libraries into the helper.
+      'dependencies_traverse': 0,
+      'dependencies': [
+        'v8.gyp:v8_maybe_icu',
+        'v8.gyp:fp16',
+      ],
+      'export_dependent_settings': [
+        'v8.gyp:v8_maybe_icu',
+        'v8.gyp:fp16',
+      ],
+      'conditions': [
+        ['v8_use_perfetto==1 and node_shared_perfetto=="false"', {
+          'dependencies': [
+            '../../deps/perfetto/perfetto.gyp:perfetto_sdk',
+          ],
+          'export_dependent_settings': [
+            '../../deps/perfetto/perfetto.gyp:perfetto_sdk',
+          ],
+        }],
+        ['node_shared_abseil=="false"', {
+          'dependencies': ['abseil.gyp:abseil'],
+          'export_dependent_settings': ['abseil.gyp:abseil'],
+        }],
+        ['node_shared_simdutf=="false"', {
+          'dependencies': ['simdutf.gyp:simdutf'],
+          'export_dependent_settings': ['simdutf.gyp:simdutf'],
+        }],
+        [ 'v8_enable_temporal_support==1 and node_shared_temporal_capi=="false"', {
+          'dependencies': [
+            '../../deps/crates/crates.gyp:temporal_capi',
+          ],
+          'export_dependent_settings': [
+            '../../deps/crates/crates.gyp:temporal_capi',
+          ],
+        }],
+      ],
+    },  # v8_debug_helper_headers
     {
       'target_name': 'gen_heap_constants',
       'type': 'none',
