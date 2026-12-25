@@ -22,6 +22,8 @@
 #include "util.h"  // NOLINT(build/include_inline)
 #include <cmath>
 #include <cstdint>
+#include <string_view>
+#include <vector>
 #include "util-inl.h"
 
 #include "debug_utils-inl.h"
@@ -829,6 +831,132 @@ MaybeLocal<Value> ToV8Value(Local<Context> context,
     return MaybeLocal<Value>();
   }
   return StringBytes::Encode(isolate, str.data(), str.size(), UTF8);
+}
+
+namespace {
+
+constexpr bool IsWindowsPathSeparator(char c) noexcept {
+  return c == '\\' || c == '/';
+}
+
+constexpr bool IsWindowsDriveLetterChar(char c) noexcept {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+constexpr bool IsAsciiWhitespace(char c) noexcept {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' ||
+         c == '\v';
+}
+
+constexpr std::string_view TrimTrailingAsciiWhitespace(
+    std::string_view s) noexcept {
+  while (!s.empty() && IsAsciiWhitespace(s.back())) {
+    s.remove_suffix(1);
+  }
+  return s;
+}
+
+size_t SkipUncRoot(std::string_view filename, size_t pos) noexcept {
+  // Skip server name.
+  while (pos < filename.size() && !IsWindowsPathSeparator(filename[pos])) {
+    ++pos;
+  }
+  // Skip separators between server and share.
+  while (pos < filename.size() && IsWindowsPathSeparator(filename[pos])) {
+    ++pos;
+  }
+  // Skip share name.
+  while (pos < filename.size() && !IsWindowsPathSeparator(filename[pos])) {
+    ++pos;
+  }
+  return pos;
+}
+
+}  // namespace
+
+bool IsWindowsBatchFile(std::string_view filename) {
+  if (filename.empty()) return false;
+
+  size_t pos = 0;
+  bool is_absolute = false;
+
+  if (filename.size() >= 2 && IsWindowsPathSeparator(filename[0]) &&
+      IsWindowsPathSeparator(filename[1])) {
+    is_absolute = true;
+    if (filename.size() >= 4 && (filename[2] == '?' || filename[2] == '.') &&
+        IsWindowsPathSeparator(filename[3])) {
+      pos = 4;
+      if (filename.size() >= pos + 4 &&
+          StringEqualNoCaseN(filename.data() + pos, "UNC", 3) &&
+          IsWindowsPathSeparator(filename[pos + 3])) {
+        pos += 4;
+        while (pos < filename.size() && IsWindowsPathSeparator(filename[pos])) {
+          ++pos;
+        }
+        pos = SkipUncRoot(filename, pos);
+      } else if (filename.size() >= pos + 2 &&
+                 IsWindowsDriveLetterChar(filename[pos]) &&
+                 filename[pos + 1] == ':') {
+        pos += 2;
+      }
+    } else if (filename.size() > 2 && !IsWindowsPathSeparator(filename[2])) {
+      pos = SkipUncRoot(filename, 2);
+    } else {
+      pos = 2;
+    }
+  } else if (IsWindowsPathSeparator(filename[0])) {
+    is_absolute = true;
+    pos = 1;
+  } else if (filename.size() >= 2 && IsWindowsDriveLetterChar(filename[0]) &&
+             filename[1] == ':') {
+    pos = 2;
+    if (pos < filename.size() && IsWindowsPathSeparator(filename[pos])) {
+      is_absolute = true;
+    }
+  }
+
+  std::vector<std::string_view> segments;
+  while (pos < filename.size()) {
+    while (pos < filename.size() && IsWindowsPathSeparator(filename[pos])) {
+      ++pos;
+    }
+    if (pos >= filename.size()) break;
+
+    const size_t start = pos;
+    while (pos < filename.size() && !IsWindowsPathSeparator(filename[pos])) {
+      ++pos;
+    }
+    const std::string_view segment = filename.substr(start, pos - start);
+    const std::string_view trimmed = TrimTrailingAsciiWhitespace(segment);
+
+    if (trimmed.empty() || trimmed == ".") {
+      continue;
+    }
+    if (trimmed == "..") {
+      if (!segments.empty() && segments.back() != "..") {
+        segments.pop_back();
+      } else if (!is_absolute) {
+        segments.push_back("..");
+      }
+      continue;
+    }
+    segments.push_back(segment);
+  }
+
+  if (segments.empty()) return false;
+
+  std::string_view final_component = segments.back();
+  while (!final_component.empty() &&
+         (final_component.back() == '.' ||
+          IsAsciiWhitespace(final_component.back()))) {
+    final_component.remove_suffix(1);
+  }
+
+  if (final_component.size() < 4) return false;
+  const std::string_view ext =
+      final_component.substr(final_component.size() - 4);
+  return StringEqualNoCaseN(ext.data(), ".bat", 4) ||
+         StringEqualNoCaseN(ext.data(), ".cmd", 4);
 }
 
 }  // namespace node

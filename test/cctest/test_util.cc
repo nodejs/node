@@ -355,3 +355,83 @@ TEST_F(UtilTest, DetermineSpecificErrorType) {
       node::DetermineSpecificErrorType(*env, v8::Uint32::New(isolate_, 255)),
       "type number (255)");
 }
+
+TEST_F(UtilTest, IsWindowsBatchFile) {
+  // Basic .bat and .cmd detection (case-insensitive)
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat"));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.BAT"));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.BaT"));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.cmd"));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.CMD"));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.CmD"));
+  EXPECT_TRUE(node::IsWindowsBatchFile(".bat"));
+  EXPECT_TRUE(node::IsWindowsBatchFile(".cmd"));
+
+  // Trailing spaces and dots
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.cmd "));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.cmd ."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.cmd ...."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat\t"));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat" + std::string(5000, ' ')));
+
+  // Non-canonical paths with dot segments and mixed separators
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat\\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat/x/.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat\\x/.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat/x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat\\."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat/."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat\\.\\."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat\\x\\y\\..\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat\\x\\..\\y\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("dir\\t.bat\\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile(".\\t.bat\\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("..\\t.bat\\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat\\x\\..\\"));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat\\x\\.. "));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat \\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat.\\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("foo.bat\\x\\..\\..\\bar.bat"));
+  EXPECT_TRUE(node::IsWindowsBatchFile("a\\b\\..\\c.cmd"));
+  EXPECT_TRUE(node::IsWindowsBatchFile("t.bat\\\\x\\\\.."));
+
+  // Drive-letter, UNC, and device/extended-length paths
+  EXPECT_TRUE(node::IsWindowsBatchFile("C:\\t.bat\\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("C:/t.bat/x/.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("C:t.bat\\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("C:t.bat"));
+  EXPECT_TRUE(node::IsWindowsBatchFile("C:.bat"));
+  EXPECT_TRUE(node::IsWindowsBatchFile("\\\\server\\share\\t.bat\\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("//server/share/t.bat/x/.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("\\\\?\\C:\\t.bat\\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("\\\\.\\C:\\t.bat\\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile(
+      "\\\\?\\UNC\\server\\share\\t.bat\\x\\.."));
+  EXPECT_TRUE(node::IsWindowsBatchFile("///t.bat/x/.."));
+
+  // Non-batch files and paths where .bat is not the resolved final component
+  EXPECT_FALSE(node::IsWindowsBatchFile(""));
+  EXPECT_FALSE(node::IsWindowsBatchFile("."));
+  EXPECT_FALSE(node::IsWindowsBatchFile(".."));
+  EXPECT_FALSE(node::IsWindowsBatchFile("..."));
+  EXPECT_FALSE(node::IsWindowsBatchFile("t.exe"));
+  EXPECT_FALSE(node::IsWindowsBatchFile("t.bat.exe"));
+  EXPECT_FALSE(node::IsWindowsBatchFile("t.batch"));
+  EXPECT_FALSE(node::IsWindowsBatchFile("t.cmd2"));
+  EXPECT_FALSE(node::IsWindowsBatchFile("foo.bat\\.."));
+  EXPECT_FALSE(node::IsWindowsBatchFile("dir\\foo.bat\\.."));
+  EXPECT_FALSE(node::IsWindowsBatchFile("foo.bat\\..\\bar.exe"));
+  EXPECT_FALSE(node::IsWindowsBatchFile("foo.bat\\x\\..\\.."));
+  EXPECT_FALSE(node::IsWindowsBatchFile("dir.bat\\foo.exe"));
+  EXPECT_FALSE(node::IsWindowsBatchFile("dir.bat\\foo.exe\\x\\.."));
+  EXPECT_FALSE(node::IsWindowsBatchFile("C:\\t.bat\\.."));
+  EXPECT_FALSE(node::IsWindowsBatchFile("C:\\t.bat\\..\\.."));
+  EXPECT_FALSE(node::IsWindowsBatchFile("C:t.bat\\.."));
+  EXPECT_FALSE(node::IsWindowsBatchFile("C:\\"));
+  EXPECT_FALSE(node::IsWindowsBatchFile("C:"));
+  EXPECT_FALSE(node::IsWindowsBatchFile("\\\\server\\share\\t.bat\\.."));
+  EXPECT_FALSE(node::IsWindowsBatchFile("\\\\server\\share.bat"));
+  EXPECT_FALSE(node::IsWindowsBatchFile("\\\\server\\share.bat\\x\\.."));
+  EXPECT_FALSE(node::IsWindowsBatchFile(
+      "\\\\?\\UNC\\server\\share\\t.bat\\.."));
+}

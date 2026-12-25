@@ -32,10 +32,6 @@
 #include "node_revert.h"
 #include "util.h"
 
-#ifdef _WIN32
-#include <regex>  // NOLINT(build/c++11)
-#endif            // _WIN32
-
 #define CHAR_TEST(bits, name, expr)                                            \
   template <typename T>                                                        \
   constexpr bool name(const T ch) {                                            \
@@ -737,21 +733,6 @@ T FromV8Value(v8::Local<v8::Value> value) {
 }
 
 #ifdef _WIN32
-inline bool IsWindowsBatchFile(const char* filename) {
-  std::string file_with_extension = filename;
-  // Regex to match the last extension part after the last dot, ignoring
-  // trailing spaces and dots
-  std::regex extension_regex(R"(\.([a-zA-Z0-9]+)\s*[\.\s]*$)");
-  std::smatch match;
-  std::string extension;
-
-  if (std::regex_search(file_with_extension, match, extension_regex)) {
-    extension = ToLower(match[1].str());
-  }
-
-  return !extension.empty() && (extension == "cmd" || extension == "bat");
-}
-
 inline std::wstring ConvertUTF8ToWideString(const std::string& str) {
   int size_needed = MultiByteToWideChar(
       CP_UTF8, 0, &str[0], static_cast<int>(str.size()), nullptr, 0);
