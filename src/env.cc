@@ -1429,9 +1429,14 @@ void Environment::InitializeCompileCache() {
   bool read_only = credentials::SafeGetenv(
                        "NODE_COMPILE_CACHE_READONLY", &read_only_env, this) &&
                    read_only_env == "1";
+  std::string packed_env;
+  bool packed =
+      credentials::SafeGetenv("NODE_COMPILE_CACHE_PACKED", &packed_env, this) &&
+      packed_env == "1";
   EnableOption option = EnableOption::DEFAULT;
   if (portable) option = option | EnableOption::PORTABLE;
   if (read_only) option = option | EnableOption::READ_ONLY;
+  if (packed) option = option | EnableOption::PACKED;
   EnableCompileCache(dir_from_env, option);
 }
 

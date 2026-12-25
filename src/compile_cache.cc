@@ -1,6 +1,7 @@
 #include "compile_cache.h"
 #include <span>
 #include <string>
+#include <unordered_set>
 #include "debug_utils-inl.h"
 #include "env-inl.h"
 #include "node_file.h"
@@ -59,8 +60,10 @@ std::string GetCacheVersionTag(EnableOption option) {
   // found, including by other users (e.g. a cache generated at build time
   // and shipped read-only with an application), so it is not split by uid:
   // a user who cannot write to it still reads it, and a failed write is
-  // only a cache miss.
-  if (option != EnableOption::PORTABLE) {
+  // only a cache miss. The packed layout does not change the directory.
+  uint8_t flags = static_cast<uint8_t>(option) &
+                  ~static_cast<uint8_t>(EnableOption::PACKED);
+  if (flags != static_cast<uint8_t>(EnableOption::PORTABLE)) {
     tag += '-' + std::to_string(getuid());
   }
 #endif
@@ -319,9 +322,308 @@ CompileCacheEntry* CompileCacheHandler::GetOrInsert(const uint8_t* code,
 
   // TODO(joyeecheung): if we fail enough times, stop trying for any future
   // files.
-  ReadCacheFile(result);
+  if (packed_) {
+    // A pack miss or mismatch falls back to a loose per-file entry, which is
+    // where PersistPack() puts a few changed entries without rewriting the
+    // pack (see there).
+    if (!ReadFromPack(result)) {
+      ReadCacheFile(result);
+      if (result->cache != nullptr) {
+        loose_hits_.insert(key);
+      }
+    }
+  } else {
+    ReadCacheFile(result);
+  }
 
   return result;
+}
+
+// Used for identifying and verifying a packed compile cache file.
+constexpr uint32_t kPackMagicNumber = 0x8adfdbb3;
+// Per entry: cache key, code size, code hash, cache size, cache hash.
+constexpr size_t kPackEntryHeaderCount = 5;
+// Changed plus loose entries from which a persist rewrites the pack.
+constexpr size_t kPackFoldThreshold = 16;
+
+// Layout of the pack file:
+//   [uint32_t] magic number
+//   [uint32_t] entry count
+//   per entry:
+//     [uint32_t] cache key   [uint32_t] code size   [uint32_t] code hash
+//     [uint32_t] cache size  [uint32_t] cache hash
+//     .... compile cache content ....
+void CompileCacheHandler::LoadPack() {
+  pack_loaded_ = true;
+  std::string path = pack_filename();
+  if (ReadPackFile(path, &pack_buf_, &pack_index_)) {
+    Debug("[compile cache] loaded pack %s: %d entries\n",
+          path,
+          pack_index_.size());
+  }
+}
+
+// Reads and indexes a whole pack file. On failure, *buf and *index are left
+// empty and the cache behaves as if there were no pack.
+bool CompileCacheHandler::ReadPackFile(
+    const std::string& path,
+    std::unique_ptr<uint8_t[]>* out_buf,
+    std::unordered_map<uint32_t, PackedEntry>* out_index) const {
+  out_buf->reset();
+  out_index->clear();
+  uv_fs_t req;
+  auto defer_req_cleanup = OnScopeLeave([&req]() { uv_fs_req_cleanup(&req); });
+  uv_file file = uv_fs_open(nullptr, &req, path.c_str(), O_RDONLY, 0, nullptr);
+  if (req.result < 0) {
+    Debug("[compile cache] no pack at %s: %s\n", path, uv_strerror(req.result));
+    return false;
+  }
+  uv_fs_req_cleanup(&req);
+  auto defer_close = OnScopeLeave([file]() {
+    uv_fs_t close_req;
+    uv_fs_close(nullptr, &close_req, file, nullptr);
+    uv_fs_req_cleanup(&close_req);
+  });
+
+  if (uv_fs_fstat(nullptr, &req, file, nullptr) < 0) {
+    return false;
+  }
+  size_t size = static_cast<size_t>(req.statbuf.st_size);
+  uv_fs_req_cleanup(&req);
+  if (size < 2 * sizeof(uint32_t)) {
+    return false;
+  }
+
+  std::unique_ptr<uint8_t[]> buf(new uint8_t[size]);
+  size_t got = 0;
+  while (got < size) {
+    uv_buf_t iov =
+        uv_buf_init(reinterpret_cast<char*>(buf.get() + got), size - got);
+    int n = uv_fs_read(nullptr, &req, file, &iov, 1, got, nullptr);
+    uv_fs_req_cleanup(&req);
+    if (n <= 0) {
+      Debug("[compile cache] reading pack %s failed\n", path);
+      return false;
+    }
+    got += n;
+  }
+
+  uint32_t header[2];
+  memcpy(header, buf.get(), sizeof(header));
+  if (header[0] != kPackMagicNumber) {
+    Debug("[compile cache] pack %s: magic number mismatch\n", path);
+    return false;
+  }
+  size_t offset = sizeof(header);
+  for (uint32_t i = 0; i < header[1]; i++) {
+    uint32_t fields[kPackEntryHeaderCount];
+    if (offset + sizeof(fields) > size) {
+      out_index->clear();
+      return false;
+    }
+    memcpy(fields, buf.get() + offset, sizeof(fields));
+    offset += sizeof(fields);
+    if (fields[3] > size - offset) {
+      Debug("[compile cache] pack %s is truncated\n", path);
+      out_index->clear();
+      return false;
+    }
+    (*out_index)[fields[0]] =
+        PackedEntry{fields[1], fields[2], fields[3], fields[4], offset};
+    offset += fields[3];
+  }
+  Debug("[compile cache] read pack %s: %d entries, %d bytes\n",
+        path,
+        out_index->size(),
+        size);
+  *out_buf = std::move(buf);
+  return true;
+}
+
+bool CompileCacheHandler::ReadFromPack(CompileCacheEntry* entry) {
+  if (!pack_loaded_) {
+    LoadPack();
+  }
+  Debug("[compile cache] looking up %s %s in pack...",
+        entry->type_name(),
+        entry->source_filename);
+  auto it = pack_index_.find(entry->cache_key);
+  if (it == pack_index_.end()) {
+    Debug(" not found\n");
+    return false;
+  }
+  const PackedEntry& p = it->second;
+  if (p.code_size != entry->code_size || p.code_hash != entry->code_hash) {
+    Debug(" code size or hash mismatch\n");
+    return false;
+  }
+  const uint8_t* src = pack_buf_.get() + p.offset;
+  if (GetHash(reinterpret_cast<const char*>(src), p.cache_size) !=
+      p.cache_hash) {
+    Debug(" cache hash mismatch\n");
+    return false;
+  }
+  // A view into the pack, which outlives the entry (see ReleasePack()), so
+  // the pack is in memory only once.
+  entry->cache.reset(new ScriptCompiler::CachedData(
+      src, p.cache_size, ScriptCompiler::CachedData::BufferNotOwned));
+  Debug(" success, size=%d\n", p.cache_size);
+  return true;
+}
+
+// Drops the entries and the pack they may point into once they are persisted,
+// as the per-file layout drops its entries. A later lookup reads the pack
+// again, so it sees what was just written.
+void CompileCacheHandler::ReleasePack() {
+  compiler_cache_store_.clear();
+  pack_buf_.reset();
+  pack_index_.clear();
+  pack_loaded_ = false;
+  loose_hits_.clear();
+}
+
+// Returns false when the dirty entries should be written as loose per-file
+// entries by the caller: when few changed, or when the pack could not be
+// written (on Windows, renaming over a pack another process has open fails).
+// Returns true when the pack was written or nothing changed.
+//
+// Rewriting the pack costs as much as the whole pack, so a few changed entries
+// (a `node -e` script, an edited module) go to loose files like in the
+// per-file layout, and lookups find them after a pack miss. When enough
+// entries are changed or loose, they are folded into a new pack and the loose
+// files this process read are removed.
+bool CompileCacheHandler::PersistPack() {
+  size_t dirty = 0;
+  for (auto& pair : compiler_cache_store_) {
+    auto* entry = pair.second.get();
+    if (entry->cache != nullptr && entry->refreshed && !entry->persisted) {
+      dirty++;
+    }
+  }
+  if (dirty == 0) {
+    Debug("[compile cache] pack unchanged, not writing\n");
+    return true;
+  }
+  if (!pack_index_.empty() && dirty + loose_hits_.size() < kPackFoldThreshold) {
+    Debug("[compile cache] %d changed and %d loose entries, writing loose\n",
+          dirty,
+          loose_hits_.size());
+    return false;
+  }
+
+  // Merge this process's entries with the pack as it is on disk now, not as
+  // it was at the first lookup: another run of the same program may have
+  // written it since. Entries of this process win. Writers that overlap
+  // exactly: last rename wins, and the other's new entries are recompiled
+  // and written by a later run.
+  std::unique_ptr<uint8_t[]> disk_buf;
+  std::unordered_map<uint32_t, PackedEntry> disk_index;
+  ReadPackFile(pack_filename(), &disk_buf, &disk_index);
+
+  struct Out {
+    uint32_t key;
+    uint32_t code_size;
+    uint32_t code_hash;
+    uint32_t cache_size;
+    const uint8_t* data;
+  };
+  std::vector<Out> outs;
+  outs.reserve(compiler_cache_store_.size() + disk_index.size());
+  std::unordered_set<uint32_t> written;
+  for (auto& pair : compiler_cache_store_) {
+    auto* entry = pair.second.get();
+    if (entry->cache == nullptr) continue;
+    outs.push_back({pair.first,
+                    entry->code_size,
+                    entry->code_hash,
+                    static_cast<uint32_t>(entry->cache->length),
+                    entry->cache->data});
+    written.insert(pair.first);
+  }
+  for (auto& pair : disk_index) {
+    if (written.count(pair.first) != 0) continue;
+    const PackedEntry& p = pair.second;
+    outs.push_back({pair.first,
+                    p.code_size,
+                    p.code_hash,
+                    p.cache_size,
+                    disk_buf.get() + p.offset});
+  }
+
+  size_t total = 2 * sizeof(uint32_t);
+  for (const Out& o : outs) {
+    total += kPackEntryHeaderCount * sizeof(uint32_t) + o.cache_size;
+  }
+  std::vector<char> blob(total);
+  char* w = blob.data();
+  uint32_t header[2] = {kPackMagicNumber, static_cast<uint32_t>(outs.size())};
+  memcpy(w, header, sizeof(header));
+  w += sizeof(header);
+  for (const Out& o : outs) {
+    uint32_t fields[kPackEntryHeaderCount] = {
+        o.key,
+        o.code_size,
+        o.code_hash,
+        o.cache_size,
+        GetHash(reinterpret_cast<const char*>(o.data), o.cache_size)};
+    memcpy(w, fields, sizeof(fields));
+    w += sizeof(fields);
+    memcpy(w, o.data, o.cache_size);
+    w += o.cache_size;
+  }
+
+  uv_fs_t mkstemp_req;
+  auto cleanup_mkstemp =
+      OnScopeLeave([&mkstemp_req]() { uv_fs_req_cleanup(&mkstemp_req); });
+  std::string tmp = pack_filename() + ".XXXXXX";
+  int err = uv_fs_mkstemp(nullptr, &mkstemp_req, tmp.c_str(), nullptr);
+  if (err < 0) {
+    Debug("[compile cache] creating temporary pack failed: %s, writing loose\n",
+          uv_strerror(err));
+    return false;
+  }
+  uv_buf_t buf = uv_buf_init(blob.data(), blob.size());
+  uv_fs_t write_req;
+  err =
+      uv_fs_write(nullptr, &write_req, mkstemp_req.result, &buf, 1, 0, nullptr);
+  uv_fs_req_cleanup(&write_req);
+  uv_fs_t close_req;
+  uv_fs_close(nullptr, &close_req, mkstemp_req.result, nullptr);
+  uv_fs_req_cleanup(&close_req);
+  if (err < 0 || static_cast<size_t>(err) != blob.size()) {
+    Debug("[compile cache] writing pack failed, writing loose\n");
+    uv_fs_t unlink_req;
+    uv_fs_unlink(nullptr, &unlink_req, mkstemp_req.path, nullptr);
+    uv_fs_req_cleanup(&unlink_req);
+    return false;
+  }
+  uv_fs_t rename_req;
+  err = uv_fs_rename(
+      nullptr, &rename_req, mkstemp_req.path, pack_filename().c_str(), nullptr);
+  uv_fs_req_cleanup(&rename_req);
+  if (err < 0) {
+    Debug("[compile cache] renaming pack failed: %s, writing loose\n",
+          uv_strerror(err));
+    uv_fs_t unlink_req;
+    uv_fs_unlink(nullptr, &unlink_req, mkstemp_req.path, nullptr);
+    uv_fs_req_cleanup(&unlink_req);
+    return false;
+  }
+  for (auto& pair : compiler_cache_store_) {
+    pair.second->persisted = true;
+    if (loose_hits_.count(pair.first) != 0) {
+      uv_fs_t unlink_req;
+      uv_fs_unlink(
+          nullptr, &unlink_req, pair.second->cache_filename.c_str(), nullptr);
+      uv_fs_req_cleanup(&unlink_req);
+    }
+  }
+  loose_hits_.clear();
+  Debug("[compile cache] wrote pack %s: %d entries, %d bytes\n",
+        pack_filename(),
+        outs.size(),
+        blob.size());
+  return true;
 }
 
 ScriptCompiler::CachedData* SerializeCodeCache(Local<Function> func) {
@@ -440,6 +742,11 @@ void CompileCacheHandler::Persist() {
   DCHECK(!compile_cache_dir_.empty());
   if (read_only_) {
     Debug("[compile cache] read-only, skipping persistence\n");
+    return;
+  }
+
+  if (packed_ && PersistPack()) {
+    ReleasePack();
     return;
   }
 
@@ -567,15 +874,17 @@ void CompileCacheHandler::Persist() {
   // Clear the map at the end in one go instead of during the iteration to
   // avoid rehashing costs.
   Debug("[compile cache] Clear deserialized cache.\n");
-  compiler_cache_store_.clear();
+  if (packed_) {
+    ReleasePack();
+  } else {
+    compiler_cache_store_.clear();
+  }
 }
 
 // Serializes an entry in the layout of a cache file, see Persist().
 std::vector<char> CompileCacheHandler::SerializeEntry(
     const CompileCacheEntry* entry) {
   DCHECK_NOT_NULL(entry->cache);
-  DCHECK_EQ(entry->cache->buffer_policy,
-            ScriptCompiler::CachedData::BufferOwned);
   const char* cache_ptr = reinterpret_cast<const char*>(entry->cache->data);
   uint32_t cache_size = static_cast<uint32_t>(entry->cache->length);
 
@@ -700,8 +1009,53 @@ CompileCacheEnableResult CompileCacheHandler::Enable(
     normalized_key_root_ = NormalizeFileURLOrPath(
         env, key_root.empty() ? compile_cache_dir_ : key_root);
   }
+  if (HasOption(option, EnableOption::PACKED)) {
+    if (env->is_main_thread()) {
+      packed_ = true;
+      Debug("[compile cache] using the packed layout\n");
+      SetPackPath(env);
+    } else {
+      // Every worker has its own handler: with a pack, each would hold its
+      // own copy of it and they would race to rewrite it at exit.
+      Debug("[compile cache] not using the packed layout in a worker\n");
+    }
+  }
   result.status = CompileCacheEnableStatus::ENABLED;
   return result;
+}
+
+// The pack belongs to the program's entry point, like in v8-compile-cache:
+// the main script, or the working directory for -e, -p, the REPL and stdin.
+// A program then reads only what it compiled in earlier runs, not what every
+// program sharing the cache directory did, and programs do not rewrite each
+// other's packs.
+void CompileCacheHandler::SetPackPath(Environment* env) {
+  const std::vector<std::string>& argv = env->argv();
+  const auto& options = env->options();
+  std::string entry;
+  if (argv.size() > 1 && argv[1] != "-" && !options->has_eval_string &&
+      !options->force_repl) {
+    entry = PathResolve(env, {argv[1]});
+    uv_fs_t req;
+    if (uv_fs_realpath(nullptr, &req, entry.c_str(), nullptr) == 0) {
+      entry = static_cast<const char*>(req.ptr);
+    }
+    uv_fs_req_cleanup(&req);
+  } else {
+    entry = PathResolve(env, {"."});
+  }
+  if (HasOption(portable_, EnableOption::PORTABLE)) {
+    std::string normalized = NormalizeFileURLOrPath(env, entry);
+    std::string relative =
+        normalized.empty() ? std::string()
+                           : GetRelativePath(normalized, normalized_key_root_);
+    if (!relative.empty()) {
+      entry = relative;
+    }
+  }
+  pack_path_ = compile_cache_dir_ + kPathSeparator + "pack-" +
+               Uint32ToHex(GetHash(entry.data(), entry.size()));
+  Debug("[compile cache] pack for entry point %s: %s\n", entry, pack_path_);
 }
 
 }  // namespace node
