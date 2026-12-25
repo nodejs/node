@@ -32,11 +32,10 @@
 
 void nghttp3_pq_init(nghttp3_pq *pq, nghttp3_pq_less less,
                      const nghttp3_mem *mem) {
-  pq->q = NULL;
-  pq->mem = mem;
-  pq->length = 0;
-  pq->capacity = 0;
-  pq->less = less;
+  *pq = (nghttp3_pq){
+    .mem = mem,
+    .less = less,
+  };
 }
 
 void nghttp3_pq_free(nghttp3_pq *pq) {
@@ -47,28 +46,51 @@ void nghttp3_pq_free(nghttp3_pq *pq) {
   nghttp3_mem_free(pq->mem, pq->q);
 }
 
-static void swap(nghttp3_pq *pq, size_t i, size_t j) {
-  nghttp3_pq_entry *a = pq->q[i];
-  nghttp3_pq_entry *b = pq->q[j];
-
-  pq->q[i] = b;
-  b->index = i;
-  pq->q[j] = a;
-  a->index = j;
-}
-
-static void bubble_up(nghttp3_pq *pq, size_t index) {
+void nghttp3_pq_sift_up(nghttp3_pq *pq, nghttp3_pq_entry *item) {
+  nghttp3_pq_entry **q = pq->q;
+  nghttp3_pq_less less = pq->less;
+  size_t index = item->index;
   size_t parent;
 
   while (index) {
     parent = (index - 1) / 2;
-    if (!pq->less(pq->q[index], pq->q[parent])) {
-      return;
+    if (!less(item, q[parent])) {
+      break;
     }
 
-    swap(pq, parent, index);
+    q[index] = q[parent];
+    q[index]->index = index;
     index = parent;
   }
+
+  q[index] = item;
+  item->index = index;
+}
+
+void nghttp3_pq_sift_down(nghttp3_pq *pq, nghttp3_pq_entry *item) {
+  nghttp3_pq_entry **q = pq->q;
+  nghttp3_pq_less less = pq->less;
+  size_t index = item->index;
+  size_t length = pq->length;
+  size_t child;
+
+  for (; index < length / 2;) {
+    child = index * 2 + 1;
+    if (child + 1 < length && less(q[child + 1], q[child])) {
+      ++child;
+    }
+
+    if (!less(q[child], item)) {
+      break;
+    }
+
+    q[index] = q[child];
+    q[index]->index = index;
+    index = child;
+  }
+
+  q[index] = item;
+  item->index = index;
 }
 
 int nghttp3_pq_push(nghttp3_pq *pq, nghttp3_pq_entry *item) {
@@ -88,10 +110,9 @@ int nghttp3_pq_push(nghttp3_pq *pq, nghttp3_pq_entry *item) {
     pq->q = nq;
   }
 
-  pq->q[pq->length] = item;
   item->index = pq->length;
   ++pq->length;
-  bubble_up(pq, item->index);
+  nghttp3_pq_sift_up(pq, item);
 
   return 0;
 }
@@ -101,42 +122,24 @@ nghttp3_pq_entry *nghttp3_pq_top(const nghttp3_pq *pq) {
   return pq->q[0];
 }
 
-static void bubble_down(nghttp3_pq *pq, size_t index) {
-  size_t i, j, minindex;
-
-  for (;;) {
-    j = index * 2 + 1;
-    minindex = index;
-
-    for (i = 0; i < 2; ++i, ++j) {
-      if (j >= pq->length) {
-        break;
-      }
-
-      if (pq->less(pq->q[j], pq->q[minindex])) {
-        minindex = j;
-      }
-    }
-
-    if (minindex == index) {
-      return;
-    }
-
-    swap(pq, index, minindex);
-    index = minindex;
-  }
-}
-
 void nghttp3_pq_pop(nghttp3_pq *pq) {
+  nghttp3_pq_entry *item;
+
   assert(pq->length);
 
-  pq->q[0] = pq->q[pq->length - 1];
-  pq->q[0]->index = 0;
-  --pq->length;
-  bubble_down(pq, 0);
+  if (--pq->length == 0) {
+    return;
+  }
+
+  item = pq->q[pq->length];
+  item->index = 0;
+
+  nghttp3_pq_sift_down(pq, item);
 }
 
 void nghttp3_pq_remove(nghttp3_pq *pq, nghttp3_pq_entry *item) {
+  nghttp3_pq_entry *last;
+
   assert(pq->q[item->index] == item);
 
   if (item->index == 0) {
@@ -144,19 +147,19 @@ void nghttp3_pq_remove(nghttp3_pq *pq, nghttp3_pq_entry *item) {
     return;
   }
 
-  if (item->index == pq->length - 1) {
-    --pq->length;
+  --pq->length;
+
+  if (item->index == pq->length) {
     return;
   }
 
-  pq->q[item->index] = pq->q[pq->length - 1];
-  pq->q[item->index]->index = item->index;
-  --pq->length;
+  last = pq->q[pq->length];
+  last->index = item->index;
 
-  if (pq->less(item, pq->q[item->index])) {
-    bubble_down(pq, item->index);
+  if (pq->less(item, last)) {
+    nghttp3_pq_sift_down(pq, last);
   } else {
-    bubble_up(pq, item->index);
+    nghttp3_pq_sift_up(pq, last);
   }
 }
 

@@ -41,19 +41,23 @@ void nghttp3_tnode_init(nghttp3_tnode *tnode, int64_t id) {
 
 void nghttp3_tnode_free(nghttp3_tnode *tnode) { (void)tnode; }
 
-static void tnode_unschedule(nghttp3_tnode *tnode, nghttp3_pq *pq) {
+static void tnode_unschedule(nghttp3_tnode *tnode, nghttp3_sched *sched) {
   assert(tnode->pe.index != NGHTTP3_PQ_BAD_INDEX);
 
-  nghttp3_pq_remove(pq, &tnode->pe);
+  nghttp3_pq_remove(&sched->spq, &tnode->pe);
   tnode->pe.index = NGHTTP3_PQ_BAD_INDEX;
+
+  if (nghttp3_pq_empty(&sched->spq)) {
+    sched->max_cycle = 0;
+  }
 }
 
-void nghttp3_tnode_unschedule(nghttp3_tnode *tnode, nghttp3_pq *pq) {
+void nghttp3_tnode_unschedule(nghttp3_tnode *tnode, nghttp3_sched *sched) {
   if (tnode->pe.index == NGHTTP3_PQ_BAD_INDEX) {
     return;
   }
 
-  tnode_unschedule(tnode, pq);
+  tnode_unschedule(tnode, sched);
 }
 
 static uint64_t pq_get_first_cycle(const nghttp3_pq *pq) {
@@ -67,27 +71,44 @@ static uint64_t pq_get_first_cycle(const nghttp3_pq *pq) {
   return top->cycle;
 }
 
-int nghttp3_tnode_schedule(nghttp3_tnode *tnode, nghttp3_pq *pq,
+static void sched_update_max_cycle(nghttp3_sched *sched, uint64_t cycle) {
+  if (cycle - sched->max_cycle <= NGHTTP3_TNODE_MAX_CYCLE_GAP) {
+    sched->max_cycle = cycle;
+  }
+}
+
+int nghttp3_tnode_schedule(nghttp3_tnode *tnode, nghttp3_sched *sched,
                            uint64_t nwrite) {
-  uint64_t penalty = nwrite / NGHTTP3_STREAM_MIN_WRITELEN;
+  nghttp3_pq *pq = &sched->spq;
+  uint64_t penalty = nghttp3_min(nwrite / NGHTTP3_STREAM_MIN_WRITELEN,
+                                 NGHTTP3_TNODE_MAX_CYCLE_GAP);
 
   if (tnode->pe.index == NGHTTP3_PQ_BAD_INDEX) {
-    tnode->cycle =
-      pq_get_first_cycle(pq) +
-      ((nwrite == 0 || !tnode->pri.inc) ? 0 : nghttp3_max(1, penalty));
-  } else if (nwrite > 0) {
-    if (!tnode->pri.inc || nghttp3_pq_size(pq) == 1) {
-      return 0;
+    if (!tnode->pri.inc) {
+      tnode->cycle = pq_get_first_cycle(pq);
+    } else {
+      if (nwrite) {
+        sched_update_max_cycle(sched, pq_get_first_cycle(pq) +
+                                        nghttp3_max(1, penalty));
+      }
+
+      tnode->cycle = sched->max_cycle;
     }
 
-    nghttp3_pq_remove(pq, &tnode->pe);
-    tnode->pe.index = NGHTTP3_PQ_BAD_INDEX;
-    tnode->cycle += nghttp3_max(1, penalty);
-  } else {
+    return nghttp3_pq_push(pq, &tnode->pe);
+  }
+
+  if (nwrite == 0 || !tnode->pri.inc || nghttp3_pq_size(pq) == 1) {
     return 0;
   }
 
-  return nghttp3_pq_push(pq, &tnode->pe);
+  tnode->cycle += nghttp3_max(1, penalty);
+
+  sched_update_max_cycle(sched, tnode->cycle);
+
+  nghttp3_pq_sift_down(pq, &tnode->pe);
+
+  return 0;
 }
 
 int nghttp3_tnode_is_scheduled(const nghttp3_tnode *tnode) {

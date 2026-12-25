@@ -184,8 +184,8 @@ void nghttp3_ksl_free(nghttp3_ksl *ksl);
 
 /*
  * nghttp3_ksl_insert inserts |key| with its associated |data|.  On
- * successful insertion, the iterator points to the inserted node is
- * stored in |*it| if |it| is not NULL.
+ * successful insertion, the iterator that points to the inserted node
+ * is stored in |*it| if |it| is not NULL.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
@@ -197,6 +197,23 @@ void nghttp3_ksl_free(nghttp3_ksl *ksl);
  */
 int nghttp3_ksl_insert(nghttp3_ksl *ksl, nghttp3_ksl_it *it,
                        const nghttp3_ksl_key *key, void *data);
+
+/*
+ * nghttp3_ksl_insert_front inserts |key| with its associated |data|.
+ * It assumes that |key| must sort strictly before the current first
+ * key.  On successful insertion, the iterator that points to the
+ * inserted node is stored in |*it| if |it| is not NULL.
+ *
+ * This function returns 0 if it succeeds, or one of the following
+ * negative error codes:
+ *
+ * NGHTTP3_ERR_NOMEM
+ *     Out of memory.
+ * NGHTTP3_ERR_INVALID_ARGUMENT
+ *     |key| already exists.
+ */
+int nghttp3_ksl_insert_front(nghttp3_ksl *ksl, nghttp3_ksl_it *it,
+                             const nghttp3_ksl_key *key, void *data);
 
 /*
  * nghttp3_ksl_remove removes the |key| from |ksl|.
@@ -252,6 +269,15 @@ nghttp3_ksl_it nghttp3_ksl_lower_bound_search(const nghttp3_ksl *ksl,
  */
 void nghttp3_ksl_update_key(nghttp3_ksl *ksl, const nghttp3_ksl_key *old_key,
                             const nghttp3_ksl_key *new_key);
+
+/*
+ * nghttp3_ksl_update_key_hint replaces the key of nodes which has
+ * nghttp3_ksl_it_key(|hint|) with |new_key|.  |hint| must not be
+ * NULL.  |new_key| must be strictly greater than the previous node
+ * and strictly smaller than the next node.
+ */
+void nghttp3_ksl_update_key_hint(nghttp3_ksl *ksl, const nghttp3_ksl_it *hint,
+                                 const nghttp3_ksl_key *new_key);
 
 /*
  * nghttp3_ksl_begin returns the iterator which points to the first
