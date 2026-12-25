@@ -26,6 +26,7 @@ export interface BufferBinding {
   rapidHash(input: string | ArrayBufferView | ArrayBuffer | SharedArrayBuffer, seed: bigint): bigint;
   sipHash13(input: string | ArrayBufferView | ArrayBuffer | SharedArrayBuffer, key: ArrayBufferView | ArrayBuffer | SharedArrayBuffer): bigint;
   sipHash24(input: string | ArrayBufferView | ArrayBuffer | SharedArrayBuffer, key: ArrayBufferView | ArrayBuffer | SharedArrayBuffer): bigint;
+  stringLengthUtf8(input: ArrayBufferView | ArrayBuffer | SharedArrayBuffer): number;
 
   mask(source: ArrayBufferView, destination: ArrayBufferView, offset: number, length: number, mask: number): boolean;
 
