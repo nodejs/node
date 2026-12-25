@@ -21,6 +21,7 @@ const experimentalBuiltins = [
   ['collections/sketch', '--experimental-collections', true],
   ['collections/sortedmap', '--experimental-collections', true],
   ['collections/trie', '--experimental-collections', true],
+  ['collections/weak', '--experimental-collections', true],
   ['dtls', '--experimental-dtls', common.hasDtls],
   ['formats/json5', '--experimental-json5', true],
   ['formats/jsonc', '--experimental-jsonc', true],
