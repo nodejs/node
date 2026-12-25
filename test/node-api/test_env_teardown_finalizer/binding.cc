@@ -2,7 +2,8 @@
 #include <v8.h>
 
 #include <cstdio>
-#include <cstdlib>
+
+#include "../../js-native-api/common.h"
 
 // Regression test for https://github.com/nodejs/node/issues/68402.
 //
@@ -13,29 +14,22 @@
 // the last reference, and it must not touch the napi_env after releasing it.
 //
 // JavaScript can not run during the teardown, so the garbage collection is
-// requested through the V8 API.
-
-#define CHECK(expr)                                                            \
-  do {                                                                         \
-    if (!(expr)) {                                                             \
-      fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #expr); \
-      abort();                                                                 \
-    }                                                                          \
-  } while (0)
+// requested through the V8 API, and failures are reported by aborting.
 
 static napi_ref wrap_ref;
 static int wrap_data;
 static int instance_data;
 
 static void WrapFinalizer(napi_env env, void* data, void* hint) {
-  CHECK(data == &wrap_data);
+  NODE_API_BASIC_ASSERT_RETURN_VOID(data == &wrap_data, "Unexpected wrap data");
   printf("wrap finalizer\n");
-  CHECK(napi_delete_reference(env, wrap_ref) == napi_ok);
+  NODE_API_BASIC_CALL_RETURN_VOID(env, napi_delete_reference(env, wrap_ref));
 }
 
 // Called when the napi_env is deleted.
 static void InstanceDataFinalizer(napi_env env, void* data, void* hint) {
-  CHECK(data == &instance_data);
+  NODE_API_BASIC_ASSERT_RETURN_VOID(data == &instance_data,
+                                    "Unexpected instance data");
   printf("instance data finalizer\n");
 }
 
@@ -46,24 +40,28 @@ static void CleanupHook(void* arg) {
   printf("cleanup hook\n");
 
   // Make the wrapped object collectable, and collect it.
-  CHECK(napi_reference_unref(env, wrap_ref, nullptr) == napi_ok);
+  NODE_API_BASIC_CALL_RETURN_VOID(env,
+                                  napi_reference_unref(env, wrap_ref, nullptr));
   v8::Isolate::GetCurrent()->LowMemoryNotification();
 
   // The wrapped object must have been collected, which means that its
   // finalizer is now enqueued.
   napi_value value;
-  CHECK(napi_get_reference_value(env, wrap_ref, &value) == napi_ok);
-  CHECK(value == nullptr);
+  NODE_API_BASIC_CALL_RETURN_VOID(
+      env, napi_get_reference_value(env, wrap_ref, &value));
+  NODE_API_BASIC_ASSERT_RETURN_VOID(value == nullptr,
+                                    "The wrapped object was not collected");
 }
 
 NAPI_MODULE_INIT() {
   napi_value object;
-  CHECK(napi_create_object(env, &object) == napi_ok);
-  CHECK(napi_wrap(env, object, &wrap_data, WrapFinalizer, nullptr, nullptr) ==
-        napi_ok);
-  CHECK(napi_create_reference(env, object, 1, &wrap_ref) == napi_ok);
-  CHECK(napi_add_env_cleanup_hook(env, CleanupHook, env) == napi_ok);
-  CHECK(napi_set_instance_data(
-            env, &instance_data, InstanceDataFinalizer, nullptr) == napi_ok);
+  NODE_API_CALL(env, napi_create_object(env, &object));
+  NODE_API_CALL(
+      env, napi_wrap(env, object, &wrap_data, WrapFinalizer, nullptr, nullptr));
+  NODE_API_CALL(env, napi_create_reference(env, object, 1, &wrap_ref));
+  NODE_API_CALL(env, napi_add_env_cleanup_hook(env, CleanupHook, env));
+  NODE_API_CALL(env,
+                napi_set_instance_data(
+                    env, &instance_data, InstanceDataFinalizer, nullptr));
   return exports;
 }

@@ -5,20 +5,22 @@
 // The use-after-free is only detectable with a memory checker, e.g. ASan.
 
 const common = require('../../common');
-const assert = require('assert');
-const child_process = require('child_process');
 
 if (process.argv[2] === 'child') {
   require(`./build/${common.buildType}/binding`);
-} else {
-  const { stdout, stderr, status, signal } =
-    child_process.spawnSync(process.execPath, [__filename, 'child']);
-  assert.strictEqual(
-    status, 0,
-    `process exited with status(${status}) and signal(${signal}): ${stderr}`);
-  assert.deepStrictEqual(stdout.toString().trim().split(/\r?\n/), [
-    'cleanup hook',
-    'wrap finalizer',
-    'instance data finalizer',
-  ]);
+  return;
 }
+
+const assert = require('assert');
+const { spawnSyncAndAssert } = require('../../common/child_process');
+
+spawnSyncAndAssert(process.execPath, [__filename, 'child'], {
+  trim: true,
+  stdout(output) {
+    assert.deepStrictEqual(output.split(/\r?\n/), [
+      'cleanup hook',
+      'wrap finalizer',
+      'instance data finalizer',
+    ]);
+  },
+});
