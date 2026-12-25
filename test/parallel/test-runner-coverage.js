@@ -152,6 +152,25 @@ test('test tap coverage reporter', skipIfNoInspector, async (t) => {
     assert.strictEqual(result.status, 0);
     assert(!findCoverageFileForPid(result.pid));
   });
+
+  await t.test('coverage is reported with an empty NODE_V8_COVERAGE', (t) => {
+    const fixture = fixtures.path('test-runner', 'coverage.js');
+    const args = [
+      '--experimental-test-coverage',
+      '--test-coverage-exclude=!test/**',
+      '--test-reporter',
+      'tap',
+      fixture,
+    ];
+    const options = { env: { ...process.env, NODE_V8_COVERAGE: '' } };
+    const result = spawnSync(process.execPath, args, options);
+    const report = getTapCoverageFixtureReport();
+
+    assertIncludesReport(result, report);
+    assert.strictEqual(result.stderr.toString(), '');
+    assert.strictEqual(result.status, 0);
+    assert(!findCoverageFileForPid(result.pid));
+  });
 });
 
 test('test spec coverage reporter', skipIfNoInspector, async (t) => {
