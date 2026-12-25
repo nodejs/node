@@ -3,16 +3,22 @@ const common = require('../common');
 const assert = require('node:assert');
 const fs = require('node:fs');
 
+const statFsKeys = ['type', 'bsize', 'frsize', 'blocks', 'bfree', 'bavail', 'files', 'ffree'];
+
 function verifyStatFsObject(statfs, isBigint = false) {
   const valueType = isBigint ? 'bigint' : 'number';
 
-  [
-    'type', 'bsize', 'frsize', 'blocks', 'bfree', 'bavail', 'files', 'ffree',
-  ].forEach((k) => {
+  statFsKeys.forEach((k) => {
     assert.ok(Object.hasOwn(statfs, k));
     assert.strictEqual(typeof statfs[k], valueType,
                        `${k} should be a ${valueType}`);
   });
+
+  assert.strictEqual(Object.hasOwn(statfs, 'toJSON'), false);
+  assert.strictEqual(
+    JSON.stringify(statfs),
+    '{' + statFsKeys.map((k) => `"${k}":${statfs[k]}`).join(',') + '}',
+  );
 }
 
 fs.statfs(__filename, common.mustSucceed(function(stats) {
