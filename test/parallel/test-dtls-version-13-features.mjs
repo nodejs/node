@@ -197,7 +197,7 @@ for (const versions of [V13, V12]) {
   const first = connect(HOST, endpoint.address.port, {
     rejectUnauthorized: false, ...versions,
   });
-  // OpenSSL's server sends two tickets under DTLS 1.3 by default.
+  // A server sends two tickets under DTLS 1.3.
   const expected = versions === V13 ? 2 : 1;
   const tickets = [];
   const allTickets = Promise.withResolvers();
