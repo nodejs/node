@@ -611,28 +611,27 @@ import { Buffer } from 'node:buffer';
 
 class Source {
   type = 'bytes';
+  // Also provide a `byobRequest` when the stream is read by a default reader.
   autoAllocateChunkSize = 1024;
 
-  async start(controller) {
+  async start() {
     this.file = await open(new URL(import.meta.url));
-    this.controller = controller;
   }
 
   async pull(controller) {
-    const view = controller.byobRequest?.view;
-    const {
-      bytesRead,
-    } = await this.file.read({
-      buffer: view,
-      offset: view.byteOffset,
-      length: view.byteLength,
-    });
+    const { view } = controller.byobRequest;
+    const { bytesRead } = await this.file.read({ buffer: view });
 
     if (bytesRead === 0) {
       await this.file.close();
-      this.controller.close();
+      controller.close();
     }
+    // After `controller.close()`, `respond(0)` completes the pending read.
     controller.byobRequest.respond(bytesRead);
+  }
+
+  async cancel() {
+    await this.file.close();
   }
 }
 
@@ -642,18 +641,17 @@ async function read(stream) {
   const reader = stream.getReader({ mode: 'byob' });
 
   const chunks = [];
-  let result;
-  do {
-    result = await reader.read(Buffer.alloc(100));
-    if (result.value !== undefined)
-      chunks.push(Buffer.from(result.value));
-  } while (!result.done);
+  while (true) {
+    const { value, done } = await reader.read(new Uint8Array(100));
+    if (done) break;
+    chunks.push(value);
+  }
 
   return Buffer.concat(chunks);
 }
 
 const data = await read(stream);
-console.log(Buffer.from(data).toString());
+console.log(data.toString());
 ```
 
 #### `new ReadableStreamBYOBReader(stream)`
@@ -694,6 +692,9 @@ added: v16.5.0
 <!-- YAML
 added: v16.5.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Passing a `Buffer` now produces a `Uint8Array`.
   - version:
     - v21.7.0
     - v20.17.0
@@ -708,23 +709,26 @@ changes:
     When not set, the promise fulfills when at least one element
     is available.
 * Returns: A promise fulfilled with an object:
-  * `value` {TypedArray|DataView}
+  * `value` {TypedArray|DataView|undefined} `undefined` if the stream has been
+    canceled.
   * `done` {boolean}
 
 Requests the next chunk of data from the underlying {ReadableStream}
 and returns a promise that is fulfilled with the data once it is
 available.
 
-Do not pass a pooled {Buffer} object instance in to this method.
-Pooled `Buffer` objects are created using `Buffer.allocUnsafe()`,
-or `Buffer.from()`, or are often returned by various `node:fs` module
-callbacks. These types of `Buffer`s use a shared underlying
-{ArrayBuffer} object that contains all of the data from all of
-the pooled `Buffer` instances. When a `Buffer`, {TypedArray},
-or {DataView} is passed in to `readableStreamBYOBReader.read()`,
-the view's underlying `ArrayBuffer` is _detached_, invalidating
-all existing views that may exist on that `ArrayBuffer`. This
-can have disastrous consequences for your application.
+The `value` is a new view of the same built-in type as `view`. If `view` is an
+instance of a subclass, such as {Buffer}, `value` is an instance of the
+built-in class it extends, such as {Uint8Array}.
+
+Calling this method immediately _detaches_ the whole {ArrayBuffer} underlying
+`view`, invalidating all existing views on that `ArrayBuffer`, and not only the
+one passed in. To reuse the memory for another read, create a new view on
+`value.buffer`.
+
+Pooled `Buffer` objects, such as those created using `Buffer.allocUnsafe()`,
+cannot be passed to this method, because the `ArrayBuffer` they share cannot be
+detached. The returned promise is rejected with a {TypeError} in that case.
 
 #### `readableStreamBYOBReader.releaseLock()`
 
@@ -804,7 +808,11 @@ the internal state and management of the stream's queue. The
 added: v16.5.0
 -->
 
-* Type: {ReadableStreamBYOBRequest}
+* Type: {ReadableStreamBYOBRequest|null}
+
+The current request to fill a view, or `null` if there is none. There is no
+request when, for example, the stream is read using a
+{ReadableStreamDefaultReader} and `autoAllocateChunkSize` is not set.
 
 #### `readableByteStreamController.close()`
 
@@ -813,6 +821,10 @@ added: v16.5.0
 -->
 
 Closes the {ReadableStream} to which this controller is associated.
+
+If a `readableStreamBYOBReader.read()` is pending, it is only completed once
+`readableByteStreamController.byobRequest.respond(0)` is called after closing
+the stream.
 
 #### `readableByteStreamController.desiredSize`
 
@@ -835,6 +847,12 @@ added: v16.5.0
 
 Appends a new chunk of data to the {ReadableStream}'s queue.
 
+Calling this method _detaches_ the whole {ArrayBuffer} underlying `chunk`,
+invalidating all existing views on that `ArrayBuffer`. Pooled `Buffer` objects,
+such as those created using `Buffer.allocUnsafe()` or `Buffer.from()`, share an
+`ArrayBuffer` that cannot be detached, so passing one throws a {TypeError}. Pass
+a copy, such as `new Uint8Array(chunk)`, instead.
+
 #### `readableByteStreamController.error([error])`
 
 <!-- YAML
@@ -856,11 +874,12 @@ changes:
 -->
 
 When using `ReadableByteStreamController` in byte-oriented
-streams, and when using the `ReadableStreamBYOBReader`,
+streams, and when using the `ReadableStreamBYOBReader` or
+setting `autoAllocateChunkSize`,
 the `readableByteStreamController.byobRequest` property
 provides access to a `ReadableStreamBYOBRequest` instance
 that represents the current read request. The object
-is used to gain access to the `ArrayBuffer`/`TypedArray`
+is used to gain access to a view of the memory
 that has been provided for the read request to fill,
 and provides methods for signaling that the data has
 been provided.
@@ -885,7 +904,14 @@ added: v16.5.0
 * `view` {Buffer|TypedArray|DataView}
 
 Signals that the request has been fulfilled with bytes written
-to a new `Buffer`, `TypedArray`, or `DataView`.
+to `view` instead of `readableStreamBYOBRequest.view`. This is useful when the
+`ArrayBuffer` underlying `readableStreamBYOBRequest.view` has been transferred,
+for example to a worker and back.
+
+The new `view` must have the same `byteOffset` as
+`readableStreamBYOBRequest.view`, must not be longer than it, and its underlying
+`ArrayBuffer` must have the same `byteLength`. Otherwise, a {RangeError} is
+thrown.
 
 #### `readableStreamBYOBRequest.view`
 
@@ -893,7 +919,10 @@ to a new `Buffer`, `TypedArray`, or `DataView`.
 added: v16.5.0
 -->
 
-* Type: {Buffer|TypedArray|DataView}
+* Type: {Uint8Array|null}
+
+The view to write the data to, or `null` if the request is no longer valid, for
+example because it has already been responded to.
 
 ### Class: `WritableStream`
 
