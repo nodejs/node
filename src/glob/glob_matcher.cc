@@ -366,7 +366,6 @@ bool TestSegmentImpl(const SegmentProgram& p, std::basic_string_view<Char> f) {
     case SegmentProgram::Tier::kEmpty:
       return f.empty();
     case SegmentProgram::Tier::kLiteral:
-      if (p.nocase) return EqualsFolded(f, p.literal);
       return Equals(f, p.literal);
     case SegmentProgram::Tier::kStar:
       // starTest / starTestDot
@@ -410,6 +409,7 @@ bool TestPartImpl(const PartMatcher& part, std::basic_string_view<Char> f) {
     case PartMatcher::Kind::kGlobstar:
       return false;  // handled structurally by the path matcher
     case PartMatcher::Kind::kLiteral:
+      if (part.nocase) return EqualsFolded(f, part.literal);
       return Equals(f, part.literal);
     case PartMatcher::Kind::kProgram:
       return TestSegmentImpl(part.program, f);

@@ -1011,3 +1011,15 @@ describe('glob - exclude case-insensitive consistency', skipCaseTests, function(
     assert.deepStrictEqual(actual, []);
   });
 });
+
+describe('glob - literal segments after a globstar', skipCaseTests, function() {
+  test('match case-insensitively', async () => {
+    const cwd = tmpdir.resolve('literal-case');
+    mkdirSync(join(cwd, 'a', 'FOO'), { recursive: true });
+    const expected = [join('a', 'FOO')];
+    assert.deepStrictEqual(globSync('**/foo', { cwd }), expected);
+    const actual = [];
+    for await (const entry of asyncGlob('**/foo', { cwd })) actual.push(entry);
+    assert.deepStrictEqual(actual, expected);
+  });
+});

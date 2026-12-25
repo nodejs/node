@@ -853,10 +853,6 @@ SegmentProgram LowerSegment(SegmentNode* root,
   if (!lowering.magic()) {
     program.tier = SegmentProgram::Tier::kLiteral;
     program.literal = lowering.literal_value();
-    // minimatch keeps a non-magic segment a plain string unless nocase applies
-    // to literals too, in which case it becomes /^text$/i (never 'u': only
-    // classes set the flag, and those are magic).
-    program.nocase = flags.nocase && !flags.nocase_magic_only;
     program.nodes.clear();
     program.start_no_dot = false;
     program.start_no_traversal = false;
@@ -893,6 +889,7 @@ CompiledPattern CompileProgram(ParsedPattern&& parsed,
     for (PathPart& part : row.parts) {
       PartMatcher m;
       m.source = part.source;
+      m.nocase = flags.nocase;
       if (part.kind == PathPart::Kind::kGlobstar) {
         m.kind = PartMatcher::Kind::kGlobstar;
         crow.has_globstar = true;
@@ -906,10 +903,7 @@ CompiledPattern CompileProgram(ParsedPattern&& parsed,
           out.error = CompileError::kInvalidRegExp;
           return out;
         }
-        if (m.program.tier == SegmentProgram::Tier::kLiteral &&
-            !m.program.nocase) {
-          // Fold to a plain literal part ('===' comparison); a case-folded
-          // literal stays a program so that TestPart() folds it.
+        if (m.program.tier == SegmentProgram::Tier::kLiteral) {
           m.kind = PartMatcher::Kind::kLiteral;
           m.literal = std::move(m.program.literal);
         } else if (m.program.tier == SegmentProgram::Tier::kEmpty) {
