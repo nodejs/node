@@ -2706,10 +2706,13 @@ size_t Environment::HeapProfileNearHeapLimitCallback(
     // Defer throwing to avoid interfering with V8's heap-limit handling.
     env->SetImmediate([filename = std::move(filename)](Environment* env) {
       HandleScope handle_scope(env->isolate());
-      // Keep the extra headroom until the deferred exception can be thrown.
-      env->isolate()->AutomaticallyRestoreInitialHeapLimit(0.95);
       permission::Permission::ThrowAccessDenied(
           env, permission::PermissionScope::kFileSystemWrite, filename);
+    });
+    // A GC while handling the exception could restore the limit and abort
+    // the process. Native immediates resume after the exception is handled.
+    env->SetImmediate([](Environment* env) {
+      env->isolate()->AutomaticallyRestoreInitialHeapLimit(0.95);
     });
     return new_limit;
   }
