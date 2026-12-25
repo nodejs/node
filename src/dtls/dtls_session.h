@@ -315,12 +315,12 @@ class DTLSSession final : public AsyncWrap {
   std::string UsageLimitMessage(UsageLimit limit) const;
   v8::Local<v8::Object> UsageLimitException(UsageLimit limit) const;
 
-  // Whether a usage limit, or the point at which a client starts an
+  // Whether a usage limit, or the point at which this side starts an
   // automatic key update, has been reached.
   bool UsageLimitDue() const;
 
   // Act on the AEAD usage limits: start an automatic key update when a
-  // DTLS 1.3 client nears one, and fail the session when one is reached.
+  // DTLS 1.3 session nears one, and fail the session when one is reached.
   // False if the session failed and has been torn down.
   bool CheckUsageLimits();
 

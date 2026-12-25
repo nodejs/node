@@ -1182,10 +1182,7 @@ A DTLS 1.3 client keeps both directions well inside the limits:
 * Once it has protected half the confidentiality limit's records with one
   key, or received half that many under the server's key, or seen half the
   integrity limit's records fail authentication, it updates the keys in both
-  directions, as [`session.updateKey()`][] with `requestPeer` does. The
-  server does not start one by itself for the confidentiality limit, so that
-  the two sides do not both start one at the same point; the client watches
-  the server's direction for it.
+  directions, as [`session.updateKey()`][] with `requestPeer` does.
 * Data passed to [`session.send()`][] while the update is in progress is
   held as during any other key update. A burst held for that long is sent
   only up to the point at which the next update is due, and the rest after
@@ -1193,11 +1190,15 @@ A DTLS 1.3 client keeps both directions well inside the limits:
 * [`session.updateKey()`][] called while an automatic update is in progress
   completes with that update rather than throwing.
 
-A DTLS 1.3 server watches the one thing its client cannot: the records that
-fail authentication under the server's receiving keys, which are the
-client's sending keys. Once half the integrity limit's records have failed,
-it updates the keys in both directions, asking the client to update its
-own. That is the only key update a server starts by itself.
+A DTLS 1.3 server does the same, at different points:
+
+* Once it has protected three quarters of the confidentiality limit's records
+  with one key. A Node.js client has normally updated the keys by then,
+  having received half that many, so that the two sides do not both start an
+  update at the same point. A client of another implementation may not count
+  what it receives.
+* Once half the integrity limit's records have failed authentication under
+  the client's key, which only the server can see.
 
 A session that reaches a limit sends `close_notify`, so its peer sees the
 session close normally, and fails with an error reported to
@@ -1210,12 +1211,11 @@ session close normally, and fails with an error reported to
   `close_notify` is the last record the limit allows, so the session sends
   one record of data fewer than the limit. This is where a DTLS 1.2 session
   ends, as it cannot update its keys: at 2<sup>24.5</sup> records for
-  AES-GCM, about 24 million. An application expecting to send that much has to connect again
-  before then. A DTLS 1.3 server gets there only if its client has not
-  updated the keys in time and the server has not called
-  [`session.updateKey()`][]. A Node.js client starts an update after
-  receiving half that many records, so the server would have to send the
-  other half, millions of records, before the update could reach it.
+  AES-GCM, about 24 million. An application expecting to send that much has
+  to connect again before then. A DTLS 1.3 session gets there only if it
+  could not start an automatic update in the millions of records left to it,
+  because the peer had not acknowledged something sent earlier, such as a
+  session ticket, or because all of them were sent from inside one callback.
 
 A call to [`session.send()`][] made from inside a callback while the session
 is reading, once the limit has been reached and before the session has

@@ -1141,12 +1141,21 @@ namespace {
 std::atomic<uint64_t> test_confidentiality_limit{0};
 std::atomic<uint64_t> test_integrity_limit{0};
 
-// The point at which a DTLS 1.3 client starts an automatic key update: half
+// The point at which a DTLS 1.3 session starts an automatic key update: half
 // of a limit. A key update takes a round trip, or a few retransmissions on
 // a lossy path, and the other half leaves room for many of them however
 // fast records are sent.
 uint64_t AutomaticUpdatePoint(uint64_t limit) {
   return limit / 2 > 0 ? limit / 2 : 1;
+}
+
+// The point at which a DTLS 1.3 server starts one for the records it has
+// protected: three quarters of the limit. A Node.js client, having counted
+// them as it received them, has by then normally updated the server's keys,
+// so the two do not both start an update at the same point. The last quarter
+// is still millions of records.
+uint64_t ServerUpdatePoint(uint64_t limit) {
+  return limit - limit / 4;
 }
 }  // namespace
 
@@ -1246,8 +1255,6 @@ std::string DTLSSession::UsageLimitMessage(UsageLimit limit) const {
   std::string reason;
   if (SSL_version(ssl_.get()) != DTLS1_3_VERSION) {
     reason = "; DTLS 1.2 cannot update its keys";
-  } else if (is_server_) {
-    reason = "; the client did not update the keys in time";
   } else {
     reason = "; a key update did not complete in time";
   }
@@ -1269,17 +1276,21 @@ bool DTLSSession::UsageLimitDue() const {
   uint64_t integrity = integrity_limit_;
   uint64_t confidentiality = ConfidentialityCutoff();
   if (SSL_version(ssl_.get()) == DTLS1_3_VERSION) {
-    // A server's only automatic update is for the integrity limit on what
-    // it receives, which only it can see. The client updates the server's
-    // sending keys as well as its own, having counted what it received
-    // under them; were the server to update for the confidentiality limit
-    // too, the two would start at the same time and each do the other's
-    // work again. A server whose client has not updated in time, and that
-    // has not called updateKey(), fails at that limit.
+    // Each side watches the integrity limit on what it receives, which only
+    // it can see, and the confidentiality limit on what it sends. A client
+    // also counts what it receives towards the server's confidentiality
+    // limit, and updates the server's sending keys along with its own. The
+    // server acts later, for a client that does not do that or has not yet:
+    // were both to start at the same point, each would do the other's work
+    // again.
     if (integrity != 0) integrity = AutomaticUpdatePoint(integrity);
-    if (confidentiality != 0 && !is_server_) {
-      confidentiality = AutomaticUpdatePoint(confidentiality_limit_);
-      if (records_authenticated_ >= confidentiality) return true;
+    if (confidentiality != 0) {
+      if (is_server_) {
+        confidentiality = ServerUpdatePoint(confidentiality_limit_);
+      } else {
+        confidentiality = AutomaticUpdatePoint(confidentiality_limit_);
+        if (records_authenticated_ >= confidentiality) return true;
+      }
     }
   }
   return (integrity != 0 && CurrentRejections() >= integrity) ||
@@ -1294,13 +1305,12 @@ bool DTLSSession::CheckUsageLimits() {
   // RFC 9147 section 4.5.3: a session SHOULD NOT protect more records with
   // one key than the confidentiality limit allows, and SHOULD close the
   // connection once more records have failed authentication under one key
-  // than the integrity limit allows. A DTLS 1.3 client updates the keys long
-  // before either, and a server before the integrity limit, below; this is
-  // for a DTLS 1.2 session, which has no way to, for a DTLS 1.3 server whose
-  // client has not updated the keys in time, and for an update that has not
-  // completed in time. Either way the peer is told with a close_notify:
-  // the confidentiality limit counts as reached one record short of it, so
-  // the close_notify is the last record it allows.
+  // than the integrity limit allows. A DTLS 1.3 session updates the keys
+  // long before either, below; this is for a DTLS 1.2 session, which has no
+  // way to, and for an update that could not start or complete in time.
+  // Either way the peer is told with a close_notify: the confidentiality
+  // limit counts as reached one record short of it, so the close_notify is
+  // the last record it allows.
   if (UsageLimit limit = ReachedUsageLimit(); limit != UsageLimit::kNone) {
     closed_ = true;
     SSL_shutdown(ssl_.get());
@@ -1314,17 +1324,14 @@ bool DTLSSession::CheckUsageLimits() {
     return false;
   }
 
-  // A DTLS 1.3 client nearing a limit updates the keys in both directions:
+  // A DTLS 1.3 session nearing a limit updates the keys in both directions:
   // its own sending keys for the confidentiality limit on what it sends,
-  // and, with update_requested, the server's, which are the client's
-  // receiving keys and so carry both the confidentiality limit on what the
-  // server sends and the integrity limit on what the client receives. RFC
-  // 9147 section 4.5.3 asks for update_requested before the integrity limit
-  // for this reason. A server does the same nearing the integrity limit on
-  // what it receives, the client's sending keys, which only the server can
-  // see being attacked; see UsageLimitDue(). The update waits for one
-  // already in progress, and for the ACK of anything else this side has
-  // sent, such as a server's session tickets; it completes like one from
+  // and, with update_requested, the peer's, which are its own receiving keys
+  // and so carry the integrity limit on what it receives. RFC 9147 section
+  // 4.5.3 asks for update_requested before the integrity limit for this
+  // reason. See UsageLimitDue() for which side acts when. The update waits
+  // for one already in progress, and for the ACK of anything else this side
+  // has sent, such as a server's session tickets; it completes like one from
   // UpdateKey().
   if (SSL_version(ssl_.get()) == DTLS1_3_VERSION && UsageLimitDue() &&
       CanStartKeyUpdate()) {
