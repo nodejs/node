@@ -18,7 +18,6 @@
 #include <openssl/ssl.h>
 
 #include "dtls.h"
-#include "dtls_record.h"
 
 #include <deque>
 #include <string>
@@ -186,25 +185,6 @@ class DTLSSession final : public AsyncWrap {
   //   3. EncOut()   - read enc_out_ BIO -> send via endpoint UDP
   //   4. UpdateTimer() - schedule retransmit timer if needed
   void Cycle();
-  // Server, DTLS 1.3: while OpenSSL waits for the acknowledgement of the
-  // KeyUpdate this session answered the client's request with, the records
-  // of |data| without any KeyUpdate from the client. See the definition.
-  // False if |data| is to be used as it is.
-  bool DropPeerKeyUpdates(const uint8_t* data,
-                          size_t len,
-                          std::vector<uint8_t>* kept);
-  // Server, DTLS 1.3: OpenSSL waits for the ACK of a KeyUpdate it sent.
-  bool AwaitingKeyUpdateAck() const;
-  // Server: the client's KeyUpdate crossed one the server started, and the
-  // server cannot get past it; see DropPeerKeyUpdates(). Fails the session
-  // and returns true if so.
-  bool KeyUpdatesCrossed() const;
-  // Server, DTLS 1.3: session tickets that have not been acknowledged; see
-  // DropPeerKeyUpdates().
-  bool TicketsOutstanding() const;
-  bool FailCrossedKeyUpdates();
-  // Keep the client's traffic secret from a key log |line| that has one.
-  void NotePeerTrafficSecret(const char* line);
 
   // Run the first flight. Separate from creation because nothing a session
   // reports has anywhere to go until its JavaScript wrapper is in place: the
@@ -232,8 +212,7 @@ class DTLSSession final : public AsyncWrap {
 
   // OpenSSL message callback, installed on every session's SSL. Counts the
   // KeyUpdate messages sent and received and the records counted against
-  // the AEAD usage limits, and tracks the records written for the key
-  // update workarounds; nothing reaches JavaScript.
+  // the AEAD usage limits; nothing reaches JavaScript.
   static void SSLMsgCallback(int write_p,
                              int version,
                              int content_type,
@@ -305,28 +284,16 @@ class DTLSSession final : public AsyncWrap {
   // with the next application data record.
   void AnswerKeyUpdateRequest();
 
-  // Client only: once the server has answered an update_requested KeyUpdate,
-  // send one more KeyUpdate, without update_requested, so that the server's
-  // ACK of it shows that the server has left the state in which a KeyUpdate
-  // from the client is fatal. See UpdateKey().
-  void ConfirmPeerKeyUpdate();
-  // Start the KeyUpdate an UpdateKey() made while OpenSSL was busy left for
-  // later, once OpenSSL is done.
+  // Whether anything this side has sent -- the last flight of the handshake,
+  // or a KeyUpdate -- is still to be acknowledged.
+  bool HasUnacknowledgedFlight() const;
+
+  // Whether a KeyUpdate can be started now, or has to wait.
+  bool CanStartKeyUpdate() const;
+
+  // Start the KeyUpdate that an UpdateKey() could not start at once, once
+  // CanStartKeyUpdate().
   void StartDeferredKeyUpdate();
-
-  // Recover from OpenSSL dropping this session's unacknowledged KeyUpdate
-  // from its retransmission queue; see key_update_dropped_.
-  void RecoverDroppedKeyUpdate();
-
-  // Send the datagram that carried the dropped KeyUpdate again, on the
-  // schedule OpenSSL would have retransmitted it on. False if the session
-  // has given up and failed.
-  bool ResendKeyUpdate();
-
-  // Send one datagram from EncOut(), adding the ACK this session sent for
-  // the peer's latest KeyUpdate in front of it if it carries this session's
-  // own KeyUpdate. See anchor_.
-  void SendDatagram(const uint8_t* data, size_t len);
 
   // Set confidentiality_limit_ and integrity_limit_ for the negotiated
   // cipher once the handshake has completed.
@@ -407,78 +374,6 @@ class DTLSSession final : public AsyncWrap {
   // yet, or SSL_KEY_UPDATE_NONE; see StartDeferredKeyUpdate().
   int deferred_key_update_ = SSL_KEY_UPDATE_NONE;
   bool awaiting_peer_key_update_ = false;
-  // ConfirmPeerKeyUpdate() is owed.
-  bool confirm_due_ = false;
-
-  // DTLS 1.3 after the handshake: every record OpenSSL writes is reported
-  // to SSLMsgCallback() before it reaches enc_out_, in the order it reaches
-  // it, so EncOut() can tell which datagram carries which kind of record by
-  // matching each record header in a datagram against the next one queued
-  // here. The header bytes are the ones on the wire, sequence number
-  // encryption included.
-  struct OutRecord {
-    enum class Kind : uint8_t { kOther, kAck, kKeyUpdate };
-    uint8_t header[DTLS1_RT_HEADER_LENGTH];
-    size_t header_len;
-    uint64_t epoch;
-    Kind kind;
-  };
-  bool track_records_ = false;
-  std::deque<OutRecord> out_records_;
-  // The epoch this session's application records are written under, and the
-  // one its latest KeyUpdate went out under (one less, once it is sent).
-  // A retransmitted KeyUpdate is written under the epoch it was first sent
-  // in, whatever write_epoch_ is by then.
-  uint64_t write_epoch_ = 0;
-  uint64_t key_update_epoch_ = 0;
-
-  // The ACK this session sent for the peer's latest KeyUpdate, and the epoch
-  // it was written under. Every datagram carrying a KeyUpdate of this
-  // session's written under the same epoch has it added in front. An
-  // OpenSSL 4.1 server that is waiting for the ACK of its own KeyUpdate ends
-  // the session on any other handshake message, so a KeyUpdate that reached
-  // it ahead of the ACK -- the ACK lost, or overtaken -- would end the
-  // session; carried in the same datagram, ahead of the KeyUpdate, the ACK
-  // is always processed first. If the peer already has it, the copy is
-  // discarded as a replay. capture_anchor_ is set when a peer KeyUpdate has
-  // been processed and the ACK for it is still to be written.
-  bool capture_anchor_ = false;
-  std::vector<uint8_t> anchor_;
-  uint64_t anchor_epoch_ = 0;
-
-  // This session's latest KeyUpdate has been sent and the peer is not yet
-  // known to have it: no ACK listing a record of its epoch has arrived, nor
-  // (when it requested the peer's) the peer's answer.
-  bool key_update_unproven_ = false;
-  // The datagrams that last carried that KeyUpdate, as sent: the KeyUpdate's
-  // own last, preceded by anchor_datagrams_ if it had any.
-  std::vector<std::vector<uint8_t>> key_update_datagrams_;
-  // Datagrams that go out, each on its own, ahead of every datagram that
-  // carries this session's current KeyUpdate: those that carried a KeyUpdate
-  // OpenSSL dropped, when the current one was sent to recover it. Kept in
-  // separate datagrams because OpenSSL reads only DTLS1_RT_HEADER_LENGTH
-  // bytes of a record before discarding it for an epoch it does not know,
-  // so whatever follows such a record in the same datagram is misparsed and
-  // lost; a peer that already has an old KeyUpdate no longer knows its epoch
-  // once it has moved two past it. Records of one epoch can share a
-  // datagram, which is how anchor_ travels with the KeyUpdate.
-  std::vector<std::vector<uint8_t>> anchor_datagrams_;
-  bool recovering_ = false;
-  // OpenSSL stops its retransmission timer whenever it finishes reading a
-  // new post-handshake message, and stopping it empties the retransmission
-  // queue (dtls1_stop_timer() in d1_lib.c, called from read_state_machine()
-  // in statem.c). A NewSessionTicket or KeyUpdate that arrives while this
-  // session's KeyUpdate awaits its ACK therefore stops OpenSSL resending the
-  // KeyUpdate, and stops it waiting for the ACK (openssl/openssl#32878). If
-  // the KeyUpdate was lost, the peer goes on reading the old epoch and
-  // discards everything this session sends after it. Set when that happens
-  // and the peer is not known to have the KeyUpdate.
-  bool key_update_dropped_ = false;
-  // ResendKeyUpdate()'s schedule: when it is next due (ms, uv_hrtime based,
-  // 0 for not at all), the interval after that, and how often it has run.
-  uint64_t resend_deadline_ = 0;
-  uint64_t resend_interval_ = 0;
-  int resend_count_ = 0;
 
   // AEAD usage limits (RFC 9147 section 4.5.3), from SetUsageLimits(); 0
   // for none. The confidentiality limit is on the records protected with one
@@ -522,18 +417,6 @@ class DTLSSession final : public AsyncWrap {
   // Delivered after the announcement if one was attached, and cleansed
   // either way.
   std::vector<std::string> early_keylog_;
-
-  // Server, DTLS 1.3: the client's current application traffic secret, from
-  // the key log, for DropPeerKeyUpdates().
-  DTLSRecordReader peer_records_;
-  // One more than sessionStats.retransmitCount when, while the server waited
-  // for the ACK of its KeyUpdate, an ACK arrived with the client's next
-  // keys; 0 if none has. See KeyUpdatesCrossed().
-  uint64_t crossing_mark_ = 0;
-  // One more than sessionStats.retransmitCount when the server first dropped
-  // a client KeyUpdate because its tickets were unacknowledged; 0 if it has
-  // not. KeyUpdates are let through once a retransmission has passed it.
-  uint64_t ticket_hold_mark_ = 0;
 
   v8::Global<v8::Value> pending_error_;
 
