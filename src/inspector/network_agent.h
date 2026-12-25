@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace node {
 namespace inspector {
@@ -98,10 +99,18 @@ class NetworkAgent : public protocol::Network::Backend {
 
   void webSocketCreated(v8::Local<v8::Context> context,
                         v8::Local<v8::Object> params);
+  void webSocketWillSendHandshakeRequest(v8::Local<v8::Context> context,
+                                         v8::Local<v8::Object> params);
   void webSocketClosed(v8::Local<v8::Context> context,
                        v8::Local<v8::Object> params);
   void webSocketHandshakeResponseReceived(v8::Local<v8::Context> context,
                                           v8::Local<v8::Object> params);
+  void webSocketFrameReceived(v8::Local<v8::Context> context,
+                              v8::Local<v8::Object> params);
+  void webSocketFrameSent(v8::Local<v8::Context> context,
+                          v8::Local<v8::Object> params);
+  void webSocketFrameError(v8::Local<v8::Context> context,
+                           v8::Local<v8::Object> params);
 
  private:
   std::unique_ptr<protocol::Network::Headers> createHeadersFromObject(
@@ -110,7 +119,11 @@ class NetworkAgent : public protocol::Network::Backend {
       v8::Local<v8::Context> context, v8::Local<v8::Object> request);
   std::unique_ptr<protocol::Network::Response> createResponseFromObject(
       v8::Local<v8::Context> context, v8::Local<v8::Object> response);
+  std::unique_ptr<protocol::Network::WebSocketRequest> createWebSocketRequest(
+      v8::Local<v8::Context> context, v8::Local<v8::Object> request);
   std::unique_ptr<protocol::Network::WebSocketResponse> createWebSocketResponse(
+      v8::Local<v8::Context> context, v8::Local<v8::Object> response);
+  std::unique_ptr<protocol::Network::WebSocketFrame> createWebSocketFrame(
       v8::Local<v8::Context> context, v8::Local<v8::Object> response);
 
   NetworkInspector* inspector_;
@@ -127,6 +140,7 @@ class NetworkAgent : public protocol::Network::Backend {
   // (XHRs, etc).
   size_t max_resource_buffer_size_ = 5 * 1024 * 1024;  // 5MB
   RequestsBuffer requests_;
+  std::unordered_set<protocol::String> active_websockets_;
 };
 
 }  // namespace inspector
