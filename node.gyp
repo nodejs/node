@@ -155,6 +155,7 @@
       'src/node_errors.cc',
       'src/node_external_reference.cc',
       'src/node_file.cc',
+      'src/node_file_lock.cc',
       'src/node_file_utils.cc',
       'src/node_hash.cc',
       'src/node_http_parser.cc',
