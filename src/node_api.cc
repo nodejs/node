@@ -80,6 +80,7 @@ node_napi_env__::node_napi_env__(v8::Local<v8::Context> context,
 void node_napi_env__::DeleteMe() {
   destructing = true;
   DrainFinalizerQueue();
+  DrainGCFinalizerQueue();
   napi_env__::DeleteMe();
 }
 
@@ -124,6 +125,46 @@ void node_napi_env__::DrainFinalizerQueue() {
     v8impl::RefTracker* ref_tracker = *pending_finalizers.begin();
     pending_finalizers.erase(ref_tracker);
     ref_tracker->Finalize();
+  }
+}
+
+void node_napi_env__::EnqueueFinalizerFromGC(v8impl::RefTracker* finalizer) {
+  // This may run on a GC worker thread, so touch only the locked queue, the
+  // atomic `refs`, and the thread-safe immediate queue.
+  {
+    node::Mutex::ScopedLock lock(gc_finalizer_mutex);
+    gc_pending_finalizers.push_back(finalizer);
+    if (gc_finalization_scheduled) return;
+    // Take a reference only while the env is alive. Once `refs` drops to zero,
+    // DeleteMe() finalizes the queued resources instead.
+    int current = refs.load();
+    do {
+      if (current == 0) return;
+    } while (!refs.compare_exchange_weak(current, current + 1));
+    gc_finalization_scheduled = true;
+  }
+  node_env()->SetImmediateThreadsafe([this](node::Environment* node_env) {
+    DrainGCFinalizerQueue();
+    Unref();
+  });
+}
+
+void node_napi_env__::DrainGCFinalizerQueue() {
+  // Finalizers can trigger GCs that queue more resources, so keep draining
+  // until the queue is empty.
+  while (true) {
+    std::vector<v8impl::RefTracker*> finalizers;
+    {
+      node::Mutex::ScopedLock lock(gc_finalizer_mutex);
+      if (gc_pending_finalizers.empty()) {
+        gc_finalization_scheduled = false;
+        return;
+      }
+      finalizers.swap(gc_pending_finalizers);
+    }
+    for (v8impl::RefTracker* finalizer : finalizers) {
+      finalizer->Finalize();
+    }
   }
 }
 
