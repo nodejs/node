@@ -4,13 +4,9 @@
 // integrity limit on what it receives.
 //
 // * One that crosses a KeyUpdate from the client completes, and so does the
-//   client's. OpenSSL 4.1.1, which DTLS 1.3 requires, moves to its new
-//   sending keys only once its KeyUpdate is acknowledged, so the client
-//   acknowledges the server's with keys the server can read. (OpenSSL 4.1.0
-//   moved to them at once, and the session could no longer read anything.)
-// * One whose ACK and answer are lost is not mistaken for that: the client
-//   resends its answering KeyUpdate behind a copy of its ACK, which the
-//   server can read.
+//   client's.
+// * One whose ACK and answer are lost completes by retransmission, and an
+//   updateKey() the client makes meanwhile starts after that.
 //
 // The relay forges records to bring the server to its update point.
 
@@ -43,9 +39,7 @@ const PAYLOAD = 200;
 const message = (n) => `${n}`.padEnd(PAYLOAD, '.');
 
 // The server's integrity limit for the test. It starts its update at half
-// of it, so setup() forges one record fewer than that. Until the server
-// notices the crossing it may reject up to the other half before failing at
-// the limit instead; under heavy load it has been seen to reject five.
+// of it, so setup() forges one record fewer than that.
 const LIMIT = 32;
 const FORGED = LIMIT / 2 - 1;
 
@@ -171,9 +165,8 @@ try {
 
   // Lost ACKs. The next message goes with a forged copy ahead of it, and
   // the server starts its update. The client's first two datagrams after
-  // that are lost: its ACK, and its answering KeyUpdate behind a copy of the
-  // ACK. Retransmission gets the update through, and the server does not
-  // take the losses for a crossing.
+  // that are lost: its ACK, and its answering KeyUpdate. Retransmission gets
+  // the update through.
   {
     const { client, server, relay, until, close } = await setup();
     server.onerror = mustCall(0);

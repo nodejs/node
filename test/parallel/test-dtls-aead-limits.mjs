@@ -164,7 +164,7 @@ function forge(msg) {
 
 // Wait until neither side has a key update in progress, and check that
 // every update was a complete one: the client's KeyUpdate requesting the
-// server's, the server's answer, and the client's extra KeyUpdate. An
+// server's, and the server's answer. An
 // updateKey() made while an automatic update is in progress completes with
 // it, and otherwise starts and completes one of the same kind.
 async function settleUpdates(client, server) {
@@ -173,7 +173,7 @@ async function settleUpdates(client, server) {
   assert.deepStrictEqual(
     [client.stats.keyUpdatesSent, client.stats.keyUpdatesReceived,
      server.stats.keyUpdatesReceived],
-    [2n * updates, updates, 2n * updates]);
+    [updates, updates, updates]);
   return updates;
 }
 
@@ -204,10 +204,9 @@ try {
   }
 
   // A DTLS 1.3 client that has protected half the confidentiality limit's
-  // records with one key updates its keys, requesting the server's, and
-  // sends the extra KeyUpdate that follows the server's answer. Data sent
-  // meanwhile is held and arrives in order. Sent all at once, more than the
-  // limit itself in all.
+  // records with one key updates its keys, requesting the server's. Data
+  // sent meanwhile is held and arrives in order. Sent all at once, more than
+  // the limit itself in all.
   {
     setAeadLimitsForTesting(64, 0);
     const { client, server, serverInbox, errors, done } = await pair(V13);
@@ -227,7 +226,8 @@ try {
   }
 
   // The client updates the keys when it has received half the limit's
-  // records under the server's, since the server cannot start an update.
+  // records under the server's, since the server does not start an
+  // update for that limit by itself.
   // The server sends a few at a time, as any server below the real limits
   // would: its client has half the limit, millions of records, to act in.
   {
@@ -258,7 +258,7 @@ try {
     assert.strictEqual(client.stats.keyUpdatesSent, 1n);
     await client.updateKey({ requestPeer: false });
     assert.deepStrictEqual([client.stats.keyUpdatesSent,
-                            client.stats.keyUpdatesReceived], [2n, 1n]);
+                            client.stats.keyUpdatesReceived], [1n, 1n]);
     assert.strictEqual(server.stats.keyUpdatesSent, 1n);
     client.send('after');
     await serverInbox.until(sent + 1);
@@ -491,11 +491,7 @@ try {
     // in progress when the twelfth message arrives, right behind its forged
     // copy, so settleUpdates() completes it rather than adding one.
     assert.strictEqual(await settleUpdates(client, server), 3n);
-    // The twelve forgeries, and for each update the copy of the server's
-    // ACK that travels in front of its answering KeyUpdate (see
-    // test-dtls-key-update), which the client already has from the ACK's
-    // own datagram and discards as a replay.
-    assert.strictEqual(client.stats.recordsRejected, 15n);
+    assert.strictEqual(client.stats.recordsRejected, 12n);
     await done();
   }
 } finally {
