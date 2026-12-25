@@ -1249,6 +1249,7 @@ $(PKG): release-only
 		--release-urlbase=$(RELEASE_URLBASE) \
 		$(CONFIG_FLAGS) $(BUILD_RELEASE_FLAGS)
 	$(MAKE) install V=$(V) DESTDIR=$(MACOSOUTDIR)/dist/node
+	$(MAKE) sbom SBOM_OUTPUT=$(MACOSOUTDIR)/installer/pkgbuild/node/scripts/node-$(FULLVERSION)-sbom.cdx.json
 	SIGN="$(CODESIGN_CERT)" PKGDIR="$(MACOSOUTDIR)/dist/node/usr/local" sh \
 		tools/osx-codesign.sh
 	mkdir -p $(MACOSOUTDIR)/dist/npm/usr/local/lib/node_modules
@@ -1262,7 +1263,9 @@ $(PKG): release-only
 	cp doc/osx_installer_logo.png $(MACOSOUTDIR)/installer/productbuild/Resources
 	pkgbuild --version $(FULLVERSION) \
 		--identifier org.nodejs.node.pkg \
-		--root $(MACOSOUTDIR)/dist/node $(MACOSOUTDIR)/pkgs/node-$(FULLVERSION).pkg
+		--root $(MACOSOUTDIR)/dist/node \
+		--scripts $(MACOSOUTDIR)/installer/pkgbuild/node/scripts \
+		$(MACOSOUTDIR)/pkgs/node-$(FULLVERSION).pkg
 	pkgbuild --version $(NPMVERSION) \
 		--identifier org.nodejs.npm.pkg \
 		--root $(MACOSOUTDIR)/dist/npm \
@@ -1472,6 +1475,7 @@ $(BINARYTAR): release-only
 	$(MAKE) install DESTDIR=$(BINARYNAME) V=$(V) PORTABLE=1
 	cp README.md $(BINARYNAME)
 	cp LICENSE $(BINARYNAME)
+	$(MAKE) sbom SBOM_OUTPUT=$(BINARYNAME)/node-$(FULLVERSION)-sbom.cdx.json
 ifeq ("$(wildcard $(CHANGELOG))","")
 	cp CHANGELOG.md $(BINARYNAME)
 else
