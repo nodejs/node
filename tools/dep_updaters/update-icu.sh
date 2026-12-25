@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update icu in the source tree to a specific version.
 # Pass `--update-keys` to update the local copy of the key files after verifying
 # the upstream file history.
@@ -14,6 +14,10 @@ TOOLS_DIR="$BASE_DIR/tools"
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
+ICU_VERSION_H="$DEPS_DIR/icu-small/source/common/unicode/uvernum.h"
+
+CURRENT_VERSION=$(sed -n 's/^#define U_ICU_VERSION "\(.*\)"/\1/p' "$ICU_VERSION_H")
+
 NEW_VERSION="$("$NODE" --input-type=module <<'EOF'
 const res = await fetch('https://api.github.com/repos/unicode-org/icu/releases/latest',
   process.env.GITHUB_TOKEN && {
@@ -27,10 +31,6 @@ console.log(tag_name.replace('release-', '').replace('-','.'));
 EOF
 )"
 
-ICU_VERSION_H="$DEPS_DIR/icu-small/source/common/unicode/uvernum.h"
-
-CURRENT_VERSION="$(grep "#define U_ICU_VERSION " "$ICU_VERSION_H" | cut -d'"' -f2)"
-
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "icu-small" "$NEW_VERSION" "$CURRENT_VERSION"
 
@@ -43,7 +43,7 @@ NEW_VERSION_TGZ_PATH="$WORKSPACE/$NEW_VERSION_TGZ"
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
@@ -70,18 +70,18 @@ gpgv --keyring "$KEYRING" "$NEW_VERSION_TGZ_PATH.asc" "$NEW_VERSION_TGZ_PATH"
 CHECKSUM=$(shasum -a 256 "$NEW_VERSION_TGZ_PATH" | cut -d ' ' -f1)
 echo "sha256: $CHECKSUM"
 
-./configure --with-intl=full-icu --with-icu-source="$NEW_VERSION_TGZ_PATH"
-
-"$TOOLS_DIR/icu/shrink-icu-src.py"
-
-rm -rf "$DEPS_DIR/icu"
+(
+  cd "$BASE_DIR"
+  ./configure --with-intl=full-icu --with-icu-source="$NEW_VERSION_TGZ_PATH"
+  "$TOOLS_DIR/icu/shrink-icu-src.py"
+)
 
 URL="$NEW_VERSION_TGZ_URL" SHA256="$CHECKSUM" "$NODE" -e '
   const { URL: url, SHA256: sha256 } = process.env;
   console.log(JSON.stringify([{ url, sha256 }], null, 2));
 ' > "$TOOLS_DIR/icu/current_ver.dep"
 
-rm -rf out "$DEPS_DIR/icu" "$DEPS_DIR/icu4c*"
+rm -rf "$BASE_DIR/out" "$DEPS_DIR/icu" "$DEPS_DIR/icu4c"*
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need

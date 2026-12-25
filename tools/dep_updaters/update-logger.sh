@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update logger in the source tree to the most recent version.
 # logger has no releases yet, so the latest commit on the main branch is used.
 
@@ -18,35 +18,33 @@ WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
 trap cleanup INT TERM EXIT
 
-cd "$WORKSPACE"
-
 echo "Fetching logger source archive..."
-LOGGER_TARBALL="archive-$NEW_VERSION.tar.gz"
-curl -sL -o "$LOGGER_TARBALL" "https://github.com/nodejs/logger/archive/$NEW_UPSTREAM_SHA1.tar.gz"
+LOGGER_TARBALL="$WORKSPACE/out.tgz"
+curl -fsSLo "$LOGGER_TARBALL" "https://github.com/nodejs/logger/archive/$NEW_UPSTREAM_SHA1.tar.gz"
 log_and_verify_sha256sum "logger" "$LOGGER_TARBALL"
-gzip -dc "$LOGGER_TARBALL" | tar xf -
-mv logger-* source
-rm "$LOGGER_TARBALL"
-
-# The ESM entry point is not needed: node:logger is loaded through the
-# CommonJS implementation and core provides the ESM facade.
-rm source/lib/logger.mjs
-
-echo "Comparing $NEW_VERSION with the current files"
 
 # The files that are vendored. Every file under lib/ must also be listed in
 # deps_files in node.gyp.
 LOGGER_FILES="LICENSE README.md package.json lib"
 
+(
+  set --
+  for p in $LOGGER_FILES; do
+    set -- "$@" "*/$p"
+  done
+  tar -xzf "$LOGGER_TARBALL" -C "$WORKSPACE" --wildcards --no-wildcards-match-slash --exclude='*/lib/logger.mjs' "$@"
+)
+STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+
 UP_TO_DATE=true
 for p in $LOGGER_FILES; do
-  if ! diff -r "$WORKSPACE/source/$p" "$DEPS_DIR/logger/$p" > /dev/null 2>&1; then
+  if ! diff -r "$STAGING_DIR/$p" "$DEPS_DIR/logger/$p" > /dev/null 2>&1; then
     UP_TO_DATE=false
   fi
 done
@@ -59,8 +57,7 @@ fi
 echo "Replacing existing logger"
 mkdir -p "$DEPS_DIR/logger"
 for p in $LOGGER_FILES; do
-  rm -rf "${DEPS_DIR:?}/logger/$p"
-  cp -R "$WORKSPACE/source/$p" "$DEPS_DIR/logger/$p"
+  replace_dir "$DEPS_DIR/logger/$p" "$STAGING_DIR/$p"
 done
 
 for f in $(cd "$DEPS_DIR/logger" && find lib -name '*.js' | sort); do

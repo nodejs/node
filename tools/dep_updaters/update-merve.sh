@@ -45,8 +45,8 @@ compare_dependency_version "merve" "$NEW_VERSION" "$CURRENT_VERSION"
 echo "Making temporary workspace..."
 
 WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
-MERVE_ZIP=$WORKSPACE/out.zip
-STAGING_DIR=$WORKSPACE/merve
+MERVE_ZIP="$WORKSPACE/out.zip"
+STAGING_DIR="$WORKSPACE/merve"
 
 cleanup () {
   EXIT_CODE=$?

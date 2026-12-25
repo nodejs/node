@@ -1,15 +1,18 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update OpenSSL in the source tree to a specific version
 # Based on https://github.com/nodejs/node/blob/main/doc/contributing/maintaining/maintaining-openssl.md
 
 cleanup() {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
 download() {
+  VERSION_H="$DEPS_DIR/openssl/config/archs/linux-x86_64/asm/include/openssl/opensslv.h"
+  CURRENT_VERSION=$(sed -n 's/^# *define OPENSSL_FULL_VERSION_STR "\(.*\)"/\1/p' "$VERSION_H")
+
   LATEST_TAG_NAME="$("$NODE" --input-type=module <<'EOF'
 const res = await fetch('https://api.github.com/repos/openssl/openssl/git/matching-refs/tags/openssl-4.1.');
 if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
@@ -36,8 +39,6 @@ EOF
     *quic1) NEW_VERSION_NO_RELEASE="${NEW_VERSION%1}" ;;
     *) NEW_VERSION_NO_RELEASE="$NEW_VERSION" ;;
   esac
-  VERSION_H="./deps/openssl/config/archs/linux-x86_64/asm/include/openssl/opensslv.h"
-  CURRENT_VERSION=$(grep "OPENSSL_FULL_VERSION_STR" $VERSION_H | sed -n "s/^.*VERSION_STR \"\(.*\)\"/\1/p")
   # This function exit with 0 if new version and current version are the same
   compare_dependency_version "openssl" "$NEW_VERSION_NO_RELEASE" "$CURRENT_VERSION"
 
@@ -45,22 +46,19 @@ EOF
 
   WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
-  cd "$WORKSPACE"
   echo "Fetching OpenSSL source archive..."
 
-  OPENSSL_TARBALL="openssl.tar.gz"
+  OPENSSL_TARBALL="$WORKSPACE/out.tgz"
 
-  curl -sL -o "$OPENSSL_TARBALL" "https://api.github.com/repos/openssl/openssl/tarball/$LATEST_TAG_NAME"
+  curl -fsSLo "$OPENSSL_TARBALL" "https://api.github.com/repos/openssl/openssl/tarball/$LATEST_TAG_NAME"
 
   log_and_verify_sha256sum "openssl" "$OPENSSL_TARBALL"
 
-  gzip -dc "$OPENSSL_TARBALL" | tar xf -
+  tar -C "$WORKSPACE" -xzf "$OPENSSL_TARBALL"
+  STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 
-  rm "$OPENSSL_TARBALL"
-  mv openssl-openssl-* openssl
   echo "Replacing existing OpenSSL..."
-  rm -rf "$DEPS_DIR/openssl/openssl"
-  mv "$WORKSPACE/openssl" "$DEPS_DIR/openssl/"
+  replace_dir "$DEPS_DIR/openssl/openssl" "$STAGING_DIR"
 
   echo "All done!"
   echo ""

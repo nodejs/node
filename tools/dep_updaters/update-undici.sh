@@ -7,14 +7,16 @@
 
 set -ex
 
-ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-DEPS_DIR="$ROOT/deps"
-[ -z "$NODE" ] && NODE="$ROOT/out/Release/node"
+BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
+DEPS_DIR="$BASE_DIR/deps"
+[ -z "$NODE" ] && NODE="$BASE_DIR/out/Release/node"
 [ -x "$NODE" ] || NODE=$(command -v node)
-NPM="$ROOT/deps/npm/bin/npm-cli.js"
+NPM="$BASE_DIR/deps/npm/bin/npm-cli.js"
 
 # shellcheck disable=SC1091
-. "$ROOT/tools/dep_updaters/utils.sh"
+. "$BASE_DIR/tools/dep_updaters/utils.sh"
+
+CURRENT_VERSION=$("$NODE" -p "require(process.argv[1]).version" "$DEPS_DIR/undici/src/package.json")
 
 NEW_VERSION="$("$NODE" --input-type=module <<'EOF'
 const res = await fetch('https://api.github.com/repos/nodejs/undici/releases/latest',
@@ -25,30 +27,26 @@ const res = await fetch('https://api.github.com/repos/nodejs/undici/releases/lat
   });
 if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
 const { tag_name } = await res.json();
-console.log(tag_name.replace('v', ''));
+console.log(tag_name.replace(/^v/, ''));
 EOF
 )"
-
-CURRENT_VERSION=$("$NODE" -p "require('$DEPS_DIR/undici/src/package.json').version")
-
-echo "$CURRENT_VERSION"
-echo "$NEW_VERSION"
 
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "undici" "$NEW_VERSION" "$CURRENT_VERSION"
 
-rm -rf deps/undici/src
-rm -f deps/undici/undici.js
+echo "Making temporary workspace..."
 
-TARBALL=$(mktemp 2> /dev/null || mktemp -t 'tmp')
+WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -e "$TARBALL" ] && rm "$TARBALL"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
 trap cleanup INT TERM EXIT
+
+TARBALL="$WORKSPACE/out.tgz"
 
 echo "Fetching UNDICI source archive..."
 curl -fsSLo "$TARBALL" "https://github.com/nodejs/undici/archive/refs/tags/v$NEW_VERSION.tar.gz"
@@ -56,11 +54,11 @@ curl -fsSLo "$TARBALL" "https://github.com/nodejs/undici/archive/refs/tags/v$NEW
 log_and_verify_sha256sum "undici" "$TARBALL"
 
 echo "Unzipping..."
-tar -xzf "$TARBALL" -C "$DEPS_DIR/undici"
-mv "$DEPS_DIR/undici"/undici-* "$DEPS_DIR/undici/src"
+tar -xzf "$TARBALL" -C "$WORKSPACE"
+STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 
 (
-  cd "$DEPS_DIR/undici/src"
+  cd "$STAGING_DIR"
 
   # remove components we don't need to keep in nodejs/deps
   rm -rf .husky || true
@@ -81,8 +79,10 @@ mv "$DEPS_DIR/undici"/undici-* "$DEPS_DIR/undici/src"
   "$NODE" "$NPM" prune --production
 )
 
+replace_dir "$DEPS_DIR/undici" "$STAGING_DIR"
+
 # update version information in src/undici_version.h
-cat > "$ROOT/src/undici_version.h" <<EOF
+cat > "$BASE_DIR/src/undici_version.h" <<EOF
 // This is an auto generated file, please do not edit.
 // Refer to tools/dep_updaters/update-undici.sh
 #ifndef SRC_UNDICI_VERSION_H_
@@ -90,9 +90,6 @@ cat > "$ROOT/src/undici_version.h" <<EOF
 #define UNDICI_VERSION "$NEW_VERSION"
 #endif  // SRC_UNDICI_VERSION_H_
 EOF
-
-mv "$DEPS_DIR/undici/src/undici-fetch.js" "$DEPS_DIR/undici/undici.js"
-cp "$DEPS_DIR/undici/src/LICENSE" "$DEPS_DIR/undici/LICENSE"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need

@@ -41,11 +41,11 @@ compare_dependency_version "sqlite" "$NEW_VERSION" "$CURRENT_VERSION"
 echo "Making temporary workspace"
 
 WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
-SQLITE_ZIP=$WORKSPACE/out.zip
+SQLITE_ZIP="$WORKSPACE/out.zip"
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-set -e
+set -ex
 # Shell script to update igname in the source tree to the most recent version.
 # igname has no releases yet, so the latest commit on the main branch is used.
 
@@ -18,21 +18,16 @@ WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
 trap cleanup INT TERM EXIT
 
-cd "$WORKSPACE"
-
 echo "Fetching igname source archive..."
-IGNAME_TARBALL="archive-$NEW_VERSION.tar.gz"
-curl -sL -o "$IGNAME_TARBALL" "https://github.com/jasnell/igname/archive/$NEW_UPSTREAM_SHA1.tar.gz"
+IGNAME_TARBALL="$WORKSPACE/out.tgz"
+curl -fsSLo "$IGNAME_TARBALL" "https://github.com/jasnell/igname/archive/$NEW_UPSTREAM_SHA1.tar.gz"
 log_and_verify_sha256sum "igname" "$IGNAME_TARBALL"
-gzip -dc "$IGNAME_TARBALL" | tar xf -
-mv igname-* source
-rm "$IGNAME_TARBALL"
 
 echo "Comparing $NEW_VERSION with the current files"
 
@@ -40,9 +35,18 @@ echo "Comparing $NEW_VERSION with the current files"
 # README.
 IGNAME_FILES="LICENSE README.md igname.gyp include"
 
+(
+  set --
+  for p in $IGNAME_FILES; do
+    set -- "$@" "*/$p"
+  done
+  tar -xzf "$IGNAME_TARBALL" -C "$WORKSPACE" --wildcards --no-wildcards-match-slash "$@"
+)
+STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+
 UP_TO_DATE=true
 for p in $IGNAME_FILES; do
-  if ! diff -r "$WORKSPACE/source/$p" "$DEPS_DIR/igname/$p" > /dev/null 2>&1; then
+  if ! diff -r "$STAGING_DIR/$p" "$DEPS_DIR/igname/$p" > /dev/null 2>&1; then
     UP_TO_DATE=false
   fi
 done
@@ -54,8 +58,7 @@ fi
 
 echo "Replacing existing igname (except GN build files)"
 for p in $IGNAME_FILES; do
-  rm -rf "$DEPS_DIR/igname/$p"
-  cp -R "$WORKSPACE/source/$p" "$DEPS_DIR/igname/$p"
+  replace_dir "$DEPS_DIR/igname/$p" "$STAGING_DIR/$p"
 done
 
 # Update the version number on maintaining-dependencies.md

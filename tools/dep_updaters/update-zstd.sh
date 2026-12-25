@@ -51,7 +51,7 @@ ZSTD_TARBALL="$WORKSPACE/out.tgz"
 
 cleanup () {
   EXIT_CODE=$?
-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+  rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
@@ -61,7 +61,7 @@ echo "Fetching zstd source archive"
 curl -fsSLo "$ZSTD_TARBALL" "$TARBALL_URL"
 log_and_verify_sha256sum "zstd" "$ZSTD_TARBALL" "$TARBALL_SHA256  $ZSTD_TARBALL"
 
-tar -C "$WORKSPACE" -xzf "$ZSTD_TARBALL" --wildcards '*/LICENSE' '*/lib'
+tar -C "$WORKSPACE" -xzf "$ZSTD_TARBALL" --wildcards --no-wildcards-match-slash '*/LICENSE' '*/lib'
 LOCAL_COPY=$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)
 for p in LICENSE lib; do
   rm -rf "$DEPS_DIR/zstd/$p"
