@@ -84,6 +84,7 @@ using v8::Number;
 using v8::Object;
 using v8::SharedArrayBuffer;
 using v8::String;
+using v8::TryCatch;
 using v8::Uint32;
 using v8::Uint8Array;
 using v8::Value;
@@ -2039,6 +2040,51 @@ void CreateUnsafeArrayBuffer(const FunctionCallbackInfo<Value>& args) {
   }
 }
 
+// Moves a byte range out of an ArrayBuffer that is discarded in the process:
+// the source is detached, and its memory is released right here instead of
+// when the garbage collector gets to it. Returns false, leaving both buffers
+// untouched, if the source cannot be detached.
+void CopyAndDetachArrayBuffer(const FunctionCallbackInfo<Value>& args) {
+  // args[0] == Destination ArrayBuffer
+  // args[1] == Destination ArrayBuffer Offset
+  // args[2] == Source ArrayBuffer
+  // args[3] == Source ArrayBuffer Offset
+  // args[4] == bytesToCopy
+
+  CHECK(args[0]->IsArrayBuffer());
+  CHECK(args[2]->IsArrayBuffer());
+
+  Local<ArrayBuffer> target = args[0].As<ArrayBuffer>();
+  const size_t target_start = CheckNumberToSize(args[1]);
+  Local<ArrayBuffer> source = args[2].As<ArrayBuffer>();
+  const size_t source_start = CheckNumberToSize(args[3]);
+  const size_t bytes_to_copy = CheckNumberToSize(args[4]);
+
+  CHECK_NE(target, source);
+  CHECK_LE(bytes_to_copy, target->ByteLength());
+  CHECK_LE(target_start, target->ByteLength() - bytes_to_copy);
+  CHECK_LE(bytes_to_copy, source->ByteLength());
+  CHECK_LE(source_start, source->ByteLength() - bytes_to_copy);
+
+  args.GetReturnValue().Set(false);
+  if (!source->IsDetachable()) return;
+
+  // Detach before copying, so that nothing has been written if it fails: the
+  // source may have a detach key, e.g. because it backs the Buffer pool.
+  std::shared_ptr<BackingStore> store = source->GetBackingStore();
+  {
+    TryCatch try_catch(args.GetIsolate());
+    if (source->Detach(Local<Value>()).IsNothing()) return;
+  }
+
+  if (bytes_to_copy > 0) {
+    memcpy(static_cast<char*>(target->Data()) + target_start,
+           static_cast<const char*>(store->Data()) + source_start,
+           bytes_to_copy);
+  }
+  args.GetReturnValue().Set(true);
+}
+
 // arrayBufferAlignedOffset(arrayBuffer, alignment)
 //
 // Returns the offset of the first byte of `arrayBuffer` that is located at a
@@ -2225,6 +2271,8 @@ void Initialize(Local<Object> target,
                 "copyArrayBuffer",
                 CopyArrayBuffer,
                 &fast_copy_array_buffer);
+  SetMethod(
+      context, target, "copyAndDetachArrayBuffer", CopyAndDetachArrayBuffer);
   SetMethodNoSideEffect(
       context, target, "createUnsafeArrayBuffer", CreateUnsafeArrayBuffer);
   SetMethodNoSideEffect(
@@ -2363,6 +2411,7 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(StringWrite<UTF8>);
 
   registry->Register(CopyArrayBuffer);
+  registry->Register(CopyAndDetachArrayBuffer);
   registry->Register(fast_copy_array_buffer);
   registry->Register(CreateUnsafeArrayBuffer);
   registry->Register(ArrayBufferAlignedOffset);
