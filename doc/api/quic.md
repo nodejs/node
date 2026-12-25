@@ -3865,6 +3865,27 @@ Controls how the client handles server certificate validation:
   continue. Use this mode for custom validation logic, certificate pinning, or
   intentionally accepting self-signed certificates.
 
+#### `sessionOptions.serverCertificateHashes` (client only)
+
+* Type: {Object\[]}
+
+An optional array of `{ algorithm, value }` objects for custom server
+certificate verification as defined in the
+[W3C WebTransport specification](https://www.w3.org/TR/webtransport/#certificate-hashes).
+This option should only be used for WebTransport connections:
+
+* `algorithm` {string} Case-insensitive hash algorithm identifier (`'sha-256'`,
+  `'sha-384'`, or `'sha-512'`; unknown algorithms are ignored).
+* `value` {ArrayBuffer|TypedArray|DataView|Buffer} Raw digest bytes of the
+  DER-encoded leaf certificate.
+
+When non-empty, standard CA chain and host name verification are replaced with
+custom verification requiring an X.509v3 leaf certificate whose validity period
+is at most 14 days, currently valid, uses a non-RSA/non-DSA public key, is not
+on the Node.js SPKI blocklist, and matches at least one configured hash (with no
+fallback to Web PKI). Cannot be combined with `verifyPeer: 'manual'` or
+`sessionTicket`. An empty array (`[]`) uses standard verification.
+
 #### `sessionOptions.servername` (client only)
 
 <!-- YAML

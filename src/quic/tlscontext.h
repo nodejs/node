@@ -304,6 +304,11 @@ class TLSContext final : public MemoryRetainer,
     // JavaScript option name "crl"
     std::vector<Store> crl;
 
+    // Optional W3C WebTransport server certificate hashes for client-side
+    // custom certificate verification.
+    // JavaScript option name "serverCertificateHashes"
+    crypto::ServerCertificateHashes server_certificate_hashes;
+
     // The port to advertise in ORIGIN frames for this hostname.
     // Defaults to 443 (the standard HTTPS port). Only relevant for
     // server-side SNI entries used with HTTP/3.
