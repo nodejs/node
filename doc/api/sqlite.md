@@ -180,6 +180,10 @@ console.log(query.get(3n));
 <!-- YAML
 added: v22.5.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68372
+    description: Emit a warning when an open database is closed on garbage
+                 collection.
   - version:
     - v24.0.0
     - v22.16.0
@@ -198,6 +202,14 @@ exposed by this class execute synchronously.
 `DatabaseSync` is a deprecated alias for `Database`, kept for backward
 compatibility with the class's previous name. See
 [DEP0210](deprecations.md#dep0210-sqlitedatabasesync).
+
+Close each database explicitly with [`database.close()`][] or a `using`
+declaration when it is no longer needed. Until it is closed, a connection holds
+its file locks, which can cause other connections to fail with `SQLITE_BUSY`.
+As a fallback, a database that is garbage collected while still open is closed
+automatically, and a warning with the code `SQLITE_DATABASE_GC_CLOSE` is
+emitted. The timing of garbage collection is not guaranteed. Databases that are
+still open when the process exits are closed without a warning.
 
 ### `new Database(path[, options])`
 
@@ -2210,6 +2222,7 @@ callback function to indicate what type of operation is being authorized.
 [`SQLITE_PREPARE_PERSISTENT`]: https://sqlite.org/c3ref/c_prepare_dont_log.html#sqlitepreparepersistent
 [`SQLTagStore`]: #class-sqltagstore
 [`database.applyChangeset()`]: #databaseapplychangesetchangeset-options
+[`database.close()`]: #databaseclose
 [`database.createTagStore()`]: #databasecreatetagstoremaxsize
 [`database.serialize()`]: #databaseserializedbname
 [`database.setAuthorizer()`]: #databasesetauthorizercallback
