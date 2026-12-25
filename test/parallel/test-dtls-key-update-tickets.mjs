@@ -1,12 +1,13 @@
 // Flags: --experimental-dtls --no-warnings
 
 // Test: a DTLS 1.3 client that updates its keys as soon as `opened` settles,
-// while one of the server's session tickets is lost, still gets both
-// tickets, and the update completes.
+// while the server's first session ticket is lost, still gets both tickets,
+// and the update completes.
 //
-// The client takes the server's handshake messages in order, so it cannot
-// read the second ticket, or with requestPeer the server's answering
-// KeyUpdate, before the server has resent the first. The server must
+// The client takes the server's handshake messages in order, so with
+// requestPeer it cannot read the server's answering KeyUpdate before the
+// server has resent the ticket, and the server does not send the second
+// ticket before the first has been acknowledged. The server must
 // therefore go on resending it after it has read the client's KeyUpdate.
 
 import { hasCrypto, skip, mustCall } from '../common/index.mjs';

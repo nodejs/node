@@ -416,8 +416,9 @@ for (const dropKeyUpdate of [false, true]) {
 
 // A client that updates its keys as soon as `opened` settles, before the
 // server's tickets have arrived, keeps resending a lost KeyUpdate while it
-// reads the tickets. The relay holds the server's tickets back and drops the
-// client's KeyUpdate, then lets the tickets through.
+// reads the first. The relay holds that ticket back and drops the client's
+// KeyUpdate, then lets the ticket through. The server sends the second once
+// the first has been acknowledged.
 for (const requestPeer of [false, true]) {
   const relay = dgram.createSocket('udp4');
   const back = dgram.createSocket('udp4');
@@ -428,7 +429,7 @@ for (const requestPeer of [false, true]) {
   // The client's Finished is its first datagram under the handshake keys
   // (a unified header with epoch bits 2). The server's next datagram is its
   // ACK, which completes the client's handshake; what follows it (the
-  // tickets) is held until the client's next datagram, its KeyUpdate, has
+  // first ticket) is held until the client's next datagram, its KeyUpdate, has
   // been dropped.
   let stage = 0;
   const held = [];
@@ -474,10 +475,10 @@ for (const requestPeer of [false, true]) {
   const errors = [];
   client.onerror = server.onerror = (error) => errors.push(error);
   await promise;
-  // The scenario happened: the KeyUpdate was dropped and both tickets were
-  // read while it was outstanding.
+  // The scenario happened: the KeyUpdate was dropped and the first ticket
+  // was read while it was outstanding.
   assert.strictEqual(stage, 4);
-  assert.strictEqual(held.length, 2);
+  assert.strictEqual(held.length, 1);
   await tickets.promise;
 
   client.send('after');

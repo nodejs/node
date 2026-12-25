@@ -1066,21 +1066,25 @@ over a lossy network can avoid this with `requestPeer: false`.
 ### Session tickets that overtake the end of the handshake
 
 A DTLS 1.3 server acknowledges the client's last handshake message and then
-sends its session tickets, by default two. If the network loses or reorders
-these so that the second ticket reaches the client before both the
-acknowledgement and the first ticket, an OpenSSL client sets the second
-ticket aside, discards it on completing the handshake, and acknowledges it
-all the same. The server therefore never sends it again, and the client
-waits for it before processing any later handshake message.
+sends its session tickets. A server that uses OpenSSL sends them all at once,
+by default two. If the network loses or reorders these so that the second
+ticket reaches the client before both the acknowledgement and the first
+ticket, an OpenSSL client sets the second ticket aside, discards it on
+completing the handshake, and acknowledges it all the same. The server
+therefore never sends it again, and the client waits for it before processing
+any later handshake message.
 
-The session stays usable until its keys are updated: application data is
+A Node.js server avoids this by sending its second ticket only once the
+client has acknowledged the first. A Node.js client can still encounter it
+with a server of another kind.
+
+Such a session stays usable until its keys are updated: application data is
 not affected, and the first ticket still arrives, so
-[`session.onsessionticket`][] is called once rather than twice. A client's
+[`session.onsessionticket`][] is called once rather than twice. The client's
 [`session.updateKey()`][] does not complete, though, unless `requestPeer` is
-`false`. A server that updates its keys, or is asked to by the client, holds
-its application data in both directions while it retransmits a KeyUpdate that
-the client never acknowledges, and fails with `DTLS retransmission timeout`
-after about eight minutes. That includes the automatic updates described
+`false`. A server that updates its keys, or is asked to by the client,
+retransmits a KeyUpdate that the client never acknowledges, and with OpenSSL
+sends no more application data. That includes the automatic updates described
 under [AEAD usage limits][]. An application that updates its keys can apply a
 time limit of its own to `updateKey()` and connect again.
 
@@ -1852,7 +1856,8 @@ added: v27.0.0-alpha.0.3.0
 Set on a client session to be told each time it has a session that a later
 connection can resume. Under DTLS 1.2 that is once, as the handshake
 completes. Under DTLS 1.3 it is once for each ticket the server sends after
-the handshake, which by default is two. Set it before awaiting
+the handshake. A Node.js server sends two, the second once the client has
+acknowledged the first, or one after a resumption. Set it before awaiting
 `session.opened`. Never called on a server session.
 
 ### `session[Symbol.asyncDispose]()`
