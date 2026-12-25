@@ -39,6 +39,11 @@ struct CompileCacheEntry {
   bool refreshed = false;
   bool persisted = false;
 
+  // The compiled script, kept until Persist() so that the code cache is
+  // produced after the module has run and includes lazily compiled functions.
+  v8::Global<v8::Function> pending_function;
+  v8::Global<v8::UnboundModuleScript> pending_module;
+
   // Copy the cache into a new store for V8 to consume. Caller takes
   // ownership.
   v8::ScriptCompiler::CachedData* CopyCache() const;
@@ -91,10 +96,11 @@ class CompileCacheHandler {
                                   const std::string& key_root = std::string());
 
   void Persist();
+  // Produce the code cache of every entry whose serialization was deferred.
+  void SerializePending();
   // Every entry holding a cache in the layout of a cache file, paired with
   // the name of the file Persist() would write it to.
-  std::vector<std::pair<std::string, std::vector<char>>> SerializeEntries()
-      const;
+  std::vector<std::pair<std::string, std::vector<char>>> SerializeEntries();
 
   CompileCacheEntry* GetOrInsert(v8::Local<v8::String> code,
                                  v8::Local<v8::String> filename,
@@ -124,6 +130,10 @@ class CompileCacheHandler {
   void MaybeSaveImpl(CompileCacheEntry* entry,
                      v8::Local<T> func_or_mod,
                      bool rejected);
+
+  template <typename T>
+  void DeferSave(CompileCacheEntry* entry, v8::Local<T> func_or_mod,
+                 bool rejected);
 
   template <typename... Args>
   inline void Debug(const char* format, Args&&... args) const;
