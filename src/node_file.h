@@ -367,6 +367,10 @@ class FileHandle final : public AsyncWrap, public StreamBase {
   int ReadStart() override;
   int ReadStop() override;
 
+  // Reads synchronously using the stream's current offset and remaining length.
+  // Returns the number of bytes read, zero at EOF, or a negative libuv error.
+  int ReadSync(uv_buf_t buffer);
+
   bool IsAlive() override { return !closed_; }
   bool IsClosing() override { return closing_; }
   AsyncWrap* GetAsyncWrap() override { return this; }

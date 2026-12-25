@@ -1,5 +1,11 @@
 declare namespace InternalBlobBinding {
+  interface BlobReader {
+    pull(callback: (status: number, buffer?: ArrayBuffer) => void, sync?: boolean): number;
+    setWakeup(callback?: () => void): void;
+  }
+
   interface BlobHandle {
+    getReader(): BlobReader;
     slice(start: number, end: number): BlobHandle;
   }
 }

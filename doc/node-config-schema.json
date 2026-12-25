@@ -355,6 +355,10 @@
               "type": "boolean",
               "description": "experimental node:ffi module"
             },
+            "experimental-fileapi": {
+              "type": "boolean",
+              "description": "experimental File API globals"
+            },
             "experimental-global-navigator": {
               "type": "boolean",
               "description": "alias for --global-navigator"
