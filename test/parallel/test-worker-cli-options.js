@@ -1,6 +1,7 @@
 // Flags: --expose-internals --expose-gc
 'use strict';
 const common = require('../common');
+const fixtures = require('../common/fixtures');
 const { Worker } = require('worker_threads');
 const assert = require('assert');
 
@@ -37,3 +38,13 @@ new Worker('export {}', { eval: true, execArgv: ['--input-type=commonjs'] })
 new Worker('export {}', { eval: true, execArgv: ['--experimental-detect-module'] });
 new Worker('export {}', { eval: true, execArgv: ['--no-experimental-detect-module'] })
   .once('error', common.expectsError({ name: 'SyntaxError' }));
+
+// Test file entry points with --input-type
+for (const [file, execArgv] of [
+  ['es-modules/mjs-file.mjs', ['--input-type=module']],
+  ['es-modules/mjs-file.mjs', ['--input-type=commonjs']],
+  ['es-modules/cjs-file.cjs', ['--input-type=commonjs', '--import', 'data:text/javascript,']],
+]) {
+  new Worker(fixtures.path(file), { execArgv })
+    .on('exit', common.mustCall((code) => assert.strictEqual(code, 0)));
+}
