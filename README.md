@@ -801,6 +801,8 @@ maintaining the Node.js project.
   **Miles Guicent** <<guicent@pm.me>> (he/him)
 * [preveen-stack](https://github.com/preveen-stack) -
   **Preveen Padmanabhan** <<wide4head@gmail.com>> (he/him)
+* [yohannesjoya](https://github.com/yohannesjoya) -
+  **Yohannes Desta** <<yohannesdestagebru10@gmail.com>> (he/him)
 
 Triagers follow the [Triage Guide](./doc/contributing/issues.md#triaging-a-bug-report) when
 responding to new issues.
