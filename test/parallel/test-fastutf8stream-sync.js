@@ -37,7 +37,7 @@ function getTempFile() {
     fs: {
       writeSync: common.mustCall((...args) => {
         if (callCount++ === 0) return 0;
-        writeSync(...args);
+        return writeSync(...args);
       }, 3),
     }
   });
