@@ -64,6 +64,10 @@ const cases = /* [path, pattern, matches] */ [
   ['é', '[a-zA-Z]', false],
   ['_', '[[:word:]]', true],
   ['A', '[[:upper:]]', true],
+  ['a', '[[:print:]]', true],
+  [' ', '[[:print:]]', true],
+  ['\x00', '[[:print:]]', false],
+  ['a', '[![:print:]]', false],
   ['a', '[[:foo:]]', false],      // An unknown class is not a class.
   ['a', '[[=a=]]', false],        // Equivalence classes are unsupported.
   ['ch', '[[.ch.]]', false],      // So are collating symbols.
