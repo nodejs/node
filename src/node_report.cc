@@ -16,7 +16,11 @@
 #else  // !_WIN32
 #include <cxxabi.h>
 #include <sys/resource.h>
+#if defined(__GLIBC__) && !defined(__UCLIBC__)
+#include <gnu/libc-version.h>
+#else
 #include <dlfcn.h>
+#endif
 #endif
 
 #include <cstring>
@@ -303,19 +307,21 @@ static void PrintVersionInformation(JSONWriter* writer, bool exclude_network) {
   buf.str("");
 
 #ifndef _WIN32
-  // Report compiler and runtime glibc versions where possible.
+#if defined(__GLIBC__) && !defined(__UCLIBC__)
+  // Dynamic symbol lookup may fail in statically linked glibc builds.
+  writer->json_keyvalue("glibcVersionRuntime", gnu_get_libc_version());
+  buf << __GLIBC__ << "." << __GLIBC_MINOR__;
+  writer->json_keyvalue("glibcVersionCompiler", buf.str());
+  buf.str("");
+#else
+  // A compatibility layer may provide this symbol.
   const char* (*libc_version)();
   *(reinterpret_cast<void**>(&libc_version)) =
       dlsym(RTLD_DEFAULT, "gnu_get_libc_version");
   if (libc_version != nullptr)
     writer->json_keyvalue("glibcVersionRuntime", (*libc_version)());
-#endif /* _WIN32 */
-
-#ifdef __GLIBC__
-  buf << __GLIBC__ << "." << __GLIBC_MINOR__;
-  writer->json_keyvalue("glibcVersionCompiler", buf.str());
-  buf.str("");
 #endif
+#endif  // !_WIN32
 
   // Report Process word size
   writer->json_keyvalue("wordSize", sizeof(void*) * 8);
