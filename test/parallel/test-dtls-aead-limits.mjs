@@ -5,11 +5,11 @@
 // too many records with one key, and before too many records fail
 // authentication under its receiving keys. A DTLS 1.3 server updates them
 // before too many records fail authentication under its own receiving keys,
-// which only it can see. A session that reaches a limit fails: a DTLS 1.2
-// session, which cannot update its keys, at either limit, and a DTLS 1.3
-// server at the confidentiality limit if its client has not updated the
-// keys in time. The limits are
-// lowered with a test-only binding so that no test sends millions of
+// which only it can see, and before it protects too many records itself if
+// its client has not updated them by then. A session that reaches a limit
+// fails: a DTLS 1.2 session, which cannot update its keys, at either limit,
+// and a DTLS 1.3 session whose update could not start in time. The limits
+// are lowered with a test-only binding so that no test sends millions of
 // records; sessionStats.recordsRejected counts the rejected records.
 
 import { hasCrypto, skip } from '../common/index.mjs';
@@ -77,10 +77,6 @@ function inbox(session) {
   };
 }
 
-// Connect through a relay, which passes each datagram through `toServer` or
-// `toClient` and forwards what they return, and return both sessions,
-// settled. Under DTLS 1.3 this waits for the server's tickets and their
-// ACKs first, as test-dtls-key-update does.
 // A client that has failed rejects closed, which close() returns, with the
 // error it reported.
 async function closeClient(client, failure) {
@@ -91,8 +87,13 @@ async function closeClient(client, failure) {
   }
 }
 
+// Connect through a relay, which passes each datagram through `toServer` or
+// `toClient` and forwards what they return, and return both sessions,
+// settled unless `settle` is false. Under DTLS 1.3 this waits for the
+// server's tickets and their ACKs first, as test-dtls-key-update does.
 async function pair(versions, { toServer = (m) => [m],
                                 toClient = (m) => [m],
+                                settle = true,
                                 server: serverOptions = { cert, key },
                                 client: clientOptions = {
                                   rejectUnauthorized: false,
@@ -133,7 +134,7 @@ async function pair(versions, { toServer = (m) => [m],
   await server.opened;
   const clientInbox = inbox(client);
   const serverInbox = inbox(server);
-  if (versions === V13) {
+  if (versions === V13 && settle) {
     await tickets.promise;
     client.send('settle');
     await serverInbox.until(1);
@@ -226,8 +227,8 @@ try {
   }
 
   // The client updates the keys when it has received half the limit's
-  // records under the server's, since the server does not start an
-  // update for that limit by itself.
+  // records under the server's, before the server, which waits until three
+  // quarters of them, does so itself.
   // The server sends a few at a time, as any server below the real limits
   // would: its client has half the limit, millions of records, to act in.
   {
@@ -245,6 +246,35 @@ try {
     assert.deepStrictEqual(errors, { client: [], server: [] });
     const updates = await settleUpdates(client, server);
     assert(updates >= 4n, `${updates} updates`);
+    await done();
+  }
+
+  // A server whose client has not updated the keys by the time it has
+  // protected three quarters of the limit's records updates them itself,
+  // here because it sends them all before the client has read any. Data sent
+  // meanwhile is held and arrives in order, more than the limit itself in
+  // all.
+  {
+    setAeadLimitsForTesting(64, 0);
+    const { client, server, clientInbox, errors, done } = await pair(V13);
+    const expected = [];
+    await new Promise(setImmediate);
+    let first;
+    for (let i = 0; i < 200; i++) {
+      server.send(message(i));
+      expected.push(message(i));
+      if (server.stats.keyUpdatesSent !== 0n) first ??= i + 1;
+    }
+    // The records before the burst, such as the ACK of the client's
+    // message, count too.
+    assert(first > 32 && first <= 48, `update after ${first} messages`);
+    assert.strictEqual(server.stats.keyUpdatesSent, 1n);
+    await clientInbox.until(200);
+    assert.deepStrictEqual(clientInbox.received, expected);
+    // Both sides still agree on the keys.
+    await Promise.all([client.updateKey(), server.updateKey()]);
+    await pingSend(server, clientInbox, 2);
+    assert.deepStrictEqual(errors, { client: [], server: [] });
     await done();
   }
 
@@ -267,18 +297,24 @@ try {
     await done();
   }
 
-  // A DTLS 1.3 server reaches the confidentiality limit only if its client
-  // has not updated the keys in time; a burst of more than the limit, sent
-  // before the client has read any of it, is the one way to get there. The
-  // session fails one record short of the limit and spends that record on a
-  // close_notify, which closes the client normally. Sent from
-  // a clean stack, send() fails it as the limit is reached, so the next
-  // send() finds it destroyed. Sent from a message handler, while the
-  // session is reading, the failure waits for the read to finish, and until
-  // then send() refuses with the same error.
+  // A DTLS 1.3 session reaches the confidentiality limit only if it cannot
+  // start an update in time: because the peer has not acknowledged something
+  // it sent earlier, here a server's session tickets, whose ACKs the relay
+  // drops, or because it sends that much from a message handler. The session
+  // fails one record short of the limit and spends that record on a
+  // close_notify, which closes the client normally. Sent from a clean stack,
+  // send() fails it as the limit is reached, so the next send() finds it
+  // destroyed. Sent from a message handler, while the session is reading,
+  // the failure waits for the read to finish, and until then send() refuses
+  // with the same error.
   for (const nested of [false, true]) {
     setAeadLimitsForTesting(64, 0);
-    const { client, server, serverInbox, errors, done } = await pair(V13);
+    // Everything the client sends after the handshake is in epoch 3, whose
+    // low bits are in the first byte of the unified header.
+    const toServer = (msg) =>
+      (!nested && (msg[0] & 0xe3) === 0x23 ? [] : [msg]);
+    const { client, server, serverInbox, errors, done } =
+      await pair(V13, { toServer, settle: nested });
     let sent = 0;
     let thrown;
     const burst = () => {
@@ -303,12 +339,12 @@ try {
     await failed.promise;
     const limitError = confidentialityError(
       64, 'TLS_AES_256_GCM_SHA384',
-      'the client did not update the keys in time');
+      'a key update did not complete in time');
     assert.strictEqual(thrown.code, nested ?
       'ERR_DTLS_CONFIDENTIALITY_LIMIT' : 'ERR_INVALID_STATE');
     assert.strictEqual(thrown.message,
                        nested ? limitError : `${PREFIX}Session is destroyed`);
-    assert(sent > 32 && sent < 64, `${sent} sent`);
+    assert(sent > 48 && sent < 64, `${sent} sent`);
     assert.strictEqual(errors.server.length, 1);
     assert.strictEqual(errors.server[0].code,
                        'ERR_DTLS_CONFIDENTIALITY_LIMIT');
