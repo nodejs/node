@@ -518,6 +518,13 @@ or implicitly to keep the event loop alive.
   * `signal` {AbortSignal} An optional `AbortSignal` that can be used to
     cancel the scheduled `Timeout` between operations.
 
+If an iteration takes longer than `delay`, intervals that are elapsed in
+the meantime don't get dropped. The iterator yields once for each of them
+without waiting another `delay` in between. If `signal` is aborted while
+there are pending iterations, they will still get yielded before the
+iterator throws an `AbortError`. Check `signal.aborted` inside the loop
+so processing can be stopped immediately.
+
 ```mjs
 import {
   setInterval,
