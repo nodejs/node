@@ -279,3 +279,42 @@ const {
     writer.close().then(common.mustCall());
   }));
 }
+
+{
+  // Closing the writable side of Duplex.toWeb() should not wait for the
+  // readable side to end.
+  let pushed = false;
+  const duplex = new Duplex({
+    write(chunk, encoding, callback) {
+      setImmediate(callback);
+    },
+    final(callback) {
+      setImmediate(callback);
+    },
+    read() {
+      if (!pushed) {
+        pushed = true;
+        this.push('response');
+      }
+    },
+  });
+
+  const { readable, writable } = Duplex.toWeb(duplex);
+  const reader = readable.getReader();
+  const writer = writable.getWriter();
+
+  writer.write(Buffer.from('request'));
+  writer.close().then(() => {
+    assert.strictEqual(duplex.writableFinished, true);
+    assert.strictEqual(duplex.readableEnded, false);
+    return reader.read();
+  }).then(({ value, done }) => {
+    assert.strictEqual(done, false);
+    assert.strictEqual(Buffer.from(value).toString(), 'response');
+    duplex.push(null);
+    return reader.read();
+  }).then(common.mustCall(({ done }) => {
+    assert.strictEqual(done, true);
+    assert.strictEqual(duplex.readableEnded, true);
+  }));
+}
