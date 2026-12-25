@@ -1032,6 +1032,28 @@ if (!fips3 && !isBoringSSL) {
   common.printSkipMessage('Skipping unsupported chacha20-poly1305 test');
 }
 
+// A default-length ChaCha20-Poly1305 decipher must receive a tag.
+if (!fips3 && !isBoringSSL) {
+  const key = Buffer.alloc(32);
+  const iv = Buffer.alloc(12);
+  const cipher = crypto.createCipheriv('chacha20-poly1305', key, iv);
+  const ciphertext = Buffer.concat([cipher.update('foo'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+
+  const withoutTag = crypto.createDecipheriv('chacha20-poly1305', key, iv);
+  withoutTag.update(ciphertext);
+  assert.throws(() => withoutTag.final(), errMessages.badDecrypt);
+
+  const withTag = crypto.createDecipheriv('chacha20-poly1305', key, iv);
+  const plaintext = Buffer.concat([
+    withTag.update(ciphertext),
+    withTag.setAuthTag(tag).final(),
+  ]);
+  assert.strictEqual(plaintext.toString(), 'foo');
+} else {
+  common.printSkipMessage('Skipping unsupported chacha20-poly1305 test');
+}
+
 // Refs: https://github.com/nodejs/node/issues/62342
 if (ciphers.includes('aes-128-ccm')) {
   const key = crypto.randomBytes(16);
