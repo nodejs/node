@@ -6,6 +6,7 @@ const common = require('../common');
 const readline = require('readline');
 const assert = require('assert');
 const EventEmitter = require('events').EventEmitter;
+const { PassThrough } = require('stream');
 const { getStringWidth } = require('internal/util/inspect');
 
 if (process.env.TERM === 'dumb') {
@@ -137,4 +138,26 @@ if (process.env.TERM === 'dumb') {
       rli.close();
     }));
   }));
+}
+
+{
+  for (const [completions, expected] of [
+    [['😀', '😁'], ''],
+    [['hi😀', 'hi😁'], 'hi'],
+    [['hi😀a', 'hi😀b'], 'hi😀'],
+  ]) {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const rl = readline.createInterface({
+      input,
+      output,
+      terminal: true,
+      completer: common.mustCall((line) => [completions, line]),
+    });
+
+    input.write('\t');
+    assert.strictEqual(rl.line, expected);
+    assert.strictEqual(rl.cursor, expected.length);
+    rl.close();
+  }
 }
