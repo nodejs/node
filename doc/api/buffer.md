@@ -4302,7 +4302,7 @@ const buffer = Buffer.alloc(10);
 const length = buffer.write('abcd', 8);
 
 console.log(`${length} bytes: ${buffer.toString('utf8', 8, 10)}`);
-// Prints: 2 bytes : ab
+// Prints: 2 bytes: ab
 ```
 
 ```cjs
@@ -4320,7 +4320,7 @@ const buffer = Buffer.alloc(10);
 const length = buffer.write('abcd', 8);
 
 console.log(`${length} bytes: ${buffer.toString('utf8', 8, 10)}`);
-// Prints: 2 bytes : ab
+// Prints: 2 bytes: ab
 ```
 
 ### `buf.writeBigInt64BE(value[, offset])`
