@@ -4,13 +4,10 @@
 // while one of the server's session tickets is lost, still gets both
 // tickets, and the update completes.
 //
-// Reading the client's KeyUpdate makes OpenSSL's server empty its
-// retransmission queue, acknowledged or not (openssl/openssl#32878), so the
-// lost ticket would never be resent; and the client takes the server's
-// handshake messages in order, so it would hold the second ticket, and with
-// requestPeer the server's answering KeyUpdate, behind the gap for good. The
-// server drops the client's KeyUpdate until it has resent the tickets, and
-// the client retransmits it.
+// The client takes the server's handshake messages in order, so it cannot
+// read the second ticket, or with requestPeer the server's answering
+// KeyUpdate, before the server has resent the first. The server must
+// therefore go on resending it after it has read the client's KeyUpdate.
 
 import { hasCrypto, skip, mustCall } from '../common/index.mjs';
 import * as fixtures from '../common/fixtures.mjs';
@@ -87,13 +84,8 @@ for (const requestPeer of [true, false]) {
   await tickets.promise;
   assert.ok(lost, 'the relay lost a ticket');
   assert.strictEqual(ticketCount, 2);
-  // With requestPeer, the client's request and the extra KeyUpdate that
-  // follows the server's answer. Without it, the client's KeyUpdate and one
-  // more for each ticket that made the client drop the one before; see
-  // "Known issues" in doc/api/dtls.md. Either way the server has them all.
-  assert.strictEqual(server.stats.keyUpdatesReceived,
-                     client.stats.keyUpdatesSent);
-  if (requestPeer) assert.strictEqual(client.stats.keyUpdatesSent, 2n);
+  assert.strictEqual(client.stats.keyUpdatesSent, 1n);
+  assert.strictEqual(server.stats.keyUpdatesReceived, 1n);
   assert.strictEqual(server.stats.keyUpdatesSent, requestPeer ? 1n : 0n);
 
   // Both directions still work.
