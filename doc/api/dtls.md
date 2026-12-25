@@ -1063,6 +1063,27 @@ unable to complete its answer. The client's session then fails with
 `DTLS retransmission timeout`. A server that updates its keys that early
 over a lossy network can avoid this with `requestPeer: false`.
 
+### Session tickets that overtake the end of the handshake
+
+A DTLS 1.3 server acknowledges the client's last handshake message and then
+sends its session tickets, by default two. If the network loses or reorders
+these so that the second ticket reaches the client before both the
+acknowledgement and the first ticket, an OpenSSL client sets the second
+ticket aside, discards it on completing the handshake, and acknowledges it
+all the same. The server therefore never sends it again, and the client
+waits for it before processing any later handshake message.
+
+The session stays usable until its keys are updated: application data is
+not affected, and the first ticket still arrives, so
+[`session.onsessionticket`][] is called once rather than twice. A client's
+[`session.updateKey()`][] does not complete, though, unless `requestPeer` is
+`false`. A server that updates its keys, or is asked to by the client, holds
+its application data in both directions while it retransmits a KeyUpdate that
+the client never acknowledges, and fails with `DTLS retransmission timeout`
+after about eight minutes. That includes the automatic updates described
+under [AEAD usage limits][]. An application that updates its keys can apply a
+time limit of its own to `updateKey()` and connect again.
+
 ## Key updates
 
 A DTLS 1.3 session can replace its traffic keys without a new handshake by

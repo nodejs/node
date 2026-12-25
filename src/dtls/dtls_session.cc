@@ -1479,6 +1479,8 @@ void DTLSSession::Destroy() {
   DiscardEarlyKeylog();
   deferred_sends_.clear();
   deferred_send_bytes_ = 0;
+  ticket_.reset();
+  pending_tickets_.clear();
 
   // Promote to strong ref to keep endpoint alive during removal,
   // then release our weak pointer.
@@ -1631,11 +1633,21 @@ void DTLSSession::EmitSendError() {
   EmitCallback(DTLS_CB_SESSION_ERROR, 1, argv);
 }
 
+void DTLSSession::OnNewSessionTicket(const SSL_SESSION* session) {
+  // A server's sessions are for its clients to resume, not for it.
+  if (is_server_) return;
+  ncrypto::SSLSessionPointer copy(SSL_SESSION_dup(session));
+  if (!copy) return;
+  pending_tickets_.push_back(std::move(copy));
+}
+
 void DTLSSession::EmitSessionTicket() {
   // One call for each ticket, as documented, even when a pass read several.
+  // JavaScript reads the ticket back through GetSession().
   HandleScope handle_scope(env()->isolate());
-  while (tickets_pending_ > 0 && !destroyed_ && announced_) {
-    tickets_pending_--;
+  while (!pending_tickets_.empty() && !destroyed_ && announced_) {
+    ticket_ = std::move(pending_tickets_.front());
+    pending_tickets_.erase(pending_tickets_.begin());
     Local<Value> argv[] = {};
     EmitCallback(DTLS_CB_SESSION_TICKET, 0, argv);
   }
@@ -1994,22 +2006,26 @@ void DTLSSession::GetSession(const FunctionCallbackInfo<Value>& args) {
 
   if (!session->ssl_) return;
 
-  // SSL_get1_session() takes a reference, which the pointer releases.
-  ncrypto::SSLSessionPointer sess(SSL_get1_session(session->ssl_.get()));
-  if (!sess) return;
+  // The last ticket, or without one the connection's own session: that of a
+  // DTLS 1.2 connection that resumed one, which OpenSSL does not report as
+  // new.
+  const SSL_SESSION* sess = session->ticket_
+                                ? session->ticket_.get()
+                                : SSL_get0_session(session->ssl_.get());
+  if (sess == nullptr) return;
 
   // A DTLS 1.3 connection has a session as soon as the handshake completes,
   // but nothing to resume it with until the server's NewSessionTicket
   // arrives. Handing that out would look like a ticket and buy a full
   // handshake.
-  if (!SSL_SESSION_is_resumable(sess.get())) return;
+  if (!SSL_SESSION_is_resumable(sess)) return;
 
-  int size = i2d_SSL_SESSION(sess.get(), nullptr);
+  int size = i2d_SSL_SESSION(sess, nullptr);
   if (size <= 0) return;
 
   auto store = ArrayBuffer::NewBackingStore(env->isolate(), size);
   unsigned char* p = static_cast<unsigned char*>(store->Data());
-  if (i2d_SSL_SESSION(sess.get(), &p) <= 0) return;
+  if (i2d_SSL_SESSION(sess, &p) <= 0) return;
 
   Local<ArrayBuffer> buffer =
       ArrayBuffer::New(env->isolate(), std::move(store));

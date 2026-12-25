@@ -181,9 +181,8 @@ bool DTLSContext::IsUnvalidatedPeer(SSL* ssl) {
 
 int DTLSContext::NewSessionCallback(SSL* ssl, SSL_SESSION* sess) {
   auto* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
-  if (session != nullptr) session->OnNewSessionTicket();
-  // Not taking the reference: the session is read back through
-  // SSL_get1_session() when JavaScript asks for it.
+  if (session != nullptr) session->OnNewSessionTicket(sess);
+  // Not taking the reference: the session keeps a copy.
   return 0;
 }
 

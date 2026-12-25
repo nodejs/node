@@ -137,7 +137,7 @@ class DTLSSession final : public AsyncWrap {
   // A new resumable session is available; reported once Cycle() is done,
   // since OpenSSL calls this from inside SSL_read() or SSL_do_handshake().
   // Several can arrive in one pass, as retransmitted tickets do.
-  void OnNewSessionTicket() { tickets_pending_++; }
+  void OnNewSessionTicket(const SSL_SESSION* session);
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(DTLSSession)
@@ -359,7 +359,16 @@ class DTLSSession final : public AsyncWrap {
   int cycle_depth_ = 0;
   bool address_validated_ = true;
   bool announced_ = true;
-  uint32_t tickets_pending_ = 0;
+
+  // Client: the resumable session session.session reports, and those not
+  // yet reported to session.onsessionticket. Copies, taken as OpenSSL hands
+  // each over, rather than the connection's own session: a ticket can arrive
+  // before the ACK that completes the handshake, and on completing it OpenSSL
+  // retires the connection's session as the one just used
+  // (tls_finish_handshake() in statem_lib.c), which by then is the ticket's,
+  // marking it as not resumable.
+  ncrypto::SSLSessionPointer ticket_;
+  std::vector<ncrypto::SSLSessionPointer> pending_tickets_;
 
   // The handshake message_seq of the last KeyUpdate counted as sent. OpenSSL
   // reports a retransmission through the message callback exactly as it does
