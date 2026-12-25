@@ -156,6 +156,22 @@ test('test should pass on third rerun with `--test`', async () => {
   assert.deepStrictEqual(await getStateFile(), expectedStateFile);
 });
 
+test('state file is written with `--test-force-exit`', async () => {
+  const forceExitFixture = fixtures.path('test-runner', 'rerun-force-exit.js');
+  for (const args of [
+    ['--test-force-exit', '--test-rerun-failures', stateFile, forceExitFixture],
+    ['--test', '--test-force-exit', '--test-rerun-failures', stateFile, forceExitFixture],
+  ]) {
+    await rm(stateFile, { force: true });
+    const { code, signal } = await common.spawnPromisified(process.execPath, args);
+    assert.strictEqual(code, 1);
+    assert.strictEqual(signal, null);
+    assert.deepStrictEqual(await getStateFile(), [{
+      'test/fixtures/test-runner/rerun-force-exit.js:6:1': { passed_on_attempt: 0, name: 'passes' },
+    }]);
+  }
+});
+
 test('failing test is not swallowed when siblings share its source location', async () => {
   // Regression coverage for https://github.com/nodejs/node/issues/63424.
   //
