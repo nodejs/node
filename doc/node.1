@@ -2741,6 +2741,12 @@ If \fBvalue\fR equals \fB'child'\fR, test reporter options will be overridden an
 output will be sent to stdout in the TAP format. If any other value is provided,
 Node.js makes no guarantees about the reporter format used or its stability.
 .
+.It Ev NODE_TEST_COVERAGE_FILTER Ar 1
+Set by the test runner for its child processes when \fB--experimental-test-coverage\fR
+is used. The coverage files written to \fBNODE_V8_COVERAGE=dir\fR then leave out
+the scripts that the coverage report skips: Node.js internals and files in
+\fBnode_modules\fR. It is meant for internal use and its behavior may change.
+.
 .It Ev NODE_TLS_REJECT_UNAUTHORIZED Ar value
 If \fBvalue\fR equals \fB'0'\fR, certificate validation is disabled for TLS connections.
 This makes TLS, and HTTPS by extension, insecure. The use of this environment

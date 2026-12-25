@@ -4753,6 +4753,17 @@ If `value` equals `'child'`, test reporter options will be overridden and test
 output will be sent to stdout in the TAP format. If any other value is provided,
 Node.js makes no guarantees about the reporter format used or its stability.
 
+### `NODE_TEST_COVERAGE_FILTER=1`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Set by the test runner for its child processes when `--experimental-test-coverage`
+is used. The coverage files written to [`NODE_V8_COVERAGE=dir`][] then leave out
+the scripts that the coverage report skips: Node.js internals and files in
+`node_modules`. It is meant for internal use and its behavior may change.
+
 ### `NODE_TLS_REJECT_UNAUTHORIZED=value`
 
 If `value` equals `'0'`, certificate validation is disabled for TLS connections.
