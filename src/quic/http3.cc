@@ -91,6 +91,7 @@ inline size_t FormatPriority(char* buf, size_t buflen, const nghttp3_pri& pri) {
 
 struct Http3HeadersTraits {
   using nv_t = nghttp3_nv;
+  static constexpr uint8_t kAllowedFlags = NGHTTP3_NV_FLAG_NEVER_INDEX;
 };
 
 struct Http3RcBufferPointerTraits {
