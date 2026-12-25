@@ -154,7 +154,7 @@ static void Has(const FunctionCallbackInfo<Value>& args) {
     return args.GetReturnValue().Set(false);
   }
 
-  if (args.Length() > 1 && !args[1]->IsUndefined()) {
+  if (args.Length() > 1 && !args[1]->IsNullOrUndefined()) {
     // BufferValue copies raw bytes out of a Buffer/TypedArray as-is instead
     // of forcing a (potentially lossy) UTF-8 string conversion, since paths
     // are not guaranteed to be valid UTF-8.
@@ -197,7 +197,7 @@ static bool FastHasImpl(Local<Value> scope_arg,
   // The JS wrapper always calls FastHasResource() with 2 arguments, passing
   // undefined when no resource was given, so this path (unlike Has()) has to
   // check for that explicitly and fall back to the scope-only check.
-  if (resource_arg.IsEmpty() || resource_arg->IsUndefined()) {
+  if (resource_arg.IsEmpty() || resource_arg->IsNullOrUndefined()) {
     return env->permission()->is_granted(env, scope);
   }
 
