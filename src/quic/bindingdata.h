@@ -159,6 +159,7 @@ struct QuicAllocState;
   V(reset_token_secret, "resetTokenSecret")                                    \
   V(retry_token_expiration, "retryTokenExpiration")                            \
   V(rx_loss, "rxDiagnosticLoss")                                               \
+  V(server_certificate_hashes, "serverCertificateHashes")                      \
   V(servername, "servername")                                                  \
   V(session, "Session")                                                        \
   V(sni, "sni")                                                                \

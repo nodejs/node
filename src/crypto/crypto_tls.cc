@@ -42,6 +42,7 @@ using ncrypto::MarkPopErrorOnReturn;
 using ncrypto::SSLPointer;
 using ncrypto::SSLSessionPointer;
 using ncrypto::X509Pointer;
+using v8::Array;
 using v8::ArrayBuffer;
 using v8::ArrayBufferView;
 using v8::BackingStore;
@@ -1459,6 +1460,29 @@ void TLSWrap::SetVerifyMode(const FunctionCallbackInfo<Value>& args) {
   SSL_set_verify(wrap->ssl_.get(), verify_mode, VerifyCallback);
 }
 
+void TLSWrap::SetServerCertificateHashes(
+    const FunctionCallbackInfo<Value>& args) {
+  TLSWrap* wrap;
+  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+
+  CHECK_EQ(args.Length(), 1);
+  CHECK(args[0]->IsArray());
+  CHECK(!wrap->flags_.started);
+  CHECK(wrap->is_client());
+  CHECK_NOT_NULL(wrap->ssl_);
+
+  auto hashes = ParseServerCertificateHashes(wrap->env(), args[0].As<Array>());
+  if (!hashes.has_value()) {
+    return;
+  }
+
+  if (!crypto::SetServerCertificateHashes(wrap->ssl_.get(),
+                                          std::move(*hashes))) {
+    return THROW_ERR_CRYPTO_OPERATION_FAILED(
+        wrap->env(), "Failed to set server certificate hashes");
+  }
+}
+
 void TLSWrap::EnableSessionCallbacks(const FunctionCallbackInfo<Value>& args) {
   TLSWrap* wrap;
   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
@@ -2563,6 +2587,8 @@ void TLSWrap::Initialize(
   SetProtoMethod(isolate, t, "setALPNProtocols", SetALPNProtocols);
   SetProtoMethod(isolate, t, "setKeyCert", SetKeyCert);
   SetProtoMethod(isolate, t, "setOCSPResponse", SetOCSPResponse);
+  SetProtoMethod(
+      isolate, t, "setServerCertificateHashes", SetServerCertificateHashes);
   SetProtoMethod(isolate, t, "setServername", SetServername);
   SetProtoMethod(isolate, t, "setSession", SetSession);
   SetProtoMethod(isolate, t, "setVerifyMode", SetVerifyMode);
@@ -2639,6 +2665,7 @@ void TLSWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(SetALPNProtocols);
   registry->Register(SetKeyCert);
   registry->Register(SetOCSPResponse);
+  registry->Register(SetServerCertificateHashes);
   registry->Register(SetServername);
   registry->Register(SetSession);
   registry->Register(SetVerifyMode);

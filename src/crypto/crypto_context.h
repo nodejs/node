@@ -10,9 +10,8 @@
 #include "memory_tracker.h"
 #include "v8.h"
 
-#ifdef NODE_OPENSSL_HAS_CERT_COMP
+#include <optional>
 #include <vector>
-#endif
 
 namespace node {
 namespace crypto {
@@ -26,9 +25,32 @@ X509_STORE* GetOrCreateRootCertStore(Environment* env);
 
 // Installs the certificate verification callback that applies the SPKI
 // blocklist (and, on OpenSSL 4.1+, the CN name-constraint handling) to every
-// chain verified through `ctx`. Must be called for every SSL_CTX Node.js
-// creates, since SSL_CTX_set_cert_verify_callback replaces any earlier hook.
+// chain verified through `ctx`, as well as serverCertificateHashes custom
+// verification when configured on the SSL*. Must be called for every SSL_CTX
+// Node.js creates, since SSL_CTX_set_cert_verify_callback replaces any earlier
+// hook.
 void InstallCertVerifyCallback(SSL_CTX* ctx);
+
+struct ServerCertificateHash {
+  ncrypto::Digest digest;
+  std::vector<uint8_t> value;
+};
+
+struct ServerCertificateHashes {
+  bool configured = false;
+  std::vector<ServerCertificateHash> hashes;
+};
+
+// Attaches server certificate hashes to an SSL connection for W3C WebTransport
+// custom certificate verification. Returns false on allocation/OpenSSL failure.
+bool SetServerCertificateHashes(SSL* ssl, ServerCertificateHashes hashes);
+
+// Parses a pre-validated, non-empty JS array of `{ algorithm, value }` objects
+// (with lowercased algorithm strings and ArrayBufferView values) into a
+// ServerCertificateHashes structure. Returns std::nullopt if a JS exception
+// was thrown.
+std::optional<ServerCertificateHashes> ParseServerCertificateHashes(
+    Environment* env, v8::Local<v8::Array> array);
 
 ncrypto::BIOPointer LoadBIO(Environment* env, v8::Local<v8::Value> v);
 

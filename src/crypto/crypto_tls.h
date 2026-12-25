@@ -286,6 +286,8 @@ class TLSWrap : public AsyncWrap,
   static void SetALPNProtocols(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetKeyCert(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetOCSPResponse(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void SetServerCertificateHashes(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetServername(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetSession(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetVerifyMode(const v8::FunctionCallbackInfo<v8::Value>& args);
