@@ -18,7 +18,7 @@ function check(hdr, snd, rcv) {
   server.listen(0, common.mustCall(function() {
     const client = net.connect(this.address().port, start);
     function start() {
-      client.write('GET / HTTP/1.1\r\n' + hdr + ':', drain);
+      client.write('GET / HTTP/1.1\r\nHost: localhost\r\n' + hdr + ':', drain);
     }
 
     function drain() {
@@ -42,8 +42,10 @@ function check(hdr, snd, rcv) {
   }));
 }
 
-check('host', [' \t foo.com\t'], 'foo.com');
-check('host', [' \t foo\tcom\t'], 'foo\tcom');
-check('host', [' \t', ' ', ' foo.com\t', '\t '], 'foo.com');
-check('host', [' \t', ' \t'.repeat(100), '\t '], '');
-check('host', [' \t', ' - - - -   ', '\t '], '- - - -');
+// Not 'host': Host values are validated separately, and this test is only
+// about OWS trimming.
+check('x-owstext', [' \t foo.com\t'], 'foo.com');
+check('x-owstext', [' \t foo\tcom\t'], 'foo\tcom');
+check('x-owstext', [' \t', ' ', ' foo.com\t', '\t '], 'foo.com');
+check('x-owstext', [' \t', ' \t'.repeat(100), '\t '], '');
+check('x-owstext', [' \t', ' - - - -   ', '\t '], '- - - -');
