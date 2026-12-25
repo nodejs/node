@@ -263,7 +263,6 @@ const minimatchCases = [
   ['a', '!(!(a|b))', true],
   ['x', '!(!(a|b))', false],
   ['ab', '?(*(a|b))', true],
-  ['', '?(+(a|b))', true],
   ['ab', '@(*(a|b))', true],
   ['axb', '@(a*b)', true],
 
@@ -336,6 +335,220 @@ const minimatchCases = [
   ['.a', '*', false],
   ['x.y', '*.y', true],
   ['.z', '*.z', false],
+
+  // Empty path portions only match empty pattern portions.
+  ['a/b/', 'a/b/?(x)', false],
+  ['a/b/', 'a/b/*(x)', false],
+  ['a/b/', 'a/b/!(x)', false],
+  ['a/b/', 'a/b/', true],
+  ['', '?(a)', false],
+  ['', '?(+(a|b))', false],
+
+  // Merged brace rows match the same as unmerged alternatives.
+  ['x.js', '**/*.{js,ts}', true],
+  ['a/x.ts', '**/*.{js,ts}', true],
+  ['a/x.md', '**/*.{js,ts}', false],
+  ['.x.js', '**/*.{js,ts}', false],
+  ['a/.x.ts', '**/*.{js,ts}', false],
+
+  // End-of-pattern checking for trailing separators and braces.
+  ['a/b/', 'a/*', true],
+  ['a/b/', 'a/**/*', true],
+  ['a/b/', 'a/b/*', false],
+  ['a/b//', 'a/*', true],
+  ['a/b/', '*/b/', true],
+  ['a/b', '*/b/', false],
+  ['a/c/', '{**/b,c}', false],
+  ['a/c/', '{**/c,b}', true],
+  ['/', '/', true],
+  ['//', '/', true],
+  ['/', '*', false],
+  ['a/b/c', 'a/**', true],
+  ['x/b/c', 'a/**', false],
+  ['a/c/', '**/b', false],
+
+  // Literal prefixes in globstar patterns.
+  ['src/a.js', 'src/**', true],
+  ['xsrc/a.js', 'src/**', false],
+  ['a/srcx/b', '**/src/**', false],
+  ['a/src/b', '**/src/**', true],
+  ['a/test/b/c.js', '**/test/**/*.js', true],
+  ['a/tests/b/c.js', '**/test/**/*.js', false],
+  ['b/x/c', '{a,b}/x/*', true],
+  ['c/x/c', '{a,b}/x/*', false],
+  ['x/../src/a', 'src/a', true],
+  ['x/src/../a', 'src/a', false],
+
+  // End checking for **/*.js and related shapes.
+  ['a/b/c.js', '**/*.js', true],
+  ['c.js', '**/*.js', true],
+  ['/a/c.js', '**/*.js', true],
+  ['a/.b/c.js', '**/*.js', false],
+  ['.a/c.js', '**/*.js', false],
+  ['../c.js', '**/*.js', false],
+  ['a//b//c.js', '**/*.js', true],
+  ['a/c.js/', '**/*.js', true],
+  ['a/.b/c.js/', '**/*.js', false],
+  ['.c.js', '**/*.js', false],
+  ['a/.c.js', '**/.*', true],
+  ['a/b/c', '**/c', true],
+  ['a/.b/c', '**/c', false],
+  ['a/b/c/', '**/c', true],
+  ['a/b/c.js', '{**/*.js,x}', true],
+  ['a/.b/c.js', '{**/*.js,*/.b/*}', true],
+
+  // Level-2 .. and . resolution against patterns.
+  ['a/b/..', 'a', true],
+  ['a/b/../', 'a/', true],
+  ['a/b/.', 'a/b/.', true],
+  ['a/b/c/..', 'a/*', true],
+  ['a/b/c/../', 'a/*', true],
+  ['x/y/..', 'x/y', false],
+  ['a/b.js', '**/*.js', true],
+  ['a/./b.js', '**/*.js', true],
+  ['a/x/../b.js', '**/*.js', true],
+  ['../b.js', '**/*.js', false],
+  ['a/.x/b.js', '**/*.js', false],
+  ['a/b.md', '**/*.js', false],
+  ['a/b.js/', '**/*.js', true],
+  ['a/b.js/..', '**/*.js', false],
+  ['src/x/../a.js', 'src/*.js', true],
+  ['src/a.js', 'src/*.md', false],
+
+  // **/node_modules/** middle-segment matching.
+  ['node_modules/x', '**/node_modules/**', true],
+  ['a/node_modules/x', '**/node_modules/**', true],
+  ['a/b/node_modules/x/y', '**/node_modules/**', true],
+  ['a/node_modules', '**/node_modules/**', false],
+
+  // Core matching shapes retained after unused API removal.
+  ['a/b/c', 'a/*/c', true],
+  ['a/b/d', 'a/*/c', false],
+  ['a/b', 'a/*/c', false],
+  ['a/x/y/c.js', 'a/**/c.js', true],
+  ['a/.x/c.js', 'a/**/c.js', false],
+  ['a/b/../c', 'a/c', true],
+  ['a/b/c', 'a/c', false],
+  ['./', '.', true],
+  ['./.', '.', true],
+  ['./.', '*', false],
+  ['x/..', '*', false],
+
+  // Multi-globstar body sections that differ in length.
+  ['a/b/c/d/e', '**/a/b/c/**/d/**', true],
+  ['x/a/b/c/d/e', '**/a/b/c/**/d/**', true],
+  ['a/b/c/x/d/e', '**/a/b/c/**/d/**', true],
+  ['a/b/c/e', '**/a/b/c/**/d/**', false],
+  ['a/b/c/d', '**/a/b/c/**/d/**', false],
+  ['a/b/c/d/e', '**/d/**/a/b/c/**', false],
+  ['d/x/a/b/c/e', '**/d/**/a/b/c/**', true],
+  ['.x/.x', '**/.x/**/.x', true],
+  ['a/.x/b/.x', '**/.x/**/.x', true],
+  ['a/.x/.y/.x', '**/.x/**/.x', false],
+
+  // **/.. optimization still matches resolved paths.
+  ['../a/b/../c/d', '**/../a/b/**/../c/d', true],
+  ['x/a/b/y/c/d', '**/../a/b/**/../c/d', true],
+  ['x/5', '{x,*}/{0..999}', true],
+  ['y/999', '{x,*}/{0..999}', true],
+  ['.y/5', '{x,*}/{0..999}', false],
+
+  // Bounded **/.. split still matches.
+  ['a/b/z', '**/../a/**/../b/z', true],
+  ['x/a/y/b/z', '**/../a/**/../b/z', true],
+  ['a/z', '**/../a/**/../b/z', false],
+
+  // Level-2 brace dedupe keeps matching.
+  ['x/y', '{**/x,x/y}', true],
+  ['q/x', '{**/x,x/y}', true],
+  ['x/q', '{**/x,x/y}', false],
+
+  // Large numeric brace ranges match without expanding.
+  ['a/0/b', 'a/{0..999}/b', true],
+  ['a/999/b', 'a/{0..999}/b', true],
+  ['a/1000/b', 'a/{0..999}/b', false],
+  ['a/05/b', 'a/{0..999}/b', false],
+  ['a/x/b', 'a/{0..999}/b', false],
+  ['file-001.txt', 'file-{001..250}.txt', true],
+  ['file-250.txt', 'file-{001..250}.txt', true],
+  ['file-1.txt', 'file-{001..250}.txt', false],
+  ['-50', '{-50..50}', true],
+  ['-0', '{-50..50}', false],
+  ['0', '{-50..50}', true],
+  ['50', '{-50..50}', true],
+  ['51', '{-50..50}', false],
+  ['-51', '{-50..50}', false],
+  ['x0a', 'x{0..99}{a,b}', true],
+  ['x99b', 'x{0..99}{a,b}', true],
+  ['x100a', 'x{0..99}{a,b}', false],
+  ['x5c', 'x{0..99}{a,b}', false],
+  ['a/b', '{a,{0..999}}/b', true],
+  ['500/b', '{a,{0..999}}/b', true],
+  ['c/b', '{a,{0..999}}/b', false],
+  ['x150', '*{100..199}', true],
+  ['150', '*{100..199}', true],
+  ['x1999', '*{100..199}', false],
+  ['x99', '*{100..199}', false],
+
+  // Numeric ranges inside extglobs.
+  ['file-5.txt', 'file-!({1..100}).txt', true],
+  ['file-100.txt', 'file-!({1..100}).txt', true],
+  ['file-500.txt', 'file-!({1..100}).txt', true],
+  ['file-x.txt', 'file-!({1..100}).txt', true],
+  ['a5', 'a!({1..100})', true],
+  ['a', 'a!({1..100})', true],
+  ['a500', 'a!({1..100})', true],
+  ['5', '*({1..100})', true],
+  ['510', '*({1..100})', false],
+  ['1000', '*({1..100})', false],
+  ['101', '*({1..100})', false],
+  ['5', '+({-100..100})', true],
+  ['-5-5', '+({-100..100})', true],
+  ['101', '+({-100..100})', false],
+  ['-101', '+({-100..100})', false],
+  ['x5', 'x@(y|+({1..100}))', true],
+  ['xy', 'x@(y|+({1..100}))', true],
+  ['x510', 'x@(y|+({1..100}))', false],
+  ['5', '@({1..100}|x)', true],
+  ['x', '@({1..100}|x)', true],
+  ['55', '@({1..100}|x)', true],
+  ['101', '@({1..100}|x)', false],
+  ['a', 'a?({1..100})', true],
+  ['a5', 'a?({1..100})', true],
+  ['a101', 'a?({1..100})', false],
+
+  // Literal brackets preserved when merging brace alternatives.
+  ['report[1].txt', '{report[*,summary*]}.txt', true],
+  ['summary [Q4].txt', '{report[*,summary*]}.txt', true],
+  ['reports.txt', '{report[*,summary*]}.txt', false],
+
+  // Literal caret does not negate the class.
+  ['^', '[z-a^]', true],
+  ['b', '[z-a^]', false],
+
+  // A * does not cover a . or .. row during level-2 dedupe.
+  ['./a', '{.,*}/a', true],
+  ['../a', '{..,*}/a', true],
+
+  // A portion of only ?(), *(), +(), or @() is literal.
+  ['?()', '?()', true],
+  ['*()', '*()', true],
+  ['+()', '+()', true],
+  ['@()', '@()', true],
+  ['a/?()', 'a/?()', true],
+  ['a/*()', 'a/*()', true],
+  ['x()', '?()', false],
+  ['ab()', '*()', false],
+  ['a/x()', 'a/?()', false],
+
+  // Long merged brace portions still match when merging is skipped.
+  ['12345', '{1..9}{1..9}{1..9}{1..9}{1..9}*', true],
+  ['98765x', '{1..9}{1..9}{1..9}{1..9}{1..9}*', true],
+  ['1234', '{1..9}{1..9}{1..9}{1..9}{1..9}*', false],
+
+  // .. removes ** when resolving paths at level 2.
+  ['a/**/..', 'a', true],
+  ['a/**/../b', 'a/b', true],
 ];
 
 // Most POSIX classes lower to Unicode property escapes (`\p{…}`), which V8
@@ -349,6 +562,89 @@ for (const [subject, pattern, expected] of [...cases, ...minimatchCases]) {
     path.posix.matchesGlob(subject, pattern),
     expected,
     `expected ${JSON.stringify(subject)} to ` +
+      `${expected ? '' : 'not '}match ${JSON.stringify(pattern)}`,
+  );
+}
+
+// Windows path matching (drive letters, UNC, backslash separators).
+const windowsCases = /* [path, pattern, matches] */ [
+  // Matching a drive letter does not change the compiled pattern.
+  ['C:/x/a/y', 'c:/x/**/y', true],
+  ['c:/x/a/y', 'c:/x/**/y', true],
+  ['//?/C:/x/y', 'c:/x/**/y', true],
+  ['d:/x/a/y', 'c:/x/**/y', false],
+  ['C:/x/a/y', '//?/c:/x/**/y', true],
+  ['//?/C:/x/y', '//?/c:/x/**/y', true],
+  ['d:/x/a/y', '//?/c:/x/**/y', false],
+
+  // **/X/** and Windows drive/UNC forms.
+  ['C:\\src\\a.js', 'c:/src/*.js', true],
+  ['c:\\src\\a.js', 'C:/src/*.js', true],
+  ['D:\\src\\a.js', 'c:/src/*.js', false],
+  ['C:\\lib\\a.js', 'c:/src/*.js', false],
+  ['C:', 'c:', true],
+  ['C:\\', 'c:/', true],
+  ['//?/C:/src/a.js', 'c:/src/*.js', true],
+  ['C:/src/a.js', '//?/c:/src/*.js', true],
+  ['\\\\?\\C:\\src\\a.js', '//?/c:/src/*.js', true],
+  ['//?/C:', '//?/c:', true],
+  ['//host/share/a.js', '//host/share/*.js', true],
+  ['a\\b\\c.js', '**/*.js', true],
+  ['a\\.b\\c.js', '**/*.js', false],
+  ['C:\\a\\c.js', '**/*.js', true],
+  ['//?/C:/a/c.js', '**/*.js', true],
+  ['a\\b\\c.md', '**/*.js', false],
+  ['a\\b/c.js', '**/*.js', true],
+  ['a/b\\c.js', '**/*.js', true],
+  ['a\\.b/c.js', '**/*.js', false],
+  ['a/.b\\c.js', '**/*.js', false],
+
+  // Drive and UNC equality after unused API removal.
+  ['//host/share/x', '//host/share/*', true],
+  ['//host/share/./x', '//host/share/x', true],
+  ['C:/x', 'c:/x', true],
+  ['d:/x', 'c:/x', false],
+
+  // UNC host/share compared without case.
+  ['//HOST/SHARE/z', '//host/share/*', true],
+  ['//host/share/z', '//Host/Share/z', true],
+  ['//host/share', '//HOST/SHARE', true],
+  ['//host/share/a/b', '//HOST/SHARE/**', true],
+  ['//host/share/Z', '//HOST/SHARE/z', false],
+  ['//host/other/z', '//HOST/SHARE/*', false],
+  ['//other/share/z', '//HOST/SHARE/*', false],
+  ['//HOST/share/z', '//h*/share/*', false],
+  ['//h/s/../H', '//h/S', false],
+
+  // Windows roots are not optimized out by ...
+  ['/', 'C:/foo/../..', false],
+  ['C:/x', 'C:/../x', false],
+  ['/x', 'C:/a/../../x', false],
+  ['x', 'C:/a/../../x', false],
+  ['//srv/x', '//srv/share/../x', false],
+  ['C:/c', 'C:/a/b/../../c', true],
+  ['//srv/share/y', '//srv/share/x/../y', true],
+  ['C:/a/../../x', 'x', false],
+  ['C:/a/../../x', 'C:/../x', true],
+  ['//srv/share/a/../../x', '//srv/x', false],
+  ['C:/a/b/../x', 'C:/a/x', true],
+
+  // Long UNC //?/UNC/host/share forms.
+  ['//?/UNC/HOST/SHARE/x', '//?/unc/host/share/*', true],
+  ['//HOST/share/x', '//?/unc/host/share/*', true],
+  ['//x/UNC/host/share/x', '//?/unc/host/share/*', false],
+
+  // Keep the . of a Windows //./ device path at level 2.
+  ['//./share/x', '//share/*', false],
+  ['//share/x', '//./share/*', false],
+  ['//./share/x', '//./share/*', true],
+];
+
+for (const [subject, pattern, expected] of windowsCases) {
+  assert.strictEqual(
+    path.win32.matchesGlob(subject, pattern),
+    expected,
+    `expected win32 ${JSON.stringify(subject)} to ` +
       `${expected ? '' : 'not '}match ${JSON.stringify(pattern)}`,
   );
 }
@@ -451,6 +747,28 @@ assert.strictEqual(path.matchesGlob('a/'.repeat(500), '**/'.repeat(500)), true);
     `adversarial patterns took ${elapsed}ms, matching is backtracking`,
   );
 }
+
+// Incomplete **/.. split expansions are rejected rather than matched.
+{
+  const within = Array(14).fill('**/../a/b').join('/');
+  const pathWithin = Array(14).fill('a/b').join('/');
+  assert.strictEqual(path.posix.matchesGlob(pathWithin, within), true);
+  assert.strictEqual(path.posix.matchesGlob(`${pathWithin}/x`, within), false);
+  const tooMany = Array(15).fill('**/../a/b').join('/');
+  assert.throws(() => path.posix.matchesGlob('a', tooMany), {
+    name: 'RangeError',
+    message: "too many patterns from '**/..'",
+  });
+}
+
+// **/.. expansion above the pattern-count limit throws.
+assert.throws(
+  () => path.posix.matchesGlob('a', '{0..60000}/**/../a/b'),
+  {
+    name: 'RangeError',
+    message: "too many patterns from '**/..'",
+  },
+);
 
 // The walker has to agree with the matcher, so run a few of the same rules
 // against a real directory tree.

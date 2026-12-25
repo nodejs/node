@@ -35,9 +35,11 @@ void SlashSplitInto(std::basic_string_view<Char> s, bool windows, Emit emit) {
 
 std::vector<PatternString> SlashSplit(PatternView s, const CompileFlags& flags);
 
-// Minimatch#preprocess at optimizationLevel 2
-void PreprocessLevel2(std::vector<std::vector<PatternString>>* glob_parts,
-                      const CompileFlags& flags);
+// Minimatch#preprocess at optimizationLevel 2. Returns an error when
+// **/.. splitting would exceed braceExpandMax / kMaxSplitCells.
+CompileError PreprocessLevel2(
+    std::vector<std::vector<PatternString>>* glob_parts,
+    const CompileFlags& flags);
 
 // Minimatch#levelTwoFileOptimize
 template <typename Char>

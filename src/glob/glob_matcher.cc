@@ -6,6 +6,7 @@
 #include <ranges>
 #include <span>
 
+#include "glob/glob_ascii.h"
 #include "glob/glob_parser.h"
 #include "glob/glob_unicode.h"
 #include "util-inl.h"
@@ -318,9 +319,7 @@ bool EndsWith(std::basic_string_view<Char> s, PatternView suffix) {
 // `f.toLowerCase().endsWith(ext.toLowerCase())`
 template <typename Char>
 bool EndsWithLowered(std::basic_string_view<Char> f, PatternView lowered_ext) {
-  const bool ascii = std::ranges::all_of(
-      f, [](Char c) { return static_cast<uint32_t>(c) <= kMaxAsciiCodePoint; });
-  if (ascii) {
+  if (IsAsciiString(f)) {
     return f.size() >= lowered_ext.size() &&
            std::ranges::equal(lowered_ext,
                               f.substr(f.size() - lowered_ext.size()),
@@ -410,8 +409,13 @@ bool TestPartImpl(const PartMatcher& part, std::basic_string_view<Char> f) {
     case PartMatcher::Kind::kGlobstar:
       return false;  // handled structurally by the path matcher
     case PartMatcher::Kind::kLiteral:
+      // An empty path portion only matches an empty pattern portion
+      // (a string part). Program parts never match ''.
       return Equals(f, part.literal);
     case PartMatcher::Kind::kProgram:
+      // portionMatch rejects '' against a Matcher, so a/b/ no longer matches
+      // a/b/?(x) or a/b/*(x).
+      if (f.empty()) return false;
       return TestSegmentImpl(part.program, f);
   }
   return false;
@@ -512,37 +516,120 @@ class PathMatcher {
            PatternView(p.literal) == text;
   }
 
+  static bool EqualsFoldedFull(View a, PatternView b) {
+    if (IsAsciiString(a) && IsAsciiString(b)) {
+      if (a.size() != b.size()) return false;
+      return std::ranges::equal(a, b, [](Char x, char16_t y) {
+        return AsciiLower(static_cast<uint32_t>(x)) ==
+               AsciiLower(static_cast<uint32_t>(y));
+      });
+    }
+    PatternString aw(a.begin(), a.end());
+    PatternString al, bl;
+    AppendLowered(aw, &al);
+    AppendLowered(PatternString(b), &bl);
+    return al == bl;
+  }
+
+  // Index of the UNC host in a split path, or -1.
+  static ptrdiff_t FileUncHost(Parts file) {
+    if (file.size() < 2 || !file[0].empty() || !file[1].empty()) return -1;
+    const ptrdiff_t h =
+        file.size() > 2 &&
+                !(file[2].size() == 1 && file[2][0] == static_cast<Char>('?'))
+            ? 2
+            : (file.size() > 3 && IsLongUnc(file[3]) ? 4 : -1);
+    if (h == -1 || static_cast<size_t>(h + 1) >= file.size()) return -1;
+    if (file[h].empty() || file[h + 1].empty()) return -1;
+    return h;
+  }
+
+  // Index of the UNC host in a pattern row, or -1. Host/share may be
+  // magic (non-literal); GLOBSTAR is rejected.
+  static ptrdiff_t PatternUncHost(const RowParts& pattern) {
+    if (pattern.size() < 2 || !PartIsLiteral(pattern[0], u"") ||
+        !PartIsLiteral(pattern[1], u"")) {
+      return -1;
+    }
+    const ptrdiff_t h =
+        pattern.size() > 2 && !PartIsLiteral(pattern[2], u"?")
+            ? 2
+            : (pattern.size() > 3 &&
+                       pattern[3].kind == PartMatcher::Kind::kLiteral &&
+                       IsLongUnc(PatternView(pattern[3].literal))
+                   ? 4
+                   : -1);
+    if (h == -1 || static_cast<size_t>(h + 1) >= pattern.size()) return -1;
+    if (pattern[h].kind == PartMatcher::Kind::kGlobstar ||
+        pattern[h + 1].kind == PartMatcher::Kind::kGlobstar) {
+      return -1;
+    }
+    if (pattern[h].kind == PartMatcher::Kind::kLiteral &&
+        pattern[h].literal.empty()) {
+      return -1;
+    }
+    if (pattern[h + 1].kind == PartMatcher::Kind::kLiteral &&
+        pattern[h + 1].literal.empty()) {
+      return -1;
+    }
+    return h;
+  }
+
   bool MatchOne(Parts file, const CompiledPattern::Row& row) {
     size_t file_start = 0;
     size_t pattern_start = 0;
     const RowParts& pattern = row.parts;
 
     if (pat_->flags.windows) {
-      const bool file_drive = !file.empty() && IsWindowsDrive<Char>(file[0]);
-      const bool file_unc = !file_drive && file.size() > 3 && file[0].empty() &&
-                            file[1].empty() && file[2].size() == 1 &&
-                            file[2][0] == '?' && IsWindowsDrive<Char>(file[3]);
-      const bool pattern_drive =
-          !pattern.empty() && pattern[0].kind == PartMatcher::Kind::kLiteral &&
-          IsWindowsDrive<char16_t>(pattern[0].literal);
-      const bool pattern_unc = !pattern_drive && pattern.size() > 3 &&
-                               PartIsLiteral(pattern[0], u"") &&
-                               PartIsLiteral(pattern[1], u"") &&
-                               PartIsLiteral(pattern[2], u"?") &&
-                               pattern[3].kind == PartMatcher::Kind::kLiteral &&
-                               IsWindowsDrive<char16_t>(pattern[3].literal);
-      const ptrdiff_t fdi = file_unc ? 3 : file_drive ? 0 : -1;
-      const ptrdiff_t pdi = pattern_unc ? 3 : pattern_drive ? 0 : -1;
-      if (fdi >= 0 && pdi >= 0) {
-        const View fd = file[fdi];
-        const PatternString& pd = pattern[pdi].literal;
-        if (fd.size() == pd.size() && AsciiLower(fd[0]) == AsciiLower(pd[0]) &&
-            static_cast<uint32_t>(fd[1]) == static_cast<uint32_t>(pd[1])) {
-          // minimatch rewrites its compiled drive letter to the file's and
-          // matches on from there; comparing here and stepping past both is
-          // the same thing without mutating the shared compiled pattern.
-          pattern_start = pdi + 1;
-          file_start = fdi + 1;
+      // UNC paths like //?/X:/... can match X:/... and vice versa, and
+      // //?/UNC/host/share/... can match //host/share/... and vice versa.
+      // Drive letters, and the host and share of UNC paths, are always
+      // compared case-insensitively.
+      const ptrdiff_t fh = FileUncHost(file);
+      const ptrdiff_t ph = fh == -1 ? -1 : PatternUncHost(pattern);
+      if (ph != -1) {
+        const PartMatcher& host = pattern[ph];
+        const PartMatcher& share = pattern[ph + 1];
+        if (host.kind != PartMatcher::Kind::kLiteral ||
+            share.kind != PartMatcher::Kind::kLiteral) {
+          // a host or share with magic is matched as usual
+          file_start = static_cast<size_t>(fh);
+          pattern_start = static_cast<size_t>(ph);
+        } else if (EqualsFoldedFull(file[fh], host.literal) &&
+                   EqualsFoldedFull(file[fh + 1], share.literal)) {
+          file_start = static_cast<size_t>(fh + 2);
+          pattern_start = static_cast<size_t>(ph + 2);
+        }
+      } else {
+        const bool file_drive = !file.empty() && IsWindowsDrive<Char>(file[0]);
+        const bool file_unc = !file_drive && file.size() > 3 &&
+                              file[0].empty() && file[1].empty() &&
+                              file[2].size() == 1 && file[2][0] == '?' &&
+                              IsWindowsDrive<Char>(file[3]);
+        const bool pattern_drive =
+            !pattern.empty() &&
+            pattern[0].kind == PartMatcher::Kind::kLiteral &&
+            IsWindowsDrive<char16_t>(pattern[0].literal);
+        const bool pattern_unc =
+            !pattern_drive && pattern.size() > 3 &&
+            PartIsLiteral(pattern[0], u"") && PartIsLiteral(pattern[1], u"") &&
+            PartIsLiteral(pattern[2], u"?") &&
+            pattern[3].kind == PartMatcher::Kind::kLiteral &&
+            IsWindowsDrive<char16_t>(pattern[3].literal);
+        const ptrdiff_t fdi = file_unc ? 3 : file_drive ? 0 : -1;
+        const ptrdiff_t pdi = pattern_unc ? 3 : pattern_drive ? 0 : -1;
+        if (fdi >= 0 && pdi >= 0) {
+          const View fd = file[fdi];
+          const PatternString& pd = pattern[pdi].literal;
+          if (fd.size() == pd.size() &&
+              AsciiLower(fd[0]) == AsciiLower(pd[0]) &&
+              static_cast<uint32_t>(fd[1]) == static_cast<uint32_t>(pd[1])) {
+            // minimatch rewrites its compiled drive letter to the file's and
+            // matches on from there; comparing here and stepping past both is
+            // the same thing without mutating the shared compiled pattern.
+            pattern_start = pdi + 1;
+            file_start = fdi + 1;
+          }
         }
       }
     }
@@ -677,21 +764,34 @@ class PathMatcher {
     for (Section& s : sections) {
       s.after = file_length - static_cast<ptrdiff_t>(non_gs - s.non_gs);
     }
-    return MatchBodySections(
-        file, pattern, sections, fi, 0, 0, file_tail_match != 0);
+    // For each body segment, the last file index that a walk has
+    // already tried it at, or -1. Walks of a segment only go forward.
+    std::vector<ptrdiff_t> tried(sections.size(), -1);
+    return MatchBodySections(file,
+                             pattern,
+                             sections,
+                             file_length,
+                             fi,
+                             0,
+                             0,
+                             file_tail_match != 0,
+                             &tried);
   }
 
   // #matchGlobStarBodySections
   Tri MatchBodySections(Parts file,
                         const RowParts& pattern,
                         const std::vector<Section>& sections,
+                        ptrdiff_t file_length,
                         size_t file_index,
                         size_t body_index,
                         int globstar_depth,
-                        bool saw_tail) {
+                        bool saw_tail,
+                        std::vector<ptrdiff_t>* tried) {
     if (body_index >= sections.size()) {
-      // just make sure that there's no bad dots
-      for (size_t i = file_index; i < file.size(); i++) {
+      // just make sure that there's no bad dots before the tail
+      for (size_t i = file_index; static_cast<ptrdiff_t>(i) < file_length;
+           i++) {
         saw_tail = true;
         const View f = file[i];
         if (IsDots(f) || (!pat_->flags.dot && f.starts_with('.'))) {
@@ -704,6 +804,10 @@ class PathMatcher {
     const size_t body_len = bs.end - bs.begin;
     size_t fi = file_index;
     while (static_cast<ptrdiff_t>(fi) <= bs.after) {
+      if (static_cast<ptrdiff_t>(fi) <= (*tried)[body_index]) {
+        return Tri::kFalse;
+      }
+      (*tried)[body_index] = static_cast<ptrdiff_t>(fi);
       const size_t slice_end = std::min(file.size(), fi + body_len);
       const bool m =
           MatchLinear(file, slice_end, pattern, bs.begin, bs.end, fi);
@@ -712,13 +816,17 @@ class PathMatcher {
         const Tri sub = MatchBodySections(file,
                                           pattern,
                                           sections,
+                                          file_length,
                                           fi + body_len,
                                           body_index + 1,
                                           globstar_depth + 1,
-                                          saw_tail);
+                                          saw_tail,
+                                          tried);
         if (sub != Tri::kFalse) return sub;
       }
 
+      // the ** does not walk past the last place the body can start
+      if (static_cast<ptrdiff_t>(fi) == bs.after) break;
       if (fi >= file.size()) return Tri::kFalse;
       const View f = file[fi];
       if (IsDots(f) || (!pat_->flags.dot && f.starts_with('.'))) {
