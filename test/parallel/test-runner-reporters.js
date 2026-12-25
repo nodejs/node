@@ -3,8 +3,10 @@
 require('../common');
 const fixtures = require('../common/fixtures');
 const tmpdir = require('../common/tmpdir');
-const { describe, it } = require('node:test');
+const { describe, it, run } = require('node:test');
+const { tree } = require('node:test/reporters');
 const { spawnSync } = require('node:child_process');
+const { stripVTControlCharacters } = require('node:util');
 const assert = require('node:assert');
 const fs = require('node:fs');
 
@@ -228,8 +230,42 @@ describe('node:test reporters', { concurrency: true }, () => {
     assert.doesNotMatch(stdout, /ℹ tests 4/);
   });
 
+  it('should not mistake tests named after their file for files in the tree reporter', async () => {
+    // Other tests in this file enable colors for the whole process.
+    const env = { ...process.env };
+    delete env.FORCE_COLOR;
+
+    const file = fixtures.path('test-runner/tree-reporter/named-after-file.js');
+    const child = spawnSync(process.execPath, ['--test', '--test-reporter', 'tree', file], { env });
+    const stdout = child.stdout.toString();
+    assert.strictEqual(child.stderr.toString(), '');
+    assert.doesNotMatch(stdout, /undefined/);
+    assert.match(stdout, /▶ named-after-file\.js\n\s+✔ passes/);
+    assert.match(stdout, /✔ file\.js/);
+    assert.match(stdout, /✖ js/);
+    assert.match(stdout, /with 2 tests passing and 1 test failing out of 3 tests over 1 file\./);
+    assert.match(stdout, /✖ Failed tests:/);
+  });
+
+  it('should tell files from tests named after them when composing the tree reporter', async () => {
+    const files = [
+      fixtures.path('test-runner/tree-reporter/crashed.js'),
+      fixtures.path('test-runner/tree-reporter/named-after-file.js'),
+    ];
+    const output = await run({ files, concurrency: 1 }).compose(tree).toArray();
+    const stdout = stripVTControlCharacters(output.join(''));
+
+    assert.doesNotMatch(stdout, /undefined/);
+    // A file which crashes is reported as such.
+    assert.match(stdout, /✖ .*crashed\.js - Process exited with code 2\./);
+    // Tests named after their file are reported as tests.
+    assert.match(stdout, /▶ named-after-file\.js\n/);
+    assert.match(stdout, /✔ file\.js \(/);
+    assert.match(stdout, /✖ js \(/);
+    assert.match(stdout, /with 2 tests passing and 1 test failing out of 3 tests over 2 files\./);
+  });
+
   it('should expose the tree reporter', async () => {
-    const { tree } = require('node:test/reporters');
     const reporter = tree();
 
     assert.strictEqual(typeof reporter.pipe, 'function');
