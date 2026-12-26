@@ -83,6 +83,11 @@ The `BlockList` object can be used with some network APIs to specify rules for
 disabling inbound or outbound access to specific IP addresses, IP ranges, or
 IP subnets.
 
+An IPv4 address and its IPv4-mapped IPv6 form are the same address to every
+rule. For example, `1.2.3.4` and `::ffff:1.2.3.4` match the same rules, and an
+IPv6 range or subnet that contains `::ffff:1.2.3.4` also blocks `1.2.3.4`. Port
+numbers are ignored.
+
 ### `blockList.addAddress(address[, type])`
 
 <!-- YAML
@@ -149,6 +154,11 @@ calling `blockList.addCIDR()` for each element of the array.
 added:
   - v15.0.0
   - v14.18.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: IPv6 ranges now also match the IPv4 addresses whose
+                 IPv4-mapped IPv6 form they contain.
 -->
 
 * `start` {string|net.SocketAddress} The starting IPv4 or IPv6 address in the
