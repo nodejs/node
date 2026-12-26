@@ -327,7 +327,8 @@ added:
 changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/00000
-    description: Malformed rules now throw an error.
+    description: Malformed rules now throw an error, and addresses and CIDR
+                 strings are accepted.
 -->
 
 ```js
@@ -337,6 +338,9 @@ const data = [
   'Address: IPv4 10.0.0.5',
   'Range: IPv4 192.168.2.1-192.168.2.10',
   'Range: IPv4 10.0.0.1-10.0.0.10',
+  // Without the type of the rule:
+  '10.0.0.6',
+  '2001:db8::/32',
 ];
 blockList.fromJSON(data);
 blockList.fromJSON(JSON.stringify(data));
@@ -345,9 +349,10 @@ blockList.fromJSON(JSON.stringify(data));
 * `value` Blocklist.rules
 
 Adds the rules in `value`, which is an array of strings in the format of
-[`blockList.rules`][], or a JSON string of such an array. An error is thrown,
-and no rules are added, if a rule is malformed. Strings that do not resemble a
-rule are ignored.
+[`blockList.rules`][], or a JSON string of such an array. A string can also be
+only an address, or a subnet in CIDR notation. An error is thrown, and no rules
+are added, if a rule is malformed. Strings that do not resemble a rule are
+ignored.
 
 ### `blockList.import(data)`
 
