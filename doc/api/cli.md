@@ -1771,6 +1771,16 @@ with AND, so a test must satisfy every expression to run.
 A malformed expression causes the test runner to exit with a non-zero status
 before running any tests.
 
+### `--experimental-toml`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:formats/toml`][] module.
+
 ### `--experimental-vm-modules`
 
 <!-- YAML
@@ -4496,6 +4506,7 @@ one is included in the list below.
 * `--experimental-stream-iter`
 * `--experimental-strip-private-modules`
 * `--experimental-test-isolation`
+* `--experimental-toml`
 * `--experimental-top-level-await`
 * `--experimental-vm-modules`
 * `--experimental-wasi-unstable-preview1`
@@ -5181,6 +5192,7 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`net.getDefaultAutoSelectFamilyAttemptTimeout()`]: net.md#netgetdefaultautoselectfamilyattempttimeout
 [`node:ffi`]: ffi.md
 [`node:formats/jsonc`]: formats.md#jsonc
+[`node:formats/toml`]: formats.md#toml
 [`node:formats/yaml`]: formats.md#yaml
 [`node:logger`]: logger.md
 [`node:stream/iter`]: stream_iter.md

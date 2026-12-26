@@ -1,0 +1,9 @@
+a = "tab\there \u00e9 \U0001F600 \"q\""
+b = """
+one \
+   two"""
+c = '''
+raw \n
+line'''
+d = """""quoted"""""
+e = "#not a comment"
