@@ -85,13 +85,16 @@ const hasLocalStorage = (() => {
   return hasSQLite && desc?.enumerable === true;
 })();
 
+const VARIANT_ENV_PREFIX = 'NODE_TEST_VARIANT_';
+
 /**
  * Parse test metadata from the specified file.
  * @param {string} filename - The name of the file to parse.
  * @returns {{
  *   flags: string[],
- *   envs: Record<string, string>
- * }} An object containing the parsed flags and environment variables.
+ *   envs: Record<string, string>,
+ *   variants: Array<{ name: string, envs: Record<string, string> }>
+ * }} An object containing the parsed flags, environment variables, and variants.
  */
 function parseTestMetadata(filename = process.argv[1]) {
   // The copyright notice is relatively big and the metadata could come afterwards.
@@ -129,7 +132,23 @@ function parseTestMetadata(filename = process.argv[1]) {
     envs = Object.fromEntries(envArray.map((env) => env.split('=')));
   }
 
-  return { flags, envs };
+  const variants = [];
+  for (const match of source.matchAll(/^\/\/\s+Variant:\s*(.+)/gm)) {
+    const raw = match[1].trim();
+    if (!raw) continue;
+    const variantEnvs = {};
+    for (const pair of raw.split(/\s+/).filter(Boolean)) {
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx !== -1) {
+        const key = pair.slice(0, eqIdx);
+        const val = pair.slice(eqIdx + 1);
+        variantEnvs[`${VARIANT_ENV_PREFIX}${key}`] = val;
+      }
+    }
+    variants.push({ name: raw, envs: variantEnvs });
+  }
+
+  return { flags, envs, variants };
 }
 
 // Check for flags. Skip this for workers (both, the `cluster` module and
@@ -137,45 +156,70 @@ function parseTestMetadata(filename = process.argv[1]) {
 // If the binary was built without-ssl then the crypto flags are
 // invalid (bad option). The test itself should handle this case.
 if (process.argv.length === 2 &&
-    !process.env.NODE_SKIP_FLAG_CHECK &&
+    (!process.env.NODE_SKIP_FLAG_CHECK || !process.env.NODE_SKIP_VARIANT_CHECK) &&
     isMainThread &&
     hasCrypto &&
     require('cluster').isPrimary &&
     fs.existsSync(process.argv[1])) {
-  const { flags, envs } = parseTestMetadata();
+  const { flags, envs, variants } = parseTestMetadata();
+  const skipFlagCheck = Boolean(process.env.NODE_SKIP_FLAG_CHECK);
+  const skipVariantCheck = Boolean(process.env.NODE_SKIP_VARIANT_CHECK);
 
-  const flagsTriggerSpawn = flags.some((flag) => (
+  const flagsTriggerSpawn = !skipFlagCheck && flags.some((flag) => (
     !process.execArgv.includes(flag) &&
     // If the binary is build without `intl` the inspect option is
     // invalid. The test itself should handle this case.
     (process.features.inspector || !flag.startsWith('--inspect'))
   ));
-  const envsTriggerSpawn = Object.keys(envs).some((key) => process.env[key] !== envs[key]);
+  const envsTriggerSpawn = !skipFlagCheck &&
+    Object.keys(envs).some((key) => process.env[key] !== envs[key]);
+  const variantsTriggerSpawn = !skipVariantCheck && variants.length > 0;
 
-  if (flagsTriggerSpawn || envsTriggerSpawn) {
-    console.log(
-      'NOTE: The test started as a child_process using these flags:',
-      inspect(flags),
-      'And these environment variables:',
-      inspect(envs),
-      'Use NODE_SKIP_FLAG_CHECK to run the test with the original flags.',
-    );
+  if (variantsTriggerSpawn || flagsTriggerSpawn || envsTriggerSpawn) {
+    const runs = variantsTriggerSpawn ? variants : [{ name: null, envs: {} }];
+    const spawnFlags = skipFlagCheck ? [] : flags;
+    const spawnEnvs = skipFlagCheck ? {} : envs;
     const { spawnSync } = require('child_process');
-    const args = [...flags, ...process.execArgv, ...process.argv.slice(1)];
-    const options = {
-      encoding: 'utf8',
-      stdio: 'inherit',
-      env: {
-        ...process.env,
-        ...envs,
-      },
-    };
-    const result = spawnSync(process.execPath, args, options);
-    if (result.signal) {
-      process.kill(0, result.signal);
-    } else {
-      process.exit(result.status);
+    const args = [...spawnFlags, ...process.execArgv, ...process.argv.slice(1)];
+    let exitCode = 0;
+    for (const variant of runs) {
+      const mergedEnvs = { ...spawnEnvs, ...variant.envs };
+      if (variantsTriggerSpawn) {
+        console.log(
+          'NOTE: Running test variant:',
+          variant.name,
+          'with flags:',
+          inspect(spawnFlags),
+          'and environment variables:',
+          inspect(mergedEnvs),
+          'Use NODE_SKIP_VARIANT_CHECK to skip running variants.',
+        );
+      } else {
+        console.log(
+          'NOTE: The test started as a child_process using these flags:',
+          inspect(spawnFlags),
+          'And these environment variables:',
+          inspect(spawnEnvs),
+          'Use NODE_SKIP_FLAG_CHECK to run the test with the original flags.',
+        );
+      }
+      const options = {
+        encoding: 'utf8',
+        stdio: 'inherit',
+        env: {
+          ...process.env,
+          ...mergedEnvs,
+          ...(variantsTriggerSpawn ? { NODE_SKIP_VARIANT_CHECK: 'true' } : {}),
+        },
+      };
+      const result = spawnSync(process.execPath, args, options);
+      if (result.signal) {
+        process.kill(0, result.signal);
+      } else if (result.status !== 0) {
+        exitCode = result.status;
+      }
     }
+    process.exit(exitCode);
   }
 }
 

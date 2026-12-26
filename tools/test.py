@@ -95,6 +95,12 @@ os.environ.pop('NODE_OPTIONS', None)
 # ---------------------------------------------
 
 
+def _FormatCount(value):
+  if abs(value - round(value)) < 1e-9:
+    return "%4d" % round(value)
+  return "%4.2f" % value
+
+
 class ProgressIndicator(object):
 
   def __init__(self, cases, flaky_tests_mode, measure_flakiness):
@@ -102,14 +108,16 @@ class ProgressIndicator(object):
     self.serial_id = 0
     self.flaky_tests_mode = flaky_tests_mode
     self.measure_flakiness = measure_flakiness
-    self.parallel_queue = Queue(len(cases))
-    self.sequential_queue = Queue(len(cases))
-    for case in cases:
-      if case.parallel:
-        self.parallel_queue.put_nowait(case)
-      else:
-        self.sequential_queue.put_nowait(case)
+    self.parallel_queue = Queue()
+    self.sequential_queue = Queue()
+    self.queue_condition = threading.Condition()
+    self.parsing_done = False
+    self.status_config = None
+    self.skip_tests = []
     self.succeeded = 0
+    self.subtests_total = 0
+    self.subtests_run = 0
+    self.subtests_failed = 0
     self.remaining = len(cases)
     self.total = len(cases)
     self.failed = [ ]
@@ -120,6 +128,8 @@ class ProgressIndicator(object):
 
   def GetFailureOutput(self, failure):
     output = []
+    if failure.variant:
+      output += ["Variant: %s" % failure.variant]
     if failure.output.stderr:
       output += ["--- stderr ---" ]
       output += [failure.output.stderr.strip()]
@@ -165,6 +175,7 @@ class ProgressIndicator(object):
       threads.append(thread)
       thread.start()
     try:
+      self.EnqueueCases()
       self.RunSingle(False, 0)
       # Wait for the remaining threads
       for thread in threads:
@@ -172,10 +183,14 @@ class ProgressIndicator(object):
         thread.join(timeout=1000000)
     except (KeyboardInterrupt, SystemExit):
       self.shutdown_event.set()
+      with self.queue_condition:
+        self.queue_condition.notify_all()
     except Exception:
       # If there's an exception we schedule an interruption for any
       # remaining threads.
       self.shutdown_event.set()
+      with self.queue_condition:
+        self.queue_condition.notify_all()
       # ...and then reraise the exception to bail out
       raise
     finally:
@@ -184,14 +199,56 @@ class ProgressIndicator(object):
     return {
       'allPassed': not self.failed and not self.shutdown_event.is_set(),
       'failed': self.failed,
+      'subtestsTotal': self.subtests_total,
+      'subtestsRun': self.subtests_run,
+      'subtestsFailed': self.subtests_failed,
     }
+
+  def EnqueueCases(self):
+    try:
+      for case in self.cases:
+        if self.shutdown_event.is_set():
+          break
+        subcases = case.ExpandVariants()
+        if subcases[0].variant is not None:
+          classified, _ = self.status_config.ClassifyTests(
+            subcases, subcases[0]._status_env)
+          subcases = [
+            sc for sc in classified
+            if ShouldKeepCase(sc, self.skip_tests, self.flaky_tests_mode)
+          ]
+          if not subcases:
+            with self.lock:
+              self.remaining -= 1
+              if abs(self.remaining) < 1e-9:
+                self.remaining = 0
+            continue
+          weight = 1.0 / len(subcases)
+          for sc in subcases:
+            sc.weight = weight
+        with self.queue_condition:
+          self.subtests_total += len(subcases)
+          target_queue = self.parallel_queue if case.parallel else self.sequential_queue
+          for subcase in subcases:
+            target_queue.put_nowait(subcase)
+          self.queue_condition.notify_all()
+    finally:
+      with self.queue_condition:
+        self.parsing_done = True
+        self.queue_condition.notify_all()
 
   def RunSingle(self, parallel, thread_id):
     while not self.shutdown_event.is_set():
       try:
         test = self.parallel_queue.get_nowait()
       except Empty:
-        if parallel:
+        with self.queue_condition:
+          if not self.parallel_queue.empty():
+            continue
+          if not self.parsing_done and not self.shutdown_event.is_set():
+            self.queue_condition.wait()
+            continue
+        if self.shutdown_event.is_set() or parallel:
           return
         try:
           test = self.sequential_queue.get_nowait()
@@ -221,6 +278,8 @@ class ProgressIndicator(object):
       if self.shutdown_event.is_set():
         return
       self.lock.acquire()
+      weight = case.weight
+      self.subtests_run += 1
       if output.UnexpectedOutput():
         if FLAKY in output.test.outcomes and self.flaky_tests_mode == DONTCARE:
           self.flaky_failed.append(output)
@@ -232,8 +291,10 @@ class ProgressIndicator(object):
           else:
             # If after 100 tries, the test is not passing, it's not flaky.
             self.failed.append(output)
+            self.subtests_failed += 1
         else:
           self.failed.append(output)
+          self.subtests_failed += 1
           if output.HasCrashed():
             self.crashed += 1
           if self.measure_flakiness:
@@ -241,8 +302,10 @@ class ProgressIndicator(object):
             # +1s are there because the test already failed once at this point.
             print(" failed %d out of %d" % (len([i for i in outputs if i.UnexpectedOutput()]) + 1, self.measure_flakiness + 1))
       else:
-        self.succeeded += 1
-      self.remaining -= 1
+        self.succeeded += weight
+      self.remaining -= weight
+      if abs(self.remaining) < 1e-9:
+        self.remaining = 0
       self.HasRun(output)
       self.lock.release()
 
@@ -305,7 +368,7 @@ class DotsProgressIndicator(SimpleProgressIndicator):
     pass
 
   def HasRun(self, output):
-    total = self.succeeded + len(self.failed)
+    total = self.subtests_run
     if (total > 1) and (total % 50 == 1):
       sys.stdout.write('\n')
     if output.UnexpectedOutput():
@@ -369,6 +432,8 @@ class TapProgressIndicator(SimpleProgressIndicator):
     # scraped from the addons documentation are all named test.js, making it
     # hard to decipher what test is running when only the filename is printed.
     command = output.test.GetReportingName(output.command)
+    if output.variant:
+      command = '%s [%s]' % (command, output.variant)
 
     if output.UnexpectedOutput():
       status_line = 'not ok %i %s' % (self._done, command)
@@ -432,6 +497,8 @@ class DeoptsCheckProgressIndicator(SimpleProgressIndicator):
     # scraped from the addons documentation are all named test.js, making it
     # hard to decipher what test is running when only the filename is printed.
     command = output.test.GetReportingName(output.command)
+    if output.variant:
+      command = '%s [%s]' % (command, output.variant)
 
     stdout = output.output.stdout.strip()
     printed_file = False
@@ -471,6 +538,8 @@ class CompactProgressIndicator(ProgressIndicator):
     if output.UnexpectedOutput():
       self.ClearLine(self.last_status_length)
       self.PrintFailureHeader(output.test)
+      if output.variant:
+        print("Variant: %s" % output.variant)
       stdout = output.output.stdout.strip()
       if len(stdout):
         print(self.templates['stdout'] % stdout)
@@ -494,9 +563,9 @@ class CompactProgressIndicator(ProgressIndicator):
     self.ClearLine(self.last_status_length)
     elapsed = time.time() - self.start_time
     status = self.templates['status_line'] % {
-      'passed': self.succeeded,
-      'remaining': (((self.total - self.remaining) * 100) // self.total),
-      'failed': len(self.failed),
+      'passed': _FormatCount(self.succeeded),
+      'remaining': int(((self.total - max(0, self.remaining)) * 100) // self.total),
+      'failed': _FormatCount(sum(f.test.weight for f in self.failed)),
       'test': name,
       'mins': int(elapsed) / 60,
       'secs': int(elapsed) % 60
@@ -511,7 +580,7 @@ class ColorProgressIndicator(CompactProgressIndicator):
 
   def __init__(self, cases, flaky_tests_mode, measure_flakiness):
     templates = {
-      'status_line': "[%(mins)02i:%(secs)02i|\033[34m%%%(remaining) 4d\033[0m|\033[32m+%(passed) 4d\033[0m|\033[31m-%(failed) 4d\033[0m]: %(test)s",
+      'status_line': "[%(mins)02i:%(secs)02i|\033[34m%%%(remaining) 4d\033[0m|\033[32m+%(passed)s\033[0m|\033[31m-%(failed)s\033[0m]: %(test)s",
       'stdout': "\033[1m%s\033[0m",
       'stderr': "\033[31m%s\033[0m",
     }
@@ -525,7 +594,7 @@ class MonochromeProgressIndicator(CompactProgressIndicator):
 
   def __init__(self, cases, flaky_tests_mode, measure_flakiness):
     templates = {
-      'status_line': "[%(mins)02i:%(secs)02i|%%%(remaining) 4d|+%(passed) 4d|-%(failed) 4d]: %(test)s",
+      'status_line': "[%(mins)02i:%(secs)02i|%%%(remaining) 4d|+%(passed)s|-%(failed)s]: %(test)s",
       'stdout': '%s',
       'stderr': '%s',
       'clear': lambda last_line_length: ("\r" + (" " * last_line_length) + "\r"),
@@ -576,6 +645,9 @@ class TestCase(object):
     self.max_virtual_memory = None
     self.serial_id = 0
     self.thread_id = 0
+    self.variant = None
+    self.variant_envs = None
+    self.weight = 1
 
   def GetReportingName(self, command):
     prefix = abspath(join(dirname(__file__), '../test')) + os.sep
@@ -610,6 +682,25 @@ class TestCase(object):
                       full_command,
                       output,
                       self.context.store_unexpected_output)
+
+  def GetVariants(self):
+    return []
+
+  def ExpandVariants(self):
+    variants = self.GetVariants()
+    if not variants:
+      return [self]
+    weight = 1.0 / len(variants)
+    base_path = self.path
+    subcases = []
+    for idx, (variant_name, variant_envs) in enumerate(variants):
+      subcase = self if idx == 0 else copy.copy(self)
+      subcase.path = base_path + [','.join(variant_name.split())]
+      subcase.variant = variant_name
+      subcase.variant_envs = variant_envs
+      subcase.weight = weight
+      subcases.append(subcase)
+    return subcases
 
   def Run(self):
     try:
@@ -649,6 +740,7 @@ class TestOutput(object):
     self.output = output
     self.store_unexpected_output = store_unexpected_output
     self.diagnostic = []
+    self.variant = getattr(test, 'variant', None)
 
   def UnexpectedOutput(self):
     if self.HasCrashed():
@@ -795,10 +887,12 @@ def Execute(args, context, timeout=None, env=None, disable_core_files=False,
   for key, value in env.items():
     env_copy[key] = value
 
-  # We append NODE_SKIP_FLAG_CHECK (ref: test/common/index.js)
-  # to avoid parsing the test files twice when looking for
-  # flags or environment variables defined via // Flags: and // Env:
+  # We append NODE_SKIP_FLAG_CHECK and NODE_SKIP_VARIANT_CHECK
+  # (ref: test/common/index.js) to avoid parsing the test files twice when
+  # looking for flags, environment variables, or variants defined via
+  # // Flags:, // Env:, and // Variant:
   env_copy["NODE_SKIP_FLAG_CHECK"] = "true"
+  env_copy["NODE_SKIP_VARIANT_CHECK"] = "true"
 
   preexec_fn = None
 
@@ -1014,8 +1108,21 @@ class Context(object):
       timeout = timeout * 12
     return timeout
 
-def RunTestCases(cases_to_run, progress, tasks, flaky_tests_mode, measure_flakiness):
+def ShouldKeepCase(case, skip_tests, flaky_tests_mode):
+  if any(s in case.file or s in '/'.join(case.path) for s in skip_tests):
+    return False
+  elif SKIP in case.outcomes:
+    return False
+  elif (flaky_tests_mode == SKIP) and (set([SLOW, FLAKY]) & case.outcomes):
+    return False
+  else:
+    return True
+
+
+def RunTestCases(cases_to_run, progress, tasks, flaky_tests_mode, measure_flakiness, status_config, skip_tests):
   progress = PROGRESS_INDICATORS[progress](cases_to_run, flaky_tests_mode, measure_flakiness)
+  progress.status_config = status_config
+  progress.skip_tests = skip_tests
   return progress.Run(tasks)
 
 # -------------------------------------------
@@ -1302,6 +1409,7 @@ class Configuration(object):
       outcomes = reduce(set.union, outcomes_list, set())
       unused_rules.difference_update(matches)
       case.outcomes = set(outcomes) or set([PASS])
+      case._status_env = env
       # slow tests may also just pass.
       if SLOW in case.outcomes:
         case.outcomes.add(PASS)
@@ -1804,19 +1912,9 @@ def Main():
         print("Could not create the temporary directory", options.temp_dir)
         sys.exit(1)
 
-  def should_keep(case):
-    if any(s in case.file or s in '/'.join(case.path)
-           for s in options.skip_tests):
-      return False
-    elif SKIP in case.outcomes:
-      return False
-    elif (options.flaky_tests == SKIP) and (set([SLOW, FLAKY]) & case.outcomes):
-      return False
-    else:
-      return True
-
   cases_to_run = [
-    test_case for test_case in all_cases if should_keep(test_case)
+    test_case for test_case in all_cases
+    if ShouldKeepCase(test_case, options.skip_tests, options.flaky_tests)
   ]
 
   if options.report:
@@ -1843,7 +1941,7 @@ def Main():
   else:
     try:
       start = time.time()
-      result = RunTestCases(cases_to_run, options.progress, options.j, options.flaky_tests, options.measure_flakiness)
+      result = RunTestCases(cases_to_run, options.progress, options.j, options.flaky_tests, options.measure_flakiness, config, options.skip_tests)
       exitcode = 0 if result['allPassed'] else 1
       duration = time.time() - start
     except KeyboardInterrupt:
@@ -1866,9 +1964,15 @@ def Main():
   elif result['failed']:
     print("\nFailed tests:")
     for failure in result['failed']:
-      print(failure.test.GetFailureCommand(failure.command))
+      cmd = failure.test.GetFailureCommand(failure.command)
+      if failure.variant:
+        print("%s [%s]" % (cmd, failure.variant))
+      else:
+        print(cmd)
   else:
     print("\nTest aborted.")
+  print("Subtests: %d/%d run, %d failed" % (
+    result['subtestsRun'], result['subtestsTotal'], result['subtestsFailed']))
   return exitcode
 
 
