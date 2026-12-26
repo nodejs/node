@@ -403,14 +403,34 @@ console.log(blockList.check('8.8.8.8'));       // Prints: false
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Returns whether a rule was removed.
 -->
 
 * `address` {string|net.SocketAddress} An IPv4 or IPv6 address.
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* Returns: {boolean} `true` if the rule was removed, or `false` if the list has no
+  such rule.
 
-Removes a rule that was previously added with `blockList.addAddress()`. The
-address must match exactly the value used when the rule was added. If the
-specified address does not exist, this is a no-op.
+Removes a rule that was previously added with `blockList.addAddress()`. An
+address that is only blocked by a range or a subnet is not removed.
+
+### `blockList.removeAddresses(addresses[, type])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `addresses` {string\[]|net.SocketAddress\[]} An array of IPv4 or IPv6
+  addresses.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* Returns: {number} The number of rules that were removed.
+
+Removes multiple address rules in a single operation. Addresses that have no
+rule are skipped. An error is thrown, and no rules are removed, if an address is
+not valid.
 
 ### `blockList.removeCIDR(cidr)`
 
@@ -418,15 +438,34 @@ specified address does not exist, this is a no-op.
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Returns whether a rule was removed.
 -->
 
 * `cidr` {string} An IPv4 or IPv6 subnet in CIDR notation (e.g.
   `'10.0.0.0/8'` or `'2001:db8::/32'`).
+* Returns: {boolean} `true` if the rule was removed, or `false` if the list has no
+  such rule.
 
 Removes a subnet rule using CIDR notation. The address family is automatically
 detected from the address. This is equivalent to calling
 `blockList.removeSubnet()` with the parsed network address, prefix length,
-and family. If the specified subnet does not exist, this is a no-op.
+and family.
+
+### `blockList.removeCIDRs(cidrs)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `cidrs` {string\[]} An array of IPv4 or IPv6 subnets in CIDR notation.
+* Returns: {number} The number of rules that were removed.
+
+Removes multiple subnet rules in a single operation. Subnets that have no rule
+are skipped. An error is thrown, and no rules are removed, if a subnet is not
+valid.
 
 ### `blockList.removeRange(start, end[, type])`
 
@@ -434,16 +473,22 @@ and family. If the specified subnet does not exist, this is a no-op.
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Returns whether a rule was removed.
 -->
 
 * `start` {string|net.SocketAddress} The starting IPv4 or IPv6 address in the
   range.
 * `end` {string|net.SocketAddress} The ending IPv4 or IPv6 address in the range.
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* Returns: {boolean} `true` if the rule was removed, or `false` if the list has no
+  such rule.
 
 Removes a rule that was previously added with `blockList.addRange()`. The range
 must have the same start and end as when the rule was added. Part of a range
-cannot be removed. If the specified range does not exist, this is a no-op.
+cannot be removed.
 
 ### `blockList.removeSubnet(net, prefix[, type])`
 
@@ -451,6 +496,10 @@ cannot be removed. If the specified range does not exist, this is a no-op.
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Returns whether a rule was removed.
 -->
 
 * `net` {string|net.SocketAddress} The network IPv4 or IPv6 address.
@@ -458,12 +507,13 @@ added:
   must be a value between `0` and `32`. For IPv6, this must be between
   `0` and `128`.
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* Returns: {boolean} `true` if the rule was removed, or `false` if the list has no
+  such rule.
 
 Removes a rule that was previously added with `blockList.addSubnet()`. The
 subnet must cover the same addresses as when the rule was added. For example,
 `blockList.removeSubnet('10.0.0.0', 8)` removes the rule that was added by
-`blockList.addSubnet('10.1.2.3', 8)`. If the specified subnet does not exist,
-this is a no-op.
+`blockList.addSubnet('10.1.2.3', 8)`.
 
 ### `blockList.rules`
 

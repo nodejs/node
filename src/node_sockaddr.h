@@ -361,6 +361,10 @@ class SocketAddressBlockList : public MemoryRetainer {
   // Adds all of the rules under a single lock.
   void AddRules(const std::vector<Rule>& rules);
 
+  // Removes those of the rules that are in the list, under a single lock, and
+  // returns how many there were.
+  size_t RemoveRules(const std::vector<Rule>& rules);
+
   void AddSocketAddress(const SocketAddress& address);
 
   void AddSocketAddresses(const SocketAddress* addresses, size_t count);
@@ -444,8 +448,12 @@ class SocketAddressBlockList : public MemoryRetainer {
   void AddRule(const SubnetRule& rule);
   template <typename T>
   void AddRule(RuleMap<T>* rules, const T& rule);
+  // These return false if the list does not have the rule.
+  bool RemoveRule(const AddressRule& rule);
+  bool RemoveRule(const RangeRule& rule);
+  bool RemoveRule(const SubnetRule& rule);
   template <typename T>
-  void RemoveRule(RuleMap<T>* rules, const T& rule);
+  bool RemoveRule(RuleMap<T>* rules, const T& rule);
 
   // Calls fn with each range and subnet rule that covers an address. The
   // caller must hold a lock, and knows a range that all of those rules are in.
@@ -485,8 +493,8 @@ class SocketAddressBlockListWrap : public BaseObject {
       Environment* env, std::shared_ptr<SocketAddressBlockList> blocklist);
 
   static void New(const v8::FunctionCallbackInfo<v8::Value>& args);
-  // Adds an array of rules, or none of them if any is not valid. Each rule
-  // takes up four elements of the array:
+  // These add or remove an array of rules, or none of them if any is not valid.
+  // Each rule takes up four elements of the array:
   //   1. The RuleType.
   //   2. The family of the addresses that are strings.
   //   3. The address, network, or start of the range.
@@ -494,11 +502,11 @@ class SocketAddressBlockListWrap : public BaseObject {
   //      address.
   // An address is a string or a SocketAddress. Strings are much faster to add
   // than to first create a SocketAddress for each.
-  // Returns the index of the first rule that is not valid, or -1.
+  //
+  // If the rule at index i is the first that is not valid, -1 - i is returned.
+  // Otherwise, the number of rules that were added or removed is returned.
   static void AddRules(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void RemoveAddress(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void RemoveRange(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void RemoveSubnet(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void RemoveRules(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Check(const v8::FunctionCallbackInfo<v8::Value>& args);
   static bool FastCheck(v8::Local<v8::Object> receiver,
                         v8::Local<v8::Object> addr_obj);
@@ -556,6 +564,12 @@ class SocketAddressBlockListWrap : public BaseObject {
   };
 
  private:
+  // Reads the argument of AddRules() and RemoveRules(). Returns false if the
+  // caller has to return, because there is an exception or because the return
+  // value was set for a rule that is not valid.
+  static bool ReadRules(const v8::FunctionCallbackInfo<v8::Value>& args,
+                        std::vector<SocketAddressBlockList::Rule>* rules);
+
   std::shared_ptr<SocketAddressBlockList> blocklist_;
   static v8::CFunction fast_check_;
   static v8::CFunction fast_check_string_;

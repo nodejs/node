@@ -640,9 +640,29 @@ void SocketAddressBlockList::AddSocketAddresses(const SocketAddress* addresses,
   }
 }
 
+size_t SocketAddressBlockList::RemoveRules(const std::vector<Rule>& rules) {
+  RwLock::ScopedLock lock(mutex_);
+  return std::ranges::count_if(rules, [this](const Rule& rule) {
+    return std::visit([this](const auto& value) { return RemoveRule(value); },
+                      rule);
+  });
+}
+
 void SocketAddressBlockList::RemoveSocketAddress(const SocketAddress& address) {
   RwLock::ScopedLock lock(mutex_);
-  address_rules_.erase(Ip::From(address));
+  RemoveRule(MakeAddressRule(address));
+}
+
+bool SocketAddressBlockList::RemoveRule(const AddressRule& rule) {
+  return address_rules_.erase(rule.ip) != 0;
+}
+
+bool SocketAddressBlockList::RemoveRule(const RangeRule& rule) {
+  return RemoveRule(&range_rules_, rule);
+}
+
+bool SocketAddressBlockList::RemoveRule(const SubnetRule& rule) {
+  return RemoveRule(&subnet_rules_, rule);
 }
 
 template <typename Fn>
@@ -664,9 +684,9 @@ void SocketAddressBlockList::ForEachRuleAt(const Ip& ip,
 }
 
 template <typename T>
-void SocketAddressBlockList::RemoveRule(RuleMap<T>* rules, const T& rule) {
+bool SocketAddressBlockList::RemoveRule(RuleMap<T>* rules, const T& rule) {
   const IpRange removed = rule.ToRange();
-  if (rules->erase(removed) == 0) return;
+  if (rules->erase(removed) == 0) return false;
 
   // Other rules can cover some of the same addresses. They either cover the
   // first address that is removed, or start at one of those after it.
@@ -683,6 +703,7 @@ void SocketAddressBlockList::RemoveRule(RuleMap<T>* rules, const T& rule) {
   };
   restore(range_rules_);
   restore(subnet_rules_);
+  return true;
 }
 
 std::vector<SocketAddressBlockList::AddressRule>
@@ -728,13 +749,13 @@ void SocketAddressBlockList::RemoveSocketAddressRange(
   const auto rule = MakeRangeRule(start, end);
   if (!rule) return;
   RwLock::ScopedLock lock(mutex_);
-  RemoveRule(&range_rules_, *rule);
+  RemoveRule(*rule);
 }
 
 void SocketAddressBlockList::RemoveSocketAddressMask(
     const SocketAddress& network, int prefix) {
   RwLock::ScopedLock lock(mutex_);
-  RemoveRule(&subnet_rules_, MakeSubnetRule(network, prefix));
+  RemoveRule(MakeSubnetRule(network, prefix));
 }
 
 bool SocketAddressBlockList::Apply(const SocketAddress& address) {
@@ -1092,13 +1113,11 @@ void SocketAddressBlockListWrap::New(const FunctionCallbackInfo<Value>& args) {
   new SocketAddressBlockListWrap(env, args.This());
 }
 
-void SocketAddressBlockListWrap::AddRules(
-    const FunctionCallbackInfo<Value>& args) {
+bool SocketAddressBlockListWrap::ReadRules(
+    const FunctionCallbackInfo<Value>& args,
+    std::vector<SocketAddressBlockList::Rule>* rules) {
   Environment* env = Environment::GetCurrent(args);
   Isolate* isolate = env->isolate();
-  SocketAddressBlockListWrap* wrap;
-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
-
   constexpr uint32_t kElementsPerRule = 4;
   CHECK(args[0]->IsArray());
   Local<Array> elements = args[0].As<Array>();
@@ -1117,15 +1136,19 @@ void SocketAddressBlockListWrap::AddRules(
         return true;
       };
 
-  std::vector<SocketAddressBlockList::Rule> rules;
-  rules.reserve(count);
+  const auto invalid = [&](uint32_t index) {
+    args.GetReturnValue().Set(-1 - static_cast<int32_t>(index));
+    return false;
+  };
+
+  rules->reserve(count);
   for (uint32_t i = 0; i < count; i++) {
     HandleScope handle_scope(isolate);
     Local<Value> element[kElementsPerRule];
     for (uint32_t j = 0; j < kElementsPerRule; j++) {
       if (!elements->Get(env->context(), i * kElementsPerRule + j)
                .ToLocal(&element[j])) {
-        return;
+        return false;
       }
     }
 
@@ -1134,20 +1157,20 @@ void SocketAddressBlockListWrap::AddRules(
     const int32_t family = element[1].As<Int32>()->Value();
     SocketAddress first;
     if (!read_address(element[2], family, &first)) {
-      return args.GetReturnValue().Set(i);
+      return invalid(i);
     }
     switch (element[0].As<Uint32>()->Value()) {
       case kAddressRule:
-        rules.emplace_back(SocketAddressBlockList::MakeAddressRule(first));
+        rules->emplace_back(SocketAddressBlockList::MakeAddressRule(first));
         break;
       case kRangeRule: {
         SocketAddress last;
         if (!read_address(element[3], family, &last)) {
-          return args.GetReturnValue().Set(i);
+          return invalid(i);
         }
         const auto rule = SocketAddressBlockList::MakeRangeRule(first, last);
-        if (!rule) return args.GetReturnValue().Set(i);
-        rules.emplace_back(*rule);
+        if (!rule) return invalid(i);
+        rules->emplace_back(*rule);
         break;
       }
       case kSubnetRule: {
@@ -1155,7 +1178,7 @@ void SocketAddressBlockListWrap::AddRules(
         const int prefix = element[3].As<Int32>()->Value();
         CHECK_GE(prefix, 0);
         CHECK_LE(prefix, first.family() == AF_INET ? 32 : 128);
-        rules.emplace_back(
+        rules->emplace_back(
             SocketAddressBlockList::MakeSubnetRule(first, prefix));
         break;
       }
@@ -1164,59 +1187,27 @@ void SocketAddressBlockListWrap::AddRules(
     }
   }
 
+  return true;
+}
+
+void SocketAddressBlockListWrap::AddRules(
+    const FunctionCallbackInfo<Value>& args) {
+  SocketAddressBlockListWrap* wrap;
+  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+  std::vector<SocketAddressBlockList::Rule> rules;
+  if (!ReadRules(args, &rules)) return;
   wrap->blocklist_->AddRules(rules);
-  args.GetReturnValue().Set(-1);
+  args.GetReturnValue().Set(static_cast<uint32_t>(rules.size()));
 }
 
-void SocketAddressBlockListWrap::RemoveAddress(
+void SocketAddressBlockListWrap::RemoveRules(
     const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);
   SocketAddressBlockListWrap* wrap;
   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
-
-  CHECK(SocketAddressBase::HasInstance(env, args[0]));
-  SocketAddressBase* addr;
-  ASSIGN_OR_RETURN_UNWRAP(&addr, args[0]);
-
-  wrap->blocklist_->RemoveSocketAddress(*addr->address());
-}
-
-void SocketAddressBlockListWrap::RemoveRange(
-    const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);
-  SocketAddressBlockListWrap* wrap;
-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
-
-  CHECK(SocketAddressBase::HasInstance(env, args[0]));
-  CHECK(SocketAddressBase::HasInstance(env, args[1]));
-
-  SocketAddressBase* start_addr;
-  SocketAddressBase* end_addr;
-  ASSIGN_OR_RETURN_UNWRAP(&start_addr, args[0]);
-  ASSIGN_OR_RETURN_UNWRAP(&end_addr, args[1]);
-
-  wrap->blocklist_->RemoveSocketAddressRange(*start_addr->address(),
-                                             *end_addr->address());
-}
-
-void SocketAddressBlockListWrap::RemoveSubnet(
-    const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);
-  SocketAddressBlockListWrap* wrap;
-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
-
-  CHECK(SocketAddressBase::HasInstance(env, args[0]));
-  CHECK(args[1]->IsInt32());
-
-  SocketAddressBase* addr;
-  ASSIGN_OR_RETURN_UNWRAP(&addr, args[0]);
-
-  int32_t prefix;
-  if (!args[1]->Int32Value(env->context()).To(&prefix)) {
-    return;
-  }
-
-  wrap->blocklist_->RemoveSocketAddressMask(*addr->address(), prefix);
+  std::vector<SocketAddressBlockList::Rule> rules;
+  if (!ReadRules(args, &rules)) return;
+  const size_t removed = wrap->blocklist_->RemoveRules(rules);
+  args.GetReturnValue().Set(static_cast<uint32_t>(removed));
 }
 
 void SocketAddressBlockListWrap::Check(
@@ -1383,9 +1374,7 @@ Local<FunctionTemplate> SocketAddressBlockListWrap::GetConstructorTemplate(
     tmpl->SetClassName(FIXED_ONE_BYTE_STRING(env->isolate(), "BlockList"));
     tmpl->InstanceTemplate()->SetInternalFieldCount(kInternalFieldCount);
     SetProtoMethod(isolate, tmpl, "addRules", AddRules);
-    SetProtoMethod(isolate, tmpl, "removeAddress", RemoveAddress);
-    SetProtoMethod(isolate, tmpl, "removeRange", RemoveRange);
-    SetProtoMethod(isolate, tmpl, "removeSubnet", RemoveSubnet);
+    SetProtoMethod(isolate, tmpl, "removeRules", RemoveRules);
     SetFastMethod(
         isolate, tmpl->PrototypeTemplate(), "check", Check, &fast_check_);
     SetFastMethod(isolate,
