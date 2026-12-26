@@ -56,7 +56,7 @@ const util = require('util');
 
   assert(blockList.check('1.1.1.1'));
   assert(!blockList.check('1.1.1.1', 'ipv6'));
-  assert(!blockList.check('8592:757c:efae:4e45:fb5d:d62a:0d00:8e17'));
+  assert(!blockList.check('8592:757c:efae:4e45:fb5d:d62a:0d00:8e17', 'ipv4'));
   assert(blockList.check('8592:757c:efae:4e45:fb5d:d62a:0d00:8e17', 'ipv6'));
 
   assert(blockList.check('::ffff:1.1.1.1', 'ipv6'));
@@ -84,7 +84,7 @@ const util = require('util');
   assert(blockList.check('1.1.1.1'));
   assert(blockList.check(sa1));
   assert(!blockList.check('1.1.1.1', 'ipv6'));
-  assert(!blockList.check('8592:757c:efae:4e45:fb5d:d62a:0d00:8e17'));
+  assert(!blockList.check('8592:757c:efae:4e45:fb5d:d62a:0d00:8e17', 'ipv4'));
   assert(blockList.check('8592:757c:efae:4e45:fb5d:d62a:0d00:8e17', 'ipv6'));
   assert(blockList.check(sa2));
 

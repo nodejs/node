@@ -29,7 +29,7 @@ for (const [address, code] of [
   ['::1', 'ERR_INVALID_ADDRESS'],
   [1, 'ERR_INVALID_ARG_TYPE'],
 ]) {
-  assert.throws(() => blockList.addAddresses(['192.168.0.1', address, '2.2.2.2']),
+  assert.throws(() => blockList.addAddresses(['192.168.0.1', address, '2.2.2.2'], 'ipv4'),
                 { code });
 }
 
