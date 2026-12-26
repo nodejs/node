@@ -475,7 +475,9 @@ added:
 
 * Type: {string\[]}
 
-The list of rules added to the blocklist.
+The list of rules added to the blocklist. Addresses are first, in ascending
+order, followed by subnets and then ranges, each from the newest to the oldest.
+IPv4 addresses are ordered by their IPv4-mapped IPv6 form.
 
 ### `blockList.size`
 

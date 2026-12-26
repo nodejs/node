@@ -450,6 +450,9 @@ class SocketAddressBlockList : public MemoryRetainer {
     auto operator<=>(const SizedRange&) const = default;
   };
 
+  // The order of address_rules_ is different in each process, so it must not be
+  // visible to users. The caller must hold a lock.
+  std::vector<AddressRule> SortedAddresses() const;
   template <typename T>
   static std::vector<T> OldestFirst(const RuleMap<T>& rules);
 
