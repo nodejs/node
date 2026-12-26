@@ -3,6 +3,7 @@
 import * as common from '../common/index.mjs';
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert';
+import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { DefaultSerializer } from 'node:v8';
 import { resolve } from 'node:path';
@@ -129,6 +130,16 @@ describe('v8 deserializer', common.mustCall(() => {
       reportedDiagnosticEvent,
       reportedDiagnosticEvent,
     ]);
+  });
+
+  it('should serialize queued events in chunks of up to 64 events', async () => {
+    const source = new Readable({ objectMode: true, read() {} });
+    for (let i = 0; i < 65; i++) source.push(diagnosticEvent);
+    source.push(null);
+    const batchedChunks = await toArray(serializer(source));
+    assert.strictEqual(batchedChunks.length, 2);
+    const reported = await collectReported(batchedChunks);
+    assert.deepStrictEqual(reported, Array(65).fill(reportedDiagnosticEvent));
   });
 
   it('should deserialize a serialized chunk after non-serialized chunk', async () => {
