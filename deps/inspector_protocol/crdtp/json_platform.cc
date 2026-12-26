@@ -4,6 +4,7 @@
 
 #include "json_platform.h"
 
+#include <iomanip>
 #include <sstream>
 
 // This is a reference implementation using the C++ standard library.
@@ -25,7 +26,7 @@ bool StrToD(const char* str, double* result) {
 std::string DToStr(double value) {
   std::stringstream ss;
   ss.imbue(std::locale::classic());
-  ss << value;
+  ss << std::setprecision(15) << value;
   return ss.str();
 }
 }  // namespace platform
