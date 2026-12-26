@@ -63,6 +63,25 @@ assert.throws(() => {
   assert.strictEqual(result.hostname.input, 'example.com');
   assert.strictEqual(result.pathname.input, '/test');
   assert.strictEqual(result.pathname.groups.value, 'test');
+  assert.strictEqual(
+    Object.getPrototypeOf(result.pathname.groups), Object.prototype);
+  assert.strictEqual(
+    Object.getPrototypeOf(result.hostname.groups), Object.prototype);
+  assert.deepStrictEqual(result.pathname.groups, { value: 'test' });
+  assert.deepStrictEqual(result.hostname.groups, { 0: 'example.com' });
+}
+
+{
+  const { groups } = new URLPattern({ pathname: '/:__proto__' })
+    .exec('https://example.com/polluted').pathname;
+  assert.strictEqual(Object.getPrototypeOf(groups), Object.prototype);
+  assert.strictEqual(Object.hasOwn(groups, '__proto__'), true);
+  assert.deepStrictEqual(Object.getOwnPropertyDescriptor(groups, '__proto__'), {
+    configurable: true,
+    enumerable: true,
+    value: 'polluted',
+    writable: true,
+  });
 }
 
 {
