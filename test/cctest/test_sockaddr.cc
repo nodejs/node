@@ -812,3 +812,38 @@ TEST(SocketAddressBlockList, SubnetRemoveMixedFamily) {
   CHECK(bl.Apply(ipv4Addr));
   CHECK(!bl.Apply(ipv6Addr));
 }
+
+TEST(SocketAddressBlockList, RangeCrossFamily) {
+  const auto address = [](int family, const char* host, uint32_t port = 0) {
+    SocketAddress addr;
+    CHECK(SocketAddress::New(family, host, port, &addr));
+    return addr;
+  };
+  const SocketAddress ipv4 = address(AF_INET, "1.2.3.4");
+  const SocketAddress mapped = address(AF_INET6, "::ffff:1.2.3.4");
+  const SocketAddress low = address(AF_INET6, "::1");
+  const SocketAddress high = address(AF_INET6, "2001:db8::1");
+  SocketAddressBlockList bl;
+
+  // An IPv6 range matches the IPv4 addresses that it contains, even though its
+  // ends are not IPv4-mapped.
+  CHECK(bl.AddSocketAddressRange(low, high));
+  CHECK(bl.Apply(ipv4));
+  CHECK(bl.Apply(mapped));
+  bl.RemoveSocketAddressRange(low, high);
+  CHECK(!bl.Apply(ipv4));
+  CHECK(!bl.Apply(mapped));
+
+  // The ends of a range can be of different families.
+  CHECK(bl.AddSocketAddressRange(ipv4, high));
+  CHECK(bl.Apply(ipv4));
+  CHECK(bl.Apply(high));
+  CHECK(!bl.Apply(low));
+  CHECK(!bl.AddSocketAddressRange(high, ipv4));
+  CHECK_EQ(bl.size(), 1);
+
+  // The port is not part of a rule.
+  bl.RemoveSocketAddressRange(address(AF_INET, "1.2.3.4", 80), high);
+  CHECK_EQ(bl.size(), 0);
+  CHECK(!bl.Apply(ipv4));
+}

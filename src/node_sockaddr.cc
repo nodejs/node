@@ -10,8 +10,9 @@
 #include "uv.h"
 #include "v8-fast-api-calls.h"
 
+#include <algorithm>
 #include <cstring>
-
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -437,107 +438,124 @@ SocketAddressBlockList::SocketAddressBlockList(
     std::shared_ptr<SocketAddressBlockList> parent)
     : parent_(parent) {}
 
-// --- SubnetTrie implementation ---
-
 namespace {
-inline int GetBit(const uint8_t* bytes, int bit_index) {
-  return (bytes[bit_index >> 3] >> (7 - (bit_index & 7))) & 1;
-}
-
-inline const uint8_t* GetAddressBytes(const SocketAddress& addr, int* bits) {
-  if (addr.family() == AF_INET) {
-    const auto* in = reinterpret_cast<const sockaddr_in*>(addr.data());
-    *bits = 32;
-    return reinterpret_cast<const uint8_t*>(&in->sin_addr);
-  }
-  const auto* in6 = reinterpret_cast<const sockaddr_in6*>(addr.data());
-  *bits = 128;
-  return reinterpret_cast<const uint8_t*>(&in6->sin6_addr);
+// The part of a listed rule that is before the address.
+std::string RulePrefix(const char* type, int family) {
+  return std::string(type) + (family == AF_INET ? ": IPv4 " : ": IPv6 ");
 }
 }  // namespace
 
-void SocketAddressBlockList::SubnetTrie::Insert(const uint8_t* address_bytes,
-                                                int prefix_length) {
-  if (root_ == nullptr) {
-    root_ = std::make_unique<Node>();
-  }
-
-  Node* node = root_.get();
-  for (int i = 0; i < prefix_length; i++) {
-    if (node->terminal) {
-      // A broader prefix already covers this subnet. No-op.
-      return;
+SocketAddressBlockList::Ip SocketAddressBlockList::Ip::From(
+    const SocketAddress& address) {
+  const auto read = [](const uint8_t* bytes, size_t count) {
+    uint64_t value = 0;
+    for (size_t i = 0; i < count; i++) value = (value << 8) | bytes[i];
+    return value;
+  };
+  switch (address.family()) {
+    case AF_INET: {
+      const auto* in = reinterpret_cast<const sockaddr_in*>(address.data());
+      const auto* bytes = reinterpret_cast<const uint8_t*>(&in->sin_addr);
+      return {0, (uint64_t{0xffff} << 32) | read(bytes, 4)};
     }
-    int bit = GetBit(address_bytes, i);
-    if (node->children[bit] == nullptr) {
-      node->children[bit] = std::make_unique<Node>();
+    case AF_INET6: {
+      const auto* in6 = reinterpret_cast<const sockaddr_in6*>(address.data());
+      const auto* bytes = reinterpret_cast<const uint8_t*>(&in6->sin6_addr);
+      return {read(bytes, 8), read(bytes + 8, 8)};
     }
-    node = node->children[bit].get();
-  }
-
-  if (!node->terminal) {
-    node->terminal = true;
-    count_++;
-    // Prune children — this prefix subsumes all longer prefixes below it.
-    node->children[0].reset();
-    node->children[1].reset();
+    default:
+      UNREACHABLE();
   }
 }
 
-bool SocketAddressBlockList::SubnetTrie::Lookup(const uint8_t* address_bytes,
-                                                int address_bits) const {
-  if (root_ == nullptr) return false;
-
-  const Node* node = root_.get();
-  // A terminal root means prefix /0 — matches everything.
-  if (node->terminal) return true;
-
-  for (int i = 0; i < address_bits; i++) {
-    int bit = GetBit(address_bytes, i);
-    node = node->children[bit].get();
-    if (node == nullptr) return false;
-    if (node->terminal) return true;
+std::string SocketAddressBlockList::Ip::ToString(int family) const {
+  uint8_t bytes[16];
+  for (int i = 0; i < 8; i++) {
+    bytes[i] = static_cast<uint8_t>(high >> (56 - 8 * i));
+    bytes[i + 8] = static_cast<uint8_t>(low >> (56 - 8 * i));
   }
-  return false;
+  char host[INET6_ADDRSTRLEN];
+  // An IPv4 address is the last 4 bytes of its IPv4-mapped form.
+  const uint8_t* src = family == AF_INET ? bytes + 12 : bytes;
+  CHECK_EQ(uv_inet_ntop(family, src, host, sizeof(host)), 0);
+  return host;
 }
 
-void SocketAddressBlockList::SubnetTrie::Clear() {
-  root_.reset();
-  count_ = 0;
+size_t SocketAddressBlockList::Ip::Hash::operator()(const Ip& ip) const {
+  return KeyedHashBytes(GetPerProcessHashKey(),
+                        reinterpret_cast<const uint8_t*>(&ip),
+                        sizeof(ip));
+}
+
+void SocketAddressBlockList::IpRangeSet::Add(IpRange range) {
+  auto it = ranges_.upper_bound(range.first);
+  if (it != ranges_.begin()) {
+    auto previous = std::prev(it);
+    if (previous->second >= range.first) {
+      if (previous->second >= range.last) return;
+      range.first = previous->first;
+      it = previous;
+    }
+  }
+  while (it != ranges_.end() && it->first <= range.last) {
+    range.last = std::max(range.last, it->second);
+    it = ranges_.erase(it);
+  }
+  ranges_.emplace_hint(it, range.first, range.last);
+}
+
+bool SocketAddressBlockList::IpRangeSet::Contains(const Ip& ip) const {
+  auto it = ranges_.upper_bound(ip);
+  return it != ranges_.begin() && std::prev(it)->second >= ip;
+}
+
+SocketAddressBlockList::IpRange SocketAddressBlockList::IpRangeSet::Take(
+    const Ip& ip) {
+  auto it = ranges_.upper_bound(ip);
+  CHECK(it != ranges_.begin());
+  --it;
+  CHECK(it->second >= ip);
+  IpRange range{it->first, it->second};
+  ranges_.erase(it);
+  return range;
+}
+
+std::string SocketAddressBlockList::RangeRule::ToString() const {
+  return RulePrefix("Range", family) + range.first.ToString(family) + "-" +
+         range.last.ToString(family);
+}
+
+SocketAddressBlockList::IpRange SocketAddressBlockList::SubnetRule::ToRange()
+    const {
+  const int bits = family == AF_INET ? prefix + 96 : prefix;
+  // Returns the bits of a 64-bit half that come after the prefix. A shift by
+  // the full width of the type is undefined.
+  const auto host_mask = [](int prefix_bits) {
+    return prefix_bits >= 64 ? 0 : ~uint64_t{0} >> std::max(prefix_bits, 0);
+  };
+  const uint64_t high = host_mask(bits);
+  const uint64_t low = host_mask(bits - 64);
+  return {{network.high & ~high, network.low & ~low},
+          {network.high | high, network.low | low}};
+}
+
+std::string SocketAddressBlockList::SubnetRule::ToString() const {
+  return RulePrefix("Subnet", family) + network.ToString(family) + "/" +
+         std::to_string(prefix);
+}
+
+SocketAddressBlockList::RangeRule SocketAddressBlockList::MakeRangeRule(
+    const SocketAddress& start, const SocketAddress& end) {
+  // A range with one end of each family is listed as IPv6, which can represent
+  // both.
+  int family =
+      start.family() == AF_INET && end.family() == AF_INET ? AF_INET : AF_INET6;
+  return {{Ip::From(start), Ip::From(end)}, family};
 }
 
 void SocketAddressBlockList::AddSocketAddressImpl(
     const SocketAddress& address) {
-  if (address_rules_.count(address) == 0) {
-    address_count_++;
-  }
-  address_rules_[address] = address;
-  // Insert the cross-family counterpart so that both IPv4 and
-  // IPv4-mapped IPv6 lookups resolve in O(1).
-  if (address.family() == AF_INET) {
-    // Map 1.2.3.4 -> ::ffff:1.2.3.4
-    std::string mapped = "::ffff:" + address.address();
-    SocketAddress ipv6;
-    if (SocketAddress::New(AF_INET6, mapped.c_str(), address.port(), &ipv6)) {
-      address_rules_[ipv6] = address;
-    }
-  } else if (address.family() == AF_INET6) {
-    // Check if this is an IPv4-mapped IPv6 address (::ffff:x.x.x.x)
-    // and insert the IPv4 counterpart if so.
-    const sockaddr_in6* in6 =
-        reinterpret_cast<const sockaddr_in6*>(address.data());
-    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&in6->sin6_addr);
-    constexpr uint8_t ipv4_mapped_prefix[] = {
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-    if (memcmp(bytes, ipv4_mapped_prefix, sizeof(ipv4_mapped_prefix)) == 0) {
-      sockaddr_in ipv4_addr{};
-      ipv4_addr.sin_family = AF_INET;
-      ipv4_addr.sin_port = in6->sin6_port;
-      memcpy(&ipv4_addr.sin_addr, bytes + sizeof(ipv4_mapped_prefix), 4);
-      SocketAddress ipv4(reinterpret_cast<const sockaddr*>(&ipv4_addr));
-      address_rules_[ipv4] = address;
-    }
-  }
+  address_rules_.insert_or_assign(Ip::From(address), address.family());
 }
 
 void SocketAddressBlockList::AddSocketAddress(const SocketAddress& address) {
@@ -555,203 +573,95 @@ void SocketAddressBlockList::AddSocketAddresses(const SocketAddress* addresses,
 
 void SocketAddressBlockList::RemoveSocketAddress(const SocketAddress& address) {
   RwLock::ScopedLock lock(mutex_);
-  if (address_rules_.erase(address)) {
-    address_count_--;
-  }
-  // Also remove the cross-family counterpart.
-  if (address.family() == AF_INET) {
-    std::string mapped = "::ffff:" + address.address();
-    SocketAddress ipv6;
-    if (SocketAddress::New(AF_INET6, mapped.c_str(), address.port(), &ipv6)) {
-      address_rules_.erase(ipv6);
-    }
-  } else if (address.family() == AF_INET6) {
-    const sockaddr_in6* in6 =
-        reinterpret_cast<const sockaddr_in6*>(address.data());
-    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&in6->sin6_addr);
-    constexpr uint8_t ipv4_mapped_prefix[] = {
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-    if (memcmp(bytes, ipv4_mapped_prefix, sizeof(ipv4_mapped_prefix)) == 0) {
-      sockaddr_in ipv4_addr{};
-      ipv4_addr.sin_family = AF_INET;
-      ipv4_addr.sin_port = in6->sin6_port;
-      memcpy(&ipv4_addr.sin_addr, bytes + sizeof(ipv4_mapped_prefix), 4);
-      SocketAddress ipv4(reinterpret_cast<const sockaddr*>(&ipv4_addr));
-      address_rules_.erase(ipv4);
-    }
-  }
+  address_rules_.erase(Ip::From(address));
 }
 
-void SocketAddressBlockList::AddSocketAddressRange(const SocketAddress& start,
+template <typename Rule>
+void SocketAddressBlockList::AddRule(std::vector<Rule>* rules,
+                                     const Rule& rule) {
+  rules->push_back(rule);
+  blocked_ranges_.Add(rule.ToRange());
+}
+
+template <typename Rule>
+void SocketAddressBlockList::RemoveRule(std::vector<Rule>* rules,
+                                        const Rule& rule) {
+  // The same rule can be added more than once. Remove the newest.
+  auto it = std::find(rules->rbegin(), rules->rend(), rule);
+  if (it == rules->rend()) return;
+  rules->erase(std::next(it).base());
+
+  const IpRange removed = rule.ToRange();
+  const auto covers_removed = [&](const auto& other) {
+    return other.ToRange().Contains(removed);
+  };
+  if (std::ranges::any_of(range_rules_, covers_removed) ||
+      std::ranges::any_of(subnet_rules_, covers_removed)) {
+    return;
+  }
+
+  // The rule was combined with the rules that it overlapped, and those with the
+  // rules that they overlapped. Take that whole range out and put back the
+  // rules that are still in force.
+  const IpRange affected = blocked_ranges_.Take(removed.first);
+  const auto restore = [&](const auto& other) {
+    const IpRange range = other.ToRange();
+    if (affected.Contains(range)) blocked_ranges_.Add(range);
+  };
+  std::ranges::for_each(range_rules_, restore);
+  std::ranges::for_each(subnet_rules_, restore);
+}
+
+bool SocketAddressBlockList::AddSocketAddressRange(const SocketAddress& start,
                                                    const SocketAddress& end) {
-  DCHECK(!(start > end));
+  const RangeRule rule = MakeRangeRule(start, end);
+  if (rule.range.first > rule.range.last) return false;
   RwLock::ScopedLock lock(mutex_);
-  std::unique_ptr<Rule> rule =
-      std::make_unique<SocketAddressRangeRule>(start, end);
-  rules_.emplace_front(std::move(rule));
+  AddRule(&range_rules_, rule);
+  return true;
 }
 
 void SocketAddressBlockList::AddSocketAddressMask(const SocketAddress& network,
                                                   int prefix) {
   RwLock::ScopedLock lock(mutex_);
-  int bits;
-  const uint8_t* bytes = GetAddressBytes(network, &bits);
-
-  if (network.family() == AF_INET) {
-    ipv4_subnets_.Insert(bytes, prefix);
-    // Also insert into IPv6 trie as ::ffff:x.x.x.x with prefix+96.
-    uint8_t mapped[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-    memcpy(mapped + 12, bytes, 4);
-    ipv6_subnets_.Insert(mapped, prefix + 96);
-  } else {
-    ipv6_subnets_.Insert(bytes, prefix);
-    // Check if this is a ::ffff:x.x.x.x/N subnet — if so, also insert
-    // the IPv4 portion into the IPv4 trie.
-    constexpr uint8_t v4mapped[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-    if (prefix >= 96 && memcmp(bytes, v4mapped, 12) == 0) {
-      ipv4_subnets_.Insert(bytes + 12, prefix - 96);
-    }
-  }
-
-  // Keep metadata for ListRules serialization.
-  subnet_rules_.emplace_front(
-      std::make_unique<SocketAddressMaskRule>(network, prefix));
+  AddRule(&subnet_rules_,
+          SubnetRule{Ip::From(network), prefix, network.family()});
 }
 
 void SocketAddressBlockList::RemoveSocketAddressRange(
     const SocketAddress& start, const SocketAddress& end) {
   RwLock::ScopedLock lock(mutex_);
-  // rules_ contains only SocketAddressRangeRule instances (subnet rules
-  // are stored separately in subnet_rules_).
-  for (auto it = rules_.begin(); it != rules_.end(); ++it) {
-    auto* range = static_cast<SocketAddressRangeRule*>(it->get());
-    if (range->start == start && range->end == end) {
-      rules_.erase(it);
-      return;
-    }
-  }
+  RemoveRule(&range_rules_, MakeRangeRule(start, end));
 }
 
 void SocketAddressBlockList::RemoveSocketAddressMask(
     const SocketAddress& network, int prefix) {
   RwLock::ScopedLock lock(mutex_);
-
-  // Remove from subnet_rules_ metadata list.
-  bool found = false;
-  for (auto it = subnet_rules_.begin(); it != subnet_rules_.end(); ++it) {
-    if ((*it)->network == network && (*it)->prefix == prefix) {
-      subnet_rules_.erase(it);
-      found = true;
-      break;
-    }
-  }
-  if (!found) return;
-
-  // Rebuild both tries from the remaining subnet_rules_. This handles the
-  // case where a broader prefix had subsumed narrower ones in the trie --
-  // simply removing the broader prefix from the trie would not restore the
-  // narrower entries that were pruned on insert. Rebuilding is O(n) in the
-  // number of subnet rules but removal is not a hot path.
-  ipv4_subnets_.Clear();
-  ipv6_subnets_.Clear();
-  for (const auto& rule : subnet_rules_) {
-    int bits;
-    const uint8_t* b = GetAddressBytes(rule->network, &bits);
-    if (rule->network.family() == AF_INET) {
-      ipv4_subnets_.Insert(b, rule->prefix);
-      uint8_t mapped[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-      memcpy(mapped + 12, b, 4);
-      ipv6_subnets_.Insert(mapped, rule->prefix + 96);
-    } else {
-      ipv6_subnets_.Insert(b, rule->prefix);
-      constexpr uint8_t v4mapped[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-      if (rule->prefix >= 96 && memcmp(b, v4mapped, 12) == 0) {
-        ipv4_subnets_.Insert(b + 12, rule->prefix - 96);
-      }
-    }
-  }
+  RemoveRule(&subnet_rules_,
+             SubnetRule{Ip::From(network), prefix, network.family()});
 }
 
 bool SocketAddressBlockList::Apply(const SocketAddress& address) {
+  const Ip ip = Ip::From(address);
   RwLock::ScopedReadLock lock(mutex_);
-  // O(1) lookup for exact address matches. The address_rules_ map
-  // uses IpHash/IpEqual (port-insensitive, family-sensitive).
-  if (address_rules_.count(address)) return true;
-
-  // O(prefix_length) lookup for subnet/mask rules via radix trie.
-  int bits;
-  const uint8_t* bytes = GetAddressBytes(address, &bits);
-  if (address.family() == AF_INET) {
-    if (ipv4_subnets_.Lookup(bytes, bits)) return true;
-    // Also check IPv6 trie for ::ffff:x.x.x.x subnets.
-    uint8_t mapped[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-    memcpy(mapped + 12, bytes, 4);
-    if (ipv6_subnets_.Lookup(mapped, 128)) return true;
-  } else {
-    if (ipv6_subnets_.Lookup(bytes, bits)) return true;
-    // Check if this is ::ffff:x.x.x.x — also check IPv4 trie.
-    constexpr uint8_t v4mapped[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-    if (memcmp(bytes, v4mapped, 12) == 0) {
-      if (ipv4_subnets_.Lookup(bytes + 12, 32)) return true;
-    }
-  }
-
-  // Linear scan for range rules only. Subnet rules are in the trie.
-  for (const auto& rule : rules_) {
-    if (rule->Apply(address)) return true;
-  }
+  if (address_rules_.contains(ip) || blocked_ranges_.Contains(ip)) return true;
   return parent_ ? parent_->Apply(address) : false;
 }
 
 void SocketAddressBlockList::Clear() {
   RwLock::ScopedLock lock(mutex_);
-  rules_.clear();
   address_rules_.clear();
-  address_count_ = 0;
-  ipv4_subnets_.Clear();
-  ipv6_subnets_.Clear();
+  range_rules_.clear();
   subnet_rules_.clear();
+  blocked_ranges_.Clear();
 }
 
-SocketAddressBlockList::SocketAddressRangeRule::SocketAddressRangeRule(
-    const SocketAddress& start_, const SocketAddress& end_)
-    : start(start_), end(end_) {}
-
-SocketAddressBlockList::SocketAddressMaskRule::SocketAddressMaskRule(
-    const SocketAddress& network_, int prefix_)
-    : network(network_), prefix(prefix_) {}
-
-bool SocketAddressBlockList::SocketAddressRangeRule::Apply(
-    const SocketAddress& address) {
-  return address >= start && address <= end;
-}
-
-std::string SocketAddressBlockList::SocketAddressRangeRule::ToString() {
-  std::string ret = "Range: ";
-  ret += start.family() == AF_INET ? "IPv4" : "IPv6";
-  ret += " ";
-  ret += start.address();
-  ret += "-";
-  ret += end.address();
-  return ret;
-}
-
-bool SocketAddressBlockList::SocketAddressMaskRule::Apply(
-    const SocketAddress& address) {
-  return address.is_in_network(network, prefix);
-}
-
-std::string SocketAddressBlockList::SocketAddressMaskRule::ToString() {
-  std::string ret = "Subnet: ";
-  ret += network.family() == AF_INET ? "IPv4" : "IPv6";
-  ret += " ";
-  ret += network.address();
-  ret += "/" + std::to_string(prefix);
-  return ret;
+size_t SocketAddressBlockList::size() const {
+  RwLock::ScopedReadLock lock(mutex_);
+  return address_rules_.size() + range_rules_.size() + subnet_rules_.size();
 }
 
 MaybeLocal<Array> SocketAddressBlockList::ListRules(Environment* env) {
-  RwLock::ScopedReadLock lock(mutex_);
   LocalVector<Value> rules(env->isolate());
   if (!ListRules(env, &rules)) return MaybeLocal<Array>();
   return Array::New(env->isolate(), rules.data(), rules.size());
@@ -759,53 +669,39 @@ MaybeLocal<Array> SocketAddressBlockList::ListRules(Environment* env) {
 
 bool SocketAddressBlockList::ListRules(Environment* env,
                                        LocalVector<Value>* rules) {
+  RwLock::ScopedReadLock lock(mutex_);
+  const auto list = [&](const std::string& rule) {
+    Local<Value> str;
+    if (!ToV8Value(env->context(), rule).ToLocal(&str)) return false;
+    rules->push_back(str);
+    return true;
+  };
   // List local rules first, then parent rules, matching the
-  // evaluation order in Apply().
-  //
-  // address_rules_ may contain cross-family duplicates (e.g. both
-  // 1.1.1.1 and ::ffff:1.1.1.1 map to the same original address).
-  // Track which originals have been listed to avoid duplicates.
-  SocketAddress::Map<bool> seen;
-  for (const auto& [_, address] : address_rules_) {
-    if (seen.count(address)) continue;
-    seen[address] = true;
-    std::string str = "Address: ";
-    str += address.family() == AF_INET ? "IPv4" : "IPv6";
-    str += " ";
-    str += address.address();
-    Local<Value> v;
-    if (!ToV8Value(env->context(), str).ToLocal(&v)) return false;
-    rules->push_back(v);
+  // evaluation order in Apply(). Subnets and ranges are listed newest first.
+  for (const auto& [ip, family] : address_rules_) {
+    if (!list(RulePrefix("Address", family) + ip.ToString(family)))
+      return false;
   }
-  for (const auto& rule : subnet_rules_) {
-    Local<Value> str;
-    if (!rule->ToV8String(env).ToLocal(&str)) return false;
-    rules->push_back(str);
+  for (auto it = subnet_rules_.rbegin(); it != subnet_rules_.rend(); ++it) {
+    if (!list(it->ToString())) return false;
   }
-  for (const auto& rule : rules_) {
-    Local<Value> str;
-    if (!rule->ToV8String(env).ToLocal(&str)) return false;
-    rules->push_back(str);
+  for (auto it = range_rules_.rbegin(); it != range_rules_.rend(); ++it) {
+    if (!list(it->ToString())) return false;
   }
   return !parent_ || parent_->ListRules(env, rules);
 }
 
 void SocketAddressBlockList::MemoryInfo(node::MemoryTracker* tracker) const {
-  tracker->TrackField("rules", rules_);
-  tracker->TrackFieldWithSize("address_rules",
-                              address_rules_.size() * sizeof(SocketAddress));
-  tracker->TrackField("subnet_rules", subnet_rules_);
-}
-
-void SocketAddressBlockList::SocketAddressRangeRule::MemoryInfo(
-    node::MemoryTracker* tracker) const {
-  tracker->TrackField("start", start);
-  tracker->TrackField("end", end);
-}
-
-void SocketAddressBlockList::SocketAddressMaskRule::MemoryInfo(
-    node::MemoryTracker* tracker) const {
-  tracker->TrackField("network", network);
+  RwLock::ScopedReadLock lock(mutex_);
+  tracker->TrackFieldWithSize(
+      "address_rules",
+      address_rules_.size() * sizeof(decltype(address_rules_)::value_type));
+  tracker->TrackFieldWithSize("range_rules",
+                              range_rules_.capacity() * sizeof(RangeRule));
+  tracker->TrackFieldWithSize("subnet_rules",
+                              subnet_rules_.capacity() * sizeof(SubnetRule));
+  tracker->TrackFieldWithSize("blocked_ranges",
+                              blocked_ranges_.size() * sizeof(IpRange));
 }
 
 SocketAddressBlockListWrap::SocketAddressBlockListWrap(
@@ -908,14 +804,9 @@ void SocketAddressBlockListWrap::AddRange(
   ASSIGN_OR_RETURN_UNWRAP(&start_addr, args[0]);
   ASSIGN_OR_RETURN_UNWRAP(&end_addr, args[1]);
 
-  // Starting address must come before the end address
-  if (*start_addr->address() > *end_addr->address())
-    return args.GetReturnValue().Set(false);
-
-  wrap->blocklist_->AddSocketAddressRange(*start_addr->address(),
-                                          *end_addr->address());
-
-  args.GetReturnValue().Set(true);
+  // Returns false if the starting address comes after the end address.
+  args.GetReturnValue().Set(wrap->blocklist_->AddSocketAddressRange(
+      *start_addr->address(), *end_addr->address()));
 }
 
 void SocketAddressBlockListWrap::AddSubnet(

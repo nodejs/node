@@ -14,9 +14,11 @@
 
 #include <compare>
 #include <list>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace node {
 
@@ -260,6 +262,10 @@ class SocketAddressLRU : public MemoryRetainer {
 // A BlockList is used to evaluate whether a given
 // SocketAddress should be accepted for inbound or
 // outbound network activity.
+//
+// Rules match IP addresses only. Ports, flow labels and scope IDs are ignored.
+// An IPv4 address and its IPv4-mapped IPv6 form (::ffff:a.b.c.d) are the same
+// address to every kind of rule.
 class SocketAddressBlockList : public MemoryRetainer {
  public:
   explicit SocketAddressBlockList(
@@ -272,123 +278,134 @@ class SocketAddressBlockList : public MemoryRetainer {
 
   void RemoveSocketAddress(const SocketAddress& address);
 
-  void AddSocketAddressRange(const SocketAddress& start,
+  // Returns false, without adding a rule, if start comes after end.
+  bool AddSocketAddressRange(const SocketAddress& start,
                              const SocketAddress& end);
 
   void RemoveSocketAddressRange(const SocketAddress& start,
                                 const SocketAddress& end);
 
-  void AddSocketAddressMask(const SocketAddress& address, int prefix);
+  void AddSocketAddressMask(const SocketAddress& network, int prefix);
 
-  void RemoveSocketAddressMask(const SocketAddress& address, int prefix);
+  void RemoveSocketAddressMask(const SocketAddress& network, int prefix);
 
   bool Apply(const SocketAddress& address);
 
   void Clear();
 
-  size_t size() const {
-    return address_count_ + rules_.size() + subnet_rules_.size();
-  }
+  size_t size() const;
 
   v8::MaybeLocal<v8::Array> ListRules(Environment* env);
-
-  struct Rule : public MemoryRetainer {
-    virtual bool Apply(const SocketAddress& address) = 0;
-    inline v8::MaybeLocal<v8::Value> ToV8String(Environment* env);
-    virtual std::string ToString() = 0;
-  };
-
-  struct SocketAddressRangeRule final : Rule {
-    SocketAddress start;
-    SocketAddress end;
-
-    SocketAddressRangeRule(const SocketAddress& start,
-                           const SocketAddress& end);
-
-    bool Apply(const SocketAddress& address) override;
-    std::string ToString() override;
-
-    void MemoryInfo(node::MemoryTracker* tracker) const override;
-    SET_MEMORY_INFO_NAME(SocketAddressRangeRule)
-    SET_SELF_SIZE(SocketAddressRangeRule)
-  };
-
-  struct SocketAddressMaskRule final : Rule {
-    SocketAddress network;
-    int prefix;
-
-    SocketAddressMaskRule(const SocketAddress& address, int prefix);
-
-    bool Apply(const SocketAddress& address) override;
-    std::string ToString() override;
-
-    void MemoryInfo(node::MemoryTracker* tracker) const override;
-    SET_MEMORY_INFO_NAME(SocketAddressMaskRule)
-    SET_SELF_SIZE(SocketAddressMaskRule)
-  };
 
   void MemoryInfo(node::MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(SocketAddressBlockList)
   SET_SELF_SIZE(SocketAddressBlockList)
 
-  // A compressed radix trie for O(prefix_length) subnet lookups.
-  // Each node has two children (bit 0, bit 1). A node marked
-  // terminal means all addresses matching the prefix up to that
-  // depth are blocked. On insert, if a new prefix is shorter than
-  // or equal to an existing one, the subtree is pruned (the shorter
-  // prefix subsumes all longer ones). On lookup, we walk the bits
-  // of the address and return true as soon as we hit a terminal node.
-  class SubnetTrie {
-   public:
-    SubnetTrie() = default;
-    ~SubnetTrie() = default;
+ private:
+  // An IP address as a 128-bit number, most significant half first. IPv4
+  // addresses are held in their IPv4-mapped IPv6 form.
+  struct Ip {
+    uint64_t high;
+    uint64_t low;
 
-    // Insert a subnet (network address bytes, prefix length in bits).
-    // If a broader prefix already exists, the insert is a no-op.
-    // If this prefix is broader than existing children, they are pruned.
-    void Insert(const uint8_t* address_bytes, int prefix_length);
+    static Ip From(const SocketAddress& address);
+    std::string ToString(int family) const;
 
-    // Returns true if the given address falls within any inserted subnet.
-    bool Lookup(const uint8_t* address_bytes, int address_bits) const;
+    auto operator<=>(const Ip&) const = default;
 
-    // Remove all entries.
-    void Clear();
-
-    bool empty() const { return root_ == nullptr; }
-
-    size_t size() const { return count_; }
-
-   private:
-    struct Node {
-      std::unique_ptr<Node> children[2];
-      bool terminal = false;
+    struct Hash {
+      size_t operator()(const Ip& ip) const;
     };
 
-    std::unique_ptr<Node> root_;
-    size_t count_ = 0;
+    // The same order as operator<, without branches. The outcomes are hard to
+    // predict in a search.
+    struct Less {
+      bool operator()(const Ip& a, const Ip& b) const {
+        return (a.high < b.high) | ((a.high == b.high) & (a.low < b.low));
+      }
+    };
   };
 
- private:
-  // Lock-free implementation used by both AddSocketAddress and
-  // AddSocketAddresses. Caller must hold the write lock.
+  // Both ends are included.
+  struct IpRange {
+    Ip first;
+    Ip last;
+
+    bool Contains(const IpRange& other) const {
+      return first <= other.first && other.last <= last;
+    }
+
+    bool operator==(const IpRange&) const = default;
+  };
+
+  // A set of addresses, stored as ranges that do not overlap. That leaves at
+  // most one range that can hold a given address, so that a lookup is a single
+  // O(log n) search.
+  class IpRangeSet {
+   public:
+    // Adds a range, combining it with the ranges that it overlaps.
+    void Add(IpRange range);
+
+    bool Contains(const Ip& ip) const;
+
+    // Removes and returns the stored range that holds the given address, which
+    // must be in the set.
+    IpRange Take(const Ip& ip);
+
+    void Clear() { ranges_.clear(); }
+
+    size_t size() const { return ranges_.size(); }
+
+   private:
+    // From the first address of each range to its last address.
+    std::map<Ip, Ip, Ip::Less> ranges_;
+  };
+
+  // The rules as they were added, for listing and removal. The family is the
+  // one that the rule is listed with.
+  struct RangeRule {
+    IpRange range;
+    int family;
+
+    IpRange ToRange() const { return range; }
+    std::string ToString() const;
+    bool operator==(const RangeRule&) const = default;
+  };
+
+  struct SubnetRule {
+    Ip network;
+    int prefix;
+    int family;
+
+    IpRange ToRange() const;
+    std::string ToString() const;
+    bool operator==(const SubnetRule&) const = default;
+  };
+
+  static RangeRule MakeRangeRule(const SocketAddress& start,
+                                 const SocketAddress& end);
+
+  // The caller must hold the write lock for these.
   void AddSocketAddressImpl(const SocketAddress& address);
+  template <typename Rule>
+  void AddRule(std::vector<Rule>* rules, const Rule& rule);
+  template <typename Rule>
+  void RemoveRule(std::vector<Rule>* rules, const Rule& rule);
+
   bool ListRules(Environment* env, v8::LocalVector<v8::Value>* vec);
 
   std::shared_ptr<SocketAddressBlockList> parent_;
-  // Range rules only. Scanned linearly by Apply().
-  std::list<std::unique_ptr<Rule>> rules_;
-  // Exact address rules. Keyed by IP only (port-insensitive) so that
-  // Apply() can perform O(1) lookups regardless of the port on the
-  // checked address. Not included in rules_ to avoid redundant scanning.
-  SocketAddress::IpMap<SocketAddress> address_rules_;
-  // User-visible address count (not inflated by cross-family dual-insert).
-  size_t address_count_ = 0;
-  // Subnet/mask rules stored in radix tries for O(prefix_length) lookup.
-  // Separate tries for IPv4 (max 32-bit depth) and IPv6 (max 128-bit).
-  SubnetTrie ipv4_subnets_;
-  SubnetTrie ipv6_subnets_;
-  // Subnet metadata kept for ListRules serialization only.
-  std::list<std::unique_ptr<SocketAddressMaskRule>> subnet_rules_;
+
+  // Exact address rules, with the family that each is listed with. These are
+  // not in blocked_ranges_ because a hash lookup is faster.
+  std::unordered_map<Ip, int, Ip::Hash> address_rules_;
+
+  // Oldest first.
+  std::vector<RangeRule> range_rules_;
+  std::vector<SubnetRule> subnet_rules_;
+
+  // Every address that is covered by range_rules_ or subnet_rules_.
+  IpRangeSet blocked_ranges_;
 
   // RwLock allows concurrent Apply() calls (shared/read lock) while
   // mutations (Add*/Remove*/Clear) take an exclusive/write lock.
