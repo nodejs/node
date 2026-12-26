@@ -86,8 +86,55 @@ async function testVersion(version) {
       session: unauthorizedSession,
     });
     assert.strictEqual(laxSocket.isSessionReused(), true);
+    // The resumed session keeps the state of the connection that created it.
+    assert.strictEqual(laxSocket.authorized, false);
+    assert.strictEqual(laxSocket.authorizationError,
+                       'ERR_TLS_CERT_ALTNAME_INVALID');
+    const resumedSession = laxSocket.getSession();
     await waitForClose(laxSocket);
     assert.strictEqual(resumed, 1);
+
+    const strictResumedSocket = tls.connect({
+      ...baseOptions,
+      rejectUnauthorized: true,
+      session: resumedSession,
+    });
+    strictResumedSocket.resume();
+    const [resumedError] = await once(strictResumedSocket, 'error');
+    assert.strictEqual(resumedError.code, 'ERR_TLS_CERT_ALTNAME_INVALID');
+    assert.match(resumedError.message,
+                 /Hostname\/IP does not match certificate's altnames/);
+    await waitForClose(strictResumedSocket);
+    assert.strictEqual(resumed, 1);
+
+    // A custom checkServerIdentity must not authorize a resumed session
+    // that was not authorized.
+    const customSocket = await connect({
+      ...baseOptions,
+      rejectUnauthorized: false,
+      checkServerIdentity: () => undefined,
+      session: unauthorizedSession,
+    });
+    assert.strictEqual(customSocket.isSessionReused(), true);
+    assert.strictEqual(customSocket.authorized, false);
+    assert.strictEqual(customSocket.authorizationError,
+                       'ERR_TLS_CERT_ALTNAME_INVALID');
+    const customSession = customSocket.getSession();
+    await waitForClose(customSocket);
+    assert.strictEqual(resumed, 2);
+
+    const strictCustomSocket = tls.connect({
+      ...baseOptions,
+      rejectUnauthorized: true,
+      session: customSession,
+    });
+    strictCustomSocket.resume();
+    const [customError] = await once(strictCustomSocket, 'error');
+    assert.strictEqual(customError.code, 'ERR_TLS_CERT_ALTNAME_INVALID');
+    assert.match(customError.message,
+                 /Hostname\/IP does not match certificate's altnames/);
+    await waitForClose(strictCustomSocket);
+    assert.strictEqual(resumed, 2);
 
     const authorizedOptions = {
       ...baseOptions,
@@ -100,8 +147,9 @@ async function testVersion(version) {
       session: authorizedSession,
     });
     assert.strictEqual(authorizedSocket.isSessionReused(), true);
+    assert.strictEqual(authorizedSocket.authorized, true);
     await waitForClose(authorizedSocket);
-    assert.strictEqual(resumed, 2);
+    assert.strictEqual(resumed, 3);
   } finally {
     server.close();
     await once(server, 'close');
