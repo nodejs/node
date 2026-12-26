@@ -505,16 +505,21 @@ size_t SocketAddressBlockList::Ip::Hash::operator()(const Ip& ip) const {
 }
 
 void SocketAddressBlockList::IpRangeSet::Add(IpRange range) {
+  // Whether a range that ends at last overlaps, or is directly followed by, one
+  // that starts later, at first.
+  const auto joins = [](const Ip& last, const Ip& first) {
+    return last >= first || last.Next() == first;
+  };
   auto it = ranges_.upper_bound(range.first);
   if (it != ranges_.begin()) {
     auto previous = std::prev(it);
-    if (previous->second >= range.first) {
+    if (joins(previous->second, range.first)) {
       if (previous->second >= range.last) return;
       range.first = previous->first;
       it = previous;
     }
   }
-  while (it != ranges_.end() && it->first <= range.last) {
+  while (it != ranges_.end() && joins(range.last, it->first)) {
     range.last = std::max(range.last, it->second);
     it = ranges_.erase(it);
   }

@@ -114,6 +114,22 @@ const kMaxIPv6 = 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff';
   assert.strictEqual(blockList.check('10.200.0.0'), true);
 }
 
+// Rules that touch each other can be removed one by one.
+{
+  const blockList = new BlockList();
+  const cidrs = Array.from({ length: 256 }, (_, i) => `10.0.${i}.0/24`);
+  blockList.addCIDRs(cidrs);
+  blockList.removeCIDR('10.0.0.0/24');
+  blockList.removeCIDR('10.0.100.0/24');
+  blockList.removeCIDR('10.0.255.0/24');
+  for (let i = 0; i < 256; i++) {
+    const expected = i !== 0 && i !== 100 && i !== 255;
+    assert.strictEqual(blockList.check(`10.0.${i}.0`), expected);
+    assert.strictEqual(blockList.check(`10.0.${i}.255`), expected);
+  }
+  assert.strictEqual(blockList.size, 253);
+}
+
 // Adds and removes random rules, and compares every check with a list of rules
 // that is searched one by one. The addresses are from small areas so that rules
 // often overlap, touch, contain each other and are equal.

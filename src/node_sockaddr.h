@@ -398,12 +398,12 @@ class SocketAddressBlockList : public MemoryRetainer {
   SET_SELF_SIZE(SocketAddressBlockList)
 
  private:
-  // A set of addresses, stored as ranges that do not overlap. That leaves at
-  // most one range that can hold a given address, so that a lookup is a single
-  // O(log n) search.
+  // A set of addresses, stored as the fewest possible ranges, which do not
+  // overlap or touch. That leaves at most one range that can hold a given
+  // address, so that a lookup is a single O(log n) search.
   class IpRangeSet {
    public:
-    // Adds a range, combining it with the ranges that it overlaps.
+    // Adds a range, combining it with the ranges that it overlaps or touches.
     void Add(IpRange range);
 
     bool Contains(const Ip& ip) const;
