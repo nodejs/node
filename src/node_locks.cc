@@ -17,6 +17,7 @@ namespace node::worker::locks {
 
 using node::errors::TryCatchScope;
 using v8::Array;
+using v8::Boolean;
 using v8::Context;
 using v8::DictionaryTemplate;
 using v8::Exception;
@@ -38,21 +39,18 @@ using v8::Value;
 Lock::Lock(Environment* env,
            std::u16string name,
            Mode mode,
-           std::string client_id,
            Policy policy,
            Local<Promise::Resolver> released,
            Local<Function> callback)
     : env_(env),
       name_(std::move(name)),
       mode_(mode),
-      client_id_(std::move(client_id)),
       policy_(policy),
       released_promise_(env->isolate(), released),
       callback_(env->isolate(), callback) {}
 
 void Lock::MemoryInfo(node::MemoryTracker* tracker) const {
   tracker->TrackFieldWithSize("name", name_.size() * sizeof(char16_t));
-  tracker->TrackField("client_id", client_id_);
   tracker->TrackField("released_promise", released_promise_);
   tracker->TrackField("callback", callback_);
 }
@@ -266,18 +264,7 @@ bool LockManager::RunCallback(Environment* env,
     return Settle(lock.get(), Outcome::Rejected, error);
   };
 
-  // The callback gets null if the lock was not available.
-  Local<Value> argument = Null(isolate);
-  if (lock->was_granted_) {
-    Local<Object> lock_info;
-    if (!CreateLockInfoObject(env,
-                              {lock->name(), lock->mode(), lock->client_id()})
-             .ToLocal(&lock_info)) {
-      return false;
-    }
-    argument = lock_info;
-  }
-
+  Local<Value> argument = Boolean::New(isolate, lock->was_granted_);
   Local<Value> result;
   {
     TryCatchScope try_catch(env);
@@ -334,11 +321,10 @@ bool LockManager::Settle(Lock* lock, Outcome outcome, Local<Value> value) {
 
 /**
  * name        : string   – resource identifier
- * clientId    : string   – client identifier
  * mode        : string   – lock mode
  * steal       : boolean  – whether to steal existing locks
  * ifAvailable : boolean  – only grant if immediately available
- * callback    : Function - called with the lock, or null if it is not
+ * callback    : Function - called with true, or with false if the lock is not
  *               available. Must return a promise, and must not run user code
  * cancelId    : number   - identifies the request for cancel(), or 0
  */
@@ -348,26 +334,24 @@ void LockManager::Request(const FunctionCallbackInfo<Value>& args) {
   HandleScope scope(isolate);
   Local<Context> context = env->context();
 
-  CHECK_EQ(args.Length(), 7);
+  CHECK_EQ(args.Length(), 6);
   CHECK(args[0]->IsString());    // name
-  CHECK(args[1]->IsString());    // clientId
-  CHECK(args[2]->IsString());    // mode
-  CHECK(args[3]->IsBoolean());   // steal
-  CHECK(args[4]->IsBoolean());   // ifAvailable
-  CHECK(args[5]->IsFunction());  // callback
-  CHECK(args[6]->IsNumber());    // cancelId
+  CHECK(args[1]->IsString());    // mode
+  CHECK(args[2]->IsBoolean());   // steal
+  CHECK(args[3]->IsBoolean());   // ifAvailable
+  CHECK(args[4]->IsFunction());  // callback
+  CHECK(args[5]->IsNumber());    // cancelId
 
   TwoByteValue resource_name(isolate, args[0]);
-  Utf8Value client_id(isolate, args[1]);
-  Utf8Value mode(isolate, args[2]);
+  Utf8Value mode(isolate, args[1]);
   Lock::Policy policy = Lock::Policy::Wait;
-  if (args[3]->IsTrue()) {
+  if (args[2]->IsTrue()) {
     policy = Lock::Policy::Steal;
-  } else if (args[4]->IsTrue()) {
+  } else if (args[3]->IsTrue()) {
     policy = Lock::Policy::IfAvailable;
   }
-  Local<Function> callback = args[5].As<Function>();
-  const int64_t cancel_id = static_cast<int64_t>(args[6].As<Number>()->Value());
+  Local<Function> callback = args[4].As<Function>();
+  const int64_t cancel_id = static_cast<int64_t>(args[5].As<Number>()->Value());
 
   Local<Promise::Resolver> released_promise;
   if (!Promise::Resolver::New(context).ToLocal(&released_promise)) return;
@@ -381,7 +365,6 @@ void LockManager::Request(const FunctionCallbackInfo<Value>& args) {
                                      mode.ToStringView() == "shared"
                                          ? Lock::Mode::Shared
                                          : Lock::Mode::Exclusive,
-                                     client_id.ToString(),
                                      policy,
                                      released_promise,
                                      callback);
@@ -393,6 +376,8 @@ void LockManager::Request(const FunctionCallbackInfo<Value>& args) {
     const auto [it, is_new_client] = manager->clients_.try_emplace(env);
     if (is_new_client) {
       env->AddCleanupHook(LockManager::OnEnvironmentCleanup, env);
+      it->second.id = "node-" + std::to_string(uv_os_getpid()) + "-" +
+                      std::to_string(env->thread_id());
     }
     Client& client = it->second;
     Resource& resource = manager->resources_[lock->name()];
@@ -502,11 +487,13 @@ void LockManager::Query(const FunctionCallbackInfo<Value>& args) {
   LockManager* manager = GetCurrent();
   {
     Mutex::ScopedLock scoped_lock(manager->mutex_);
-    const auto add = [](const std::list<Lock*>& locks,
-                        std::vector<Snapshot>* list) {
+    const auto add = [&](const std::list<Lock*>& locks,
+                         std::vector<Snapshot>* list) {
       for (const Lock* lock : locks) {
-        list->push_back(
-            {lock->order_, {lock->name(), lock->mode(), lock->client_id()}});
+        list->push_back({lock->order_,
+                         {lock->name(),
+                          lock->mode(),
+                          manager->clients_.at(lock->env()).id}});
       }
     };
     for (const auto& [_, resource] : manager->resources_) {
