@@ -12,6 +12,7 @@
 #include "v8-fast-api-calls.h"
 #include "v8.h"
 
+#include <array>
 #include <compare>
 #include <list>
 #include <map>
@@ -277,6 +278,10 @@ class SocketAddressBlockList : public MemoryRetainer {
     uint64_t low;
 
     static Ip From(const SocketAddress& address);
+    // The bytes are in network order. There are 4 of them for AF_INET, and 16
+    // for AF_INET6.
+    static Ip FromBytes(const uint8_t* bytes, int family);
+    std::array<uint8_t, 16> ToBytes() const;
     std::string ToString(int family) const;
 
     auto operator<=>(const Ip&) const = default;
@@ -373,6 +378,14 @@ class SocketAddressBlockList : public MemoryRetainer {
   size_t size() const;
 
   v8::MaybeLocal<v8::Array> ListRules(Environment* env);
+
+  // Encodes the rules, without those of the parent, as CBOR (RFC 8949). See the
+  // definition for the format.
+  std::vector<uint8_t> Export() const;
+
+  // Adds the rules in data that was returned by Export(). Returns false, and
+  // adds none of them, if the data is not valid.
+  bool Import(const uint8_t* data, size_t size);
 
   void MemoryInfo(node::MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(SocketAddressBlockList)
@@ -473,6 +486,8 @@ class SocketAddressBlockListWrap : public BaseObject {
   static void GetRules(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetSize(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Clear(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void Export(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void Import(const v8::FunctionCallbackInfo<v8::Value>& args);
 
   SocketAddressBlockListWrap(Environment* env,
                              v8::Local<v8::Object> wrap,
