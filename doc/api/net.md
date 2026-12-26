@@ -429,6 +429,37 @@ console.log(blockList.check('127.0.0.1'));     // Prints: true
 console.log(blockList.check('8.8.8.8'));       // Prints: false
 ```
 
+### `blockList.match(address[, type])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `address` {string|net.SocketAddress} The IP address to look up
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
+* Returns: {string\[]} The rules that block the address, in the format and the
+  order of [`blockList.rules`][].
+
+Finds out why an address is blocked, for example to log it. The array is empty
+if [`blockList.check()`][] returns `false` for the address. Use
+`blockList.check()` if only that matters, because it is faster.
+
+```js
+const blockList = new net.BlockList();
+blockList.addCIDRs(['10.0.0.0/8', '10.1.0.0/16']);
+blockList.addAddress('10.1.2.3');
+
+console.log(blockList.match('10.1.2.3'));
+// Prints:
+// [
+//   'Address: IPv4 10.1.2.3',
+//   'Subnet: IPv4 10.1.0.0/16',
+//   'Subnet: IPv4 10.0.0.0/8'
+// ]
+console.log(blockList.match('8.8.8.8')); // Prints: []
+```
+
 ### `blockList.removeAddress(address[, type])`
 
 <!-- YAML
@@ -2896,6 +2927,7 @@ console.log('listening on', server.address().port);
 [`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
 [`ERR_SOCKET_HANDLE_ADOPTED`]: errors.md#err_socket_handle_adopted
 [`EventEmitter`]: events.md#class-eventemitter
+[`blockList.check()`]: #blocklistcheckaddress-type
 [`blockList.export()`]: #blocklistexport
 [`blockList.import()`]: #blocklistimportdata
 [`blockList.rules`]: #blocklistrules

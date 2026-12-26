@@ -239,5 +239,16 @@ const kMaxIPv6 = 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff';
         }
       }
     }
+
+    // match() returns as many rules as cover the address, and check() would not
+    // return true for a list of the other rules.
+    const value = probes[random(probes.length)];
+    const matches = blockList.match(format(value, 'ipv6'));
+    assert.strictEqual(
+      matches.length,
+      rules.filter((r) => r.first <= value && value <= r.last).length);
+    const others = new BlockList();
+    others.fromJSON(blockList.rules.filter((rule) => !matches.includes(rule)));
+    assert.strictEqual(others.check(format(value, 'ipv6')), false);
   }
 }
