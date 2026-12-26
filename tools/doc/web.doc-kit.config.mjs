@@ -19,6 +19,7 @@ export default {
     'html-all',
     'section-pages',
     'llms-txt',
+    'orama-db',
   ],
 
   'global': {
