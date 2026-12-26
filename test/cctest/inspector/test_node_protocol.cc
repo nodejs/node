@@ -1,6 +1,7 @@
 #include "crdtp/json.h"
 #include "gtest/gtest.h"
 #include "inspector/node_json.h"
+#include "inspector/node_string.h"
 #include "node/inspector/protocol/Protocol.h"
 
 namespace node {
@@ -25,6 +26,22 @@ TEST(InspectorProtocol, Utf8StringSerDes) {
   std::string parsed_value;
   CHECK(parsed->getString(kKey, &parsed_value));
   CHECK_EQ(parsed_value, std::string(kValue));
+}
+
+TEST(InspectorProtocol, BinaryConcatEmpty) {
+  Binary empty = Binary::concat({});
+  EXPECT_EQ(empty.size(), 0u);
+  EXPECT_EQ(empty.toBase64(), "");
+
+  Binary only_empty_chunks = Binary::concat({Binary(), Binary()});
+  EXPECT_EQ(only_empty_chunks.size(), 0u);
+  EXPECT_EQ(only_empty_chunks.toBase64(), "");
+
+  const uint8_t data[] = {0x61, 0x62};
+  Binary mixed =
+      Binary::concat({Binary(), Binary::fromSpan(data, 2), Binary()});
+  EXPECT_EQ(mixed.size(), 2u);
+  EXPECT_EQ(mixed.toBase64(), "YWI=");
 }
 
 }  // namespace

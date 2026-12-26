@@ -51,7 +51,8 @@ async function main() {
   req.end('ü', 'utf8');
 
   await finished;
-  const { postData } = await session.post('Network.getRequestPostData', { requestId });
+  const { postData, base64Encoded } = await session.post('Network.getRequestPostData', { requestId });
+  assert.strictEqual(base64Encoded, false);
   assert.strictEqual(postData, 'buffer-view-ü');
   session.disconnect();
   await new Promise((resolve) => server.close(resolve));

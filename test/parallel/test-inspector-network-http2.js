@@ -250,9 +250,10 @@ async function testHttp2(secure = false) {
   verifyRequestWillBeSent(mainRequest, url);
   verifyRequestWillBeSent(pushRequest, pushedUrl);
 
-  const { postData } = await session.post('Network.getRequestPostData', {
+  const { postData, base64Encoded } = await session.post('Network.getRequestPostData', {
     requestId: mainRequest.params.requestId
   });
+  assert.strictEqual(base64Encoded, false);
   assert.strictEqual(postData, JSON.stringify(requestBody));
 
   const [
@@ -322,9 +323,10 @@ async function testHttp2Writev() {
   // The request body can only be read once it has been sent completely.
   await loadingFinished;
 
-  const { postData } = await session.post('Network.getRequestPostData', {
+  const { postData, base64Encoded } = await session.post('Network.getRequestPostData', {
     requestId: requestEvent.params.requestId
   });
+  assert.strictEqual(base64Encoded, false);
   assert.strictEqual(postData, body);
 }
 
