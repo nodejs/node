@@ -2407,11 +2407,13 @@ This flag is only available in builds with FFI support.
 
 <!-- YAML
 added: v21.2.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68555
+    description: This API is no longer experimental.
 -->
 
-> Stability: 1 - Experimental
-
-Disable exposition of [Navigator API][] on the global scope.
+Alias for `--no-global-navigator`.
 
 ### `--no-experimental-import-text`
 
@@ -2508,6 +2510,14 @@ added: v9.0.0
 
 Disables runtime checks for `async_hooks`. These will still be enabled
 dynamically when `async_hooks` is enabled.
+
+### `--no-global-navigator`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Disable exposition of [Navigator API][] on the global scope.
 
 ### `--no-global-search-paths`
 
@@ -4537,6 +4547,7 @@ one is included in the list below.
 * `--no-experimental-webstorage`
 * `--no-extra-info-on-fatal-exception`
 * `--no-force-async-hooks-checks`
+* `--no-global-navigator`
 * `--no-global-search-paths`
 * `--no-network-family-autoselection`
 * `--no-strip-types`
