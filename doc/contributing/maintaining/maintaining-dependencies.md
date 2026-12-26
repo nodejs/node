@@ -13,6 +13,7 @@ This a list of all the dependencies:
 * [amaro][]
 * [brotli][]
 * [c-ares][]
+* [collections][]
 * [merve][]
 * [corepack][]
 * [crates][]
@@ -258,6 +259,17 @@ used for the homonym generic-purpose lossless compression algorithm.
 The [c-ares](https://github.com/c-ares/c-ares) is a C library
 for asynchronous DNS requests.
 
+### collections
+
+The [collections](https://github.com/jasnell/node-collections) dependency
+provides collection data structures, such as ring buffers, caches, priority
+queues, sorted maps and tries. It is exposed as the `node:collections/*`
+modules. Its source is vendored unchanged under `deps/collections/lib`, without
+the ESM entry points and the fallback for `buffer.sipHash13()`, and every file
+there must be listed in `deps_files` in `node.gyp`.
+It has no releases yet: `tools/dep_updaters/update-collections.sh` vendors the
+latest commit of its main branch.
+
 ### merve
 
 The [merve](https://github.com/nodejs/node/tree/HEAD/deps/merve)
@@ -473,6 +485,7 @@ according to [RFC 8878](https://datatracker.ietf.org/doc/html/rfc8878).
 [amaro]: #amaro
 [brotli]: #brotli
 [c-ares]: #c-ares
+[collections]: #collections
 [corepack]: #corepack
 [crates]: #crates
 [dependency-update-action]: ../../../.github/workflows/tools.yml

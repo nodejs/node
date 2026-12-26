@@ -343,6 +343,10 @@
               "type": "boolean",
               "description": "experimental node:bench module and benchmark runner"
             },
+            "experimental-collections": {
+              "type": "boolean",
+              "description": "experimental node:collections/* modules"
+            },
             "experimental-detect-module": {
               "type": "boolean",
               "description": "when ambiguous modules fail to evaluate because they contain ES module syntax, try again to evaluate them as ES modules"

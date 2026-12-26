@@ -62,6 +62,8 @@ require(fixtures.path('resolve-paths', 'default', 'verify-paths.js'));
   builtinModules.forEach((mod) => {
     // TODO(@jasnell): Remove once node:quic is no longer flagged
     if (mod === 'node:quic') return;
+    // Remove once node:collections/* are no longer flagged
+    if (mod.startsWith('node:collections/')) return;
     // Remove once node:formats/jsonc is no longer flagged
     if (mod === 'node:formats/jsonc') return;
     // Remove once node:formats/yaml is no longer flagged
