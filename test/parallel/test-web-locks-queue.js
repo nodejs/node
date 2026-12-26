@@ -8,7 +8,7 @@ const common = require('../common');
 const assert = require('node:assert');
 const { once } = require('node:events');
 const { test } = require('node:test');
-const { Worker } = require('node:worker_threads');
+const { Worker, threadId } = require('node:worker_threads');
 
 const { locks } = navigator;
 
@@ -132,6 +132,23 @@ test('query() lists requests in order', async () => {
   for (const release of releases) await release();
   assert.deepStrictEqual(await Promise.all(requests), [...names, ...names]);
   assert.deepStrictEqual(await locks.query(), { held: [], pending: [] });
+});
+
+test('query() lists the locks of all threads', async (t) => {
+  const release = await hold('threads');
+  const { worker, result } = await startWaiter(t, 'threads', { mode: 'shared' });
+  const last = locks.request('threads', common.mustCall());
+  const self = `node-${process.pid}-${threadId}`;
+  const other = `node-${process.pid}-${worker.threadId}`;
+  assert.deepStrictEqual(await locks.query(), {
+    held: [{ name: 'threads', mode: 'exclusive', clientId: self }],
+    pending: [
+      { name: 'threads', mode: 'shared', clientId: other },
+      { name: 'threads', mode: 'exclusive', clientId: self },
+    ],
+  });
+  await release();
+  await Promise.all([result, last]);
 });
 
 test('a lock can be aborted after it was granted', async () => {
