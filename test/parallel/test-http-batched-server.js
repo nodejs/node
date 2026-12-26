@@ -4,7 +4,10 @@ const common = require('../common');
 const assert = require('assert');
 const net = require('net');
 const http = require('http');
-const { createBatchedServer } = require('internal/http/batched');
+const {
+  createBatchedServer,
+  symbols: { kShared },
+} = require('internal/http/batched');
 
 async function start(handler, options) {
   const server = createBatchedServer(options, handler);
@@ -268,11 +271,26 @@ test('heads bigger than the shared buffer arrive intact', async () => {
   const big = 'v'.repeat(1000);
   const { server, port } = await start((req, res) => {
     res.end(req.headers['x-big']);
-  }, { requestHeadsBufferSize: 64 });
+  }, { requestHeadsBufferSize: 16 });
   const response = await fetch(`http://127.0.0.1:${port}/`, {
     headers: { 'x-big': big },
   });
   assert.strictEqual(await response.text(), big);
+  await stop(server);
+});
+
+test('heads bigger than the shared buffer of http.createServer()', async () => {
+  const server = http.createServer({ batched: true }, common.mustCall((req, res) => {
+    res.end(JSON.stringify([req.url, req.rawHeaders]));
+  }));
+  server[kShared] = Buffer.alloc(16);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const text = await raw(server.address().port,
+                         'GET /big HTTP/1.1\r\nHost: x\r\nX-Custom: 1\r\n' +
+                         'Connection: close\r\n\r\n');
+  assert.deepStrictEqual(JSON.parse(text.slice(text.indexOf('\r\n\r\n') + 4)), [
+    '/big', ['Host', 'x', 'X-Custom', '1', 'Connection', 'close'],
+  ]);
   await stop(server);
 });
 
@@ -327,6 +345,29 @@ test('method, URL and header names decode exactly', async () => {
     'PURGE', '/hi?x=1',
     ['Host', 'x', 'X-Forwarded-Ssl', 'on', 'X-Forwarded-For', '1.2.3.4',
      'Connection', 'close'],
+  ]);
+  await stop(server);
+});
+
+test('pipelined requests have their own URL and headers', async () => {
+  const seen = [];
+  const { server, port } = await start(common.mustCall((req, res) => {
+    seen.push([req.url, req.rawHeaders]);
+    res.end();
+  }, 4));
+  const text = await raw(port, (socket) => socket.write(
+    'GET /one HTTP/1.1\r\nX-First: 1\r\nHost: a\r\nX-Empty:\r\n\r\n' +
+    'GET / HTTP/1.1\r\nhost: b\r\n\r\n' +
+    'GET /three?q=1 HTTP/1.1\r\nhOsT: c\r\nX-Latin: caf\xe9\r\n' +
+    'accept: */*\r\nx-last: z\r\n\r\n' +
+    'GET /four HTTP/1.1\r\nConnection: close\r\n\r\n', 'latin1'));
+  assert.strictEqual(countResponses(text), 4);
+  assert.deepStrictEqual(seen, [
+    ['/one', ['X-First', '1', 'Host', 'a', 'X-Empty', '']],
+    ['/', ['host', 'b']],
+    ['/three?q=1', ['hOsT', 'c', 'X-Latin', 'caf\xe9', 'accept', '*/*',
+                    'x-last', 'z']],
+    ['/four', ['Connection', 'close']],
   ]);
   await stop(server);
 });

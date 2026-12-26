@@ -13,10 +13,15 @@
 //
 // Request head record (native -> JS):
 //   u32 id, u8 flags, u8 method, u8 http_major, u8 http_minor,
-//   u32 url_length, u16 header_count, u16 reserved, u32 connection_id,
-//   url bytes, then
+//   u32 url_length, u16 header_count, u16 reserved, u32 connection_id, then
 //   header_count times: u16 name (kKnownHeader | index, or the byte length
-//   followed by the name), u32 value_length, value bytes.
+//   of a name that is not known).
+//   The strings of all the heads of a batch are passed as one array. A
+//   record has its url there, followed for each of its headers by the name,
+//   if it is not known, and by the value.
+// While a head is parsed its record holds these strings in line: the url
+// after the connection id, a name after its length, and after every name
+// u32 value_length and the value.
 // Body stream records (native -> JS): u32 id, u32 length, data.
 //   Length 0 ends a request body. Lengths from kFirstMarker up are markers:
 //   kBodyAbort        the request was abandoned (client gone, parse error).
@@ -27,7 +32,7 @@
 //   kRawEnd           id is a connection id; the client ended a raw stream.
 //   kSecureConnection id is a connection id; its TLS handshake completed.
 //   The following markers are followed by u32 length and payload bytes:
-//   kTrailers         trailer fields: u16 count, fields as in head records.
+//   kTrailers         trailer fields: u16 count, fields with strings in line.
 //   kClientError      id is a connection id; u32 bytes parsed, then
 //                     "code\0reason\0" and the raw packet.
 //   kRawData          id is a connection id; bytes of an upgraded stream.
@@ -58,6 +63,7 @@
 #include "uv.h"
 #include "v8.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <ctime>
@@ -93,6 +99,8 @@ using v8::HandleScope;
 using v8::Integer;
 using v8::Isolate;
 using v8::Local;
+using v8::LocalVector;
+using v8::NewStringType;
 using v8::Null;
 using v8::Number;
 using v8::Object;
@@ -292,6 +300,11 @@ static inline void AppendU32(std::string* s, uint32_t v) {
                static_cast<char>((v >> 16) & 0xff),
                static_cast<char>(v >> 24)};
   s->append(b, 4);
+}
+
+// The url, the names and the values of a request become strings.
+static inline uint64_t LimitHeaderSize(uint64_t size) {
+  return std::min<uint64_t>(size, String::kMaxLength);
 }
 
 static inline uint16_t ReadU16(const uint8_t* p) {
@@ -777,6 +790,7 @@ class BatchServer : public AsyncWrap {
 
   void ScheduleFlush();
   void Flush();
+  void TakeHeadStrings(LocalVector<Value>* strings);
   void DeliverBatch();
   void ProcessEof();
   void ApplyResponses(const uint8_t* data, size_t len, Local<Array> externals);
@@ -1896,7 +1910,7 @@ BatchServer::BatchServer(Environment* env,
       shared_(std::move(shared)),
       shared_data_(shared_data),
       shared_length_(shared_length),
-      max_header_size_(env->options()->max_http_header_size) {
+      max_header_size_(LimitHeaderSize(env->options()->max_http_header_size)) {
   check_ = new uv_check_t();
   CHECK_EQ(0, uv_check_init(loop(), check_));
   check_->data = this;
@@ -2035,6 +2049,43 @@ void BatchServer::ProcessEof() {
   }
 }
 
+// Turns the heads of a batch from the form they are parsed in into the
+// records and strings that JavaScript gets. The records shrink in place.
+void BatchServer::TakeHeadStrings(LocalVector<Value>* strings) {
+  Isolate* isolate = env()->isolate();
+  uint8_t* data = reinterpret_cast<uint8_t*>(heads_.data());
+  size_t in = 0;
+  size_t out = 0;
+  // max_header_size_ keeps every length below String::kMaxLength.
+  auto take = [&](uint32_t length) {
+    strings->push_back(String::NewFromOneByte(isolate,
+                                              data + in,
+                                              NewStringType::kNormal,
+                                              static_cast<int>(length))
+                           .ToLocalChecked());
+    in += length;
+  };
+  while (in < heads_.size()) {
+    uint32_t url_length = ReadU32(data + in + 8);
+    uint16_t count = ReadU16(data + in + 12);
+    memmove(data + out, data + in, kHeadPrefix);
+    in += kHeadPrefix;
+    out += kHeadPrefix;
+    take(url_length);
+    for (uint16_t i = 0; i < count; i++) {
+      uint16_t name = ReadU16(data + in);
+      memmove(data + out, data + in, 2);
+      in += 2;
+      out += 2;
+      if (!(name & kKnownHeader)) take(name);
+      uint32_t value_length = ReadU32(data + in);
+      in += 4;
+      take(value_length);
+    }
+  }
+  heads_.resize(out);
+}
+
 void BatchServer::DeliverBatch() {
   if (heads_.empty() && bodies_.empty()) return;
   // JavaScript sees the requests of this batch that are still there.
@@ -2050,7 +2101,10 @@ void BatchServer::DeliverBatch() {
   Local<Context> context = env()->context();
   Context::Scope context_scope(context);
 
-  Local<Value> argv[3];
+  Local<Value> argv[4];
+  LocalVector<Value> strings(isolate);
+  TakeHeadStrings(&strings);
+  argv[3] = Array::New(isolate, strings.data(), strings.size());
   if (heads_.size() <= shared_length_) {
     memcpy(shared_data_, heads_.data(), heads_.size());
     argv[0] = Integer::NewFromUnsigned(isolate, heads_.size());
@@ -2903,7 +2957,7 @@ void BatchServer::SetTimeouts(const FunctionCallbackInfo<Value>& args) {
   }
   server->keep_alive_timeout_ = values[0];
   server->headers_timeout_ = values[1];
-  if (values[2] != 0) server->max_header_size_ = values[2];
+  if (values[2] != 0) server->max_header_size_ = LimitHeaderSize(values[2]);
   server->request_timeout_ = values[3];
   server->checking_interval_ = values[4];
   server->default_timeout_ = values[5];
@@ -3326,7 +3380,7 @@ static void Initialize(Local<Object> target,
   SetProtoMethod(isolate, t, "tlsInfo", BatchServer::TlsInfo);
   SetConstructorFunction(context, target, "BatchServer", t);
 
-  v8::LocalVector<Value> headers(isolate);
+  LocalVector<Value> headers(isolate);
   for (std::string_view name : kKnownHeaders)
     headers.push_back(OneByteString(isolate, name.data(), name.size()));
   for (std::string_view name : kKnownHeaders) {
@@ -3343,7 +3397,7 @@ static void Initialize(Local<Object> target,
       .Check();
 
   // Method names indexed by llhttp's method number.
-  v8::LocalVector<Value> methods(isolate, 64);
+  LocalVector<Value> methods(isolate, 64);
   for (size_t i = 0; i < methods.size(); i++)
     methods[i] = v8::Undefined(isolate);
 #define V(num, name, string)                                                   \

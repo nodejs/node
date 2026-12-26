@@ -144,6 +144,29 @@ test('header values can be empty', async () => {
   await stop(server);
 });
 
+test('pipelined requests have their own url and headers', async () => {
+  const seen = [];
+  const { server, port } = await start(common.mustCall((req, res) => {
+    seen.push([req.url, req.rawHeaders]);
+    res.end();
+  }, 4));
+  const text = await raw(port, (socket) => socket.write(
+    'GET /one HTTP/1.1\r\nX-First: 1\r\nHost: a\r\nX-Empty:\r\n\r\n' +
+    'GET / HTTP/1.1\r\nhost: b\r\n\r\n' +
+    'GET /three?q=1 HTTP/1.1\r\nhOsT: c\r\nX-Latin: caf\xe9\r\n' +
+    'accept: */*\r\nx-last: z\r\n\r\n' +
+    'GET /four HTTP/1.0\r\n\r\n', 'latin1'));
+  assert.strictEqual(bodies(text).length, 4);
+  assert.deepStrictEqual(seen, [
+    ['/one', ['X-First', '1', 'Host', 'a', 'X-Empty', '']],
+    ['/', ['host', 'b']],
+    ['/three?q=1', ['hOsT', 'c', 'X-Latin', 'caf\xe9', 'accept', '*/*',
+                    'x-last', 'z']],
+    ['/four', []],
+  ]);
+  await stop(server);
+});
+
 test('header names split between two reads', async () => {
   const { server, port } = await start(common.mustCallAtLeast((req, res) => {
     if (req.url === '/settled') return res.end();
