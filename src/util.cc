@@ -54,6 +54,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 
 static std::atomic_int seq = {0};  // Sequence number for diagnostic filenames.
@@ -117,43 +118,68 @@ using v8::Symbol;
 using v8::Template;
 using v8::Value;
 
+// The number of StringValueViews that are alive on this thread. V8 tracks its
+// own no-GC scopes per thread as well.
+// NOLINTNEXTLINE(runtime/thread_local)
+static thread_local size_t live_string_value_views = 0;
+
+StringValueView::StringValueView(Isolate* isolate, Local<String> string)
+    : view_(isolate, string) {
+  live_string_value_views++;
+}
+
+StringValueView::~StringValueView() {
+  live_string_value_views--;
+}
+
 template <typename T>
 static void MakeUtf8String(Isolate* isolate,
                            Local<Value> value,
                            MaybeStackBuffer<T>* target) {
   Local<String> string;
   if (!value->ToString(isolate->GetCurrentContext()).ToLocal(&string)) return;
-  String::ValueView value_view(isolate, string);
 
-  auto value_length = value_view.length();
+  // If the target has to grow, close the view first and reopen it afterwards.
+  // Otherwise, LowMemoryNotification() could not free any memory if the
+  // allocation fails.
+  std::optional<StringValueView> view;
+  view.emplace(isolate, string);
 
-  if (value_view.is_one_byte()) {
-    auto const_char = reinterpret_cast<const char*>(value_view.data8());
-    auto expected_length =
-        target->capacity() < (static_cast<size_t>(value_length) * 2 + 1)
-            ? simdutf::utf8_length_from_latin1(const_char, value_length)
-            : value_length * 2;
-
-    // Add +1 for null termination.
-    target->AllocateSufficientStorage(expected_length + 1);
-    const auto actual_length = simdutf::convert_latin1_to_utf8(
-        const_char, value_length, target->out());
-    target->SetLengthAndZeroTerminate(actual_length);
-    return;
+  const size_t length = view->length();
+  size_t storage;
+  if (view->is_one_byte()) {
+    // Only compute the exact length if the worst case does not fit already.
+    storage = length * 2 + 1;
+    if (storage > target->capacity()) {
+      storage = simdutf::utf8_length_from_latin1(
+                    reinterpret_cast<const char*>(view->data8()), length) +
+                1;
+    }
+  } else {
+    storage = length * 3 + 1;
   }
 
-  auto const_char16 = reinterpret_cast<const char16_t*>(value_view.data16());
-  size_t storage = static_cast<size_t>(value_length) * 3 + 1;
+  const bool needs_allocation = storage > target->capacity();
+  if (needs_allocation) view.reset();
   target->AllocateSufficientStorage(storage);
+  if (needs_allocation) view.emplace(isolate, string);
 
-  size_t actual_length =
-      simdutf::convert_utf16_to_utf8(const_char16, value_length, target->out());
-  if (actual_length == 0) {
-    actual_length =
-        string->WriteUtf8V2(isolate,
-                            target->out(),
-                            storage,
-                            String::WriteFlags::kReplaceInvalidUtf8);
+  size_t actual_length;
+  if (view->is_one_byte()) {
+    actual_length = simdutf::convert_latin1_to_utf8(
+        reinterpret_cast<const char*>(view->data8()), length, target->out());
+  } else {
+    actual_length = simdutf::convert_utf16_to_utf8(
+        reinterpret_cast<const char16_t*>(view->data16()),
+        length,
+        target->out());
+    if (actual_length == 0) {
+      actual_length =
+          string->WriteUtf8V2(isolate,
+                              target->out(),
+                              storage,
+                              String::WriteFlags::kReplaceInvalidUtf8);
+    }
   }
   target->SetLengthAndZeroTerminate(actual_length);
 }
@@ -205,6 +231,8 @@ BufferValue::BufferValue(Isolate* isolate, Local<Value> value) {
 }
 
 void LowMemoryNotification() {
+  // The garbage collection could move the string that a view points into.
+  if (live_string_value_views > 0) return;
   if (per_process::v8_initialized) {
     auto isolate = Isolate::TryGetCurrent();
     if (isolate != nullptr) {

@@ -267,14 +267,13 @@ static void ParseEnv(const FunctionCallbackInfo<Value>& args) {
 // nothing to replace, which saves copying plain JSON.
 static MaybeLocal<String> StripJsonCommentsFromString(Isolate* isolate,
                                                       Local<String> source) {
-  // A ValueView points into the string, which garbage collection can move, so
-  // nothing may allocate while one is alive: allocating can run a collection
-  // when memory is low. The buffer is allocated between two views.
+  // The buffer is allocated between two views, as LowMemoryNotification() does
+  // nothing while a view is alive.
   const int length = source->Length();
   size_t start;
   bool is_one_byte;
   {
-    String::ValueView view(isolate, source);
+    StringValueView view(isolate, source);
     is_one_byte = view.is_one_byte();
     start = is_one_byte ? JsonStripStart(view.data8(), length)
                         : JsonStripStart(view.data16(), length);
@@ -283,7 +282,7 @@ static MaybeLocal<String> StripJsonCommentsFromString(Isolate* isolate,
   if (is_one_byte) {
     MaybeStackBuffer<uint8_t> buffer(length);
     {
-      String::ValueView view(isolate, source);
+      StringValueView view(isolate, source);
       CHECK(view.is_one_byte());
       node::StripJsonComments(view.data8(), buffer.out(), length, start);
     }
@@ -292,7 +291,7 @@ static MaybeLocal<String> StripJsonCommentsFromString(Isolate* isolate,
   }
   MaybeStackBuffer<uint16_t> buffer(length);
   {
-    String::ValueView view(isolate, source);
+    StringValueView view(isolate, source);
     CHECK(!view.is_one_byte());
     node::StripJsonComments(view.data16(), buffer.out(), length, start);
   }
