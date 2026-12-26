@@ -62,6 +62,9 @@ rm -f perfetto/sdk/perfetto_c.h perfetto/sdk/perfetto_c.cc
 echo "Copying existing gyp files"
 cp "$DEPS_DIR/perfetto/perfetto.gyp" "$WORKSPACE/perfetto"
 
+echo "Copying existing wrapper header"
+cp -R "$DEPS_DIR/perfetto/include" "$WORKSPACE/perfetto"
+
 echo "Copying existing GN files"
 cp "$DEPS_DIR/perfetto/"*.gn "$DEPS_DIR/perfetto/"*.gni "$WORKSPACE/perfetto"
 
