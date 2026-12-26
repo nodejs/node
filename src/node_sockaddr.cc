@@ -17,6 +17,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <variant>
 #include <vector>
@@ -525,15 +526,22 @@ bool SocketAddressBlockList::IpRangeSet::Contains(const Ip& ip) const {
   return it != ranges_.begin() && std::prev(it)->second >= ip;
 }
 
-SocketAddressBlockList::IpRange SocketAddressBlockList::IpRangeSet::Take(
-    const Ip& ip) {
-  auto it = ranges_.upper_bound(ip);
+SocketAddressBlockList::IpRange SocketAddressBlockList::IpRangeSet::Remove(
+    const IpRange& range) {
+  auto it = ranges_.upper_bound(range.first);
   CHECK(it != ranges_.begin());
   --it;
-  CHECK(it->second >= ip);
-  IpRange range{it->first, it->second};
-  ranges_.erase(it);
-  return range;
+  const IpRange stored{it->first, it->second};
+  CHECK(stored.Contains(range));
+  it = ranges_.erase(it);
+  // Put back what was before and after the range.
+  if (range.last < stored.last) {
+    it = ranges_.emplace_hint(it, range.last.Next(), stored.last);
+  }
+  if (stored.first < range.first) {
+    ranges_.emplace_hint(it, stored.first, range.first.Previous());
+  }
+  return stored;
 }
 
 std::string SocketAddressBlockList::AddressRule::ToString() const {
@@ -545,9 +553,8 @@ std::string SocketAddressBlockList::RangeRule::ToString() const {
          range.last.ToString(family);
 }
 
-SocketAddressBlockList::IpRange SocketAddressBlockList::SubnetRule::ToRange()
-    const {
-  const int bits = family == AF_INET ? prefix + 96 : prefix;
+SocketAddressBlockList::IpRange SocketAddressBlockList::IpRange::FromPrefix(
+    const Ip& ip, int bits) {
   // Returns the bits of a 64-bit half that come after the prefix. A shift by
   // the full width of the type is undefined.
   const auto host_mask = [](int prefix_bits) {
@@ -555,8 +562,12 @@ SocketAddressBlockList::IpRange SocketAddressBlockList::SubnetRule::ToRange()
   };
   const uint64_t high = host_mask(bits);
   const uint64_t low = host_mask(bits - 64);
-  return {{network.high & ~high, network.low & ~low},
-          {network.high | high, network.low | low}};
+  return {{ip.high & ~high, ip.low & ~low}, {ip.high | high, ip.low | low}};
+}
+
+SocketAddressBlockList::IpRange SocketAddressBlockList::SubnetRule::ToRange()
+    const {
+  return IpRange::FromPrefix(network, family == AF_INET ? prefix + 96 : prefix);
 }
 
 std::string SocketAddressBlockList::SubnetRule::ToString() const {
@@ -590,13 +601,18 @@ void SocketAddressBlockList::AddRule(const AddressRule& rule) {
 }
 
 void SocketAddressBlockList::AddRule(const RangeRule& rule) {
-  range_rules_.push_back(rule);
-  blocked_ranges_.Add(rule.ToRange());
+  AddRule(&range_rules_, rule);
 }
 
 void SocketAddressBlockList::AddRule(const SubnetRule& rule) {
-  subnet_rules_.push_back(rule);
-  blocked_ranges_.Add(rule.ToRange());
+  AddRule(&subnet_rules_, rule);
+}
+
+template <typename T>
+void SocketAddressBlockList::AddRule(RuleMap<T>* rules, const T& rule) {
+  const IpRange range = rule.ToRange();
+  rules->insert_or_assign(range, Entry<T>{rule, next_order_++});
+  blocked_ranges_.Add(range);
 }
 
 void SocketAddressBlockList::AddRules(const std::vector<Rule>& rules) {
@@ -624,32 +640,56 @@ void SocketAddressBlockList::RemoveSocketAddress(const SocketAddress& address) {
   address_rules_.erase(Ip::From(address));
 }
 
-template <typename T>
-void SocketAddressBlockList::RemoveRule(std::vector<T>* rules, const T& rule) {
-  // The same rule can be added more than once. Remove the newest.
-  auto it = std::find(rules->rbegin(), rules->rend(), rule);
-  if (it == rules->rend()) return;
-  rules->erase(std::next(it).base());
-
-  const IpRange removed = rule.ToRange();
-  const auto covers_removed = [&](const auto& other) {
-    return other.ToRange().Contains(removed);
-  };
-  if (std::ranges::any_of(range_rules_, covers_removed) ||
-      std::ranges::any_of(subnet_rules_, covers_removed)) {
-    return;
+template <typename Fn>
+void SocketAddressBlockList::ForEachRuleAt(const Ip& ip,
+                                           const IpRange& within,
+                                           Fn&& fn) const {
+  // There is at most one subnet for each prefix length.
+  for (int bits = 128; bits >= 0; bits--) {
+    const IpRange range = IpRange::FromPrefix(ip, bits);
+    if (!within.Contains(range)) break;
+    const auto it = subnet_rules_.find(range);
+    if (it != subnet_rules_.end()) fn(it->second);
   }
+  for (auto it = range_rules_.lower_bound({within.first, {0, 0}});
+       it != range_rules_.end() && it->first.first <= ip;
+       ++it) {
+    if (it->first.last >= ip) fn(it->second);
+  }
+}
 
-  // The rule was combined with the rules that it overlapped, and those with the
-  // rules that they overlapped. Take that whole range out and put back the
-  // rules that are still in force.
-  const IpRange affected = blocked_ranges_.Take(removed.first);
-  const auto restore = [&](const auto& other) {
-    const IpRange range = other.ToRange();
-    if (affected.Contains(range)) blocked_ranges_.Add(range);
+template <typename T>
+void SocketAddressBlockList::RemoveRule(RuleMap<T>* rules, const T& rule) {
+  const IpRange removed = rule.ToRange();
+  if (rules->erase(removed) == 0) return;
+
+  // Other rules can cover some of the same addresses. They either cover the
+  // first address that is removed, or start at one of those after it.
+  const IpRange stored = blocked_ranges_.Remove(removed);
+  ForEachRuleAt(removed.first, stored, [&](const auto& entry) {
+    blocked_ranges_.Add(entry.rule.ToRange());
+  });
+  const auto restore = [&](const auto& others) {
+    for (auto it = others.lower_bound({removed.first, removed.first});
+         it != others.end() && it->first.first <= removed.last;
+         ++it) {
+      blocked_ranges_.Add(it->first);
+    }
   };
-  std::ranges::for_each(range_rules_, restore);
-  std::ranges::for_each(subnet_rules_, restore);
+  restore(range_rules_);
+  restore(subnet_rules_);
+}
+
+template <typename T>
+std::vector<T> SocketAddressBlockList::OldestFirst(const RuleMap<T>& rules) {
+  std::vector<const Entry<T>*> entries;
+  entries.reserve(rules.size());
+  for (const auto& [_, entry] : rules) entries.push_back(&entry);
+  std::ranges::sort(entries, {}, &Entry<T>::order);
+  std::vector<T> result;
+  result.reserve(entries.size());
+  for (const auto* entry : entries) result.push_back(entry->rule);
+  return result;
 }
 
 bool SocketAddressBlockList::AddSocketAddressRange(const SocketAddress& start,
@@ -713,11 +753,11 @@ MaybeLocal<Array> SocketAddressBlockList::ListRules(Environment* env) {
   for (const auto& [ip, family] : address_rules_) {
     if (!list(AddressRule{ip, family}.ToString())) return {};
   }
-  for (auto it = subnet_rules_.rbegin(); it != subnet_rules_.rend(); ++it) {
-    if (!list(it->ToString())) return {};
+  for (const auto& rule : OldestFirst(subnet_rules_) | std::views::reverse) {
+    if (!list(rule.ToString())) return {};
   }
-  for (auto it = range_rules_.rbegin(); it != range_rules_.rend(); ++it) {
-    if (!list(it->ToString())) return {};
+  for (const auto& rule : OldestFirst(range_rules_) | std::views::reverse) {
+    if (!list(rule.ToString())) return {};
   }
   return Array::New(env->isolate(), rules.data(), rules.size());
 }
@@ -904,8 +944,8 @@ std::vector<uint8_t> SocketAddressBlockList::Export() const {
     for (const auto& [ip, family] : address_rules_) {
       addresses.push_back({ip, family});
     }
-    ranges = range_rules_;
-    subnets = subnet_rules_;
+    ranges = OldestFirst(range_rules_);
+    subnets = OldestFirst(subnet_rules_);
   }
   std::ranges::sort(addresses, Ip::Less(), &AddressRule::ip);
 
@@ -984,10 +1024,12 @@ void SocketAddressBlockList::MemoryInfo(node::MemoryTracker* tracker) const {
   tracker->TrackFieldWithSize(
       "address_rules",
       address_rules_.size() * sizeof(decltype(address_rules_)::value_type));
-  tracker->TrackFieldWithSize("range_rules",
-                              range_rules_.capacity() * sizeof(RangeRule));
-  tracker->TrackFieldWithSize("subnet_rules",
-                              subnet_rules_.capacity() * sizeof(SubnetRule));
+  tracker->TrackFieldWithSize(
+      "range_rules",
+      range_rules_.size() * sizeof(decltype(range_rules_)::value_type));
+  tracker->TrackFieldWithSize(
+      "subnet_rules",
+      subnet_rules_.size() * sizeof(decltype(subnet_rules_)::value_type));
   tracker->TrackFieldWithSize("blocked_ranges",
                               blocked_ranges_.size() * sizeof(IpRange));
 }

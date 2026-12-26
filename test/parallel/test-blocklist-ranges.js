@@ -76,31 +76,42 @@ const kMaxIPv6 = 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff';
   assert.strictEqual(blockList.check(start), false);
 }
 
-// Subnets and ranges are listed newest first, as they were added.
+// Subnets and ranges are listed newest first. A rule of the same type that
+// covers the same addresses is replaced.
 {
   const blockList = new BlockList();
   blockList.addRange('10.0.0.1', '10.0.0.9');
   blockList.addSubnet('10.1.2.3', 8);
+  blockList.addRange('10.0.0.1', '10.0.0.8');
+  blockList.addSubnet('10.0.0.0', 9);
   blockList.addRange('::ffff:10.0.0.1', '::ffff:10.0.0.9', 'ipv6');
-  blockList.addSubnet('::ffff:10.0.0.0', 104, 'ipv6');
-  blockList.addSubnet('10.1.2.3', 8);
   assert.deepStrictEqual(blockList.rules, [
-    'Subnet: IPv4 10.1.2.3/8',
-    'Subnet: IPv6 ::ffff:10.0.0.0/104',
+    'Subnet: IPv4 10.0.0.0/9',
     'Subnet: IPv4 10.1.2.3/8',
     'Range: IPv6 ::ffff:10.0.0.1-::ffff:10.0.0.9',
-    'Range: IPv4 10.0.0.1-10.0.0.9',
+    'Range: IPv4 10.0.0.1-10.0.0.8',
   ]);
-  assert.strictEqual(blockList.size, 5);
-
-  // Only one of two equal rules is removed at a time.
-  blockList.removeSubnet('10.1.2.3', 8);
+  blockList.addSubnet('::ffff:10.0.0.0', 104, 'ipv6');
+  assert.deepStrictEqual(blockList.rules.slice(0, 2), [
+    'Subnet: IPv6 ::ffff:10.0.0.0/104',
+    'Subnet: IPv4 10.0.0.0/9',
+  ]);
   assert.strictEqual(blockList.size, 4);
-  blockList.removeSubnet('::ffff:10.0.0.0', 104, 'ipv6');
-  assert.strictEqual(blockList.check('10.200.0.0'), true);
-  blockList.removeSubnet('10.1.2.3', 8);
+
+  // The same addresses can be written in another way to remove the rule.
+  blockList.removeSubnet('10.200.0.0', 8);
+  assert.strictEqual(blockList.size, 3);
   assert.strictEqual(blockList.check('10.200.0.0'), false);
-  assert.strictEqual(blockList.check('10.0.0.5'), true);
+  assert.strictEqual(blockList.check('10.100.0.0'), true);
+  blockList.removeSubnet('10.0.0.0', 9);
+  assert.strictEqual(blockList.check('10.0.0.10'), false);
+  assert.strictEqual(blockList.check('10.0.0.9'), true);
+
+  // A rule of another type is not removed, even if it covers the same
+  // addresses.
+  blockList.addRange('10.0.0.0', '10.255.255.255');
+  blockList.removeSubnet('10.0.0.0', 8);
+  assert.strictEqual(blockList.check('10.200.0.0'), true);
 }
 
 // Adds and removes random rules, and compares every check with a list of rules
@@ -176,9 +187,9 @@ const kMaxIPv6 = 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff';
         last = first + size - 1n;
       }
       args.push(family);
-      // Equal addresses are one rule.
-      if (type !== 'Address' ||
-          !rules.some((r) => r.type === type && r.first === first)) {
+      // Rules of one type that cover the same addresses are one rule.
+      if (!rules.some((r) => r.type === type && r.first === first &&
+                             r.last === last)) {
         rules.push({ type, args, first, last });
       }
       blockList[`add${type}`](...args);

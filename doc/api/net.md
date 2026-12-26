@@ -88,6 +88,10 @@ rule. For example, `1.2.3.4` and `::ffff:1.2.3.4` match the same rules, and an
 IPv6 range or subnet that contains `::ffff:1.2.3.4` also blocks `1.2.3.4`. Port
 numbers are ignored.
 
+Two address rules, two range rules, or two subnet rules are the same rule if
+they cover the same addresses. Adding a rule that is already in the list
+replaces it, so `blockList.size` does not change.
+
 ### `blockList.addAddress(address[, type])`
 
 <!-- YAML
@@ -437,9 +441,9 @@ added:
 * `end` {string|net.SocketAddress} The ending IPv4 or IPv6 address in the range.
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
 
-Removes a rule that was previously added with `blockList.addRange()`. The `start`
-and `end` addresses must match exactly the values used when the rule was added.
-If the specified range does not exist, this is a no-op.
+Removes a rule that was previously added with `blockList.addRange()`. The range
+must have the same start and end as when the rule was added. Part of a range
+cannot be removed. If the specified range does not exist, this is a no-op.
 
 ### `blockList.removeSubnet(net, prefix[, type])`
 
@@ -456,8 +460,10 @@ added:
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
 
 Removes a rule that was previously added with `blockList.addSubnet()`. The
-network address and prefix must match exactly the values used when the rule was
-added. If the specified subnet does not exist, this is a no-op.
+subnet must cover the same addresses as when the rule was added. For example,
+`blockList.removeSubnet('10.0.0.0', 8)` removes the rule that was added by
+`blockList.addSubnet('10.1.2.3', 8)`. If the specified subnet does not exist,
+this is a no-op.
 
 ### `blockList.rules`
 

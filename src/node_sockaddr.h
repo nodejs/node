@@ -284,6 +284,11 @@ class SocketAddressBlockList : public MemoryRetainer {
     std::array<uint8_t, 16> ToBytes() const;
     std::string ToString(int family) const;
 
+    // The addresses that come directly after and before this one. The last
+    // address has no next one, and the first has no previous one.
+    Ip Next() const { return {high + (low == ~uint64_t{0}), low + 1}; }
+    Ip Previous() const { return {high - (low == 0), low - 1}; }
+
     auto operator<=>(const Ip&) const = default;
 
     struct Hash {
@@ -304,11 +309,16 @@ class SocketAddressBlockList : public MemoryRetainer {
     Ip first;
     Ip last;
 
+    // The addresses that have the same leading bits as the given one. The
+    // number of bits is that of an IPv6 prefix.
+    static IpRange FromPrefix(const Ip& ip, int bits);
+
     bool Contains(const IpRange& other) const {
       return first <= other.first && other.last <= last;
     }
 
-    bool operator==(const IpRange&) const = default;
+    // Orders ranges by their first address, and then by their last.
+    auto operator<=>(const IpRange&) const = default;
   };
 
   // The rules as they were added, for listing and removal. The family is the
@@ -326,7 +336,6 @@ class SocketAddressBlockList : public MemoryRetainer {
 
     IpRange ToRange() const { return range; }
     std::string ToString() const;
-    bool operator==(const RangeRule&) const = default;
   };
 
   struct SubnetRule {
@@ -336,7 +345,6 @@ class SocketAddressBlockList : public MemoryRetainer {
 
     IpRange ToRange() const;
     std::string ToString() const;
-    bool operator==(const SubnetRule&) const = default;
   };
 
   using Rule = std::variant<AddressRule, RangeRule, SubnetRule>;
@@ -400,9 +408,9 @@ class SocketAddressBlockList : public MemoryRetainer {
 
     bool Contains(const Ip& ip) const;
 
-    // Removes and returns the stored range that holds the given address, which
-    // must be in the set.
-    IpRange Take(const Ip& ip);
+    // Removes a range, all of which must be in the set. Returns the stored
+    // range that held it.
+    IpRange Remove(const IpRange& range);
 
     void Clear() { ranges_.clear(); }
 
@@ -413,20 +421,41 @@ class SocketAddressBlockList : public MemoryRetainer {
     std::map<Ip, Ip, Ip::Less> ranges_;
   };
 
+  // The rules of one type, by the addresses that they cover. Two rules of the
+  // same type that cover the same addresses are the same rule.
+  template <typename T>
+  struct Entry {
+    T rule;
+    // Rules with a higher number were added later.
+    uint64_t order;
+  };
+  template <typename T>
+  using RuleMap = std::map<IpRange, Entry<T>>;
+
+  template <typename T>
+  static std::vector<T> OldestFirst(const RuleMap<T>& rules);
+
   // The caller must hold the write lock for these.
   void AddRule(const AddressRule& rule);
   void AddRule(const RangeRule& rule);
   void AddRule(const SubnetRule& rule);
   template <typename T>
-  void RemoveRule(std::vector<T>* rules, const T& rule);
+  void AddRule(RuleMap<T>* rules, const T& rule);
+  template <typename T>
+  void RemoveRule(RuleMap<T>* rules, const T& rule);
+
+  // Calls fn with each range and subnet rule that covers an address. The
+  // caller must hold a lock, and knows a range that all of those rules are in.
+  template <typename Fn>
+  void ForEachRuleAt(const Ip& ip, const IpRange& within, Fn&& fn) const;
 
   // Exact address rules, with the family that each is listed with. These are
   // not in blocked_ranges_ because a hash lookup is faster.
   std::unordered_map<Ip, int, Ip::Hash> address_rules_;
 
-  // Oldest first.
-  std::vector<RangeRule> range_rules_;
-  std::vector<SubnetRule> subnet_rules_;
+  RuleMap<RangeRule> range_rules_;
+  RuleMap<SubnetRule> subnet_rules_;
+  uint64_t next_order_ = 0;
 
   // Every address that is covered by range_rules_ or subnet_rules_.
   IpRangeSet blocked_ranges_;
