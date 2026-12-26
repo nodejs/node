@@ -1858,18 +1858,15 @@ MaybeLocal<ArrayBuffer> AllocateUnsafeArrayBuffer(Environment* env,
     return ArrayBuffer::New(isolate, size);
   }
 
-  std::unique_ptr<BackingStore> store = ArrayBuffer::NewBackingStore(
-      isolate,
-      size,
-      BackingStoreInitializationMode::kUninitialized,
-      v8::BackingStoreOnFailureMode::kReturnNull);
-
-  if (!store) [[unlikely]] {
+  Local<ArrayBuffer> buf;
+  if (!ArrayBuffer::MaybeNew(
+           isolate, size, BackingStoreInitializationMode::kUninitialized)
+           .ToLocal(&buf)) [[unlikely]] {
     THROW_ERR_MEMORY_ALLOCATION_FAILED(env);
     return MaybeLocal<ArrayBuffer>();
   }
 
-  return ArrayBuffer::New(isolate, std::move(store));
+  return buf;
 }
 
 void CreateUnsafeArrayBuffer(const FunctionCallbackInfo<Value>& args) {
