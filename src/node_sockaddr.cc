@@ -19,6 +19,7 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -602,22 +603,22 @@ SocketAddressBlockList::SubnetRule SocketAddressBlockList::MakeSubnetRule(
 }
 
 void SocketAddressBlockList::AddRule(const AddressRule& rule) {
-  address_rules_.insert_or_assign(rule.ip, rule.family);
+  rules_.addresses.insert_or_assign(rule.ip, rule.family);
 }
 
 void SocketAddressBlockList::AddRule(const RangeRule& rule) {
-  AddRule(&range_rules_, rule);
+  AddRule(&rules_.ranges, rule);
 }
 
 void SocketAddressBlockList::AddRule(const SubnetRule& rule) {
-  AddRule(&subnet_rules_, rule);
+  AddRule(&rules_.subnets, rule);
 }
 
 template <typename T>
 void SocketAddressBlockList::AddRule(RuleMap<T>* rules, const T& rule) {
   const IpRange range = rule.ToRange();
-  rules->insert_or_assign(range, Entry<T>{rule, next_order_++});
-  blocked_ranges_.Add(range);
+  rules->insert_or_assign(range, Entry<T>{rule, rules_.next_order++});
+  rules_.blocked_ranges.Add(range);
 }
 
 void SocketAddressBlockList::AddRules(const std::vector<Rule>& rules) {
@@ -654,15 +655,15 @@ void SocketAddressBlockList::RemoveSocketAddress(const SocketAddress& address) {
 }
 
 bool SocketAddressBlockList::RemoveRule(const AddressRule& rule) {
-  return address_rules_.erase(rule.ip) != 0;
+  return rules_.addresses.erase(rule.ip) != 0;
 }
 
 bool SocketAddressBlockList::RemoveRule(const RangeRule& rule) {
-  return RemoveRule(&range_rules_, rule);
+  return RemoveRule(&rules_.ranges, rule);
 }
 
 bool SocketAddressBlockList::RemoveRule(const SubnetRule& rule) {
-  return RemoveRule(&subnet_rules_, rule);
+  return RemoveRule(&rules_.subnets, rule);
 }
 
 template <typename Fn>
@@ -673,11 +674,11 @@ void SocketAddressBlockList::ForEachRuleAt(const Ip& ip,
   for (int bits = 128; bits >= 0; bits--) {
     const IpRange range = IpRange::FromPrefix(ip, bits);
     if (!within.Contains(range)) break;
-    const auto it = subnet_rules_.find(range);
-    if (it != subnet_rules_.end()) fn(it->second);
+    const auto it = rules_.subnets.find(range);
+    if (it != rules_.subnets.end()) fn(it->second);
   }
-  for (auto it = range_rules_.lower_bound({within.first, {0, 0}});
-       it != range_rules_.end() && it->first.first <= ip;
+  for (auto it = rules_.ranges.lower_bound({within.first, {0, 0}});
+       it != rules_.ranges.end() && it->first.first <= ip;
        ++it) {
     if (it->first.last >= ip) fn(it->second);
   }
@@ -690,27 +691,27 @@ bool SocketAddressBlockList::RemoveRule(RuleMap<T>* rules, const T& rule) {
 
   // Other rules can cover some of the same addresses. They either cover the
   // first address that is removed, or start at one of those after it.
-  const IpRange stored = blocked_ranges_.Remove(removed);
+  const IpRange stored = rules_.blocked_ranges.Remove(removed);
   ForEachRuleAt(removed.first, stored, [&](const auto& entry) {
-    blocked_ranges_.Add(entry.rule.ToRange());
+    rules_.blocked_ranges.Add(entry.rule.ToRange());
   });
   const auto restore = [&](const auto& others) {
     for (auto it = others.lower_bound({removed.first, removed.first});
          it != others.end() && it->first.first <= removed.last;
          ++it) {
-      blocked_ranges_.Add(it->first);
+      rules_.blocked_ranges.Add(it->first);
     }
   };
-  restore(range_rules_);
-  restore(subnet_rules_);
+  restore(rules_.ranges);
+  restore(rules_.subnets);
   return true;
 }
 
 std::vector<SocketAddressBlockList::AddressRule>
 SocketAddressBlockList::SortedAddresses() const {
   std::vector<AddressRule> addresses;
-  addresses.reserve(address_rules_.size());
-  for (const auto& [ip, family] : address_rules_) {
+  addresses.reserve(rules_.addresses.size());
+  for (const auto& [ip, family] : rules_.addresses) {
     addresses.push_back({ip, family});
   }
   std::ranges::sort(addresses, Ip::Less(), &AddressRule::ip);
@@ -761,20 +762,34 @@ void SocketAddressBlockList::RemoveSocketAddressMask(
 bool SocketAddressBlockList::Apply(const SocketAddress& address) {
   const Ip ip = Ip::From(address);
   RwLock::ScopedReadLock lock(mutex_);
-  return address_rules_.contains(ip) || blocked_ranges_.Contains(ip);
+  return rules_.addresses.contains(ip) || rules_.blocked_ranges.Contains(ip);
+}
+
+void SocketAddressBlockList::ReplaceRules(const SocketAddressBlockList& other) {
+  if (&other == this) return;
+  // The two locks are never held together, so that lists can replace each
+  // other's rules without a deadlock.
+  Rules rules;
+  {
+    RwLock::ScopedReadLock lock(other.mutex_);
+    rules = other.rules_;
+  }
+  SwapRules(&rules);
 }
 
 void SocketAddressBlockList::Clear() {
+  Rules rules;
+  SwapRules(&rules);
+}
+
+void SocketAddressBlockList::SwapRules(Rules* rules) {
   RwLock::ScopedLock lock(mutex_);
-  address_rules_.clear();
-  range_rules_.clear();
-  subnet_rules_.clear();
-  blocked_ranges_.Clear();
+  std::swap(rules_, *rules);
 }
 
 size_t SocketAddressBlockList::size() const {
   RwLock::ScopedReadLock lock(mutex_);
-  return address_rules_.size() + range_rules_.size() + subnet_rules_.size();
+  return rules_.addresses.size() + rules_.ranges.size() + rules_.subnets.size();
 }
 
 MaybeLocal<Array> SocketAddressBlockList::ListRules(Environment* env) {
@@ -791,10 +806,10 @@ MaybeLocal<Array> SocketAddressBlockList::ListRules(Environment* env) {
   for (const auto& rule : SortedAddresses()) {
     if (!list(rule.ToString())) return {};
   }
-  for (const auto& rule : OldestFirst(subnet_rules_) | std::views::reverse) {
+  for (const auto& rule : OldestFirst(rules_.subnets) | std::views::reverse) {
     if (!list(rule.ToString())) return {};
   }
-  for (const auto& rule : OldestFirst(range_rules_) | std::views::reverse) {
+  for (const auto& rule : OldestFirst(rules_.ranges) | std::views::reverse) {
     if (!list(rule.ToString())) return {};
   }
   return Array::New(env->isolate(), rules.data(), rules.size());
@@ -979,8 +994,8 @@ std::vector<uint8_t> SocketAddressBlockList::Export() const {
   {
     RwLock::ScopedReadLock lock(mutex_);
     addresses = SortedAddresses();
-    ranges = OldestFirst(range_rules_);
-    subnets = OldestFirst(subnet_rules_);
+    ranges = OldestFirst(rules_.ranges);
+    subnets = OldestFirst(rules_.subnets);
   }
 
   std::vector<uint8_t> out;
@@ -1057,15 +1072,15 @@ void SocketAddressBlockList::MemoryInfo(node::MemoryTracker* tracker) const {
   RwLock::ScopedReadLock lock(mutex_);
   tracker->TrackFieldWithSize(
       "address_rules",
-      address_rules_.size() * sizeof(decltype(address_rules_)::value_type));
+      rules_.addresses.size() * sizeof(decltype(rules_.addresses)::value_type));
   tracker->TrackFieldWithSize(
       "range_rules",
-      range_rules_.size() * sizeof(decltype(range_rules_)::value_type));
+      rules_.ranges.size() * sizeof(decltype(rules_.ranges)::value_type));
   tracker->TrackFieldWithSize(
       "subnet_rules",
-      subnet_rules_.size() * sizeof(decltype(subnet_rules_)::value_type));
+      rules_.subnets.size() * sizeof(decltype(rules_.subnets)::value_type));
   tracker->TrackFieldWithSize("blocked_ranges",
-                              blocked_ranges_.size() * sizeof(IpRange));
+                              rules_.blocked_ranges.size() * sizeof(IpRange));
 }
 
 SocketAddressBlockListWrap::SocketAddressBlockListWrap(
@@ -1357,6 +1372,17 @@ void SocketAddressBlockListWrap::GetSize(
   args.GetReturnValue().Set(static_cast<double>(wrap->blocklist_->size()));
 }
 
+void SocketAddressBlockListWrap::ReplaceRules(
+    const FunctionCallbackInfo<Value>& args) {
+  Environment* env = Environment::GetCurrent(args);
+  SocketAddressBlockListWrap* wrap;
+  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+  CHECK(HasInstance(env, args[0]));
+  SocketAddressBlockListWrap* other;
+  ASSIGN_OR_RETURN_UNWRAP(&other, args[0]);
+  wrap->blocklist_->ReplaceRules(*other->blocklist_);
+}
+
 void SocketAddressBlockListWrap::Clear(
     const FunctionCallbackInfo<Value>& args) {
   SocketAddressBlockListWrap* wrap;
@@ -1397,6 +1423,7 @@ Local<FunctionTemplate> SocketAddressBlockListWrap::GetConstructorTemplate(
                   &fast_check_string_);
     SetProtoMethod(isolate, tmpl, "getRules", GetRules);
     SetProtoMethodNoSideEffect(isolate, tmpl, "getSize", GetSize);
+    SetProtoMethod(isolate, tmpl, "replaceRules", ReplaceRules);
     SetProtoMethod(isolate, tmpl, "clear", Clear);
     SetProtoMethodNoSideEffect(isolate, tmpl, "export", Export);
     SetProtoMethod(isolate, tmpl, "import", Import);

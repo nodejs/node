@@ -384,6 +384,10 @@ class SocketAddressBlockList : public MemoryRetainer {
 
   bool Apply(const SocketAddress& address);
 
+  // Replaces all of the rules with a copy of those of another list. Every
+  // Apply() uses either the old rules or the new ones.
+  void ReplaceRules(const SocketAddressBlockList& other);
+
   void Clear();
 
   size_t size() const;
@@ -416,8 +420,6 @@ class SocketAddressBlockList : public MemoryRetainer {
     // range that held it.
     IpRange Remove(const IpRange& range);
 
-    void Clear() { ranges_.clear(); }
-
     size_t size() const { return ranges_.size(); }
 
    private:
@@ -436,8 +438,8 @@ class SocketAddressBlockList : public MemoryRetainer {
   template <typename T>
   using RuleMap = std::map<IpRange, Entry<T>>;
 
-  // The order of address_rules_ is different in each process, so it must not be
-  // visible to users. The caller must hold a lock.
+  // The order of rules_.addresses is different in each process, so it must not
+  // be visible to users. The caller must hold a lock.
   std::vector<AddressRule> SortedAddresses() const;
   template <typename T>
   static std::vector<T> OldestFirst(const RuleMap<T>& rules);
@@ -460,16 +462,23 @@ class SocketAddressBlockList : public MemoryRetainer {
   template <typename Fn>
   void ForEachRuleAt(const Ip& ip, const IpRange& within, Fn&& fn) const;
 
-  // Exact address rules, with the family that each is listed with. These are
-  // not in blocked_ranges_ because a hash lookup is faster.
-  std::unordered_map<Ip, int, Ip::Hash> address_rules_;
+  struct Rules {
+    // Exact address rules, with the family that each is listed with. These are
+    // not in blocked_ranges because a hash lookup is faster.
+    std::unordered_map<Ip, int, Ip::Hash> addresses;
 
-  RuleMap<RangeRule> range_rules_;
-  RuleMap<SubnetRule> subnet_rules_;
-  uint64_t next_order_ = 0;
+    RuleMap<RangeRule> ranges;
+    RuleMap<SubnetRule> subnets;
+    uint64_t next_order = 0;
 
-  // Every address that is covered by range_rules_ or subnet_rules_.
-  IpRangeSet blocked_ranges_;
+    // Every address that is covered by ranges or subnets.
+    IpRangeSet blocked_ranges;
+  };
+  Rules rules_;
+
+  // Exchanges the rules under the lock. This is fast, and it leaves the old
+  // rules to be freed after the lock is released.
+  void SwapRules(Rules* rules);
 
   // RwLock allows concurrent Apply() calls (shared/read lock) while
   // mutations (Add*/Remove*/Clear) take an exclusive/write lock.
@@ -520,6 +529,7 @@ class SocketAddressBlockListWrap : public BaseObject {
       v8::FastApiCallbackOptions& options);
   static void GetRules(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetSize(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void ReplaceRules(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Clear(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Export(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Import(const v8::FunctionCallbackInfo<v8::Value>& args);
