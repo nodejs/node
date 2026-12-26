@@ -1,5 +1,6 @@
 #include "gtest/gtest.h"
 #include "node_sockaddr-inl.h"
+#include "node_test_fixture.h"
 
 using node::SocketAddress;
 using node::SocketAddressBlockList;
@@ -823,4 +824,61 @@ TEST(SocketAddressBlockList, RangeCrossFamily) {
   bl.RemoveSocketAddressRange(address(AF_INET, "1.2.3.4", 80), high);
   CHECK_EQ(bl.size(), 0);
   CHECK(!bl.Apply(ipv4));
+}
+
+class BlockListMemoryTest : public EnvironmentTestFixture {};
+
+// V8 is told how much memory the rules of a net.BlockList take up. JavaScript
+// cannot see that amount.
+TEST_F(BlockListMemoryTest, ReportsExternalMemory) {
+  const v8::HandleScope handle_scope(isolate_);
+  const Argv argv;
+  Env env{handle_scope, argv};
+  v8::Local<v8::Context> context = env.context();
+
+  node::LoadEnvironment(
+      *env,
+      "const { BlockList } = require('net');"
+      "globalThis.BlockList = BlockList;"
+      "globalThis.lists = [new BlockList(), new BlockList()];"
+      "globalThis.addresses = Array.from({ length: 50000 },"
+      "  (_, i) => `10.${i >> 8}.${i & 255}.1`);"
+      "globalThis.cidrs = addresses.map((address) => `${address}/28`);")
+      .ToLocalChecked();
+
+  const auto external_memory = [&] {
+    return v8::ExternalMemoryAccounter::
+        GetTotalAmountOfExternalAllocatedMemoryForTesting(isolate_);
+  };
+  // Runs code and returns by how much it changed the external memory. Other
+  // objects that are created or collected meanwhile are much smaller than the
+  // rules.
+  const auto change = [&](const char* code) {
+    const int64_t before = external_memory();
+    v8::Local<v8::String> source =
+        v8::String::NewFromUtf8(isolate_, code).ToLocalChecked();
+    v8::Script::Compile(context, source)
+        .ToLocalChecked()
+        ->Run(context)
+        .ToLocalChecked();
+    return external_memory() - before;
+  };
+
+  // A rule is at least as large as its address.
+  constexpr int64_t kMinimum = 50000 * 16;
+  EXPECT_GT(change("lists[0].addCIDRs(cidrs)"), kMinimum);
+  EXPECT_LT(change("lists[0].removeCIDRs(cidrs)"), -kMinimum);
+  EXPECT_GT(change("lists[0].addAddresses(addresses)"), kMinimum);
+  EXPECT_GT(change("lists[1].import(lists[0].export())"), kMinimum);
+  EXPECT_LT(change("lists[0].clear()"), -kMinimum);
+  EXPECT_GT(change("lists[0].replace(lists[1])"), kMinimum);
+  EXPECT_LT(change("lists[0].replace(new BlockList())"), -kMinimum);
+  // A clone reports the rules that it shares.
+  EXPECT_GT(change("lists[0] = structuredClone(lists[1]); null"), kMinimum);
+
+  // Collecting the lists takes back what they reported.
+  change("lists.length = 0");
+  const int64_t before = external_memory();
+  isolate_->LowMemoryNotification();
+  EXPECT_LT(external_memory() - before, -2 * kMinimum);
 }
