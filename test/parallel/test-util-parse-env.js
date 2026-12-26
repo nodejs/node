@@ -65,6 +65,8 @@ const fs = require('node:fs');
 assert.deepStrictEqual(util.parseEnv(''), { __proto__: null });
 assert.deepStrictEqual(util.parseEnv('FOO=bar\nFOO=baz\n'),
                        { __proto__: null, FOO: 'baz' });
+assert.deepStrictEqual(util.parseEnv('FOO=one\nfoo=two\n'),
+                       { __proto__: null, FOO: 'one', foo: 'two' });
 
 // An empty value must not consume the next line or skip key normalization.
 assert.deepStrictEqual(util.parseEnv('EMPTY=   \nNEXT=value\n'),
