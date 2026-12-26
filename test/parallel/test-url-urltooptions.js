@@ -2,6 +2,7 @@
 require('../common');
 const assert = require('assert');
 const { urlToHttpOptions } = require('url');
+const util = require('util');
 
 // Test urlToHttpOptions
 const urlObj = new URL('http://user:pass@foo.bar.com:21/aaa/zzz?l=24#test');
@@ -15,6 +16,22 @@ assert.strictEqual(opts.path, '/aaa/zzz?l=24');
 assert.strictEqual(opts.pathname, '/aaa/zzz');
 assert.strictEqual(opts.search, '?l=24');
 assert.strictEqual(opts.hash, '#test');
+
+// The returned options object must have a frozen empty null-prototype chain
+// and not expose an internal constructor name via util.inspect().
+const optsProto = Object.getPrototypeOf(opts);
+assert.notStrictEqual(optsProto, Object.prototype);
+assert.strictEqual(Object.getPrototypeOf(optsProto), null);
+assert.deepStrictEqual(Reflect.ownKeys(optsProto), []);
+assert.strictEqual(Object.isFrozen(optsProto), true);
+assert.strictEqual('toString' in opts, false);
+assert.throws(() => {
+  optsProto.polluted = true;
+}, TypeError);
+assert.strictEqual(
+  util.inspect(opts).startsWith('Object <[Object: null prototype] {}>'),
+  true,
+);
 
 const { hostname } = urlToHttpOptions(new URL('http://[::1]:21'));
 assert.strictEqual(hostname, '::1');
@@ -41,9 +58,22 @@ assert.strictEqual(copiedOpts.href, undefined);
 const extendedUrl = new URL('http://user:pass@foo.bar.com:21/aaa/zzz?l=24#test');
 extendedUrl.headers = { foo: 'Bar' };
 extendedUrl.method = 'POST';
+Object.defineProperty(extendedUrl, '__proto__', {
+  value: { polluted: true },
+  enumerable: true,
+  configurable: true,
+  writable: true,
+});
 const extendedOpts = urlToHttpOptions(extendedUrl);
 assert.deepStrictEqual(extendedOpts.headers, { foo: 'Bar' });
 assert.strictEqual(extendedOpts.method, 'POST');
+assert.strictEqual(Object.getPrototypeOf(extendedOpts), optsProto);
+assert.strictEqual(Object.hasOwn(extendedOpts, '__proto__'), true);
+assert.deepStrictEqual(
+  Object.getOwnPropertyDescriptor(extendedOpts, '__proto__').value,
+  { polluted: true },
+);
+assert.strictEqual(extendedOpts.polluted, undefined);
 
 // A duck-typed object that satisfies `isURL()` (truthy `href` and `protocol`,
 // `auth`/`path` absent) must not be able to smuggle transport/connection
