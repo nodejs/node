@@ -3,6 +3,7 @@
 #include "env-inl.h"
 #include "memory_tracker-inl.h"
 #include "nbytes.h"
+#include "node_cbor.h"
 #include "node_debug.h"
 #include "node_errors.h"
 #include "node_hash.h"
@@ -11,6 +12,7 @@
 #include "v8-fast-api-calls.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <iterator>
 #include <memory>
@@ -22,6 +24,7 @@
 namespace node {
 
 using v8::Array;
+using v8::ArrayBuffer;
 using v8::CFunction;
 using v8::Context;
 using v8::FastApiCallbackOptions;
@@ -36,6 +39,7 @@ using v8::LocalVector;
 using v8::MaybeLocal;
 using v8::Object;
 using v8::Uint32;
+using v8::Uint8Array;
 using v8::Value;
 
 namespace {
@@ -450,36 +454,49 @@ std::string RulePrefix(const char* type, int family) {
 
 SocketAddressBlockList::Ip SocketAddressBlockList::Ip::From(
     const SocketAddress& address) {
-  const auto read = [](const uint8_t* bytes, size_t count) {
-    uint64_t value = 0;
-    for (size_t i = 0; i < count; i++) value = (value << 8) | bytes[i];
-    return value;
-  };
   switch (address.family()) {
     case AF_INET: {
       const auto* in = reinterpret_cast<const sockaddr_in*>(address.data());
-      const auto* bytes = reinterpret_cast<const uint8_t*>(&in->sin_addr);
-      return {0, (uint64_t{0xffff} << 32) | read(bytes, 4)};
+      return FromBytes(reinterpret_cast<const uint8_t*>(&in->sin_addr),
+                       AF_INET);
     }
     case AF_INET6: {
       const auto* in6 = reinterpret_cast<const sockaddr_in6*>(address.data());
-      const auto* bytes = reinterpret_cast<const uint8_t*>(&in6->sin6_addr);
-      return {read(bytes, 8), read(bytes + 8, 8)};
+      return FromBytes(reinterpret_cast<const uint8_t*>(&in6->sin6_addr),
+                       AF_INET6);
     }
     default:
       UNREACHABLE();
   }
 }
 
-std::string SocketAddressBlockList::Ip::ToString(int family) const {
-  uint8_t bytes[16];
+SocketAddressBlockList::Ip SocketAddressBlockList::Ip::FromBytes(
+    const uint8_t* bytes, int family) {
+  const auto read = [](const uint8_t* bytes, size_t count) {
+    uint64_t value = 0;
+    for (size_t i = 0; i < count; i++) value = (value << 8) | bytes[i];
+    return value;
+  };
+  if (family == AF_INET) {
+    return {0, (uint64_t{0xffff} << 32) | read(bytes, 4)};
+  }
+  return {read(bytes, 8), read(bytes + 8, 8)};
+}
+
+std::array<uint8_t, 16> SocketAddressBlockList::Ip::ToBytes() const {
+  std::array<uint8_t, 16> bytes;
   for (int i = 0; i < 8; i++) {
     bytes[i] = static_cast<uint8_t>(high >> (56 - 8 * i));
     bytes[i + 8] = static_cast<uint8_t>(low >> (56 - 8 * i));
   }
+  return bytes;
+}
+
+std::string SocketAddressBlockList::Ip::ToString(int family) const {
+  const std::array<uint8_t, 16> bytes = ToBytes();
   char host[INET6_ADDRSTRLEN];
   // An IPv4 address is the last 4 bytes of its IPv4-mapped form.
-  const uint8_t* src = family == AF_INET ? bytes + 12 : bytes;
+  const uint8_t* src = bytes.data() + (family == AF_INET ? 12 : 0);
   CHECK_EQ(uv_inet_ntop(family, src, host, sizeof(host)), 0);
   return host;
 }
@@ -715,6 +732,263 @@ bool SocketAddressBlockList::ListRules(Environment* env,
     if (!list(it->ToString())) return false;
   }
   return !parent_ || parent_->ListRules(env, rules);
+}
+
+// The export format is a CBOR (RFC 8949) map with integer keys:
+//   0 -> uint   format version (currently 1)
+//   1 -> array  addresses, sorted, so that the output does not depend on the
+//               hash order
+//   2 -> array  subnets, oldest first
+//   3 -> array  ranges, oldest first, each an array of the start and the end
+//
+// Addresses and subnets are encoded with the tags of RFC 9164. A subnet is in
+// its Prefix Format, or in its Interface Format if the network address has bits
+// set after the prefix, because that is how the rule is listed and removed.
+//
+// Compatibility works as it does for the export format of Histogram. Import()
+// skips keys that it does not recognize, so new fields can be added without
+// changing the version. Only do that for fields that are safe to ignore: a new
+// kind of rule, or anything else that changes what is blocked, needs a new
+// version, which older importers reject. Any field may be absent. Data without
+// a version key is imported as version 1.
+namespace {
+using Ip = SocketAddressBlockList::Ip;
+using IpRange = SocketAddressBlockList::IpRange;
+using AddressRule = SocketAddressBlockList::AddressRule;
+using RangeRule = SocketAddressBlockList::RangeRule;
+using SubnetRule = SocketAddressBlockList::SubnetRule;
+using Rule = SocketAddressBlockList::Rule;
+
+constexpr uint64_t kExportVersion = 1;
+
+constexpr uint64_t kExportKeyVersion = 0;
+constexpr uint64_t kExportKeyAddresses = 1;
+constexpr uint64_t kExportKeySubnets = 2;
+constexpr uint64_t kExportKeyRanges = 3;
+constexpr uint64_t kExportKeyCount = 4;
+
+// The tag numbers of RFC 9164.
+constexpr uint64_t kCborTagIPv4 = 52;
+constexpr uint64_t kCborTagIPv6 = 54;
+
+constexpr size_t AddressSize(int family) {
+  return family == AF_INET ? 4 : 16;
+}
+
+void WriteFamilyTag(std::vector<uint8_t>& out, int family) {
+  CborWriteUint(out, kCborTag, family == AF_INET ? kCborTagIPv4 : kCborTagIPv6);
+}
+
+// Writes the first size bytes of an address.
+void WriteAddressBytes(std::vector<uint8_t>& out,
+                       const Ip& ip,
+                       int family,
+                       size_t size) {
+  const std::array<uint8_t, 16> bytes = ip.ToBytes();
+  // An IPv4 address is the last 4 bytes of its IPv4-mapped form.
+  CborWriteBytes(out, bytes.data() + 16 - AddressSize(family), size);
+}
+
+void WriteAddress(std::vector<uint8_t>& out, const Ip& ip, int family) {
+  WriteFamilyTag(out, family);
+  WriteAddressBytes(out, ip, family, AddressSize(family));
+}
+
+void WriteSubnet(std::vector<uint8_t>& out, const SubnetRule& rule) {
+  WriteFamilyTag(out, rule.family);
+  CborWriteUint(out, kCborArray, 2);
+  size_t size = AddressSize(rule.family);
+  if (rule.network != rule.ToRange().first) {
+    WriteAddressBytes(out, rule.network, rule.family, size);
+    CborWriteUint(out, kCborUint, rule.prefix);
+    return;
+  }
+  // The Prefix Format leaves out the zero bytes at the end.
+  const std::array<uint8_t, 16> bytes = rule.network.ToBytes();
+  const uint8_t* address = bytes.data() + bytes.size() - size;
+  while (size > 0 && address[size - 1] == 0) size--;
+  CborWriteUint(out, kCborUint, rule.prefix);
+  WriteAddressBytes(out, rule.network, rule.family, size);
+}
+
+bool ReadFamilyTag(const uint8_t*& p, const uint8_t* end, int* family) {
+  uint64_t tag;
+  if (!CborReadArgument(p, end, kCborTag, &tag)) return false;
+  if (tag != kCborTagIPv4 && tag != kCborTagIPv6) return false;
+  *family = tag == kCborTagIPv4 ? AF_INET : AF_INET6;
+  return true;
+}
+
+bool ReadAddressBytes(const uint8_t*& p,
+                      const uint8_t* end,
+                      int family,
+                      Ip* ip) {
+  const uint8_t* bytes;
+  size_t size;
+  if (!CborReadBytes(p, end, &bytes, &size) || size != AddressSize(family)) {
+    return false;
+  }
+  *ip = Ip::FromBytes(bytes, family);
+  return true;
+}
+
+bool ReadAddress(const uint8_t*& p, const uint8_t* end, AddressRule* rule) {
+  return ReadFamilyTag(p, end, &rule->family) &&
+         ReadAddressBytes(p, end, rule->family, &rule->ip);
+}
+
+bool ReadPrefix(const uint8_t*& p, const uint8_t* end, SubnetRule* rule) {
+  uint64_t prefix;
+  if (!CborReadArgument(p, end, kCborUint, &prefix) ||
+      prefix > AddressSize(rule->family) * 8) {
+    return false;
+  }
+  rule->prefix = static_cast<int>(prefix);
+  return true;
+}
+
+bool ReadSubnet(const uint8_t*& p, const uint8_t* end, SubnetRule* rule) {
+  if (!ReadFamilyTag(p, end, &rule->family)) return false;
+  uint64_t length;
+  if (!CborReadArgument(p, end, kCborArray, &length) || length != 2) {
+    return false;
+  }
+
+  // The Interface Format starts with the address.
+  if (p < end && (*p & 0xe0) == kCborBytes) {
+    return ReadAddressBytes(p, end, rule->family, &rule->network) &&
+           ReadPrefix(p, end, rule);
+  }
+
+  // The Prefix Format starts with the prefix length. RFC 9164 requires decoders
+  // to reject an address that ends with a zero byte or that has bits set after
+  // the prefix.
+  const uint8_t* bytes;
+  size_t size;
+  if (!ReadPrefix(p, end, rule) || !CborReadBytes(p, end, &bytes, &size) ||
+      size > AddressSize(rule->family) || (size > 0 && bytes[size - 1] == 0)) {
+    return false;
+  }
+  std::array<uint8_t, 16> padded{};
+  std::copy_n(bytes, size, padded.begin());
+  rule->network = Ip::FromBytes(padded.data(), rule->family);
+  return rule->network == rule->ToRange().first;
+}
+
+bool ReadRange(const uint8_t*& p, const uint8_t* end, RangeRule* rule) {
+  uint64_t length;
+  AddressRule first;
+  AddressRule last;
+  if (!CborReadArgument(p, end, kCborArray, &length) || length != 2 ||
+      !ReadAddress(p, end, &first) || !ReadAddress(p, end, &last) ||
+      first.ip > last.ip) {
+    return false;
+  }
+  rule->range = {first.ip, last.ip};
+  rule->family = first.family == last.family ? first.family : AF_INET6;
+  return true;
+}
+
+template <typename T>
+bool ReadRules(const uint8_t*& p,
+               const uint8_t* end,
+               bool (*read)(const uint8_t*&, const uint8_t*, T*),
+               std::vector<Rule>* rules) {
+  uint64_t count;
+  if (!CborReadArgument(p, end, kCborArray, &count)) return false;
+  // Do not reserve memory for the count, because it could be false.
+  for (uint64_t i = 0; i < count; i++) {
+    T rule;
+    if (!read(p, end, &rule)) return false;
+    rules->emplace_back(rule);
+  }
+  return true;
+}
+}  // namespace
+
+std::vector<uint8_t> SocketAddressBlockList::Export() const {
+  std::vector<AddressRule> addresses;
+  std::vector<RangeRule> ranges;
+  std::vector<SubnetRule> subnets;
+  {
+    RwLock::ScopedReadLock lock(mutex_);
+    addresses.reserve(address_rules_.size());
+    for (const auto& [ip, family] : address_rules_) {
+      addresses.push_back({ip, family});
+    }
+    ranges = range_rules_;
+    subnets = subnet_rules_;
+  }
+  std::ranges::sort(addresses, Ip::Less(), &AddressRule::ip);
+
+  std::vector<uint8_t> out;
+  CborWriteUint(out, kCborMap, kExportKeyCount);
+
+  CborWriteUint(out, kCborUint, kExportKeyVersion);
+  CborWriteUint(out, kCborUint, kExportVersion);
+
+  CborWriteUint(out, kCborUint, kExportKeyAddresses);
+  CborWriteUint(out, kCborArray, addresses.size());
+  for (const auto& rule : addresses) WriteAddress(out, rule.ip, rule.family);
+
+  CborWriteUint(out, kCborUint, kExportKeySubnets);
+  CborWriteUint(out, kCborArray, subnets.size());
+  for (const auto& rule : subnets) WriteSubnet(out, rule);
+
+  CborWriteUint(out, kCborUint, kExportKeyRanges);
+  CborWriteUint(out, kCborArray, ranges.size());
+  for (const auto& rule : ranges) {
+    CborWriteUint(out, kCborArray, 2);
+    WriteAddress(out, rule.range.first, rule.family);
+    WriteAddress(out, rule.range.last, rule.family);
+  }
+  return out;
+}
+
+bool SocketAddressBlockList::Import(const uint8_t* data, size_t size) {
+  const uint8_t* p = data;
+  const uint8_t* end = data + size;
+
+  uint64_t key_count;
+  if (!CborReadArgument(p, end, kCborMap, &key_count)) return false;
+
+  std::vector<Rule> rules;
+  bool seen[kExportKeyCount] = {};
+  for (uint64_t i = 0; i < key_count; i++) {
+    uint64_t key;
+    if (!CborReadArgument(p, end, kCborUint, &key)) return false;
+    if (key >= kExportKeyCount) {
+      // Unknown key.
+      if (!CborSkipItem(p, end)) return false;
+      continue;
+    }
+    if (seen[key]) return false;  // Duplicate key.
+    seen[key] = true;
+
+    bool ok = false;
+    switch (key) {
+      case kExportKeyVersion: {
+        uint64_t version;
+        ok = CborReadArgument(p, end, kCborUint, &version) &&
+             version == kExportVersion;
+        break;
+      }
+      case kExportKeyAddresses:
+        ok = ReadRules(p, end, ReadAddress, &rules);
+        break;
+      case kExportKeySubnets:
+        ok = ReadRules(p, end, ReadSubnet, &rules);
+        break;
+      case kExportKeyRanges:
+        ok = ReadRules(p, end, ReadRange, &rules);
+        break;
+    }
+    if (!ok) return false;
+  }
+  if (p != end) return false;
+
+  AddRules(rules);
+  return true;
 }
 
 void SocketAddressBlockList::MemoryInfo(node::MemoryTracker* tracker) const {
@@ -1005,6 +1279,30 @@ void SocketAddressBlockListWrap::GetRules(
     args.GetReturnValue().Set(rules);
 }
 
+void SocketAddressBlockListWrap::Export(
+    const FunctionCallbackInfo<Value>& args) {
+  SocketAddressBlockListWrap* wrap;
+  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+  Isolate* isolate = args.GetIsolate();
+  const std::vector<uint8_t> data = wrap->blocklist_->Export();
+  auto store = ArrayBuffer::NewBackingStore(isolate, data.size());
+  memcpy(store->Data(), data.data(), data.size());
+  args.GetReturnValue().Set(Uint8Array::New(
+      ArrayBuffer::New(isolate, std::move(store)), 0, data.size()));
+}
+
+void SocketAddressBlockListWrap::Import(
+    const FunctionCallbackInfo<Value>& args) {
+  Environment* env = Environment::GetCurrent(args);
+  SocketAddressBlockListWrap* wrap;
+  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+  CHECK(args[0]->IsUint8Array());
+  ArrayBufferViewContents<uint8_t> data(args[0]);
+  if (!wrap->blocklist_->Import(data.data(), data.length())) {
+    THROW_ERR_INVALID_ARG_VALUE(env, "Invalid BlockList export data");
+  }
+}
+
 void SocketAddressBlockListWrap::GetSize(
     const FunctionCallbackInfo<Value>& args) {
   SocketAddressBlockListWrap* wrap;
@@ -1055,6 +1353,8 @@ Local<FunctionTemplate> SocketAddressBlockListWrap::GetConstructorTemplate(
     SetProtoMethod(isolate, tmpl, "getRules", GetRules);
     SetProtoMethodNoSideEffect(isolate, tmpl, "getSize", GetSize);
     SetProtoMethod(isolate, tmpl, "clear", Clear);
+    SetProtoMethodNoSideEffect(isolate, tmpl, "export", Export);
+    SetProtoMethod(isolate, tmpl, "import", Import);
     env->set_blocklist_constructor_template(tmpl);
   }
   return tmpl;

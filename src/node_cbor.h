@@ -21,8 +21,10 @@ namespace node {
 
 // CBOR major types (upper 3 bits of the initial byte).
 inline constexpr uint8_t kCborUint = 0 << 5;   // Major 0: unsigned integer
+inline constexpr uint8_t kCborBytes = 2 << 5;  // Major 2: byte string
 inline constexpr uint8_t kCborArray = 4 << 5;  // Major 4: array
 inline constexpr uint8_t kCborMap = 5 << 5;    // Major 5: map
+inline constexpr uint8_t kCborTag = 6 << 5;    // Major 6: tag
 inline constexpr uint8_t kCborFloat64 = 0xfb;  // Major 7, additional 27
 
 inline void CborWriteUint(std::vector<uint8_t>& out,
@@ -54,6 +56,13 @@ inline void CborWriteUint(std::vector<uint8_t>& out,
     out.push_back(static_cast<uint8_t>(val >> 8));
     out.push_back(static_cast<uint8_t>(val));
   }
+}
+
+inline void CborWriteBytes(std::vector<uint8_t>& out,
+                           const uint8_t* data,
+                           size_t size) {
+  CborWriteUint(out, kCborBytes, size);
+  out.insert(out.end(), data, data + size);
 }
 
 inline void CborWriteFloat64(std::vector<uint8_t>& out, double val) {
@@ -133,6 +142,22 @@ inline bool CborReadArgument(const uint8_t*& p,
                              uint64_t* val) {
   if (p >= end || (*p & 0xe0) != major) return false;
   return CborReadUint(p, end, val);
+}
+
+// Read a byte string. The result points into the data that is read.
+inline bool CborReadBytes(const uint8_t*& p,
+                          const uint8_t* end,
+                          const uint8_t** data,
+                          size_t* size) {
+  uint64_t length;
+  if (!CborReadArgument(p, end, kCborBytes, &length) ||
+      length > static_cast<uint64_t>(end - p)) {
+    return false;
+  }
+  *data = p;
+  *size = static_cast<size_t>(length);
+  p += *size;
+  return true;
 }
 
 // Read an unsigned integer that must fit into a non-negative int64_t.
