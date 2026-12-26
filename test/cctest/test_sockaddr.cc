@@ -725,29 +725,6 @@ TEST(SocketAddressBlockList, ClearAll) {
   CHECK(!bl.Apply(subnetAddr));
 }
 
-TEST(SocketAddressBlockList, ParentBlockList) {
-  auto parent = std::make_shared<SocketAddressBlockList>();
-  SocketAddressBlockList child(parent);
-
-  sockaddr_storage s1, s2;
-  SocketAddress::ToSockAddr(AF_INET, "1.1.1.1", 0, &s1);
-  SocketAddress::ToSockAddr(AF_INET, "2.2.2.2", 0, &s2);
-
-  SocketAddress addr1(reinterpret_cast<const sockaddr*>(&s1));
-  SocketAddress addr2(reinterpret_cast<const sockaddr*>(&s2));
-
-  parent->AddSocketAddress(addr1);
-  child.AddSocketAddress(addr2);
-
-  // Child should match both its own rules and parent's.
-  CHECK(child.Apply(addr1));
-  CHECK(child.Apply(addr2));
-
-  // Parent should only match its own rules.
-  CHECK(parent->Apply(addr1));
-  CHECK(!parent->Apply(addr2));
-}
-
 TEST(SocketAddressBlockList, SubnetOverlapRemoval) {
   // Removing a broader subnet must restore narrower subnets that were
   // subsumed by the broader prefix in the trie.

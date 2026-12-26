@@ -347,8 +347,7 @@ class SocketAddressBlockList : public MemoryRetainer {
                                                 const SocketAddress& end);
   static SubnetRule MakeSubnetRule(const SocketAddress& network, int prefix);
 
-  explicit SocketAddressBlockList(
-      std::shared_ptr<SocketAddressBlockList> parent = {});
+  SocketAddressBlockList() = default;
   ~SocketAddressBlockList() = default;
 
   // Adds all of the rules under a single lock.
@@ -379,8 +378,7 @@ class SocketAddressBlockList : public MemoryRetainer {
 
   v8::MaybeLocal<v8::Array> ListRules(Environment* env);
 
-  // Encodes the rules, without those of the parent, as CBOR (RFC 8949). See the
-  // definition for the format.
+  // Encodes the rules as CBOR (RFC 8949). See the definition for the format.
   std::vector<uint8_t> Export() const;
 
   // Adds the rules in data that was returned by Export(). Returns false, and
@@ -421,10 +419,6 @@ class SocketAddressBlockList : public MemoryRetainer {
   void AddRule(const SubnetRule& rule);
   template <typename T>
   void RemoveRule(std::vector<T>* rules, const T& rule);
-
-  bool ListRules(Environment* env, v8::LocalVector<v8::Value>* vec);
-
-  std::shared_ptr<SocketAddressBlockList> parent_;
 
   // Exact address rules, with the family that each is listed with. These are
   // not in blocked_ranges_ because a hash lookup is faster.

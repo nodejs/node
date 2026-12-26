@@ -441,10 +441,6 @@ bool SocketAddress::is_in_network(const SocketAddress& other,
   return false;
 }
 
-SocketAddressBlockList::SocketAddressBlockList(
-    std::shared_ptr<SocketAddressBlockList> parent)
-    : parent_(parent) {}
-
 namespace {
 // The part of a listed rule that is before the address.
 std::string RulePrefix(const char* type, int family) {
@@ -688,8 +684,7 @@ void SocketAddressBlockList::RemoveSocketAddressMask(
 bool SocketAddressBlockList::Apply(const SocketAddress& address) {
   const Ip ip = Ip::From(address);
   RwLock::ScopedReadLock lock(mutex_);
-  if (address_rules_.contains(ip) || blocked_ranges_.Contains(ip)) return true;
-  return parent_ ? parent_->Apply(address) : false;
+  return address_rules_.contains(ip) || blocked_ranges_.Contains(ip);
 }
 
 void SocketAddressBlockList::Clear() {
@@ -707,31 +702,24 @@ size_t SocketAddressBlockList::size() const {
 
 MaybeLocal<Array> SocketAddressBlockList::ListRules(Environment* env) {
   LocalVector<Value> rules(env->isolate());
-  if (!ListRules(env, &rules)) return MaybeLocal<Array>();
-  return Array::New(env->isolate(), rules.data(), rules.size());
-}
-
-bool SocketAddressBlockList::ListRules(Environment* env,
-                                       LocalVector<Value>* rules) {
   RwLock::ScopedReadLock lock(mutex_);
   const auto list = [&](const std::string& rule) {
     Local<Value> str;
     if (!ToV8Value(env->context(), rule).ToLocal(&str)) return false;
-    rules->push_back(str);
+    rules.push_back(str);
     return true;
   };
-  // List local rules first, then parent rules, matching the
-  // evaluation order in Apply(). Subnets and ranges are listed newest first.
+  // Subnets and ranges are listed newest first.
   for (const auto& [ip, family] : address_rules_) {
-    if (!list(AddressRule{ip, family}.ToString())) return false;
+    if (!list(AddressRule{ip, family}.ToString())) return {};
   }
   for (auto it = subnet_rules_.rbegin(); it != subnet_rules_.rend(); ++it) {
-    if (!list(it->ToString())) return false;
+    if (!list(it->ToString())) return {};
   }
   for (auto it = range_rules_.rbegin(); it != range_rules_.rend(); ++it) {
-    if (!list(it->ToString())) return false;
+    if (!list(it->ToString())) return {};
   }
-  return !parent_ || parent_->ListRules(env, rules);
+  return Array::New(env->isolate(), rules.data(), rules.size());
 }
 
 // The export format is a CBOR (RFC 8949) map with integer keys:
