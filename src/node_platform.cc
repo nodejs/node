@@ -70,8 +70,9 @@ static void PlatformWorkerThread(void* data) {
   bool debug_log_enabled =
       worker_data->debug_log_level != PlatformDebugLogLevel::kNone;
   int id = worker_data->id;
-  while (std::unique_ptr<TaskQueueEntry> entry =
-             pending_worker_tasks->Lock().BlockingPop()) {
+  std::unique_ptr<TaskQueueEntry> entry =
+      pending_worker_tasks->Lock().BlockingPop();
+  while (entry != nullptr) {
     if (debug_log_enabled) {
       fprintf(stderr,
               "\nPlatformWorkerThread %d running task %p %s\n",
@@ -81,10 +82,18 @@ static void PlatformWorkerThread(void* data) {
       fflush(stderr);
     }
     entry->task->Run();
-    // See NodePlatform::DrainTasks().
-    if (entry->is_outstanding()) {
-      pending_worker_tasks->Lock().NotifyOfOutstandingCompletion();
+    const bool is_outstanding = entry->is_outstanding();
+    // Destroy the task before acquiring the queue lock, because a task
+    // destructor may post a task and acquire the lock.
+    entry.reset();
+
+    // Report the completion and pop the next task under one lock. See
+    // NodePlatform::DrainTasks().
+    auto locked = pending_worker_tasks->Lock();
+    if (is_outstanding) {
+      locked.NotifyOfOutstandingCompletion();
     }
+    entry = locked.BlockingPop();
   }
 
   // See WorkerThreadsTaskRunner::Shutdown().
@@ -261,7 +270,7 @@ WorkerThreadsTaskRunner::WorkerThreadsTaskRunner(
 
   delayed_task_scheduler_ = std::make_unique<DelayedTaskScheduler>(
       &pending_worker_tasks_);
-  threads_.push_back(delayed_task_scheduler_->Start());
+  delayed_task_scheduler_thread_ = delayed_task_scheduler_->Start();
 
   for (int i = 0; i < thread_pool_size; i++) {
     auto worker_data = std::make_unique<PlatformWorkerData>(
@@ -291,6 +300,8 @@ WorkerThreadsTaskRunner::WorkerThreadsTaskRunner(
     platform_workers_ready.Wait(lock);
   }
 }
+
+WorkerThreadsTaskRunner::~WorkerThreadsTaskRunner() = default;
 
 void WorkerThreadsTaskRunner::PostTask(v8::TaskPriority priority,
                                        std::unique_ptr<v8::Task> task,
@@ -329,6 +340,7 @@ void WorkerThreadsTaskRunner::Shutdown(
       }
     }
   }
+  CHECK_EQ(0, uv_thread_join(delayed_task_scheduler_thread_.get()));
   for (size_t i = 0; i < threads_.size(); i++) {
     CHECK_EQ(0, uv_thread_join(threads_[i].get()));
   }
@@ -767,8 +779,16 @@ std::unique_ptr<v8::JobHandle> NodePlatform::CreateJobImpl(
     }
     fflush(stderr);
   }
+  // Use the same limit as V8's DefaultPlatform::CreateJobImpl(). In a pool of
+  // more than two worker threads, a job that is created with kBestEffort cannot
+  // occupy all of them. The limit does not change if
+  // JobHandle::UpdatePriority() is called later.
+  size_t num_worker_threads = NumberOfWorkerThreads();
+  if (priority == TaskPriority::kBestEffort && num_worker_threads > 2) {
+    num_worker_threads = 2;
+  }
   return v8::platform::NewDefaultJobHandle(
-      this, priority, std::move(job_task), NumberOfWorkerThreads());
+      this, priority, std::move(job_task), num_worker_threads);
 }
 
 bool NodePlatform::IdleTasksEnabled(Isolate* isolate) {
@@ -811,8 +831,6 @@ TaskQueue<T>::TaskQueue()
     : lock_(),
       tasks_available_(),
       outstanding_tasks_drained_(),
-      outstanding_tasks_(0),
-      stopped_(false),
       task_queue_() {}
 
 template <class T>
@@ -821,10 +839,22 @@ TaskQueue<T>::Locked::Locked(TaskQueue* queue)
 
 template <class T>
 std::unique_ptr<T> TaskQueue<T>::PopTask() {
-  // std::priority_queue::top() only hands out a const reference.
-  Item& top = const_cast<Item&>(task_queue_.top());
-  std::unique_ptr<T> task = std::move(top.task);
-  task_queue_.pop();
+  CHECK_GT(size_, 0);
+  size_--;
+  std::deque<std::unique_ptr<T>>* queue;
+  if constexpr (has_priority<T>) {
+    // Find the non-empty queue with the highest priority.
+    size_t priority = kNumPriorities - 1;
+    while (task_queue_[priority].empty()) {
+      CHECK_GT(priority, 0);
+      priority--;
+    }
+    queue = &task_queue_[priority];
+  } else {
+    queue = &task_queue_;
+  }
+  std::unique_ptr<T> task = std::move(queue->front());
+  queue->pop_front();
   return task;
 }
 
@@ -833,13 +863,20 @@ void TaskQueue<T>::Locked::Push(std::unique_ptr<T> task, bool outstanding) {
   if (outstanding) {
     queue_->outstanding_tasks_++;
   }
-  queue_->task_queue_.push({std::move(task), queue_->next_sequence_++});
+  if constexpr (has_priority<T>) {
+    const size_t priority = static_cast<size_t>(task->priority);
+    CHECK_LT(priority, kNumPriorities);
+    queue_->task_queue_[priority].push_back(std::move(task));
+  } else {
+    queue_->task_queue_.push_back(std::move(task));
+  }
+  queue_->size_++;
   queue_->tasks_available_.Signal(lock_);
 }
 
 template <class T>
 std::unique_ptr<T> TaskQueue<T>::Locked::Pop() {
-  if (queue_->task_queue_.empty()) {
+  if (queue_->size_ == 0) {
     return std::unique_ptr<T>(nullptr);
   }
   return queue_->PopTask();
@@ -847,7 +884,7 @@ std::unique_ptr<T> TaskQueue<T>::Locked::Pop() {
 
 template <class T>
 std::unique_ptr<T> TaskQueue<T>::Locked::BlockingPop() {
-  while (queue_->task_queue_.empty() && !queue_->stopped_) {
+  while (queue_->size_ == 0 && !queue_->stopped_) {
     queue_->tasks_available_.Wait(lock_);
   }
   if (queue_->stopped_) {
@@ -858,6 +895,7 @@ std::unique_ptr<T> TaskQueue<T>::Locked::BlockingPop() {
 
 template <class T>
 void TaskQueue<T>::Locked::NotifyOfOutstandingCompletion() {
+  CHECK_GT(queue_->outstanding_tasks_, 0);
   if (--queue_->outstanding_tasks_ == 0) {
     queue_->outstanding_tasks_drained_.Broadcast(lock_);
   }
@@ -879,8 +917,8 @@ void TaskQueue<T>::Locked::Stop() {
 template <class T>
 std::vector<std::unique_ptr<T>> TaskQueue<T>::Locked::PopAll() {
   std::vector<std::unique_ptr<T>> result;
-  result.reserve(queue_->task_queue_.size());
-  while (!queue_->task_queue_.empty()) {
+  result.reserve(queue_->size_);
+  while (queue_->size_ > 0) {
     result.push_back(queue_->PopTask());
   }
   return result;

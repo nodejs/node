@@ -1,7 +1,10 @@
 #include "node_internals.h"
 #include "libplatform/libplatform.h"
 
+#include <atomic>
 #include <string>
+#include <thread>
+#include <vector>
 #include "gtest/gtest.h"
 #include "node_test_fixture.h"
 
@@ -177,4 +180,188 @@ TEST(TaskQueueTest, HigherPriorityFirstThenPostingOrder) {
   }
   const std::vector<int> expected = {2, 4, 0, 3, 6, 1, 5};
   EXPECT_EQ(log, expected);
+}
+
+TEST(TaskQueueTest, PriorityOrderWithInterleavedPushAndPop) {
+  using v8::TaskPriority;
+  std::vector<int> log;
+  node::TaskQueue<node::TaskQueueEntry> queue;
+  auto push = [&](int id, TaskPriority priority) {
+    queue.Lock().Push(std::make_unique<node::TaskQueueEntry>(
+        std::make_unique<RecordingTask>(&log, id), priority));
+  };
+  auto run_next = [&]() {
+    std::unique_ptr<node::TaskQueueEntry> entry = queue.Lock().Pop();
+    if (!entry) return false;
+    entry->task->Run();
+    return true;
+  };
+
+  push(0, TaskPriority::kUserVisible);
+  push(1, TaskPriority::kBestEffort);
+  push(2, TaskPriority::kUserBlocking);
+  EXPECT_TRUE(run_next());
+  push(3, TaskPriority::kUserVisible);
+  push(4, TaskPriority::kUserBlocking);
+  EXPECT_TRUE(run_next());
+  EXPECT_TRUE(run_next());
+  push(5, TaskPriority::kUserBlocking);
+  while (run_next()) {
+  }
+  // The queue must stay usable after it becomes empty.
+  push(6, TaskPriority::kBestEffort);
+  EXPECT_TRUE(run_next());
+  EXPECT_FALSE(run_next());
+
+  const std::vector<int> expected = {2, 4, 0, 5, 3, 1, 6};
+  EXPECT_EQ(log, expected);
+}
+
+TEST(TaskQueueTest, OutstandingCompletionAndStop) {
+  using v8::TaskPriority;
+  std::vector<int> log;
+  node::TaskQueue<node::TaskQueueEntry> queue;
+  auto push = [&](TaskPriority priority) {
+    auto entry = std::make_unique<node::TaskQueueEntry>(
+        std::make_unique<RecordingTask>(&log, 0), priority);
+    const bool is_outstanding = entry->is_outstanding();
+    queue.Lock().Push(std::move(entry), is_outstanding);
+  };
+
+  push(TaskPriority::kUserBlocking);
+  push(TaskPriority::kUserVisible);
+  std::unique_ptr<node::TaskQueueEntry> entry = queue.Lock().BlockingPop();
+  ASSERT_TRUE(entry);
+  EXPECT_TRUE(entry->is_outstanding());
+  {
+    auto locked = queue.Lock();
+    locked.NotifyOfOutstandingCompletion();
+    entry = locked.BlockingPop();
+  }
+  ASSERT_TRUE(entry);
+  EXPECT_FALSE(entry->is_outstanding());
+  // Hangs if the completion was not reported.
+  queue.Lock().BlockingDrain();
+
+  // A stopped queue returns no task even if items remain queued, while the
+  // completion reported under the same lock still unblocks BlockingDrain().
+  push(TaskPriority::kUserBlocking);
+  push(TaskPriority::kUserVisible);
+  entry = queue.Lock().BlockingPop();
+  ASSERT_TRUE(entry);
+  queue.Lock().Stop();
+  {
+    auto locked = queue.Lock();
+    locked.NotifyOfOutstandingCompletion();
+    EXPECT_FALSE(locked.BlockingPop());
+  }
+  queue.Lock().BlockingDrain();
+}
+
+class CountingTask : public v8::Task {
+ public:
+  explicit CountingTask(std::atomic<int>* count) : count_(count) {}
+  void Run() override { (*count_)++; }
+
+ private:
+  std::atomic<int>* count_;
+};
+
+TEST_F(NodeZeroIsolateTestFixture, WorkerThreadCountExcludesDelayedScheduler) {
+  v8::TracingController* orig_controller = node::GetTracingController();
+  {
+    node::NodePlatform local_platform(4, orig_controller);
+    EXPECT_EQ(local_platform.NumberOfWorkerThreads(), 4);
+  }
+  {
+    node::NodePlatform local_platform(1, orig_controller);
+    EXPECT_EQ(local_platform.NumberOfWorkerThreads(), 1);
+  }
+  EXPECT_EQ(node::GetTracingController(), orig_controller);
+}
+
+// Counts the tasks that are posted to the worker threads and discards them.
+class CountingPlatform : public node::NodePlatform {
+ public:
+  CountingPlatform(int thread_pool_size,
+                   v8::TracingController* tracing_controller)
+      : NodePlatform(thread_pool_size, tracing_controller) {}
+
+  void PostTaskOnWorkerThreadImpl(v8::TaskPriority priority,
+                                  std::unique_ptr<v8::Task> task,
+                                  const v8::SourceLocation& location) override {
+    posted_tasks_++;
+  }
+  int posted_tasks() const { return posted_tasks_; }
+
+ private:
+  int posted_tasks_ = 0;
+};
+
+class WideJobTask : public v8::JobTask {
+ public:
+  void Run(v8::JobDelegate* delegate) override {}
+  size_t GetMaxConcurrency(size_t worker_count) const override { return 16; }
+};
+
+TEST_F(NodeZeroIsolateTestFixture, BestEffortJobUsesAtMostTwoWorkers) {
+  auto count_workers = [](int thread_pool_size, v8::TaskPriority priority) {
+    CountingPlatform local_platform(thread_pool_size,
+                                    node::GetTracingController());
+    std::unique_ptr<v8::JobHandle> job =
+        local_platform.PostJob(priority, std::make_unique<WideJobTask>());
+    job->Cancel();
+    return local_platform.posted_tasks();
+  };
+  EXPECT_EQ(count_workers(4, v8::TaskPriority::kBestEffort), 2);
+  EXPECT_EQ(count_workers(3, v8::TaskPriority::kBestEffort), 2);
+  EXPECT_EQ(count_workers(1, v8::TaskPriority::kBestEffort), 1);
+  EXPECT_EQ(count_workers(4, v8::TaskPriority::kUserVisible), 4);
+  EXPECT_EQ(count_workers(4, v8::TaskPriority::kUserBlocking), 4);
+}
+
+TEST_F(NodeZeroIsolateTestFixture, WorkerTaskRunnerConcurrentPostAndDrain) {
+  constexpr int kProducers = 4;
+  constexpr int kTasksPerProducer = 512;
+  node::WorkerThreadsTaskRunner runner(4, node::PlatformDebugLogLevel::kNone);
+  std::atomic<int> blocking_count{0};
+  std::atomic<int> visible_count{0};
+
+  auto post = [&](v8::TaskPriority priority, std::atomic<int>* count) {
+    runner.PostTask(priority,
+                    std::make_unique<CountingTask>(count),
+                    v8::SourceLocation::Current());
+  };
+
+  // Drain while other threads post tasks.
+  std::vector<std::thread> producers;
+  for (int i = 0; i < kProducers; i++) {
+    producers.emplace_back([&]() {
+      for (int j = 0; j < kTasksPerProducer; j++) {
+        post(v8::TaskPriority::kUserVisible, &visible_count);
+        post(v8::TaskPriority::kUserBlocking, &blocking_count);
+        if (j % 64 == 0) runner.BlockingDrain();
+      }
+    });
+  }
+  for (std::thread& producer : producers) producer.join();
+  runner.BlockingDrain();
+  EXPECT_EQ(blocking_count, kProducers * kTasksPerProducer);
+
+  // Post one task at a time, so that the workers and the draining thread
+  // repeatedly go to sleep. A missed wakeup makes this loop hang.
+  for (int i = 1; i <= kTasksPerProducer; i++) {
+    post(v8::TaskPriority::kUserBlocking, &blocking_count);
+    runner.BlockingDrain();
+    EXPECT_EQ(blocking_count, kProducers * kTasksPerProducer + i);
+  }
+
+  // BlockingDrain() does not wait for user-visible tasks, and Shutdown() drops
+  // the tasks that are still queued. Wait for the user-visible tasks before the
+  // shutdown. A lost task makes this loop hang.
+  while (visible_count < kProducers * kTasksPerProducer) {
+    std::this_thread::yield();
+  }
+  runner.Shutdown();
+  EXPECT_EQ(visible_count, kProducers * kTasksPerProducer);
 }
