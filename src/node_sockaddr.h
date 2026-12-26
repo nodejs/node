@@ -432,6 +432,9 @@ class SocketAddressBlockList : public MemoryRetainer {
   template <typename T>
   using RuleMap = std::map<IpRange, Entry<T>>;
 
+  // The order of address_rules_ is different in each process, so it must not be
+  // visible to users. The caller must hold a lock.
+  std::vector<AddressRule> SortedAddresses() const;
   template <typename T>
   static std::vector<T> OldestFirst(const RuleMap<T>& rules);
 

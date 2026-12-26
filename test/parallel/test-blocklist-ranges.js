@@ -114,6 +114,21 @@ const kMaxIPv6 = 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff';
   assert.strictEqual(blockList.check('10.200.0.0'), true);
 }
 
+// Addresses are listed in ascending order.
+{
+  const blockList = new BlockList();
+  blockList.addAddresses(['10.0.0.10', '9.9.9.9', '10.0.0.9', '200.0.0.1']);
+  blockList.addAddresses(['::1', '2001:db8::'], 'ipv6');
+  assert.deepStrictEqual(blockList.rules, [
+    'Address: IPv6 ::1',
+    'Address: IPv4 9.9.9.9',
+    'Address: IPv4 10.0.0.9',
+    'Address: IPv4 10.0.0.10',
+    'Address: IPv4 200.0.0.1',
+    'Address: IPv6 2001:db8::',
+  ]);
+}
+
 // Rules that touch each other can be removed one by one.
 {
   const blockList = new BlockList();

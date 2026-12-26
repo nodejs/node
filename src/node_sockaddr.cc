@@ -685,6 +685,17 @@ void SocketAddressBlockList::RemoveRule(RuleMap<T>* rules, const T& rule) {
   restore(subnet_rules_);
 }
 
+std::vector<SocketAddressBlockList::AddressRule>
+SocketAddressBlockList::SortedAddresses() const {
+  std::vector<AddressRule> addresses;
+  addresses.reserve(address_rules_.size());
+  for (const auto& [ip, family] : address_rules_) {
+    addresses.push_back({ip, family});
+  }
+  std::ranges::sort(addresses, Ip::Less(), &AddressRule::ip);
+  return addresses;
+}
+
 template <typename T>
 std::vector<T> SocketAddressBlockList::OldestFirst(const RuleMap<T>& rules) {
   std::vector<const Entry<T>*> entries;
@@ -754,9 +765,10 @@ MaybeLocal<Array> SocketAddressBlockList::ListRules(Environment* env) {
     rules.push_back(str);
     return true;
   };
-  // Subnets and ranges are listed newest first.
-  for (const auto& [ip, family] : address_rules_) {
-    if (!list(AddressRule{ip, family}.ToString())) return {};
+  // Addresses are listed in ascending order, and subnets and ranges newest
+  // first.
+  for (const auto& rule : SortedAddresses()) {
+    if (!list(rule.ToString())) return {};
   }
   for (const auto& rule : OldestFirst(subnet_rules_) | std::views::reverse) {
     if (!list(rule.ToString())) return {};
@@ -945,14 +957,10 @@ std::vector<uint8_t> SocketAddressBlockList::Export() const {
   std::vector<SubnetRule> subnets;
   {
     RwLock::ScopedReadLock lock(mutex_);
-    addresses.reserve(address_rules_.size());
-    for (const auto& [ip, family] : address_rules_) {
-      addresses.push_back({ip, family});
-    }
+    addresses = SortedAddresses();
     ranges = OldestFirst(range_rules_);
     subnets = OldestFirst(subnet_rules_);
   }
-  std::ranges::sort(addresses, Ip::Less(), &AddressRule::ip);
 
   std::vector<uint8_t> out;
   CborWriteUint(out, kCborMap, kExportKeyCount);
