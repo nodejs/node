@@ -30,9 +30,10 @@ describe('Web Locks - query missing WPT tests', () => {
       const state = await navigator.locks.query();
       const heldLocks = state.held.filter((l) => l.name === 'different-contexts-resource');
 
-      const mainClientId = heldLocks[0].clientId;
-
-      assert.notStrictEqual(mainClientId, workerResult.clientId);
+      // The locks of all threads are listed, in the order they were granted.
+      assert.strictEqual(heldLocks.length, 2);
+      assert.strictEqual(heldLocks[0].clientId, workerResult.clientId);
+      assert.notStrictEqual(heldLocks[1].clientId, workerResult.clientId);
 
       worker.postMessage('release');
     }));

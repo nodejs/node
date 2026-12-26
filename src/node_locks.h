@@ -93,6 +93,8 @@ class Lock final : public MemoryRetainer {
   // False for an ifAvailable request if the lock was not available.
   bool was_granted_ = false;
   bool callback_called_ = false;
+  // Higher if the lock was requested, or then granted, later. For query().
+  uint64_t order_ = 0;
   // The number that JavaScript cancels the request with, or 0.
   int64_t cancel_id_ = 0;
   // The position in a list of the Resource, while pending or held.
@@ -217,6 +219,7 @@ class LockManager final {
 
   mutable Mutex mutex_;
   std::unordered_map<std::u16string, Resource> resources_;
+  uint64_t next_order_ = 0;
   // All entries for a given Environment* are purged in CleanupEnvironment().
   std::unordered_map<Environment*, Client> clients_;
 };
