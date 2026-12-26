@@ -484,7 +484,8 @@
   V(worker_heap_snapshot_taker_template, v8::ObjectTemplate)                   \
   V(worker_heap_statistics_taker_template, v8::ObjectTemplate)                 \
   V(x509_constructor_template, v8::FunctionTemplate)                           \
-  V(x509_dictionary_template, v8::DictionaryTemplate)
+  V(x509_dictionary_template, v8::DictionaryTemplate)                          \
+  V(worker_exit_template, v8::DictionaryTemplate)
 
 #define PER_REALM_STRONG_PERSISTENT_VALUES(V)                                  \
   V(async_hooks_after_function, v8::Function)                                  \
