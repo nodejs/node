@@ -76,3 +76,43 @@ const http2 = require('http2');
     }));
   }));
 }
+
+{
+  // Repeated headers with array values are flattened in sentHeaders, and the
+  // caller's arrays are left unchanged.
+  const server = http2.createServer();
+  server.on('stream', common.mustCall((stream) => {
+    const values = ['1', '2'];
+    stream.respond([
+      ':status', '200',
+      'x', values,
+      'x', '3',
+      'y', '1',
+      'y', ['2', '3'],
+      'date', '0000',
+    ]);
+
+    assert.deepStrictEqual(stream.sentHeaders, {
+      '__proto__': null,
+      ':status': '200',
+      'x': ['1', '2', '3'],
+      'y': ['1', '2', '3'],
+      'date': '0000',
+    });
+    assert.deepStrictEqual(values, ['1', '2']);
+
+    stream.end();
+  }));
+
+  server.listen(0, common.mustCall(() => {
+    const client = http2.connect(`http://localhost:${server.address().port}`);
+    const req = client.request();
+    req.on('response', common.mustCall());
+    req.on('end', common.mustCall(() => {
+      client.close();
+      server.close();
+    }));
+    req.resume();
+    req.end();
+  }));
+}
