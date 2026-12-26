@@ -266,10 +266,7 @@ bool LockManager::RunCallback(Environment* env,
     }
   }
 
-  if (!result->IsPromise()) {
-    return Settle(lock.get(), Outcome::Fulfilled, result);
-  }
-
+  CHECK(result->IsPromise());
   BaseObjectPtr<LockHolder> holder = LockHolder::Create(env, lock);
   Local<Function> on_fulfilled;
   Local<Function> on_rejected;
@@ -319,7 +316,8 @@ bool LockManager::Settle(Lock* lock, Outcome outcome, Local<Value> value) {
  * mode        : string   – lock mode
  * steal       : boolean  – whether to steal existing locks
  * ifAvailable : boolean  – only grant if immediately available
- * callback    : Function - JS callback
+ * callback    : Function - called with the lock, or null if it is not
+ *               available. Must return a promise, and must not run user code
  * cancelId    : number   - identifies the request for cancel(), or 0
  */
 void LockManager::Request(const FunctionCallbackInfo<Value>& args) {

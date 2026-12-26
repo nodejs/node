@@ -808,6 +808,12 @@ This implementation matches the [browser `LockManager`][] API.
 
 <!-- YAML
 added: v24.5.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68619
+    description: The `callback` is always called asynchronously, in the
+                 asynchronous context of the call to `locks.request()`. The lock
+                 is now held until a thenable that it returns is settled.
 -->
 
 * `name` {string}
@@ -821,16 +827,20 @@ added: v24.5.0
     requests. **Default:** `false`.
   * `signal` {AbortSignal} that can be used to abort a
     pending (but not yet granted) lock request.
-* `callback` {Function} Invoked once the lock is granted (or immediately with
-  `null` if `ifAvailable` is `true` and the lock is unavailable). The lock is
-  released automatically when the function returns, or—if the function returns
-  a promise—when that promise settles.
+* `callback` {Function} Invoked once the lock is granted (or without waiting,
+  with `null`, if `ifAvailable` is `true` and the lock is unavailable). It is
+  never invoked before `locks.request()` returns. The lock is released
+  automatically when the function returns, or—if the function returns a promise
+  or another thenable—when that settles.
 * Returns: {Promise} Resolves once the lock has been released.
 
 A pending lock request keeps its environment alive, including the main thread.
 It stops doing so when the request is granted or canceled with `signal`. If a
 request waits for a lock held by the same environment and the holder cannot
 release it, the process can remain running indefinitely.
+
+The `callback` has the same [`AsyncLocalStorage`][] stores as the call to
+`locks.request()`, no matter which code released the lock.
 
 ```mjs
 import { locks } from 'node:worker_threads';
@@ -2238,6 +2248,7 @@ thread spawned will spawn another until the application crashes.
 [`'online'` event]: #event-online
 [`--max-old-space-size`]: cli.md#--max-old-space-sizesize-in-mib
 [`--max-semi-space-size`]: cli.md#--max-semi-space-sizesize-in-mib
+[`AsyncLocalStorage`]: async_context.md#class-asynclocalstorage
 [`AsyncResource`]: async_hooks.md#class-asyncresource
 [`Buffer.allocUnsafe()`]: buffer.md#static-method-bufferallocunsafesize-alignment
 [`ERR_MISSING_MESSAGE_PORT_IN_TRANSFER_LIST`]: errors.md#err_missing_message_port_in_transfer_list
