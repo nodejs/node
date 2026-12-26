@@ -31,7 +31,6 @@ class Lock final : public MemoryRetainer {
   Lock(Environment* env,
        std::u16string name,
        Mode mode,
-       std::string client_id,
        Policy policy,
        v8::Local<v8::Promise::Resolver> released,
        v8::Local<v8::Function> callback);
@@ -44,8 +43,6 @@ class Lock final : public MemoryRetainer {
   const std::u16string& name() const { return name_; }
   // Lock mode (shared or exclusive).
   Mode mode() const { return mode_; }
-  // Client identifier string.
-  const std::string& client_id() const { return client_id_; }
   Policy policy() const { return policy_; }
   // Environment that requested this lock.
   Environment* env() const { return env_; }
@@ -83,7 +80,6 @@ class Lock final : public MemoryRetainer {
   Environment* const env_;
   const std::u16string name_;
   const Mode mode_;
-  const std::string client_id_;
   const Policy policy_;
   v8::Global<v8::Promise::Resolver> released_promise_;
   v8::Global<v8::Function> callback_;
@@ -174,6 +170,8 @@ class LockManager final {
   // The locks of an Environment. They are always in one of the lists, from the
   // request until the lock is released or its promise is settled.
   struct Client {
+    // The clientId that query() shows.
+    std::string id;
     LockList pending;
     // Granted, or not available for ifAvailable, but the callback has not been
     // called yet.
