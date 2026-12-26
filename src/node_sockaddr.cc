@@ -1106,6 +1106,22 @@ bool SocketAddressBlockList::Import(const uint8_t* data, size_t size) {
   return true;
 }
 
+size_t SocketAddressBlockList::EstimateMemory() const {
+  // The common implementations of the standard library have this many pointers
+  // in each node of a container, in addition to the value.
+  constexpr size_t kHashNode = 2 * sizeof(void*);
+  constexpr size_t kTreeNode = 4 * sizeof(void*);
+  const auto nodes = [](const auto& container, size_t overhead) {
+    using Value = typename std::decay_t<decltype(container)>::value_type;
+    return container.size() * (sizeof(Value) + overhead);
+  };
+  RwLock::ScopedReadLock lock(mutex_);
+  return nodes(rules_.addresses, kHashNode) +
+         rules_.addresses.bucket_count() * sizeof(void*) +
+         nodes(rules_.ranges, kTreeNode) + nodes(rules_.subnets, kTreeNode) +
+         rules_.blocked_ranges.size() * (sizeof(IpRange) + kTreeNode);
+}
+
 void SocketAddressBlockList::MemoryInfo(node::MemoryTracker* tracker) const {
   RwLock::ScopedReadLock lock(mutex_);
   tracker->TrackFieldWithSize(
@@ -1127,6 +1143,20 @@ SocketAddressBlockListWrap::SocketAddressBlockListWrap(
     std::shared_ptr<SocketAddressBlockList> blocklist)
     : BaseObject(env, wrap), blocklist_(std::move(blocklist)) {
   MakeWeak();
+  UpdateExternalMemory();
+}
+
+SocketAddressBlockListWrap::~SocketAddressBlockListWrap() {
+  env()->external_memory_accounter()->Decrease(env()->isolate(),
+                                               external_memory_);
+}
+
+void SocketAddressBlockListWrap::UpdateExternalMemory() {
+  const size_t previous =
+      std::exchange(external_memory_, blocklist_->EstimateMemory());
+  env()->external_memory_accounter()->Update(
+      env()->isolate(),
+      static_cast<int64_t>(external_memory_) - static_cast<int64_t>(previous));
 }
 
 BaseObjectPtr<SocketAddressBlockListWrap> SocketAddressBlockListWrap::New(
@@ -1263,6 +1293,7 @@ void SocketAddressBlockListWrap::AddRules(
   std::vector<SocketAddressBlockList::Rule> rules;
   if (!ReadRules(args, &rules)) return;
   wrap->blocklist_->AddRules(rules);
+  wrap->UpdateExternalMemory();
   args.GetReturnValue().Set(static_cast<uint32_t>(rules.size()));
 }
 
@@ -1273,6 +1304,7 @@ void SocketAddressBlockListWrap::RemoveRules(
   std::vector<SocketAddressBlockList::Rule> rules;
   if (!ReadRules(args, &rules)) return;
   const size_t removed = wrap->blocklist_->RemoveRules(rules);
+  wrap->UpdateExternalMemory();
   args.GetReturnValue().Set(static_cast<uint32_t>(removed));
 }
 
@@ -1420,8 +1452,9 @@ void SocketAddressBlockListWrap::Import(
   CHECK(args[0]->IsUint8Array());
   ArrayBufferViewContents<uint8_t> data(args[0]);
   if (!wrap->blocklist_->Import(data.data(), data.length())) {
-    THROW_ERR_INVALID_ARG_VALUE(env, "Invalid BlockList export data");
+    return THROW_ERR_INVALID_ARG_VALUE(env, "Invalid BlockList export data");
   }
+  wrap->UpdateExternalMemory();
 }
 
 void SocketAddressBlockListWrap::GetSize(
@@ -1440,6 +1473,7 @@ void SocketAddressBlockListWrap::ReplaceRules(
   SocketAddressBlockListWrap* other;
   ASSIGN_OR_RETURN_UNWRAP(&other, args[0]);
   wrap->blocklist_->ReplaceRules(*other->blocklist_);
+  wrap->UpdateExternalMemory();
 }
 
 void SocketAddressBlockListWrap::Clear(
@@ -1447,6 +1481,7 @@ void SocketAddressBlockListWrap::Clear(
   SocketAddressBlockListWrap* wrap;
   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
   wrap->blocklist_->Clear();
+  wrap->UpdateExternalMemory();
 }
 
 void SocketAddressBlockListWrap::MemoryInfo(MemoryTracker* tracker) const {

@@ -397,6 +397,10 @@ class SocketAddressBlockList : public MemoryRetainer {
   // Lists the rules that block an address, in the order of ListRules().
   std::vector<std::string> Match(const SocketAddress& address) const;
 
+  // Returns about how many bytes the rules take up. It takes the same time for
+  // any number of rules, so it can be called after each change.
+  size_t EstimateMemory() const;
+
   // Encodes the rules as CBOR (RFC 8949). See the definition for the format.
   std::vector<uint8_t> Export() const;
 
@@ -547,6 +551,7 @@ class SocketAddressBlockListWrap : public BaseObject {
                              v8::Local<v8::Object> wrap,
                              std::shared_ptr<SocketAddressBlockList> blocklist =
                                  std::make_shared<SocketAddressBlockList>());
+  ~SocketAddressBlockListWrap() override;
 
   inline const std::shared_ptr<SocketAddressBlockList>& blocklist() const {
     return blocklist_;
@@ -590,7 +595,15 @@ class SocketAddressBlockListWrap : public BaseObject {
   static bool ReadRules(const v8::FunctionCallbackInfo<v8::Value>& args,
                         std::vector<SocketAddressBlockList::Rule>* rules);
 
+  // Tells V8 how much memory the rules take up, so that it knows that
+  // collecting this object can free that much. Must be called after each
+  // change. Each of the objects that share a list reports all of it, because
+  // any of them can be the one that keeps it alive. They do not learn about the
+  // changes that are made through another one until they make one of their own.
+  void UpdateExternalMemory();
+
   std::shared_ptr<SocketAddressBlockList> blocklist_;
+  size_t external_memory_ = 0;
   static v8::CFunction fast_check_;
   static v8::CFunction fast_check_string_;
 };
