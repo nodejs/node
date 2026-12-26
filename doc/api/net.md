@@ -92,16 +92,26 @@ Two address rules, two range rules, or two subnet rules are the same rule if
 they cover the same addresses. Adding a rule that is already in the list
 replaces it, so `blockList.size` does not change.
 
+When an address is a string, the methods of `BlockList` detect its family if no
+`type` is given. Addresses that contain a `':'` are IPv6, and all others are
+IPv4. If `type` is given, all of the addresses must be of that family. The
+`type` is ignored for a {net.SocketAddress}, which has its own family.
+
 ### `blockList.addAddress(address[, type])`
 
 <!-- YAML
 added:
   - v15.0.0
   - v14.18.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
 -->
 
 * `address` {string|net.SocketAddress} An IPv4 or IPv6 address.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 
 Adds a rule to block the given IP address.
 
@@ -111,11 +121,16 @@ Adds a rule to block the given IP address.
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
 -->
 
 * `addresses` {string\[]|net.SocketAddress\[]} An array of IPv4 or IPv6
   addresses.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 
 Adds multiple address rules to the block list in a single operation.
 This is more efficient than calling `blockList.addAddress()` repeatedly
@@ -161,6 +176,9 @@ added:
 changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
     description: IPv6 ranges now also match the IPv4 addresses whose
                  IPv4-mapped IPv6 form they contain.
 -->
@@ -168,7 +186,8 @@ changes:
 * `start` {string|net.SocketAddress} The starting IPv4 or IPv6 address in the
   range.
 * `end` {string|net.SocketAddress} The ending IPv4 or IPv6 address in the range.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 
 Adds a rule to block a range of IP addresses from `start` (inclusive) to
 `end` (inclusive).
@@ -179,13 +198,18 @@ Adds a rule to block a range of IP addresses from `start` (inclusive) to
 added:
   - v15.0.0
   - v14.18.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
 -->
 
 * `net` {string|net.SocketAddress} The network IPv4 or IPv6 address.
 * `prefix` {number} The number of CIDR prefix bits. For IPv4, this
   must be a value between `0` and `32`. For IPv6, this must be between
   `0` and `128`.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 
 Adds a rule to block a range of IP addresses specified as a subnet mask.
 
@@ -198,19 +222,22 @@ added:
 changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
     description: An unknown `type` now throws an error.
 -->
 
 * `address` {string|net.SocketAddress} The IP address to check
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 * Returns: {boolean}
 
 Returns `true` if the given IP address matches any of the rules added to the
 `BlockList`.
 
-The `type` of a string is not detected. If `address` is not a valid address of
-the given `type`, `false` is returned. In particular, an IPv6 address that is
-passed as a string without a `type` never matches.
+If `address` is a string that is not a valid address, or not one of the given
+`type`, `false` is returned.
 
 ```js
 const blockList = new net.BlockList();
@@ -223,8 +250,8 @@ console.log(blockList.check('10.0.0.3'));  // Prints: true
 console.log(blockList.check('222.111.111.222'));  // Prints: false
 
 // IPv6 notation for IPv4 addresses works:
-console.log(blockList.check('::ffff:7b7b:7b7b', 'ipv6')); // Prints: true
-console.log(blockList.check('::ffff:123.123.123.123', 'ipv6')); // Prints: true
+console.log(blockList.check('::ffff:7b7b:7b7b')); // Prints: true
+console.log(blockList.check('::ffff:123.123.123.123')); // Prints: true
 ```
 
 ### `blockList.clear()`
@@ -406,11 +433,15 @@ added:
 changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
     description: Returns whether a rule was removed.
 -->
 
 * `address` {string|net.SocketAddress} An IPv4 or IPv6 address.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 * Returns: {boolean} `true` if the rule was removed, or `false` if the list has no
   such rule.
 
@@ -425,7 +456,8 @@ added: REPLACEME
 
 * `addresses` {string\[]|net.SocketAddress\[]} An array of IPv4 or IPv6
   addresses.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 * Returns: {number} The number of rules that were removed.
 
 Removes multiple address rules in a single operation. Addresses that have no
@@ -476,13 +508,17 @@ added:
 changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
     description: Returns whether a rule was removed.
 -->
 
 * `start` {string|net.SocketAddress} The starting IPv4 or IPv6 address in the
   range.
 * `end` {string|net.SocketAddress} The ending IPv4 or IPv6 address in the range.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 * Returns: {boolean} `true` if the rule was removed, or `false` if the list has no
   such rule.
 
@@ -499,6 +535,9 @@ added:
 changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
     description: Returns whether a rule was removed.
 -->
 
@@ -506,7 +545,8 @@ changes:
 * `prefix` {number} The number of CIDR prefix bits. For IPv4, this
   must be a value between `0` and `32`. For IPv6, this must be between
   `0` and `128`.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 * Returns: {boolean} `true` if the rule was removed, or `false` if the list has no
   such rule.
 

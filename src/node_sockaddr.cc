@@ -1113,6 +1113,15 @@ void SocketAddressBlockListWrap::New(const FunctionCallbackInfo<Value>& args) {
   new SocketAddressBlockListWrap(env, args.This());
 }
 
+namespace {
+// Replaces AF_UNSPEC with the family that the address is written in. Only IPv6
+// addresses have colons.
+int32_t ResolveFamily(int32_t family, std::string_view address) {
+  if (family != AF_UNSPEC) return family;
+  return address.find(':') == std::string_view::npos ? AF_INET : AF_INET6;
+}
+}  // namespace
+
 bool SocketAddressBlockListWrap::ReadRules(
     const FunctionCallbackInfo<Value>& args,
     std::vector<SocketAddressBlockList::Rule>* rules) {
@@ -1129,7 +1138,8 @@ bool SocketAddressBlockListWrap::ReadRules(
       [&](Local<Value> value, int32_t family, SocketAddress* address) {
         if (value->IsString()) {
           Utf8Value host(isolate, value);
-          return SocketAddress::New(family, *host, 0, address);
+          return SocketAddress::New(
+              ResolveFamily(family, host.ToStringView()), *host, 0, address);
         }
         CHECK(SocketAddressBase::HasInstance(env, value));
         *address = *FromJSObject<SocketAddressBase>(value)->address();
@@ -1244,7 +1254,8 @@ void SocketAddressBlockListWrap::CheckString(
   CHECK(args[1]->IsInt32());
 
   Utf8Value address(args.GetIsolate(), args[0]);
-  int32_t family = args[1].As<Int32>()->Value();
+  int32_t family =
+      ResolveFamily(args[1].As<Int32>()->Value(), address.ToStringView());
 
   SocketAddress addr;
   if (!SocketAddress::New(family, *address, 0, &addr)) {
@@ -1262,6 +1273,8 @@ bool SocketAddressBlockListWrap::FastCheckString(
     int32_t family,
     // NOLINTNEXTLINE(runtime/references) This is V8 api.
     FastApiCallbackOptions& options) {
+  family = ResolveFamily(family, {address.data, address.length});
+
   // FastOneByteString is not NUL-terminated. Copy onto the stack
   // before any other work: a GC would invalidate `address`.
   //
@@ -1408,6 +1421,7 @@ void SocketAddressBlockListWrap::Initialize(Local<Object> target,
 
   NODE_DEFINE_CONSTANT(target, AF_INET);
   NODE_DEFINE_CONSTANT(target, AF_INET6);
+  NODE_DEFINE_CONSTANT(target, AF_UNSPEC);
   NODE_DEFINE_CONSTANT(target, kAddressRule);
   NODE_DEFINE_CONSTANT(target, kRangeRule);
   NODE_DEFINE_CONSTANT(target, kSubnetRule);

@@ -496,7 +496,8 @@ class SocketAddressBlockListWrap : public BaseObject {
   // These add or remove an array of rules, or none of them if any is not valid.
   // Each rule takes up four elements of the array:
   //   1. The RuleType.
-  //   2. The family of the addresses that are strings.
+  //   2. The family of the addresses that are strings, or AF_UNSPEC to detect
+  //      it for each.
   //   3. The address, network, or start of the range.
   //   4. The end of the range, the prefix as an int32, or undefined for an
   //      address.
