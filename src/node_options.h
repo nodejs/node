@@ -481,6 +481,8 @@ class PerProcessOptions : public Options {
   // remaining non-option arguments, starting with the program name.
   void CheckProcessTimeoutOptions(std::vector<std::string>* errors,
                                   const std::vector<std::string>& argv) const;
+  void CheckWatchOptions(std::vector<std::string>* errors,
+                         const std::vector<std::string>& argv) const;
 };
 
 // The actual options parser, as opposed to the structs containing them:

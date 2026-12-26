@@ -1152,6 +1152,7 @@ static ExitCode InitializeNodeWithArgsInternal(
   // constraints can finally be validated.
   CheckGlobalBenchOptions(errors);
   CheckGlobalProcessTimeoutOptions(*argv, errors);
+  per_process::cli_options->CheckWatchOptions(errors, *argv);
   if (!errors->empty()) return ExitCode::kInvalidCommandLineArgument;
 
   // Checked here, once every source of options has been parsed, because the
