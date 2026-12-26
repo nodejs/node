@@ -5,6 +5,7 @@
 #include "node_debug.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
+#include "node_hash.h"
 #include "node_internals.h"
 #include "util-inl.h"
 #include "v8.h"
@@ -111,6 +112,11 @@ static void OnCallbackFulfilled(const FunctionCallbackInfo<Value>& info) {
 
 static void OnCallbackRejected(const FunctionCallbackInfo<Value>& info) {
   OnCallbackSettled(info, LockManager::Outcome::Rejected);
+}
+
+size_t LockManager::NameHash::operator()(const std::u16string& name) const {
+  return KeyedHashBytes(
+      GetPerProcessHashKey(), name.data(), name.size() * sizeof(char16_t));
 }
 
 bool LockManager::IsAvailable(const Resource& resource, Lock::Mode mode) {
