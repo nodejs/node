@@ -737,15 +737,12 @@ SnapshotData::~SnapshotData() {
   }
 }
 
-static std::string GetCodeCacheDefName(const std::string& id) {
-  char buf[64] = {0};
-  size_t size = id.size();
-  CHECK_LT(size, sizeof(buf));
-  for (size_t i = 0; i < size; ++i) {
-    char ch = id[i];
-    buf[i] = (ch == '-' || ch == '/') ? '_' : ch;
+static std::string GetCodeCacheDefName(std::string id) {
+  for (char& ch : id) {
+    if (ch == '-' || ch == '/') ch = '_';
   }
-  return std::string(buf) + std::string("_cache_data");
+  id += "_cache_data";
+  return id;
 }
 
 static std::string FormatSize(size_t size) {
