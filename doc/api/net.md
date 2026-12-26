@@ -83,16 +83,40 @@ The `BlockList` object can be used with some network APIs to specify rules for
 disabling inbound or outbound access to specific IP addresses, IP ranges, or
 IP subnets.
 
+An IPv4 address and its IPv4-mapped IPv6 form are the same address to every
+rule. For example, `1.2.3.4` and `::ffff:1.2.3.4` match the same rules, and an
+IPv6 range or subnet that contains `::ffff:1.2.3.4` also blocks `1.2.3.4`. Port
+numbers are ignored.
+
+Two address rules, two range rules, or two subnet rules are the same rule if
+they cover the same addresses. Adding a rule that is already in the list
+replaces it, so `blockList.size` does not change.
+
+A `BlockList` can be cloned with [`structuredClone()`][] or sent to another
+thread with [`port.postMessage()`][]. The clone shares its rules with the
+original, so a change to one of them also applies to the other. Use
+[`blockList.replace()`][] to make a copy that is independent.
+
+When an address is a string, the methods of `BlockList` detect its family if no
+`type` is given. Addresses that contain a `':'` are IPv6, and all others are
+IPv4. If `type` is given, all of the addresses must be of that family. The
+`type` is ignored for a {net.SocketAddress}, which has its own family.
+
 ### `blockList.addAddress(address[, type])`
 
 <!-- YAML
 added:
   - v15.0.0
   - v14.18.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
 -->
 
 * `address` {string|net.SocketAddress} An IPv4 or IPv6 address.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 
 Adds a rule to block the given IP address.
 
@@ -102,11 +126,16 @@ Adds a rule to block the given IP address.
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
 -->
 
 * `addresses` {string\[]|net.SocketAddress\[]} An array of IPv4 or IPv6
   addresses.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 
 Adds multiple address rules to the block list in a single operation.
 This is more efficient than calling `blockList.addAddress()` repeatedly
@@ -149,12 +178,21 @@ calling `blockList.addCIDR()` for each element of the array.
 added:
   - v15.0.0
   - v14.18.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: IPv6 ranges now also match the IPv4 addresses whose
+                 IPv4-mapped IPv6 form they contain.
 -->
 
 * `start` {string|net.SocketAddress} The starting IPv4 or IPv6 address in the
   range.
 * `end` {string|net.SocketAddress} The ending IPv4 or IPv6 address in the range.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 
 Adds a rule to block a range of IP addresses from `start` (inclusive) to
 `end` (inclusive).
@@ -165,13 +203,18 @@ Adds a rule to block a range of IP addresses from `start` (inclusive) to
 added:
   - v15.0.0
   - v14.18.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
 -->
 
 * `net` {string|net.SocketAddress} The network IPv4 or IPv6 address.
 * `prefix` {number} The number of CIDR prefix bits. For IPv4, this
   must be a value between `0` and `32`. For IPv6, this must be between
   `0` and `128`.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 
 Adds a rule to block a range of IP addresses specified as a subnet mask.
 
@@ -181,14 +224,25 @@ Adds a rule to block a range of IP addresses specified as a subnet mask.
 added:
   - v15.0.0
   - v14.18.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: An unknown `type` now throws an error.
 -->
 
 * `address` {string|net.SocketAddress} The IP address to check
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
 * Returns: {boolean}
 
 Returns `true` if the given IP address matches any of the rules added to the
 `BlockList`.
+
+If `address` is a string that is not a valid address, or not one of the given
+`type`, `false` is returned.
 
 ```js
 const blockList = new net.BlockList();
@@ -201,8 +255,8 @@ console.log(blockList.check('10.0.0.3'));  // Prints: true
 console.log(blockList.check('222.111.111.222'));  // Prints: false
 
 // IPv6 notation for IPv4 addresses works:
-console.log(blockList.check('::ffff:7b7b:7b7b', 'ipv6')); // Prints: true
-console.log(blockList.check('::ffff:123.123.123.123', 'ipv6')); // Prints: true
+console.log(blockList.check('::ffff:7b7b:7b7b')); // Prints: true
+console.log(blockList.check('::ffff:123.123.123.123')); // Prints: true
 ```
 
 ### `blockList.clear()`
@@ -215,6 +269,58 @@ added:
 
 Clears all rules from the `BlockList`.
 
+### `blockList.export()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Uint8Array}
+
+Encodes the rules as [CBOR][] (RFC 8949), for storage or for use by another
+process. This is much smaller than the output of [`blockList.toJSON()`][]. Use
+[`blockList.import()`][] to add the rules to a `BlockList`.
+
+```js
+const blockList = new net.BlockList();
+blockList.addAddress('10.0.0.5');
+blockList.addSubnet('192.168.1.0', 24);
+
+const data = blockList.export();
+
+const copy = new net.BlockList();
+copy.import(data);
+console.log(copy.check('192.168.1.7'));  // Prints: true
+```
+
+The output is a map with integer keys:
+
+| Key | Type  | Field                                                 |
+| --- | ----- | ----------------------------------------------------- |
+| 0   | uint  | Format version (currently 1)                          |
+| 1   | array | Addresses, in ascending order                         |
+| 2   | array | Subnets, oldest first                                 |
+| 3   | array | Ranges, oldest first, each as an array `[start, end]` |
+
+Addresses and subnets are encoded as specified by [RFC 9164][], with tag 52 for
+IPv4 and tag 54 for IPv6. A subnet uses the "Prefix Format", or the "Interface
+Format" if its network address has bits set after the prefix, as in
+`10.1.2.3/8`.
+
+`BlockList` objects to which the same rules were added in the same order have
+the same output.
+
+#### `BlockList` export format compatibility
+
+[`blockList.import()`][] accepts every format version that `blockList.export()`
+has produced. Data with any other version is rejected. Data without a version
+key is imported as version 1.
+
+Keys that are not recognized are ignored, so later versions of Node.js can add
+fields without changing the version, and the data remains importable. A change
+that affects which addresses are blocked, such as a new type of rule, always
+changes the version.
+
 ### `blockList.fromJSON(value)`
 
 > Stability: 1.2 - Release candidate
@@ -223,6 +329,11 @@ Clears all rules from the `BlockList`.
 added:
  - v24.5.0
  - v22.19.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Malformed rules now throw an error, and addresses and CIDR
+                 strings are accepted.
 -->
 
 ```js
@@ -232,12 +343,35 @@ const data = [
   'Address: IPv4 10.0.0.5',
   'Range: IPv4 192.168.2.1-192.168.2.10',
   'Range: IPv4 10.0.0.1-10.0.0.10',
+  // Without the type of the rule:
+  '10.0.0.6',
+  '2001:db8::/32',
 ];
 blockList.fromJSON(data);
 blockList.fromJSON(JSON.stringify(data));
 ```
 
 * `value` Blocklist.rules
+
+Adds the rules in `value`, which is an array of strings in the format of
+[`blockList.rules`][], or a JSON string of such an array. A string can also be
+only an address, or a subnet in CIDR notation. An error is thrown, and no rules
+are added, if a rule is malformed. Strings that do not resemble a rule are
+ignored.
+
+### `blockList.import(data)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `data` {Uint8Array} Data that was returned by [`blockList.export()`][].
+
+Adds the rules in `data` to the `BlockList`. The existing rules are kept.
+
+An error is thrown, and no rules are added, if `data` is not valid or has an
+unknown format version. See [`BlockList` export format compatibility][] for
+details.
 
 ### `BlockList.isBlockList(value)`
 
@@ -256,6 +390,11 @@ added:
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Added `192.0.0.0/24`, `240.0.0.0/4`, and the IPv6 ranges
+                 that embed private IPv4 addresses.
 -->
 
 * Type: {string\[]}
@@ -276,6 +415,13 @@ The included ranges are:
 * `169.254.0.0/16` — IPv4 link-local
 * `fe80::/10` — IPv6 link-local
 * `fc00::/7` — IPv6 unique local (ULA)
+* `64:ff9b:1::/48` — RFC 8215 NAT64 prefix for local use
+* `::/96` — RFC 4291 IPv4-compatible IPv6 (deprecated)
+* The ranges in `64:ff9b::/96` (RFC 6052 NAT64) and `2002::/16` (RFC 3056 6to4)
+  that embed the private, loopback, link-local, and other special-purpose IPv4
+  ranges in this list
+* `192.0.0.0/24` — RFC 6890 IETF protocol assignments
+* `240.0.0.0/4` — RFC 1112 reserved for future use
 * `100.64.0.0/10` — RFC 6598 shared address space (CGNAT)
 * `198.18.0.0/15` — RFC 2544 benchmarking methodology
 
@@ -288,20 +434,76 @@ console.log(blockList.check('127.0.0.1'));     // Prints: true
 console.log(blockList.check('8.8.8.8'));       // Prints: false
 ```
 
+### `blockList.match(address[, type])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `address` {string|net.SocketAddress} The IP address to look up
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
+* Returns: {string\[]} The rules that block the address, in the format and the
+  order of [`blockList.rules`][].
+
+Finds out why an address is blocked, for example to log it. The array is empty
+if [`blockList.check()`][] returns `false` for the address. Use
+`blockList.check()` if only that matters, because it is faster.
+
+```js
+const blockList = new net.BlockList();
+blockList.addCIDRs(['10.0.0.0/8', '10.1.0.0/16']);
+blockList.addAddress('10.1.2.3');
+
+console.log(blockList.match('10.1.2.3'));
+// Prints:
+// [
+//   'Address: IPv4 10.1.2.3',
+//   'Subnet: IPv4 10.1.0.0/16',
+//   'Subnet: IPv4 10.0.0.0/8'
+// ]
+console.log(blockList.match('8.8.8.8')); // Prints: []
+```
+
 ### `blockList.removeAddress(address[, type])`
 
 <!-- YAML
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Returns whether a rule was removed.
 -->
 
 * `address` {string|net.SocketAddress} An IPv4 or IPv6 address.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
+* Returns: {boolean} `true` if the rule was removed, or `false` if the list has no
+  such rule.
 
-Removes a rule that was previously added with `blockList.addAddress()`. The
-address must match exactly the value used when the rule was added. If the
-specified address does not exist, this is a no-op.
+Removes a rule that was previously added with `blockList.addAddress()`. An
+address that is only blocked by a range or a subnet is not removed.
+
+### `blockList.removeAddresses(addresses[, type])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `addresses` {string\[]|net.SocketAddress\[]} An array of IPv4 or IPv6
+  addresses.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
+* Returns: {number} The number of rules that were removed.
+
+Removes multiple address rules in a single operation. Addresses that have no
+rule are skipped. An error is thrown, and no rules are removed, if an address is
+not valid.
 
 ### `blockList.removeCIDR(cidr)`
 
@@ -309,15 +511,34 @@ specified address does not exist, this is a no-op.
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Returns whether a rule was removed.
 -->
 
 * `cidr` {string} An IPv4 or IPv6 subnet in CIDR notation (e.g.
   `'10.0.0.0/8'` or `'2001:db8::/32'`).
+* Returns: {boolean} `true` if the rule was removed, or `false` if the list has no
+  such rule.
 
 Removes a subnet rule using CIDR notation. The address family is automatically
 detected from the address. This is equivalent to calling
 `blockList.removeSubnet()` with the parsed network address, prefix length,
-and family. If the specified subnet does not exist, this is a no-op.
+and family.
+
+### `blockList.removeCIDRs(cidrs)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `cidrs` {string\[]} An array of IPv4 or IPv6 subnets in CIDR notation.
+* Returns: {number} The number of rules that were removed.
+
+Removes multiple subnet rules in a single operation. Subnets that have no rule
+are skipped. An error is thrown, and no rules are removed, if a subnet is not
+valid.
 
 ### `blockList.removeRange(start, end[, type])`
 
@@ -325,16 +546,26 @@ and family. If the specified subnet does not exist, this is a no-op.
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Returns whether a rule was removed.
 -->
 
 * `start` {string|net.SocketAddress} The starting IPv4 or IPv6 address in the
   range.
 * `end` {string|net.SocketAddress} The ending IPv4 or IPv6 address in the range.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
+* Returns: {boolean} `true` if the rule was removed, or `false` if the list has no
+  such rule.
 
-Removes a rule that was previously added with `blockList.addRange()`. The `start`
-and `end` addresses must match exactly the values used when the rule was added.
-If the specified range does not exist, this is a no-op.
+Removes a rule that was previously added with `blockList.addRange()`. The range
+must have the same start and end as when the rule was added. Part of a range
+cannot be removed.
 
 ### `blockList.removeSubnet(net, prefix[, type])`
 
@@ -342,17 +573,55 @@ If the specified range does not exist, this is a no-op.
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: The family of an address is now detected if there is no `type`.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Returns whether a rule was removed.
 -->
 
 * `net` {string|net.SocketAddress} The network IPv4 or IPv6 address.
 * `prefix` {number} The number of CIDR prefix bits. For IPv4, this
   must be a value between `0` and `32`. For IPv6, this must be between
   `0` and `128`.
-* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** the family that is
+  detected from the address.
+* Returns: {boolean} `true` if the rule was removed, or `false` if the list has no
+  such rule.
 
 Removes a rule that was previously added with `blockList.addSubnet()`. The
-network address and prefix must match exactly the values used when the rule was
-added. If the specified subnet does not exist, this is a no-op.
+subnet must cover the same addresses as when the rule was added. For example,
+`blockList.removeSubnet('10.0.0.0', 8)` removes the rule that was added by
+`blockList.addSubnet('10.1.2.3', 8)`.
+
+### `blockList.replace(blockList)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `blockList` {net.BlockList}
+
+Replaces all of the rules with a copy of the rules of another `BlockList`. Later
+changes to one of the lists do not affect the other.
+
+Use this to update a list that is in use, for example by a server. Unlike with
+`blockList.clear()` followed by new rules, the list is never empty or
+incomplete, not even for other threads that share it, and it is not changed if
+the new rules are not valid.
+
+```js
+const blockList = new net.BlockList();
+const server = net.createServer({ blockList });
+
+function update(cidrs) {
+  const updated = new net.BlockList();
+  updated.addCIDRs(cidrs); // Throws if one is not valid.
+  blockList.replace(updated);
+}
+```
 
 ### `blockList.rules`
 
@@ -364,7 +633,9 @@ added:
 
 * Type: {string\[]}
 
-The list of rules added to the blocklist.
+The list of rules added to the blocklist. Addresses are first, in ascending
+order, followed by subnets and then ranges, each from the newest to the oldest.
+IPv4 addresses are ordered by their IPv4-mapped IPv6 form.
 
 ### `blockList.size`
 
@@ -2640,9 +2911,11 @@ const server = await listen({ port: 8124 });
 console.log('listening on', server.address().port);
 ```
 
+[CBOR]: https://www.rfc-editor.org/rfc/rfc8949
 [IPC]: #ipc-support
 [Identifying paths for IPC connections]: #identifying-paths-for-ipc-connections
 [RFC 8305]: https://www.rfc-editor.org/rfc/rfc8305.txt
+[RFC 9164]: https://www.rfc-editor.org/rfc/rfc9164
 [Readable Stream]: stream.md#class-streamreadable
 [Transferring TCP handles to other threads]: #transferring-tcp-handles-to-other-threads
 [`'close'`]: #event-close
@@ -2654,10 +2927,17 @@ console.log('listening on', server.address().port);
 [`'error'`]: #event-error_1
 [`'listening'`]: #event-listening
 [`'timeout'`]: #event-timeout
+[`BlockList` export format compatibility]: #blocklist-export-format-compatibility
 [`BoundSocket`]: #class-netboundsocket
 [`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
 [`ERR_SOCKET_HANDLE_ADOPTED`]: errors.md#err_socket_handle_adopted
 [`EventEmitter`]: events.md#class-eventemitter
+[`blockList.check()`]: #blocklistcheckaddress-type
+[`blockList.export()`]: #blocklistexport
+[`blockList.import()`]: #blocklistimportdata
+[`blockList.replace()`]: #blocklistreplaceblocklist
+[`blockList.rules`]: #blocklistrules
+[`blockList.toJSON()`]: #blocklisttojson
 [`child_process.fork()`]: child_process.md#child_processforkmodulepath-args-options
 [`dns.lookup()`]: dns.md#dnslookuphostname-options-callback
 [`dns.lookup()` hints]: dns.md#supported-getaddrinfo-flags
@@ -2676,6 +2956,7 @@ console.log('listening on', server.address().port);
 [`net.getDefaultAutoSelectFamilyAttemptTimeout()`]: #netgetdefaultautoselectfamilyattempttimeout
 [`netPromises.listen()`]: #netpromiseslistenoptions
 [`new net.Socket(options)`]: #new-netsocketoptions
+[`port.postMessage()`]: worker_threads.md#portpostmessagevalue-transferlist
 [`readable.setEncoding()`]: stream.md#readablesetencodingencoding
 [`server.address()`]: #serveraddress
 [`server.close()`]: #serverclosecallback
@@ -2706,6 +2987,7 @@ console.log('listening on', server.address().port);
 [`socket.setTimeout()`]: #socketsettimeouttimeout-callback
 [`socket.setTimeout(timeout)`]: #socketsettimeouttimeout-callback
 [`stream.getDefaultHighWaterMark()`]: stream.md#streamgetdefaulthighwatermarkobjectmode
+[`structuredClone()`]: globals.md#structuredclonevalue-options
 [`subprocess.send()`]: child_process.md#subprocesssendmessage-sendhandle-options-callback
 [`worker_threads`]: worker_threads.md
 [`writable.destroy()`]: stream.md#writabledestroyerror

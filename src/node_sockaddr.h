@@ -12,11 +12,16 @@
 #include "v8-fast-api-calls.h"
 #include "v8.h"
 
+#include <array>
 #include <compare>
 #include <list>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <variant>
+#include <vector>
 
 namespace node {
 
@@ -260,11 +265,105 @@ class SocketAddressLRU : public MemoryRetainer {
 // A BlockList is used to evaluate whether a given
 // SocketAddress should be accepted for inbound or
 // outbound network activity.
+//
+// Rules match IP addresses only. Ports, flow labels and scope IDs are ignored.
+// An IPv4 address and its IPv4-mapped IPv6 form (::ffff:a.b.c.d) are the same
+// address to every kind of rule.
 class SocketAddressBlockList : public MemoryRetainer {
  public:
-  explicit SocketAddressBlockList(
-      std::shared_ptr<SocketAddressBlockList> parent = {});
+  // An IP address as a 128-bit number, most significant half first. IPv4
+  // addresses are held in their IPv4-mapped IPv6 form.
+  struct Ip {
+    uint64_t high;
+    uint64_t low;
+
+    static Ip From(const SocketAddress& address);
+    // The bytes are in network order. There are 4 of them for AF_INET, and 16
+    // for AF_INET6.
+    static Ip FromBytes(const uint8_t* bytes, int family);
+    std::array<uint8_t, 16> ToBytes() const;
+    std::string ToString(int family) const;
+
+    // The addresses that come directly after and before this one. The last
+    // address has no next one, and the first has no previous one.
+    Ip Next() const { return {high + (low == ~uint64_t{0}), low + 1}; }
+    Ip Previous() const { return {high - (low == 0), low - 1}; }
+
+    auto operator<=>(const Ip&) const = default;
+
+    struct Hash {
+      size_t operator()(const Ip& ip) const;
+    };
+
+    // The same order as operator<, without branches. The outcomes are hard to
+    // predict in a search.
+    struct Less {
+      bool operator()(const Ip& a, const Ip& b) const {
+        return (a.high < b.high) | ((a.high == b.high) & (a.low < b.low));
+      }
+    };
+  };
+
+  // Both ends are included.
+  struct IpRange {
+    Ip first;
+    Ip last;
+
+    // The addresses that have the same leading bits as the given one. The
+    // number of bits is that of an IPv6 prefix.
+    static IpRange FromPrefix(const Ip& ip, int bits);
+
+    bool Contains(const IpRange& other) const {
+      return first <= other.first && other.last <= last;
+    }
+
+    // Orders ranges by their first address, and then by their last.
+    auto operator<=>(const IpRange&) const = default;
+  };
+
+  // The rules as they were added, for listing and removal. The family is the
+  // one that the rule is listed with.
+  struct AddressRule {
+    Ip ip;
+    int family;
+
+    std::string ToString() const;
+  };
+
+  struct RangeRule {
+    IpRange range;
+    int family;
+
+    IpRange ToRange() const { return range; }
+    std::string ToString() const;
+  };
+
+  struct SubnetRule {
+    Ip network;
+    int prefix;
+    int family;
+
+    IpRange ToRange() const;
+    std::string ToString() const;
+  };
+
+  using Rule = std::variant<AddressRule, RangeRule, SubnetRule>;
+
+  static AddressRule MakeAddressRule(const SocketAddress& address);
+  // Returns nothing if start comes after end.
+  static std::optional<RangeRule> MakeRangeRule(const SocketAddress& start,
+                                                const SocketAddress& end);
+  static SubnetRule MakeSubnetRule(const SocketAddress& network, int prefix);
+
+  SocketAddressBlockList() = default;
   ~SocketAddressBlockList() = default;
+
+  // Adds all of the rules under a single lock.
+  void AddRules(const std::vector<Rule>& rules);
+
+  // Removes those of the rules that are in the list, under a single lock, and
+  // returns how many there were.
+  size_t RemoveRules(const std::vector<Rule>& rules);
 
   void AddSocketAddress(const SocketAddress& address);
 
@@ -272,123 +371,124 @@ class SocketAddressBlockList : public MemoryRetainer {
 
   void RemoveSocketAddress(const SocketAddress& address);
 
-  void AddSocketAddressRange(const SocketAddress& start,
+  // Returns false, without adding a rule, if start comes after end.
+  bool AddSocketAddressRange(const SocketAddress& start,
                              const SocketAddress& end);
 
   void RemoveSocketAddressRange(const SocketAddress& start,
                                 const SocketAddress& end);
 
-  void AddSocketAddressMask(const SocketAddress& address, int prefix);
+  void AddSocketAddressMask(const SocketAddress& network, int prefix);
 
-  void RemoveSocketAddressMask(const SocketAddress& address, int prefix);
+  void RemoveSocketAddressMask(const SocketAddress& network, int prefix);
 
   bool Apply(const SocketAddress& address);
 
+  // Replaces all of the rules with a copy of those of another list. Every
+  // Apply() uses either the old rules or the new ones.
+  void ReplaceRules(const SocketAddressBlockList& other);
+
   void Clear();
 
-  size_t size() const {
-    return address_count_ + rules_.size() + subnet_rules_.size();
-  }
+  size_t size() const;
 
   v8::MaybeLocal<v8::Array> ListRules(Environment* env);
 
-  struct Rule : public MemoryRetainer {
-    virtual bool Apply(const SocketAddress& address) = 0;
-    inline v8::MaybeLocal<v8::Value> ToV8String(Environment* env);
-    virtual std::string ToString() = 0;
-  };
+  // Lists the rules that block an address, in the order of ListRules().
+  std::vector<std::string> Match(const SocketAddress& address) const;
 
-  struct SocketAddressRangeRule final : Rule {
-    SocketAddress start;
-    SocketAddress end;
+  // Returns about how many bytes the rules take up. It takes the same time for
+  // any number of rules, so it can be called after each change.
+  size_t EstimateMemory() const;
 
-    SocketAddressRangeRule(const SocketAddress& start,
-                           const SocketAddress& end);
+  // Encodes the rules as CBOR (RFC 8949). See the definition for the format.
+  std::vector<uint8_t> Export() const;
 
-    bool Apply(const SocketAddress& address) override;
-    std::string ToString() override;
-
-    void MemoryInfo(node::MemoryTracker* tracker) const override;
-    SET_MEMORY_INFO_NAME(SocketAddressRangeRule)
-    SET_SELF_SIZE(SocketAddressRangeRule)
-  };
-
-  struct SocketAddressMaskRule final : Rule {
-    SocketAddress network;
-    int prefix;
-
-    SocketAddressMaskRule(const SocketAddress& address, int prefix);
-
-    bool Apply(const SocketAddress& address) override;
-    std::string ToString() override;
-
-    void MemoryInfo(node::MemoryTracker* tracker) const override;
-    SET_MEMORY_INFO_NAME(SocketAddressMaskRule)
-    SET_SELF_SIZE(SocketAddressMaskRule)
-  };
+  // Adds the rules in data that was returned by Export(). Returns false, and
+  // adds none of them, if the data is not valid.
+  bool Import(const uint8_t* data, size_t size);
 
   void MemoryInfo(node::MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(SocketAddressBlockList)
   SET_SELF_SIZE(SocketAddressBlockList)
 
-  // A compressed radix trie for O(prefix_length) subnet lookups.
-  // Each node has two children (bit 0, bit 1). A node marked
-  // terminal means all addresses matching the prefix up to that
-  // depth are blocked. On insert, if a new prefix is shorter than
-  // or equal to an existing one, the subtree is pruned (the shorter
-  // prefix subsumes all longer ones). On lookup, we walk the bits
-  // of the address and return true as soon as we hit a terminal node.
-  class SubnetTrie {
+ private:
+  // A set of addresses, stored as the fewest possible ranges, which do not
+  // overlap or touch. That leaves at most one range that can hold a given
+  // address, so that a lookup is a single O(log n) search.
+  class IpRangeSet {
    public:
-    SubnetTrie() = default;
-    ~SubnetTrie() = default;
+    // Adds a range, combining it with the ranges that it overlaps or touches.
+    void Add(IpRange range);
 
-    // Insert a subnet (network address bytes, prefix length in bits).
-    // If a broader prefix already exists, the insert is a no-op.
-    // If this prefix is broader than existing children, they are pruned.
-    void Insert(const uint8_t* address_bytes, int prefix_length);
+    bool Contains(const Ip& ip) const;
 
-    // Returns true if the given address falls within any inserted subnet.
-    bool Lookup(const uint8_t* address_bytes, int address_bits) const;
+    // Returns the stored range that holds an address.
+    std::optional<IpRange> Find(const Ip& ip) const;
 
-    // Remove all entries.
-    void Clear();
+    // Removes a range, all of which must be in the set. Returns the stored
+    // range that held it.
+    IpRange Remove(const IpRange& range);
 
-    bool empty() const { return root_ == nullptr; }
-
-    size_t size() const { return count_; }
+    size_t size() const { return ranges_.size(); }
 
    private:
-    struct Node {
-      std::unique_ptr<Node> children[2];
-      bool terminal = false;
-    };
-
-    std::unique_ptr<Node> root_;
-    size_t count_ = 0;
+    // From the first address of each range to its last address.
+    std::map<Ip, Ip, Ip::Less> ranges_;
   };
 
- private:
-  // Lock-free implementation used by both AddSocketAddress and
-  // AddSocketAddresses. Caller must hold the write lock.
-  void AddSocketAddressImpl(const SocketAddress& address);
-  bool ListRules(Environment* env, v8::LocalVector<v8::Value>* vec);
+  // The rules of one type, by the addresses that they cover. Two rules of the
+  // same type that cover the same addresses are the same rule.
+  template <typename T>
+  struct Entry {
+    T rule;
+    // Rules with a higher number were added later.
+    uint64_t order;
+  };
+  template <typename T>
+  using RuleMap = std::map<IpRange, Entry<T>>;
 
-  std::shared_ptr<SocketAddressBlockList> parent_;
-  // Range rules only. Scanned linearly by Apply().
-  std::list<std::unique_ptr<Rule>> rules_;
-  // Exact address rules. Keyed by IP only (port-insensitive) so that
-  // Apply() can perform O(1) lookups regardless of the port on the
-  // checked address. Not included in rules_ to avoid redundant scanning.
-  SocketAddress::IpMap<SocketAddress> address_rules_;
-  // User-visible address count (not inflated by cross-family dual-insert).
-  size_t address_count_ = 0;
-  // Subnet/mask rules stored in radix tries for O(prefix_length) lookup.
-  // Separate tries for IPv4 (max 32-bit depth) and IPv6 (max 128-bit).
-  SubnetTrie ipv4_subnets_;
-  SubnetTrie ipv6_subnets_;
-  // Subnet metadata kept for ListRules serialization only.
-  std::list<std::unique_ptr<SocketAddressMaskRule>> subnet_rules_;
+  // The order of rules_.addresses is different in each process, so it must not
+  // be visible to users. The caller must hold a lock.
+  std::vector<AddressRule> SortedAddresses() const;
+  template <typename T>
+  static std::vector<T> OldestFirst(const RuleMap<T>& rules);
+
+  // The caller must hold the write lock for these.
+  void AddRule(const AddressRule& rule);
+  void AddRule(const RangeRule& rule);
+  void AddRule(const SubnetRule& rule);
+  template <typename T>
+  void AddRule(RuleMap<T>* rules, const T& rule);
+  // These return false if the list does not have the rule.
+  bool RemoveRule(const AddressRule& rule);
+  bool RemoveRule(const RangeRule& rule);
+  bool RemoveRule(const SubnetRule& rule);
+  template <typename T>
+  bool RemoveRule(RuleMap<T>* rules, const T& rule);
+
+  // Calls fn with each range and subnet rule that covers an address. The
+  // caller must hold a lock, and knows a range that all of those rules are in.
+  template <typename Fn>
+  void ForEachRuleAt(const Ip& ip, const IpRange& within, Fn&& fn) const;
+
+  struct Rules {
+    // Exact address rules, with the family that each is listed with. These are
+    // not in blocked_ranges because a hash lookup is faster.
+    std::unordered_map<Ip, int, Ip::Hash> addresses;
+
+    RuleMap<RangeRule> ranges;
+    RuleMap<SubnetRule> subnets;
+    uint64_t next_order = 0;
+
+    // Every address that is covered by ranges or subnets.
+    IpRangeSet blocked_ranges;
+  };
+  Rules rules_;
+
+  // Exchanges the rules under the lock. This is fast, and it leaves the old
+  // rules to be freed after the lock is released.
+  void SwapRules(Rules* rules);
 
   // RwLock allows concurrent Apply() calls (shared/read lock) while
   // mutations (Add*/Remove*/Clear) take an exclusive/write lock.
@@ -397,6 +497,8 @@ class SocketAddressBlockList : public MemoryRetainer {
 
 class SocketAddressBlockListWrap : public BaseObject {
  public:
+  enum RuleType : uint32_t { kAddressRule, kRangeRule, kSubnetRule };
+
   static bool HasInstance(Environment* env, v8::Local<v8::Value> value);
   static v8::Local<v8::FunctionTemplate> GetConstructorTemplate(
       Environment* env);
@@ -410,13 +512,21 @@ class SocketAddressBlockListWrap : public BaseObject {
       Environment* env, std::shared_ptr<SocketAddressBlockList> blocklist);
 
   static void New(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void AddAddress(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void AddAddresses(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void AddRange(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void AddSubnet(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void RemoveAddress(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void RemoveRange(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void RemoveSubnet(const v8::FunctionCallbackInfo<v8::Value>& args);
+  // These add or remove an array of rules, or none of them if any is not valid.
+  // Each rule takes up four elements of the array:
+  //   1. The RuleType.
+  //   2. The family of the addresses that are strings, or AF_UNSPEC to detect
+  //      it for each.
+  //   3. The address, network, or start of the range.
+  //   4. The end of the range, the prefix as an int32, or undefined for an
+  //      address.
+  // An address is a string or a SocketAddress. Strings are much faster to add
+  // than to first create a SocketAddress for each.
+  //
+  // If the rule at index i is the first that is not valid, -1 - i is returned.
+  // Otherwise, the number of rules that were added or removed is returned.
+  static void AddRules(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void RemoveRules(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Check(const v8::FunctionCallbackInfo<v8::Value>& args);
   static bool FastCheck(v8::Local<v8::Object> receiver,
                         v8::Local<v8::Object> addr_obj);
@@ -427,14 +537,21 @@ class SocketAddressBlockListWrap : public BaseObject {
       int32_t family,
       // NOLINTNEXTLINE(runtime/references) This is V8 api.
       v8::FastApiCallbackOptions& options);
+  // Takes the same arguments as CheckString(), but the address can also be a
+  // SocketAddress.
+  static void Match(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetRules(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetSize(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void ReplaceRules(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Clear(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void Export(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void Import(const v8::FunctionCallbackInfo<v8::Value>& args);
 
   SocketAddressBlockListWrap(Environment* env,
                              v8::Local<v8::Object> wrap,
                              std::shared_ptr<SocketAddressBlockList> blocklist =
                                  std::make_shared<SocketAddressBlockList>());
+  ~SocketAddressBlockListWrap() override;
 
   inline const std::shared_ptr<SocketAddressBlockList>& blocklist() const {
     return blocklist_;
@@ -472,7 +589,21 @@ class SocketAddressBlockListWrap : public BaseObject {
   };
 
  private:
+  // Reads the argument of AddRules() and RemoveRules(). Returns false if the
+  // caller has to return, because there is an exception or because the return
+  // value was set for a rule that is not valid.
+  static bool ReadRules(const v8::FunctionCallbackInfo<v8::Value>& args,
+                        std::vector<SocketAddressBlockList::Rule>* rules);
+
+  // Tells V8 how much memory the rules take up, so that it knows that
+  // collecting this object can free that much. Must be called after each
+  // change. Each of the objects that share a list reports all of it, because
+  // any of them can be the one that keeps it alive. They do not learn about the
+  // changes that are made through another one until they make one of their own.
+  void UpdateExternalMemory();
+
   std::shared_ptr<SocketAddressBlockList> blocklist_;
+  size_t external_memory_ = 0;
   static v8::CFunction fast_check_;
   static v8::CFunction fast_check_string_;
 };

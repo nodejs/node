@@ -13,12 +13,12 @@ if (hasAddAddresses) {
 const bench = common.createBenchmark(main, {
   n: [1e6],
   ruleCount: [10, 100, 1000, 10000],
-  ruleType: ['address', 'subnet', 'mixed'],
+  ruleType: ['address', 'subnet', 'range', 'mixed'],
   checkResult: ['hit', 'miss'],
   operation: operations,
 }, {
   combinationFilter({ operation, ruleCount, ruleType }) {
-    // addAddress and addAddresses only need address rules, not subnets.
+    // addAddress and addAddresses only need address rules.
     if ((operation === 'addAddress' || operation === 'addAddresses') &&
         ruleType !== 'address') {
       return false;
@@ -63,6 +63,16 @@ function buildBlockList(ruleCount, ruleType) {
     }
   }
 
+  if (ruleType === 'range') {
+    for (let i = 0; i < ruleCount; i++) {
+      // Use distinct ranges: 172.i.j.5-172.i.j.77
+      const second = (i >>> 8) & 0xff;
+      const third = i & 0xff;
+      blockList.addRange(`172.${second}.${third}.5`,
+                         `172.${second}.${third}.77`);
+    }
+  }
+
   return blockList;
 }
 
@@ -78,13 +88,19 @@ function main({ n, ruleCount, ruleType, checkResult, operation }) {
   }
 }
 
+// For 'hit', use an address that's in the list.
+// For 'miss', use an address that's not in the list.
+function getAddress(ruleType, checkResult) {
+  if (checkResult === 'miss') return '192.168.255.255';
+  return ruleType === 'subnet' || ruleType === 'range' ?
+    '172.0.0.10' : '10.0.0.1';
+}
+
 // Benchmark check() with string addresses (the common JS API path).
 function benchCheck(n, ruleCount, ruleType, checkResult) {
   const blockList = buildBlockList(ruleCount, ruleType);
 
-  // For 'hit', use an address that's in the list.
-  // For 'miss', use an address that's not in the list.
-  const address = checkResult === 'hit' ? '10.0.0.1' : '192.168.255.255';
+  const address = getAddress(ruleType, checkResult);
 
   bench.start();
   for (let i = 0; i < n; i++) {
@@ -98,7 +114,7 @@ function benchCheck(n, ruleCount, ruleType, checkResult) {
 function benchCheckWithSocketAddress(n, ruleCount, ruleType, checkResult) {
   const blockList = buildBlockList(ruleCount, ruleType);
 
-  const address = checkResult === 'hit' ? '10.0.0.1' : '192.168.255.255';
+  const address = getAddress(ruleType, checkResult);
   const sa = new SocketAddress({ address });
 
   bench.start();
