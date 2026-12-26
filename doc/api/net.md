@@ -560,6 +560,33 @@ subnet must cover the same addresses as when the rule was added. For example,
 `blockList.removeSubnet('10.0.0.0', 8)` removes the rule that was added by
 `blockList.addSubnet('10.1.2.3', 8)`.
 
+### `blockList.replace(blockList)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `blockList` {net.BlockList}
+
+Replaces all of the rules with a copy of the rules of another `BlockList`. Later
+changes to one of the lists do not affect the other.
+
+Use this to update a list that is in use, for example by a server. Unlike with
+`blockList.clear()` followed by new rules, the list is never empty or
+incomplete, not even for other threads that share it, and it is not changed if
+the new rules are not valid.
+
+```js
+const blockList = new net.BlockList();
+const server = net.createServer({ blockList });
+
+function update(cidrs) {
+  const updated = new net.BlockList();
+  updated.addCIDRs(cidrs); // Throws if one is not valid.
+  blockList.replace(updated);
+}
+```
+
 ### `blockList.rules`
 
 <!-- YAML
