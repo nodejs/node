@@ -16,8 +16,10 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 namespace node {
@@ -268,40 +270,6 @@ class SocketAddressLRU : public MemoryRetainer {
 // address to every kind of rule.
 class SocketAddressBlockList : public MemoryRetainer {
  public:
-  explicit SocketAddressBlockList(
-      std::shared_ptr<SocketAddressBlockList> parent = {});
-  ~SocketAddressBlockList() = default;
-
-  void AddSocketAddress(const SocketAddress& address);
-
-  void AddSocketAddresses(const SocketAddress* addresses, size_t count);
-
-  void RemoveSocketAddress(const SocketAddress& address);
-
-  // Returns false, without adding a rule, if start comes after end.
-  bool AddSocketAddressRange(const SocketAddress& start,
-                             const SocketAddress& end);
-
-  void RemoveSocketAddressRange(const SocketAddress& start,
-                                const SocketAddress& end);
-
-  void AddSocketAddressMask(const SocketAddress& network, int prefix);
-
-  void RemoveSocketAddressMask(const SocketAddress& network, int prefix);
-
-  bool Apply(const SocketAddress& address);
-
-  void Clear();
-
-  size_t size() const;
-
-  v8::MaybeLocal<v8::Array> ListRules(Environment* env);
-
-  void MemoryInfo(node::MemoryTracker* tracker) const override;
-  SET_MEMORY_INFO_NAME(SocketAddressBlockList)
-  SET_SELF_SIZE(SocketAddressBlockList)
-
- private:
   // An IP address as a 128-bit number, most significant half first. IPv4
   // addresses are held in their IPv4-mapped IPv6 form.
   struct Ip {
@@ -338,6 +306,79 @@ class SocketAddressBlockList : public MemoryRetainer {
     bool operator==(const IpRange&) const = default;
   };
 
+  // The rules as they were added, for listing and removal. The family is the
+  // one that the rule is listed with.
+  struct AddressRule {
+    Ip ip;
+    int family;
+
+    std::string ToString() const;
+  };
+
+  struct RangeRule {
+    IpRange range;
+    int family;
+
+    IpRange ToRange() const { return range; }
+    std::string ToString() const;
+    bool operator==(const RangeRule&) const = default;
+  };
+
+  struct SubnetRule {
+    Ip network;
+    int prefix;
+    int family;
+
+    IpRange ToRange() const;
+    std::string ToString() const;
+    bool operator==(const SubnetRule&) const = default;
+  };
+
+  using Rule = std::variant<AddressRule, RangeRule, SubnetRule>;
+
+  static AddressRule MakeAddressRule(const SocketAddress& address);
+  // Returns nothing if start comes after end.
+  static std::optional<RangeRule> MakeRangeRule(const SocketAddress& start,
+                                                const SocketAddress& end);
+  static SubnetRule MakeSubnetRule(const SocketAddress& network, int prefix);
+
+  explicit SocketAddressBlockList(
+      std::shared_ptr<SocketAddressBlockList> parent = {});
+  ~SocketAddressBlockList() = default;
+
+  // Adds all of the rules under a single lock.
+  void AddRules(const std::vector<Rule>& rules);
+
+  void AddSocketAddress(const SocketAddress& address);
+
+  void AddSocketAddresses(const SocketAddress* addresses, size_t count);
+
+  void RemoveSocketAddress(const SocketAddress& address);
+
+  // Returns false, without adding a rule, if start comes after end.
+  bool AddSocketAddressRange(const SocketAddress& start,
+                             const SocketAddress& end);
+
+  void RemoveSocketAddressRange(const SocketAddress& start,
+                                const SocketAddress& end);
+
+  void AddSocketAddressMask(const SocketAddress& network, int prefix);
+
+  void RemoveSocketAddressMask(const SocketAddress& network, int prefix);
+
+  bool Apply(const SocketAddress& address);
+
+  void Clear();
+
+  size_t size() const;
+
+  v8::MaybeLocal<v8::Array> ListRules(Environment* env);
+
+  void MemoryInfo(node::MemoryTracker* tracker) const override;
+  SET_MEMORY_INFO_NAME(SocketAddressBlockList)
+  SET_SELF_SIZE(SocketAddressBlockList)
+
+ private:
   // A set of addresses, stored as ranges that do not overlap. That leaves at
   // most one range that can hold a given address, so that a lookup is a single
   // O(log n) search.
@@ -361,36 +402,12 @@ class SocketAddressBlockList : public MemoryRetainer {
     std::map<Ip, Ip, Ip::Less> ranges_;
   };
 
-  // The rules as they were added, for listing and removal. The family is the
-  // one that the rule is listed with.
-  struct RangeRule {
-    IpRange range;
-    int family;
-
-    IpRange ToRange() const { return range; }
-    std::string ToString() const;
-    bool operator==(const RangeRule&) const = default;
-  };
-
-  struct SubnetRule {
-    Ip network;
-    int prefix;
-    int family;
-
-    IpRange ToRange() const;
-    std::string ToString() const;
-    bool operator==(const SubnetRule&) const = default;
-  };
-
-  static RangeRule MakeRangeRule(const SocketAddress& start,
-                                 const SocketAddress& end);
-
   // The caller must hold the write lock for these.
-  void AddSocketAddressImpl(const SocketAddress& address);
-  template <typename Rule>
-  void AddRule(std::vector<Rule>* rules, const Rule& rule);
-  template <typename Rule>
-  void RemoveRule(std::vector<Rule>* rules, const Rule& rule);
+  void AddRule(const AddressRule& rule);
+  void AddRule(const RangeRule& rule);
+  void AddRule(const SubnetRule& rule);
+  template <typename T>
+  void RemoveRule(std::vector<T>* rules, const T& rule);
 
   bool ListRules(Environment* env, v8::LocalVector<v8::Value>* vec);
 
@@ -414,6 +431,8 @@ class SocketAddressBlockList : public MemoryRetainer {
 
 class SocketAddressBlockListWrap : public BaseObject {
  public:
+  enum RuleType : uint32_t { kAddressRule, kRangeRule, kSubnetRule };
+
   static bool HasInstance(Environment* env, v8::Local<v8::Value> value);
   static v8::Local<v8::FunctionTemplate> GetConstructorTemplate(
       Environment* env);
@@ -431,6 +450,14 @@ class SocketAddressBlockListWrap : public BaseObject {
   static void AddAddresses(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void AddRange(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void AddSubnet(const v8::FunctionCallbackInfo<v8::Value>& args);
+  // Adds an array of rules, or none of them if any is not valid. Each rule
+  // takes up three elements of the array:
+  //   1. The RuleType.
+  //   2. A SocketAddress: the address, network, or start of the range.
+  //   3. The end of the range as a SocketAddress, the prefix as an int32, or
+  //      undefined for an address.
+  // Returns the index of the first rule that is not valid, or -1.
+  static void AddRules(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void RemoveAddress(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void RemoveRange(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void RemoveSubnet(const v8::FunctionCallbackInfo<v8::Value>& args);

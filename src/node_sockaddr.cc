@@ -14,7 +14,9 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace node {
@@ -26,6 +28,7 @@ using v8::FastApiCallbackOptions;
 using v8::FastOneByteString;
 using v8::FunctionCallbackInfo;
 using v8::FunctionTemplate;
+using v8::HandleScope;
 using v8::Int32;
 using v8::Isolate;
 using v8::Local;
@@ -520,6 +523,10 @@ SocketAddressBlockList::IpRange SocketAddressBlockList::IpRangeSet::Take(
   return range;
 }
 
+std::string SocketAddressBlockList::AddressRule::ToString() const {
+  return RulePrefix("Address", family) + ip.ToString(family);
+}
+
 std::string SocketAddressBlockList::RangeRule::ToString() const {
   return RulePrefix("Range", family) + range.first.ToString(family) + "-" +
          range.last.ToString(family);
@@ -544,30 +551,58 @@ std::string SocketAddressBlockList::SubnetRule::ToString() const {
          std::to_string(prefix);
 }
 
-SocketAddressBlockList::RangeRule SocketAddressBlockList::MakeRangeRule(
-    const SocketAddress& start, const SocketAddress& end) {
-  // A range with one end of each family is listed as IPv6, which can represent
-  // both.
-  int family =
-      start.family() == AF_INET && end.family() == AF_INET ? AF_INET : AF_INET6;
-  return {{Ip::From(start), Ip::From(end)}, family};
+SocketAddressBlockList::AddressRule SocketAddressBlockList::MakeAddressRule(
+    const SocketAddress& address) {
+  return {Ip::From(address), address.family()};
 }
 
-void SocketAddressBlockList::AddSocketAddressImpl(
-    const SocketAddress& address) {
-  address_rules_.insert_or_assign(Ip::From(address), address.family());
+std::optional<SocketAddressBlockList::RangeRule>
+SocketAddressBlockList::MakeRangeRule(const SocketAddress& start,
+                                      const SocketAddress& end) {
+  const IpRange range{Ip::From(start), Ip::From(end)};
+  if (range.first > range.last) return std::nullopt;
+  // A range with one end of each family is listed as IPv6, which can represent
+  // both.
+  const bool is_ipv4 = start.family() == AF_INET && end.family() == AF_INET;
+  return RangeRule{range, is_ipv4 ? AF_INET : AF_INET6};
+}
+
+SocketAddressBlockList::SubnetRule SocketAddressBlockList::MakeSubnetRule(
+    const SocketAddress& network, int prefix) {
+  return {Ip::From(network), prefix, network.family()};
+}
+
+void SocketAddressBlockList::AddRule(const AddressRule& rule) {
+  address_rules_.insert_or_assign(rule.ip, rule.family);
+}
+
+void SocketAddressBlockList::AddRule(const RangeRule& rule) {
+  range_rules_.push_back(rule);
+  blocked_ranges_.Add(rule.ToRange());
+}
+
+void SocketAddressBlockList::AddRule(const SubnetRule& rule) {
+  subnet_rules_.push_back(rule);
+  blocked_ranges_.Add(rule.ToRange());
+}
+
+void SocketAddressBlockList::AddRules(const std::vector<Rule>& rules) {
+  RwLock::ScopedLock lock(mutex_);
+  for (const Rule& rule : rules) {
+    std::visit([this](const auto& value) { AddRule(value); }, rule);
+  }
 }
 
 void SocketAddressBlockList::AddSocketAddress(const SocketAddress& address) {
   RwLock::ScopedLock lock(mutex_);
-  AddSocketAddressImpl(address);
+  AddRule(MakeAddressRule(address));
 }
 
 void SocketAddressBlockList::AddSocketAddresses(const SocketAddress* addresses,
                                                 size_t count) {
   RwLock::ScopedLock lock(mutex_);
   for (size_t i = 0; i < count; i++) {
-    AddSocketAddressImpl(addresses[i]);
+    AddRule(MakeAddressRule(addresses[i]));
   }
 }
 
@@ -576,16 +611,8 @@ void SocketAddressBlockList::RemoveSocketAddress(const SocketAddress& address) {
   address_rules_.erase(Ip::From(address));
 }
 
-template <typename Rule>
-void SocketAddressBlockList::AddRule(std::vector<Rule>* rules,
-                                     const Rule& rule) {
-  rules->push_back(rule);
-  blocked_ranges_.Add(rule.ToRange());
-}
-
-template <typename Rule>
-void SocketAddressBlockList::RemoveRule(std::vector<Rule>* rules,
-                                        const Rule& rule) {
+template <typename T>
+void SocketAddressBlockList::RemoveRule(std::vector<T>* rules, const T& rule) {
   // The same rule can be added more than once. Remove the newest.
   auto it = std::find(rules->rbegin(), rules->rend(), rule);
   if (it == rules->rend()) return;
@@ -614,31 +641,31 @@ void SocketAddressBlockList::RemoveRule(std::vector<Rule>* rules,
 
 bool SocketAddressBlockList::AddSocketAddressRange(const SocketAddress& start,
                                                    const SocketAddress& end) {
-  const RangeRule rule = MakeRangeRule(start, end);
-  if (rule.range.first > rule.range.last) return false;
+  const auto rule = MakeRangeRule(start, end);
+  if (!rule) return false;
   RwLock::ScopedLock lock(mutex_);
-  AddRule(&range_rules_, rule);
+  AddRule(*rule);
   return true;
 }
 
 void SocketAddressBlockList::AddSocketAddressMask(const SocketAddress& network,
                                                   int prefix) {
   RwLock::ScopedLock lock(mutex_);
-  AddRule(&subnet_rules_,
-          SubnetRule{Ip::From(network), prefix, network.family()});
+  AddRule(MakeSubnetRule(network, prefix));
 }
 
 void SocketAddressBlockList::RemoveSocketAddressRange(
     const SocketAddress& start, const SocketAddress& end) {
+  const auto rule = MakeRangeRule(start, end);
+  if (!rule) return;
   RwLock::ScopedLock lock(mutex_);
-  RemoveRule(&range_rules_, MakeRangeRule(start, end));
+  RemoveRule(&range_rules_, *rule);
 }
 
 void SocketAddressBlockList::RemoveSocketAddressMask(
     const SocketAddress& network, int prefix) {
   RwLock::ScopedLock lock(mutex_);
-  RemoveRule(&subnet_rules_,
-             SubnetRule{Ip::From(network), prefix, network.family()});
+  RemoveRule(&subnet_rules_, MakeSubnetRule(network, prefix));
 }
 
 bool SocketAddressBlockList::Apply(const SocketAddress& address) {
@@ -679,8 +706,7 @@ bool SocketAddressBlockList::ListRules(Environment* env,
   // List local rules first, then parent rules, matching the
   // evaluation order in Apply(). Subnets and ranges are listed newest first.
   for (const auto& [ip, family] : address_rules_) {
-    if (!list(RulePrefix("Address", family) + ip.ToString(family)))
-      return false;
+    if (!list(AddressRule{ip, family}.ToString())) return false;
   }
   for (auto it = subnet_rules_.rbegin(); it != subnet_rules_.rend(); ++it) {
     if (!list(it->ToString())) return false;
@@ -833,6 +859,67 @@ void SocketAddressBlockListWrap::AddSubnet(
   wrap->blocklist_->AddSocketAddressMask(*addr->address(), prefix);
 
   args.GetReturnValue().Set(true);
+}
+
+void SocketAddressBlockListWrap::AddRules(
+    const FunctionCallbackInfo<Value>& args) {
+  Environment* env = Environment::GetCurrent(args);
+  Isolate* isolate = env->isolate();
+  SocketAddressBlockListWrap* wrap;
+  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+
+  constexpr uint32_t kElementsPerRule = 3;
+  CHECK(args[0]->IsArray());
+  Local<Array> elements = args[0].As<Array>();
+  CHECK_EQ(elements->Length() % kElementsPerRule, 0);
+  const uint32_t count = elements->Length() / kElementsPerRule;
+
+  const auto unwrap_address = [&](Local<Value> value) -> const SocketAddress& {
+    CHECK(SocketAddressBase::HasInstance(env, value));
+    return *FromJSObject<SocketAddressBase>(value)->address();
+  };
+
+  std::vector<SocketAddressBlockList::Rule> rules;
+  rules.reserve(count);
+  for (uint32_t i = 0; i < count; i++) {
+    HandleScope handle_scope(isolate);
+    Local<Value> element[kElementsPerRule];
+    for (uint32_t j = 0; j < kElementsPerRule; j++) {
+      if (!elements->Get(env->context(), i * kElementsPerRule + j)
+               .ToLocal(&element[j])) {
+        return;
+      }
+    }
+
+    CHECK(element[0]->IsUint32());
+    const SocketAddress& first = unwrap_address(element[1]);
+    switch (element[0].As<Uint32>()->Value()) {
+      case kAddressRule:
+        rules.emplace_back(SocketAddressBlockList::MakeAddressRule(first));
+        break;
+      case kRangeRule: {
+        const auto rule = SocketAddressBlockList::MakeRangeRule(
+            first, unwrap_address(element[2]));
+        if (!rule) return args.GetReturnValue().Set(i);
+        rules.emplace_back(*rule);
+        break;
+      }
+      case kSubnetRule: {
+        CHECK(element[2]->IsInt32());
+        const int prefix = element[2].As<Int32>()->Value();
+        CHECK_GE(prefix, 0);
+        CHECK_LE(prefix, first.family() == AF_INET ? 32 : 128);
+        rules.emplace_back(
+            SocketAddressBlockList::MakeSubnetRule(first, prefix));
+        break;
+      }
+      default:
+        UNREACHABLE();
+    }
+  }
+
+  wrap->blocklist_->AddRules(rules);
+  args.GetReturnValue().Set(-1);
 }
 
 void SocketAddressBlockListWrap::RemoveAddress(
@@ -1029,6 +1116,7 @@ Local<FunctionTemplate> SocketAddressBlockListWrap::GetConstructorTemplate(
     SetProtoMethod(isolate, tmpl, "addAddresses", AddAddresses);
     SetProtoMethod(isolate, tmpl, "addRange", AddRange);
     SetProtoMethod(isolate, tmpl, "addSubnet", AddSubnet);
+    SetProtoMethod(isolate, tmpl, "addRules", AddRules);
     SetProtoMethod(isolate, tmpl, "removeAddress", RemoveAddress);
     SetProtoMethod(isolate, tmpl, "removeRange", RemoveRange);
     SetProtoMethod(isolate, tmpl, "removeSubnet", RemoveSubnet);
@@ -1063,6 +1151,9 @@ void SocketAddressBlockListWrap::Initialize(Local<Object> target,
 
   NODE_DEFINE_CONSTANT(target, AF_INET);
   NODE_DEFINE_CONSTANT(target, AF_INET6);
+  NODE_DEFINE_CONSTANT(target, kAddressRule);
+  NODE_DEFINE_CONSTANT(target, kRangeRule);
+  NODE_DEFINE_CONSTANT(target, kSubnetRule);
 }
 
 BaseObjectPtr<BaseObject> SocketAddressBlockListWrap::TransferData::Deserialize(
