@@ -1,0 +1,18 @@
+This directory shares code with the @fails-components/webtransport-capsules package.
+(see https://github.com/fails-components/webtransport, currently developed at the nodenative branch).
+The idea is that these two are kept in sync, in order to provide also
+a polyfill for the WebTransport API, which is not yet available in all browsers,
+or http/3 Webtransport may be blocked by a firewall or proxy as it is UDP traffic, until http/2 Webtransport is implemented in all browsers.
+
+Syncing shared code:
+Each shared `.js` file keeps its environment-specific imports at the top, followed by
+the marker comment `// === SHARED CAPSULE CODE ===`. Everything from that marker to EOF
+is kept identical between this directory and `@fails-components/webtransport-capsules/lib`.
+
+To sync shared bodies from the `@fails-components/webtransport-capsules` package into
+this directory:
+
+  node tools/sync-capsules.mjs <path/to/capsule/lib> [--check] [--dry-run]
+
+See `API.md` in this directory for the internal API reference.
+
