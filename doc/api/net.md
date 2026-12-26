@@ -191,6 +191,10 @@ Adds a rule to block a range of IP addresses specified as a subnet mask.
 added:
   - v15.0.0
   - v14.18.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: An unknown `type` now throws an error.
 -->
 
 * `address` {string|net.SocketAddress} The IP address to check
@@ -199,6 +203,10 @@ added:
 
 Returns `true` if the given IP address matches any of the rules added to the
 `BlockList`.
+
+The `type` of a string is not detected. If `address` is not a valid address of
+the given `type`, `false` is returned. In particular, an IPv6 address that is
+passed as a string without a `type` never matches.
 
 ```js
 const blockList = new net.BlockList();
