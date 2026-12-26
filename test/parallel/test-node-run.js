@@ -298,10 +298,29 @@ describe('node --run [command]', { concurrency: !process.env.TEST_PARALLEL }, ()
     assert.strictEqual(
       child.stdout,
       common.isWindows ?
-        `Raw '"^%PAYLOAD^%" "$PAYLOAD"'\r\nArguments: '%PAYLOAD% $PAYLOAD'\r\nThe total number of arguments is: 2\r\n` :
+        `Raw '""^%"PAYLOAD"^%"" "$PAYLOAD"'\r\nArguments: '%PAYLOAD% $PAYLOAD'\r\nThe total number of arguments is: 2\r\n` :
         "Arguments: '%PAYLOAD% $PAYLOAD'\nThe total number of arguments is: 2\n");
     assert.strictEqual(child.stderr, '');
     assert.strictEqual(child.code, 0);
+
+    // The same arguments through an executable target, not a batch file.
+    // A batch file re-parses its arguments and strips carets, which hid
+    // literal ^% reaching executable targets on Windows.
+    const exeChild = await common.spawnPromisified(
+      process.execPath,
+      [ '--run', 'positional-args-exe', '--', '%PAYLOAD%', 'a %PAYLOAD% b', '100%'],
+      { cwd: fixtures.path('run-script'),
+        // The fixture runs `node`, which is not always on PATH in CI.
+        env: { ...process.env,
+               PAYLOAD: 'env value',
+               PATH: path.dirname(process.execPath) + path.delimiter +
+                     (process.env.PATH ?? '') } },
+    );
+    assert.strictEqual(
+      exeChild.stdout.trim(),
+      JSON.stringify([ '%PAYLOAD%', 'a %PAYLOAD% b', '100%' ]));
+    assert.strictEqual(exeChild.stderr, '');
+    assert.strictEqual(exeChild.code, 0);
   });
 
   it('lists available scripts when no command is given', async () => {

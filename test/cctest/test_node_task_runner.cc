@@ -13,6 +13,8 @@ TEST_F(TaskRunnerTest, EscapeShell) {
       {"", "\"\""},
       {"test", "test"},
       {"test words", "\"test words\""},
+      {"%PAYLOAD%", "\"\"^%\"PAYLOAD\"^%\"\""},
+      {"a %PAYLOAD% b", "\"a \"^%\"PAYLOAD\"^%\" b\""},
       {"$1", "\"$1\""},
       {"\"$1\"", "\"\"\"$1\"\"\""},
       {"'$1'", "\"'$1'\""},
