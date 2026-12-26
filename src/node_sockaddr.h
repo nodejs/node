@@ -394,6 +394,9 @@ class SocketAddressBlockList : public MemoryRetainer {
 
   v8::MaybeLocal<v8::Array> ListRules(Environment* env);
 
+  // Lists the rules that block an address, in the order of ListRules().
+  std::vector<std::string> Match(const SocketAddress& address) const;
+
   // Encodes the rules as CBOR (RFC 8949). See the definition for the format.
   std::vector<uint8_t> Export() const;
 
@@ -415,6 +418,9 @@ class SocketAddressBlockList : public MemoryRetainer {
     void Add(IpRange range);
 
     bool Contains(const Ip& ip) const;
+
+    // Returns the stored range that holds an address.
+    std::optional<IpRange> Find(const Ip& ip) const;
 
     // Removes a range, all of which must be in the set. Returns the stored
     // range that held it.
@@ -527,6 +533,9 @@ class SocketAddressBlockListWrap : public BaseObject {
       int32_t family,
       // NOLINTNEXTLINE(runtime/references) This is V8 api.
       v8::FastApiCallbackOptions& options);
+  // Takes the same arguments as CheckString(), but the address can also be a
+  // SocketAddress.
+  static void Match(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetRules(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetSize(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void ReplaceRules(const v8::FunctionCallbackInfo<v8::Value>& args);

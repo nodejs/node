@@ -19,6 +19,7 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -532,6 +533,13 @@ bool SocketAddressBlockList::IpRangeSet::Contains(const Ip& ip) const {
   return it != ranges_.begin() && std::prev(it)->second >= ip;
 }
 
+std::optional<SocketAddressBlockList::IpRange>
+SocketAddressBlockList::IpRangeSet::Find(const Ip& ip) const {
+  auto it = ranges_.upper_bound(ip);
+  if (it == ranges_.begin() || (--it)->second < ip) return std::nullopt;
+  return IpRange{it->first, it->second};
+}
+
 SocketAddressBlockList::IpRange SocketAddressBlockList::IpRangeSet::Remove(
     const IpRange& range) {
   auto it = ranges_.upper_bound(range.first);
@@ -763,6 +771,36 @@ bool SocketAddressBlockList::Apply(const SocketAddress& address) {
   const Ip ip = Ip::From(address);
   RwLock::ScopedReadLock lock(mutex_);
   return rules_.addresses.contains(ip) || rules_.blocked_ranges.Contains(ip);
+}
+
+std::vector<std::string> SocketAddressBlockList::Match(
+    const SocketAddress& address) const {
+  const Ip ip = Ip::From(address);
+  std::vector<std::string> result;
+  RwLock::ScopedReadLock lock(mutex_);
+  const auto it = rules_.addresses.find(ip);
+  if (it != rules_.addresses.end()) {
+    result.push_back(AddressRule{it->first, it->second}.ToString());
+  }
+  const std::optional<IpRange> stored = rules_.blocked_ranges.Find(ip);
+  if (!stored) return result;
+
+  std::vector<Entry<SubnetRule>> subnets;
+  std::vector<Entry<RangeRule>> ranges;
+  ForEachRuleAt(ip, *stored, [&]<typename T>(const Entry<T>& entry) {
+    if constexpr (std::is_same_v<T, SubnetRule>) {
+      subnets.push_back(entry);
+    } else {
+      ranges.push_back(entry);
+    }
+  });
+  const auto list = [&]<typename T>(std::vector<Entry<T>>* entries) {
+    std::ranges::sort(*entries, std::ranges::greater(), &Entry<T>::order);
+    for (const auto& entry : *entries) result.push_back(entry.rule.ToString());
+  };
+  list(&subnets);
+  list(&ranges);
+  return result;
 }
 
 void SocketAddressBlockList::ReplaceRules(const SocketAddressBlockList& other) {
@@ -1135,6 +1173,22 @@ int32_t ResolveFamily(int32_t family, std::string_view address) {
   if (family != AF_UNSPEC) return family;
   return address.find(':') == std::string_view::npos ? AF_INET : AF_INET6;
 }
+
+// Reads an address that is a string or a SocketAddress. Returns false if it is
+// a string that is not valid.
+bool ReadAddress(Environment* env,
+                 Local<Value> value,
+                 int32_t family,
+                 SocketAddress* address) {
+  if (value->IsString()) {
+    Utf8Value host(env->isolate(), value);
+    return SocketAddress::New(
+        ResolveFamily(family, host.ToStringView()), *host, 0, address);
+  }
+  CHECK(SocketAddressBase::HasInstance(env, value));
+  *address = *BaseObject::FromJSObject<SocketAddressBase>(value)->address();
+  return true;
+}
 }  // namespace
 
 bool SocketAddressBlockListWrap::ReadRules(
@@ -1147,19 +1201,6 @@ bool SocketAddressBlockListWrap::ReadRules(
   Local<Array> elements = args[0].As<Array>();
   CHECK_EQ(elements->Length() % kElementsPerRule, 0);
   const uint32_t count = elements->Length() / kElementsPerRule;
-
-  // Returns false if the address is a string that is not valid.
-  const auto read_address =
-      [&](Local<Value> value, int32_t family, SocketAddress* address) {
-        if (value->IsString()) {
-          Utf8Value host(isolate, value);
-          return SocketAddress::New(
-              ResolveFamily(family, host.ToStringView()), *host, 0, address);
-        }
-        CHECK(SocketAddressBase::HasInstance(env, value));
-        *address = *FromJSObject<SocketAddressBase>(value)->address();
-        return true;
-      };
 
   const auto invalid = [&](uint32_t index) {
     args.GetReturnValue().Set(-1 - static_cast<int32_t>(index));
@@ -1181,7 +1222,7 @@ bool SocketAddressBlockListWrap::ReadRules(
     CHECK(element[1]->IsInt32());
     const int32_t family = element[1].As<Int32>()->Value();
     SocketAddress first;
-    if (!read_address(element[2], family, &first)) {
+    if (!ReadAddress(env, element[2], family, &first)) {
       return invalid(i);
     }
     switch (element[0].As<Uint32>()->Value()) {
@@ -1190,7 +1231,7 @@ bool SocketAddressBlockListWrap::ReadRules(
         break;
       case kRangeRule: {
         SocketAddress last;
-        if (!read_address(element[3], family, &last)) {
+        if (!ReadAddress(env, element[3], family, &last)) {
           return invalid(i);
         }
         const auto rule = SocketAddressBlockList::MakeRangeRule(first, last);
@@ -1331,6 +1372,24 @@ bool SocketAddressBlockListWrap::FastCheckString(
 CFunction SocketAddressBlockListWrap::fast_check_string_(
     CFunction::Make(&SocketAddressBlockListWrap::FastCheckString));
 
+void SocketAddressBlockListWrap::Match(
+    const FunctionCallbackInfo<Value>& args) {
+  Environment* env = Environment::GetCurrent(args);
+  SocketAddressBlockListWrap* wrap;
+  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+  CHECK(args[1]->IsInt32());
+
+  SocketAddress address;
+  std::vector<std::string> rules;
+  if (ReadAddress(env, args[0], args[1].As<Int32>()->Value(), &address)) {
+    rules = wrap->blocklist_->Match(address);
+  }
+  Local<Value> result;
+  if (ToV8Value(env->context(), rules).ToLocal(&result)) {
+    args.GetReturnValue().Set(result);
+  }
+}
+
 void SocketAddressBlockListWrap::GetRules(
     const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
@@ -1421,6 +1480,7 @@ Local<FunctionTemplate> SocketAddressBlockListWrap::GetConstructorTemplate(
                   "checkString",
                   CheckString,
                   &fast_check_string_);
+    SetProtoMethodNoSideEffect(isolate, tmpl, "match", Match);
     SetProtoMethod(isolate, tmpl, "getRules", GetRules);
     SetProtoMethodNoSideEffect(isolate, tmpl, "getSize", GetSize);
     SetProtoMethod(isolate, tmpl, "replaceRules", ReplaceRules);
