@@ -290,6 +290,16 @@ test('many pipelined heads arrive intact', async () => {
   await stop(server);
 });
 
+test('maxHeaderSize can exceed the length of a string', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end(req.headers['x-value']);
+  }), { maxHeaderSize: 2 ** 31 });
+  const text = await raw(port, 'GET / HTTP/1.1\r\nHost: x\r\nX-Value: ok\r\n' +
+                               'Connection: close\r\n\r\n');
+  assert.match(text, /\r\n\r\nok$/);
+  await stop(server);
+});
+
 test('malformed requests get the default replies', async () => {
   const { server, port } = await start(common.mustCallAtLeast((req) => {
     req.resume();
