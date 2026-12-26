@@ -45,6 +45,9 @@ vcbuild.bat pgo-use
 `pgo.py` expects the instrumented binary at `Release\node.exe` (produced by
 step 1) and writes `node.profdata` to the repo root (consumed by step 3).
 
+`pgo-generate` requires the Clang profiling runtime for the target architecture.
+`pgo-use` reads the merged profile and does not require that runtime.
+
 The script finds `llvm-profdata` in the Visual Studio LLVM toolset, then
 `PATH`. Set `LLVM_PROFDATA` to the matching tool when using a different
 Clang installation.

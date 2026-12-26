@@ -19,9 +19,14 @@ if "%2"=="arm64" (
 ) else (
     set VSWHERE_REQ=-requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64
 )
-if "%4"=="1" (
-    set VSWHERE_REQ=%VSWHERE_REQ% -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang
+:: Both Clang modes need the MSBuild toolset:
+:: 1 uses the VS-bundled compiler,
+:: 2 uses a standalone LLVM installation.
+if not "%~4"=="0" (
     set VSWHERE_REQ=%VSWHERE_REQ% -requires Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset
+)
+if "%~4"=="1" (
+    set VSWHERE_REQ=%VSWHERE_REQ% -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang
 )
 set VSWHERE_PRP=-property installationPath
 set VSWHERE_LMT=-version %1
