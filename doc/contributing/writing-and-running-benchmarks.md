@@ -15,6 +15,7 @@
   * [Filtering benchmarks](#filtering-benchmarks)
   * [Comparing Node.js versions](#comparing-nodejs-versions)
     * [Using `--analyze` (no external tools needed)](#using---analyze-no-external-tools-needed)
+    * [Tracking memory with `--memory`](#tracking-memory-with---memory)
     * [Using R scripts or node-benchmark-compare](#using-r-scripts-or-node-benchmark-compare)
   * [Comparing parameters](#comparing-parameters)
   * [Evaluating `node:bench` ports](#evaluating-nodebench-ports)
@@ -421,6 +422,8 @@ module, you can use the `--filter` option:_
   --scale    1000               rate multiplier for --analyze precision
   --max-regression  N           exit with code 1 if any significant regression
                                 exceeds N% (implies --analyze)
+  --memory                      track per-operation V8 main-isolate heap
+                                allocations (B/op) and process peak RSS
 ```
 
 #### Using `--analyze` (no external tools needed)
@@ -459,6 +462,26 @@ The `--analyze` mode uses the histogram API's `welchTest()` method to perform
 the same Welch's t-test that the R script uses. Benchmark rates are scaled to
 integers for the histogram (controlled by `--scale`, default 1000). With the
 default settings, results are identical to the R script at two decimal places.
+
+#### Tracking memory with `--memory`
+
+Pass `--memory` to `benchmark/compare.js` to compare per-operation V8
+main-isolate heap allocations (`B/op`, measured via
+`v8.getHeapStatistics().total_allocated_bytes`) alongside process peak RSS
+(`process.resourceUsage().maxRSS`):
+
+```bash
+node benchmark/compare.js --old ./node-main --new ./node-pr --analyze --memory crypto
+```
+
+In CSV output, `--memory` appends `bytes_per_op` and `max_rss_kb` columns.
+Standalone benchmark scripts also print `B/op` and `maxRSS` when run with
+`NODE_BENCHMARK_MEMORY=1`.
+
+`B/op` tracks V8 linear allocation buffer (LAB) growth in the main isolate, so
+it excludes `worker_threads`, child processes, and off-heap C++ allocations, and
+very small runs that fit within a single LAB may report `0 B/op`. Peak RSS is a
+process-lifetime high-water mark that includes startup and benchmark setup.
 
 #### Using R scripts or node-benchmark-compare
 
