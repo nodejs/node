@@ -1948,7 +1948,7 @@ static void RmSync(const FunctionCallbackInfo<Value>& args) {
             error == std::errc::operation_not_permitted);
   };
 
-  int i = 1;
+  unsigned int i = 1;
 #ifdef _WIN32
   bool cleared_readonly = false;
 #endif
@@ -1978,18 +1978,12 @@ static void RmSync(const FunctionCallbackInfo<Value>& args) {
 
     if (!error || error == std::errc::no_such_file_or_directory) {
       return;
-    } else if (!can_omit_error(error)) {
+    } else if (!can_omit_error(error) || maxRetries == 0) {
       break;
     }
 
     if (retryDelay > 0) {
-#ifdef _WIN32
-      // No conversion needed: Sleep() takes milliseconds.
-      Sleep(i * retryDelay);
-#else
-      // sleep() takes seconds, so convert the millisecond delay.
-      sleep(i * retryDelay / 1000);
-#endif
+      uv_sleep(i * retryDelay);
     }
     maxRetries--;
     i++;
