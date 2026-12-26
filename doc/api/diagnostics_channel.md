@@ -2187,43 +2187,103 @@ See [Test instrumentation and OpenTelemetry][] for details.
 added:
  - v25.9.0
  - v24.15.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68619
+    description: All events of a request now have the same message, with the new
+                 property `outcome`. The channel `'locks.request.queue'` was
+                 added. Stores that are bound to `'locks.request.start'` are now
+                 set for the request.
 -->
 
 These channels are emitted for each [`locks.request()`][] call. See
-[`worker_threads.locks`][] for details on Web Locks.
+[`worker_threads.locks`][] for details on Web Locks. No events are emitted for a
+call that is rejected because its arguments are not valid or its signal is
+already aborted.
 
-##### Event: `'locks.request.start'`
+All of the events of a request have the same message object, which can be used to
+relate them to each other. For example, this measures how long requests wait:
 
-* `name` {string} The name of the requested lock resource.
-* `mode` {string} The lock mode: `'exclusive'` or `'shared'`.
+```mjs
+import { subscribe } from 'node:diagnostics_channel';
 
-Emitted when a lock request is initiated, before the lock is granted.
+const startTimes = new WeakMap();
 
-##### Event: `'locks.request.grant'`
+subscribe('locks.request.start', (request) => {
+  startTimes.set(request, performance.now());
+});
+subscribe('locks.request.grant', (request) => {
+  const waited = performance.now() - startTimes.get(request);
+  console.log(`Waited ${waited} ms for ${request.name}`);
+});
+```
 
-* `name` {string} The name of the requested lock resource.
-* `mode` {string} The lock mode: `'exclusive'` or `'shared'`.
+```cjs
+const { subscribe } = require('node:diagnostics_channel');
 
-Emitted when a lock is successfully granted and the callback is about to run.
+const startTimes = new WeakMap();
 
-##### Event: `'locks.request.miss'`
+subscribe('locks.request.start', (request) => {
+  startTimes.set(request, performance.now());
+});
+subscribe('locks.request.grant', (request) => {
+  const waited = performance.now() - startTimes.get(request);
+  console.log(`Waited ${waited} ms for ${request.name}`);
+});
+```
 
-* `name` {string} The name of the requested lock resource.
-* `mode` {string} The lock mode: `'exclusive'` or `'shared'`.
-
-Emitted when `ifAvailable` is `true` and the lock is not immediately available,
-and the request callback is invoked with `null` instead of a `Lock` object.
-
-##### Event: `'locks.request.end'`
+The message has these properties:
 
 * `name` {string} The name of the requested lock resource.
 * `mode` {string} The lock mode: `'exclusive'` or `'shared'`.
 * `steal` {boolean} Whether the request uses steal semantics.
 * `ifAvailable` {boolean} Whether the request uses ifAvailable semantics.
-* `error` {Error|undefined} The error thrown by the callback, if any.
+* `outcome` {string|undefined} How the request ended. It is `undefined` until the
+  `'locks.request.end'` event:
+  * `'fulfilled'`: The callback has completed.
+  * `'rejected'`: The callback threw an error or returned a promise that was
+    rejected.
+  * `'aborted'`: The signal was aborted before the callback was called.
+  * `'stolen'`: Another request has stolen the lock.
+  * `'unavailable'`: The lock was not available and `ifAvailable` is `true`. The
+    callback has completed or failed.
+* `error` {any} What the promise of the request is rejected with, if it is. It is
+  `undefined` until the `'locks.request.end'` event.
 
-Emitted when a lock request has finished, whether the callback succeeded,
-threw an error, or the lock was stolen.
+A channel only gets the events of its own thread. Use [`locks.query()`][] to find
+out which thread holds a lock that a request waits for.
+
+##### Event: `'locks.request.start'`
+
+Emitted when a lock is requested. Stores that are bound to this channel with
+[`channel.bindStore(store)`][] are set for the request, including its callback
+and its other events, even if the callback is called much later.
+
+##### Event: `'locks.request.queue'`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Emitted if the lock is not available, and the request has to wait for it.
+
+##### Event: `'locks.request.grant'`
+
+Emitted when the lock is granted and the callback is about to run.
+
+##### Event: `'locks.request.miss'`
+
+Emitted when `ifAvailable` is `true` and the lock is not immediately available.
+The callback is about to be called with `null` instead of a `Lock` object.
+
+##### Event: `'locks.request.end'`
+
+Emitted when a lock request has finished. This is always the last event of a
+request.
+
+If the `outcome` is `'stolen'`, the lock is no longer held, but the callback can
+still be running. If the lock is stolen before the callback is called, there is
+no `'locks.request.grant'` event, although the callback is still called.
 
 #### Worker Thread
 
@@ -2382,6 +2442,7 @@ use the [`performance.now()`][] timeline. `started - enqueued` is queue time;
 [`handshakeTimeout`]: tls.md#tlscreateserveroptions-secureconnectionlistener
 [`keyObject.asymmetricKeyDetails`]: crypto.md#keyobjectasymmetrickeydetails
 [`keyObject.asymmetricKeyType`]: crypto.md#keyobjectasymmetrickeytype
+[`locks.query()`]: worker_threads.md#locksquery
 [`locks.request()`]: worker_threads.md#locksrequestname-options-callback
 [`net.Server.listen()`]: net.md#serverlisten
 [`performance.now()`]: perf_hooks.md#performancenow
