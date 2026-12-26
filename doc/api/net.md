@@ -283,6 +283,11 @@ added:
 added:
  - v26.8.0
  - v24.21.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Added `192.0.0.0/24`, `240.0.0.0/4`, and the IPv6 ranges
+                 that embed private IPv4 addresses.
 -->
 
 * Type: {string\[]}
@@ -303,6 +308,13 @@ The included ranges are:
 * `169.254.0.0/16` — IPv4 link-local
 * `fe80::/10` — IPv6 link-local
 * `fc00::/7` — IPv6 unique local (ULA)
+* `64:ff9b:1::/48` — RFC 8215 NAT64 prefix for local use
+* `::/96` — RFC 4291 IPv4-compatible IPv6 (deprecated)
+* The ranges in `64:ff9b::/96` (RFC 6052 NAT64) and `2002::/16` (RFC 3056 6to4)
+  that embed the private, loopback, link-local, and other special-purpose IPv4
+  ranges in this list
+* `192.0.0.0/24` — RFC 6890 IETF protocol assignments
+* `240.0.0.0/4` — RFC 1112 reserved for future use
 * `100.64.0.0/10` — RFC 6598 shared address space (CGNAT)
 * `198.18.0.0/15` — RFC 2544 benchmarking methodology
 
