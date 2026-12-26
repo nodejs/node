@@ -574,6 +574,11 @@ describe('Object Comparison Tests', () => {
           expected: { typedArray: new Uint8Array([1, 333, 2, 4]) },
         },
         {
+          description: 'throws when only the bytes of two Uint16Array objects match across elements',
+          actual: new Uint16Array([0x0102, 0x0304]),
+          expected: new Uint16Array([0x0401]),
+        },
+        {
           description: 'throws when comparing two different urls',
           actual: new URL('http://foo'),
           expected: new URL('http://bar'),
@@ -798,6 +803,11 @@ describe('Object Comparison Tests', () => {
         description: 'compares two Int16Array objects',
         actual: { typedArray: new Int16Array([1, 2, 3, 4, 5]) },
         expected: { typedArray: new Int16Array([1, 2, 3]) },
+      },
+      {
+        description: 'compares two Float64Array objects containing NaN and -0',
+        actual: new Float64Array([1, NaN, 2, -0]),
+        expected: new Float64Array([NaN, -0]),
       },
       {
         description: 'compares two DataView objects with the same buffer and different views',
