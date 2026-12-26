@@ -92,6 +92,11 @@ Two address rules, two range rules, or two subnet rules are the same rule if
 they cover the same addresses. Adding a rule that is already in the list
 replaces it, so `blockList.size` does not change.
 
+A `BlockList` can be cloned with [`structuredClone()`][] or sent to another
+thread with [`port.postMessage()`][]. The clone shares its rules with the
+original, so a change to one of them also applies to the other. Use
+[`blockList.replace()`][] to make a copy that is independent.
+
 When an address is a string, the methods of `BlockList` detect its family if no
 `type` is given. Addresses that contain a `':'` are IPv6, and all others are
 IPv4. If `type` is given, all of the addresses must be of that family. The
@@ -2930,6 +2935,7 @@ console.log('listening on', server.address().port);
 [`blockList.check()`]: #blocklistcheckaddress-type
 [`blockList.export()`]: #blocklistexport
 [`blockList.import()`]: #blocklistimportdata
+[`blockList.replace()`]: #blocklistreplaceblocklist
 [`blockList.rules`]: #blocklistrules
 [`blockList.toJSON()`]: #blocklisttojson
 [`child_process.fork()`]: child_process.md#child_processforkmodulepath-args-options
@@ -2950,6 +2956,7 @@ console.log('listening on', server.address().port);
 [`net.getDefaultAutoSelectFamilyAttemptTimeout()`]: #netgetdefaultautoselectfamilyattempttimeout
 [`netPromises.listen()`]: #netpromiseslistenoptions
 [`new net.Socket(options)`]: #new-netsocketoptions
+[`port.postMessage()`]: worker_threads.md#portpostmessagevalue-transferlist
 [`readable.setEncoding()`]: stream.md#readablesetencodingencoding
 [`server.address()`]: #serveraddress
 [`server.close()`]: #serverclosecallback
@@ -2980,6 +2987,7 @@ console.log('listening on', server.address().port);
 [`socket.setTimeout()`]: #socketsettimeouttimeout-callback
 [`socket.setTimeout(timeout)`]: #socketsettimeouttimeout-callback
 [`stream.getDefaultHighWaterMark()`]: stream.md#streamgetdefaulthighwatermarkobjectmode
+[`structuredClone()`]: globals.md#structuredclonevalue-options
 [`subprocess.send()`]: child_process.md#subprocesssendmessage-sendhandle-options-callback
 [`worker_threads`]: worker_threads.md
 [`writable.destroy()`]: stream.md#writabledestroyerror
