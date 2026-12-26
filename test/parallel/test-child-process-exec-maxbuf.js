@@ -44,6 +44,31 @@ const execNode = (args, optionsOrCallback, callback) => {
   }));
 }
 
+// Explicit undefined/null maxBuffer should fall back to the default (1024 * 1024).
+for (const maxBuffer of [undefined, null]) {
+  execNode(
+    `-e "console.log('a'.repeat(1024 * 1024))"`,
+    { maxBuffer },
+    common.mustCall((err, stdout, stderr) => {
+      runChecks(
+        err,
+        { stdout, stderr },
+        'stdout',
+        'a'.repeat(1024 * 1024)
+      );
+    })
+  );
+
+  execNode(
+    `-e "console.log('a'.repeat(1024 * 1024 - 1))"`,
+    { maxBuffer },
+    common.mustSucceed((stdout, stderr) => {
+      assert.strictEqual(stdout.trim(), 'a'.repeat(1024 * 1024 - 1));
+      assert.strictEqual(stderr, '');
+    })
+  );
+}
+
 {
   const options = { maxBuffer: Infinity };
 
