@@ -14,6 +14,7 @@ const fs = require('fs');
 tmpdir.refresh();
 const blobPath = tmpdir.resolve('snapshot.blob');
 const entry = fixtures.path('snapshot', 'console.js');
+const expectedTypes = Object.keys(console).map((key) => [key, typeof console[key]]);
 
 {
   const child = spawnSync(process.execPath, [
@@ -30,10 +31,10 @@ const entry = fixtures.path('snapshot', 'console.js');
     console.log(child.stderr.toString());
     assert.strictEqual(child.status, 0);
   }
-  // console.createTask is not available during snapshot buildling.
+  // console.createTask is unavailable when Node.js builds the snapshot.
   assert.deepStrictEqual(
-    Object.keys(console).filter((key) => key !== 'createTask'),
-    JSON.parse(stdout));
+    JSON.parse(stdout),
+    expectedTypes.filter(([key]) => key !== 'createTask'));
   const stats = fs.statSync(tmpdir.resolve('snapshot.blob'));
   assert(stats.isFile());
 }
@@ -55,6 +56,6 @@ const entry = fixtures.path('snapshot', 'console.js');
     console.log(child.stderr.toString());
     assert.strictEqual(child.status, 0);
   }
-  assert.deepStrictEqual(Object.keys(console), JSON.parse(stdout));
+  assert.deepStrictEqual(JSON.parse(stdout), expectedTypes);
   assert.strictEqual(child.status, 0);
 }
