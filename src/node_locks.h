@@ -218,7 +218,12 @@ class LockManager final {
   static LockManager current_;
 
   mutable Mutex mutex_;
-  std::unordered_map<std::u16string, Resource> resources_;
+  // Names can come from users of an application, who must not be able to choose
+  // ones that collide.
+  struct NameHash {
+    size_t operator()(const std::u16string& name) const;
+  };
+  std::unordered_map<std::u16string, Resource, NameHash> resources_;
   uint64_t next_order_ = 0;
   // All entries for a given Environment* are purged in CleanupEnvironment().
   std::unordered_map<Environment*, Client> clients_;
