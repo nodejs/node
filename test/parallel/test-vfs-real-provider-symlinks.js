@@ -140,6 +140,71 @@ const myVfs = vfs.create(new vfs.RealFSProvider(root));
     assert.strictEqual(fs.existsSync(path.join(outsideDir, 'pwned.txt')), false);
   }
 
+  // Removing or renaming a symlink acts on the link, not on its target.
+  {
+    const dir = path.join(root, 'no-follow');
+    const target = path.join(dir, 'target.txt');
+    const link = path.join(dir, 'link');
+    const moved = path.join(dir, 'moved');
+    fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+    fs.writeFileSync(target, 'keep');
+
+    const assertTargetKept = () => {
+      assert.strictEqual(fs.readFileSync(target, 'utf8'), 'keep');
+    };
+    const assertGone = (p) => {
+      assert.throws(() => fs.lstatSync(p), { code: 'ENOENT' });
+    };
+
+    for (const remove of [
+      (p) => myVfs.unlinkSync(p),
+      (p) => myVfs.rmSync(p),
+      (p) => myVfs.promises.unlink(p),
+      (p) => myVfs.promises.rm(p),
+    ]) {
+      fs.symlinkSync('target.txt', link);
+      await remove('/no-follow/link');
+      assertGone(link);
+      assertTargetKept();
+    }
+
+    // Recursive removal of a directory must not reach through a link in it.
+    fs.symlinkSync('../target.txt', path.join(dir, 'sub', 'link'));
+    myVfs.rmSync('/no-follow/sub', { recursive: true });
+    assertGone(path.join(dir, 'sub'));
+    assertTargetKept();
+
+    for (const rename of [
+      (from, to) => myVfs.renameSync(from, to),
+      (from, to) => myVfs.promises.rename(from, to),
+    ]) {
+      // Renaming a link moves the link.
+      fs.symlinkSync('target.txt', link);
+      await rename('/no-follow/link', '/no-follow/moved');
+      assertGone(link);
+      assert.strictEqual(fs.readlinkSync(moved), 'target.txt');
+      assertTargetKept();
+      fs.unlinkSync(moved);
+
+      // Renaming onto a link replaces the link.
+      fs.symlinkSync('target.txt', link);
+      fs.writeFileSync(moved, 'new');
+      await rename('/no-follow/moved', '/no-follow/link');
+      assert.strictEqual(fs.lstatSync(link).isSymbolicLink(), false);
+      assert.strictEqual(fs.readFileSync(link, 'utf8'), 'new');
+      assertTargetKept();
+      fs.unlinkSync(link);
+    }
+
+    // rmdir() on a link to a directory must not remove the directory.
+    const empty = path.join(dir, 'empty');
+    fs.mkdirSync(empty);
+    fs.symlinkSync('empty', link, 'dir');
+    assert.throws(() => myVfs.rmdirSync('/no-follow/link'), Error);
+    await assert.rejects(myVfs.promises.rmdir('/no-follow/link'), Error);
+    assert.strictEqual(fs.statSync(empty).isDirectory(), true);
+  }
+
   // Realpath on root and on a subdir
   {
     fs.mkdirSync(path.join(root, 'sub2'), { recursive: true });
