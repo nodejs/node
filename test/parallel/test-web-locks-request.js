@@ -47,3 +47,14 @@ test('checks the options before the signal', async () => {
   await assert.rejects(locks.request('name', { signal }, callback),
                        { name: 'AbortError' });
 });
+
+test('does not replace an error of the callback', async () => {
+  const error = new Error('LOCK_STOLEN');
+  await assert.rejects(locks.request('error', () => { throw error; }), error);
+  await assert.rejects(locks.request('error', async () => { throw error; }), error);
+
+  const stolen = assert.rejects(
+    locks.request('error', () => new Promise(() => {})), { name: 'AbortError' });
+  await locks.request('error', { steal: true }, common.mustCall());
+  await stolen;
+});

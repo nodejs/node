@@ -163,10 +163,11 @@ void LockManager::UpdateResource(const std::u16string& name,
 
 bool LockManager::RejectStolenLocks(Environment* env, const LockList& locks) {
   if (locks.empty()) return true;
-  Local<Value> error =
-      Exception::Error(FIXED_ONE_BYTE_STRING(env->isolate(), "LOCK_STOLEN"));
+  // JavaScript replaces this with an AbortError. Errors that the user callback
+  // throws cannot be mistaken for it.
+  Local<Value> reason = env->lock_stolen_symbol();
   for (const auto& lock : locks) {
-    if (lock->released_promise()->Reject(env->context(), error).IsNothing()) {
+    if (lock->released_promise()->Reject(env->context(), reason).IsNothing()) {
       return false;
     }
   }
@@ -588,9 +589,6 @@ void CreatePerIsolateProperties(IsolateData* isolate_data,
               read_only);
   target->Set(FIXED_ONE_BYTE_STRING(isolate, "LOCK_MODE_EXCLUSIVE"),
               isolate_data->exclusive_string(),
-              read_only);
-  target->Set(FIXED_ONE_BYTE_STRING(isolate, "LOCK_STOLEN_ERROR"),
-              FIXED_ONE_BYTE_STRING(isolate, "LOCK_STOLEN"),
               read_only);
 }
 

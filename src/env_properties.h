@@ -52,6 +52,7 @@
   V(ffi_sb_return_symbol, "ffi_sb_return_symbol")                              \
   V(constructor_key_symbol, "constructor_key_symbol")                          \
   V(handle_onclose_symbol, "handle_onclose")                                   \
+  V(lock_stolen_symbol, "lock_stolen_symbol")                                  \
   V(no_message_symbol, "no_message_symbol")                                    \
   V(messaging_deserialize_symbol, "messaging_deserialize_symbol")              \
   V(imported_cjs_symbol, "imported_cjs_symbol")                                \
