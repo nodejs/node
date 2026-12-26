@@ -3,10 +3,10 @@
 
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
-#include <deque>
+#include <list>
+#include <memory>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 
 #include "base_object.h"
 #include "env.h"
@@ -15,16 +15,27 @@
 
 namespace node::worker::locks {
 
+class LockManager;
+
+// A request for a lock, and the lock itself once the request is granted.
+//
+// The promises and the callback belong to the thread of the Environment. Other
+// threads can grant or steal the lock, but they must not use the V8 handles, or
+// delete the object.
 class Lock final : public MemoryRetainer {
  public:
   enum class Mode { Shared, Exclusive };
+  // What happens if the lock is not available immediately.
+  enum class Policy { Wait, IfAvailable, Steal };
 
   Lock(Environment* env,
-       const std::u16string& name,
+       std::u16string name,
        Mode mode,
-       const std::string& client_id,
+       std::string client_id,
+       Policy policy,
        v8::Local<v8::Promise::Resolver> waiting,
-       v8::Local<v8::Promise::Resolver> released);
+       v8::Local<v8::Promise::Resolver> released,
+       v8::Local<v8::Function> callback);
   ~Lock() = default;
 
   Lock(const Lock&) = delete;
@@ -36,13 +47,9 @@ class Lock final : public MemoryRetainer {
   Mode mode() const { return mode_; }
   // Client identifier string.
   const std::string& client_id() const { return client_id_; }
-  // Environment that owns this lock.
+  Policy policy() const { return policy_; }
+  // Environment that requested this lock.
   Environment* env() const { return env_; }
-
-  // Returns true if this lock was stolen by another request.
-  bool is_stolen() const { return stolen_; }
-  // Marks this lock as stolen.
-  void mark_stolen() { stolen_ = true; }
 
   // Promise that resolves when the user callback completes.
   v8::Local<v8::Promise::Resolver> waiting_promise() {
@@ -52,19 +59,52 @@ class Lock final : public MemoryRetainer {
   v8::Local<v8::Promise::Resolver> released_promise() {
     return released_promise_.Get(env_->isolate());
   }
+  // Returns the user callback, which is only called once.
+  v8::Local<v8::Function> TakeCallback() {
+    v8::Local<v8::Function> callback = callback_.Get(env_->isolate());
+    callback_.Reset();
+    return callback;
+  }
 
   void MemoryInfo(node::MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(Lock)
   SET_SELF_SIZE(Lock)
 
  private:
-  Environment* env_;
-  std::u16string name_;
-  Mode mode_;
-  std::string client_id_;
-  bool stolen_ = false;
+  friend class LockManager;
+
+  // The LockManager moves a lock through these states.
+  enum class State {
+    // Waits in the queue of the resource.
+    Pending,
+    // One of the locks that are held for the resource.
+    Held,
+    // Was held, but another request has stolen it.
+    Stolen,
+    // Was released, canceled, or not available for an ifAvailable request.
+    Done,
+  };
+
+  Environment* const env_;
+  const std::u16string name_;
+  const Mode mode_;
+  const std::string client_id_;
+  const Policy policy_;
   v8::Global<v8::Promise::Resolver> waiting_promise_;
   v8::Global<v8::Promise::Resolver> released_promise_;
+  v8::Global<v8::Function> callback_;
+
+  // These are protected by the mutex of the LockManager.
+  State state_ = State::Pending;
+  // False for an ifAvailable request if the lock was not available.
+  bool was_granted_ = false;
+  bool callback_called_ = false;
+  // The number that JavaScript cancels the request with, or 0.
+  int64_t cancel_id_ = 0;
+  // The position in a list of the Resource, while pending or held.
+  std::list<Lock*>::iterator resource_position_;
+  // The position in a list of the Client.
+  std::list<std::shared_ptr<Lock>>::iterator client_position_;
 };
 
 class LockHolder final : public BaseObject {
@@ -97,86 +137,94 @@ class LockHolder final : public BaseObject {
   std::shared_ptr<Lock> lock_;
 };
 
-class LockRequest final {
- public:
-  LockRequest(Environment* env,
-              v8::Local<v8::Promise::Resolver> waiting,
-              v8::Local<v8::Promise::Resolver> released,
-              v8::Local<v8::Function> callback,
-              const std::u16string& name,
-              Lock::Mode mode,
-              std::string client_id,
-              bool steal,
-              bool if_available);
-  ~LockRequest() = default;
-
-  LockRequest(const LockRequest&) = delete;
-  LockRequest& operator=(const LockRequest&) = delete;
-
-  const std::u16string& name() const { return name_; }
-  Lock::Mode mode() const { return mode_; }
-  const std::string& client_id() const { return client_id_; }
-  bool steal() const { return steal_; }
-  // Returns true if this is an ifAvailable request.
-  bool if_available() const { return if_available_; }
-  Environment* env() const { return env_; }
-
-  v8::Local<v8::Promise::Resolver> waiting_promise() {
-    return waiting_promise_.Get(env_->isolate());
-  }
-  v8::Local<v8::Promise::Resolver> released_promise() {
-    return released_promise_.Get(env_->isolate());
-  }
-  v8::Local<v8::Function> callback() { return callback_.Get(env_->isolate()); }
-
- private:
-  Environment* env_;
-  std::u16string name_;
-  Lock::Mode mode_;
-  std::string client_id_;
-  bool steal_;
-  bool if_available_;
-  v8::Global<v8::Promise::Resolver> waiting_promise_;
-  v8::Global<v8::Promise::Resolver> released_promise_;
-  v8::Global<v8::Function> callback_;
-};
-
+// Implements https://w3c.github.io/web-locks/ for all of the threads of the
+// process.
+//
+// Each resource has a queue of its own, and requests are only granted from the
+// front of it. This happens as soon as a change makes it possible, on the
+// thread that makes the change. A lock that is granted is then put in the list
+// of ready locks of the thread that requested it, which calls the callback.
 class LockManager final {
  public:
   static void Request(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Cancel(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Query(const v8::FunctionCallbackInfo<v8::Value>& args);
 
-  void ProcessQueue(Environment* env);
+  // Calls the callbacks of the locks of the Environment that are ready.
+  void ProcessReadyLocks(Environment* env);
   void CleanupEnvironment(Environment* env);
 
   static void OnEnvironmentCleanup(void* arg);
   static LockManager* GetCurrent() { return &current_; }
-  void ReleaseLockAndProcessQueue(Environment* env,
-                                  std::shared_ptr<Lock> lock,
-                                  v8::Local<v8::Value> result,
-                                  bool was_rejected = false);
+
+  enum class Outcome { Fulfilled, Rejected };
+  // Releases the lock and settles the promise that request() returned. Does
+  // nothing if the lock was stolen, because the promise is then rejected with
+  // an error for that. Returns false if that is not possible because the
+  // execution of JavaScript is terminating.
+  bool Settle(Lock* lock, Outcome outcome, v8::Local<v8::Value> value);
 
  private:
+  using LockList = std::list<std::shared_ptr<Lock>>;
+
+  // The locks with the same name. Only exists while there are any.
+  struct Resource {
+    // These all have the same mode, and there is only one if it is exclusive.
+    std::list<Lock*> held;
+    // The oldest is at the front. It is never one that could be granted.
+    std::list<Lock*> pending;
+  };
+
+  // The locks of an Environment. They are always in one of the lists, from the
+  // request until the lock is released or its promise is settled.
+  struct Client {
+    LockList pending;
+    // Granted, or not available for ifAvailable, but the callback has not been
+    // called yet.
+    LockList ready;
+    // The callback was called, and its promise is not settled yet.
+    LockList active;
+    // Stolen after the callback was called. The promise must be rejected.
+    LockList stolen;
+    // The pending and ready locks that can be canceled.
+    std::unordered_map<int64_t, Lock*> cancelable;
+    // Whether ProcessReadyLocks() is going to be called for other threads.
+    bool wakeup_queued = false;
+  };
+
   LockManager() = default;
   ~LockManager() = default;
 
   LockManager(const LockManager&) = delete;
   LockManager& operator=(const LockManager&) = delete;
 
-  bool IsGrantable(const LockRequest* req) const;
-  bool CleanupStolenLocks(Environment* env);
-  void ReleaseLock(Lock* lock);
-  void WakeEnvironment(Environment* env);
+  // Calls the callback of one lock. Returns false if no other callbacks can be
+  // called now.
+  bool RunCallback(Environment* env, const std::shared_ptr<Lock>& lock);
+  bool RejectStolenLocks(Environment* env, const LockList& locks);
+
+  // The caller must hold the mutex for all of these. They wake the threads that
+  // have something to do as a result, other than the current one.
+  static bool IsAvailable(const Resource& resource, Lock::Mode mode);
+  void Grant(Resource* resource, Lock* lock, Environment* current_env);
+  void Steal(Resource* resource, Environment* current_env);
+  // Grants all of the requests that can be, and deletes the resource if there
+  // is nothing left of it.
+  void UpdateResource(const std::u16string& name, Environment* current_env);
+  // Takes a lock that is pending or held out of the resource.
+  void Detach(Lock* lock);
+  // Does nothing if the lock is not held. The callback must have been called.
+  void Release(Lock* lock);
+  // Moves a lock from one list of its client to the end of another.
+  static void Move(Lock* lock, LockList* from, LockList* to);
+  void WakeEnvironment(Environment* env, Client* client);
 
   static LockManager current_;
 
   mutable Mutex mutex_;
+  std::unordered_map<std::u16string, Resource> resources_;
   // All entries for a given Environment* are purged in CleanupEnvironment().
-  std::unordered_map<std::u16string, std::deque<std::shared_ptr<Lock>>>
-      held_locks_;
-  std::deque<std::unique_ptr<LockRequest>> pending_queue_;
-  std::unordered_set<Environment*> registered_envs_;
+  std::unordered_map<Environment*, Client> clients_;
 };
 
 }  // namespace node::worker::locks
