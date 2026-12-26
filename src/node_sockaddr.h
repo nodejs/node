@@ -446,16 +446,15 @@ class SocketAddressBlockListWrap : public BaseObject {
       Environment* env, std::shared_ptr<SocketAddressBlockList> blocklist);
 
   static void New(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void AddAddress(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void AddAddresses(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void AddRange(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void AddSubnet(const v8::FunctionCallbackInfo<v8::Value>& args);
   // Adds an array of rules, or none of them if any is not valid. Each rule
-  // takes up three elements of the array:
+  // takes up four elements of the array:
   //   1. The RuleType.
-  //   2. A SocketAddress: the address, network, or start of the range.
-  //   3. The end of the range as a SocketAddress, the prefix as an int32, or
-  //      undefined for an address.
+  //   2. The family of the addresses that are strings.
+  //   3. The address, network, or start of the range.
+  //   4. The end of the range, the prefix as an int32, or undefined for an
+  //      address.
+  // An address is a string or a SocketAddress. Strings are much faster to add
+  // than to first create a SocketAddress for each.
   // Returns the index of the first rule that is not valid, or -1.
   static void AddRules(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void RemoveAddress(const v8::FunctionCallbackInfo<v8::Value>& args);

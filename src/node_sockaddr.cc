@@ -775,92 +775,6 @@ void SocketAddressBlockListWrap::New(const FunctionCallbackInfo<Value>& args) {
   new SocketAddressBlockListWrap(env, args.This());
 }
 
-void SocketAddressBlockListWrap::AddAddress(
-    const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);
-  SocketAddressBlockListWrap* wrap;
-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
-
-  CHECK(SocketAddressBase::HasInstance(env, args[0]));
-  SocketAddressBase* addr;
-  ASSIGN_OR_RETURN_UNWRAP(&addr, args[0]);
-
-  wrap->blocklist_->AddSocketAddress(*addr->address());
-
-  args.GetReturnValue().Set(true);
-}
-
-void SocketAddressBlockListWrap::AddAddresses(
-    const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);
-  SocketAddressBlockListWrap* wrap;
-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
-
-  CHECK(args[0]->IsArray());
-  Local<Array> arr = args[0].As<Array>();
-  uint32_t len = arr->Length();
-
-  std::vector<SocketAddress> addresses;
-  addresses.reserve(len);
-
-  for (uint32_t i = 0; i < len; i++) {
-    Local<Value> item;
-    if (!arr->Get(env->context(), i).ToLocal(&item)) return;
-    CHECK(SocketAddressBase::HasInstance(env, item));
-    SocketAddressBase* addr;
-    ASSIGN_OR_RETURN_UNWRAP(&addr, item.As<Object>());
-    addresses.push_back(*addr->address());
-  }
-
-  wrap->blocklist_->AddSocketAddresses(addresses.data(), addresses.size());
-  args.GetReturnValue().Set(true);
-}
-
-void SocketAddressBlockListWrap::AddRange(
-    const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);
-  SocketAddressBlockListWrap* wrap;
-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
-
-  CHECK(SocketAddressBase::HasInstance(env, args[0]));
-  CHECK(SocketAddressBase::HasInstance(env, args[1]));
-
-  SocketAddressBase* start_addr;
-  SocketAddressBase* end_addr;
-  ASSIGN_OR_RETURN_UNWRAP(&start_addr, args[0]);
-  ASSIGN_OR_RETURN_UNWRAP(&end_addr, args[1]);
-
-  // Returns false if the starting address comes after the end address.
-  args.GetReturnValue().Set(wrap->blocklist_->AddSocketAddressRange(
-      *start_addr->address(), *end_addr->address()));
-}
-
-void SocketAddressBlockListWrap::AddSubnet(
-    const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);
-  SocketAddressBlockListWrap* wrap;
-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
-
-  CHECK(SocketAddressBase::HasInstance(env, args[0]));
-  CHECK(args[1]->IsInt32());
-
-  SocketAddressBase* addr;
-  ASSIGN_OR_RETURN_UNWRAP(&addr, args[0]);
-
-  int32_t prefix;
-  if (!args[1]->Int32Value(env->context()).To(&prefix)) {
-    return;
-  }
-
-  CHECK_IMPLIES(addr->address()->family() == AF_INET, prefix <= 32);
-  CHECK_IMPLIES(addr->address()->family() == AF_INET6, prefix <= 128);
-  CHECK_GE(prefix, 0);
-
-  wrap->blocklist_->AddSocketAddressMask(*addr->address(), prefix);
-
-  args.GetReturnValue().Set(true);
-}
-
 void SocketAddressBlockListWrap::AddRules(
     const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
@@ -868,16 +782,23 @@ void SocketAddressBlockListWrap::AddRules(
   SocketAddressBlockListWrap* wrap;
   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
 
-  constexpr uint32_t kElementsPerRule = 3;
+  constexpr uint32_t kElementsPerRule = 4;
   CHECK(args[0]->IsArray());
   Local<Array> elements = args[0].As<Array>();
   CHECK_EQ(elements->Length() % kElementsPerRule, 0);
   const uint32_t count = elements->Length() / kElementsPerRule;
 
-  const auto unwrap_address = [&](Local<Value> value) -> const SocketAddress& {
-    CHECK(SocketAddressBase::HasInstance(env, value));
-    return *FromJSObject<SocketAddressBase>(value)->address();
-  };
+  // Returns false if the address is a string that is not valid.
+  const auto read_address =
+      [&](Local<Value> value, int32_t family, SocketAddress* address) {
+        if (value->IsString()) {
+          Utf8Value host(isolate, value);
+          return SocketAddress::New(family, *host, 0, address);
+        }
+        CHECK(SocketAddressBase::HasInstance(env, value));
+        *address = *FromJSObject<SocketAddressBase>(value)->address();
+        return true;
+      };
 
   std::vector<SocketAddressBlockList::Rule> rules;
   rules.reserve(count);
@@ -892,21 +813,29 @@ void SocketAddressBlockListWrap::AddRules(
     }
 
     CHECK(element[0]->IsUint32());
-    const SocketAddress& first = unwrap_address(element[1]);
+    CHECK(element[1]->IsInt32());
+    const int32_t family = element[1].As<Int32>()->Value();
+    SocketAddress first;
+    if (!read_address(element[2], family, &first)) {
+      return args.GetReturnValue().Set(i);
+    }
     switch (element[0].As<Uint32>()->Value()) {
       case kAddressRule:
         rules.emplace_back(SocketAddressBlockList::MakeAddressRule(first));
         break;
       case kRangeRule: {
-        const auto rule = SocketAddressBlockList::MakeRangeRule(
-            first, unwrap_address(element[2]));
+        SocketAddress last;
+        if (!read_address(element[3], family, &last)) {
+          return args.GetReturnValue().Set(i);
+        }
+        const auto rule = SocketAddressBlockList::MakeRangeRule(first, last);
         if (!rule) return args.GetReturnValue().Set(i);
         rules.emplace_back(*rule);
         break;
       }
       case kSubnetRule: {
-        CHECK(element[2]->IsInt32());
-        const int prefix = element[2].As<Int32>()->Value();
+        CHECK(element[3]->IsInt32());
+        const int prefix = element[3].As<Int32>()->Value();
         CHECK_GE(prefix, 0);
         CHECK_LE(prefix, first.family() == AF_INET ? 32 : 128);
         rules.emplace_back(
@@ -1112,10 +1041,6 @@ Local<FunctionTemplate> SocketAddressBlockListWrap::GetConstructorTemplate(
     tmpl = NewFunctionTemplate(isolate, SocketAddressBlockListWrap::New);
     tmpl->SetClassName(FIXED_ONE_BYTE_STRING(env->isolate(), "BlockList"));
     tmpl->InstanceTemplate()->SetInternalFieldCount(kInternalFieldCount);
-    SetProtoMethod(isolate, tmpl, "addAddress", AddAddress);
-    SetProtoMethod(isolate, tmpl, "addAddresses", AddAddresses);
-    SetProtoMethod(isolate, tmpl, "addRange", AddRange);
-    SetProtoMethod(isolate, tmpl, "addSubnet", AddSubnet);
     SetProtoMethod(isolate, tmpl, "addRules", AddRules);
     SetProtoMethod(isolate, tmpl, "removeAddress", RemoveAddress);
     SetProtoMethod(isolate, tmpl, "removeRange", RemoveRange);
