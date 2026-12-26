@@ -167,7 +167,37 @@ class FSPermission final : public PermissionBase {
         if (children.empty()) {
           return true;
         }
-        return is_leaf;
+        if (is_leaf) {
+          return true;
+        }
+        return false;
+      }
+
+      // Whether, below this node, a wildcard grant is reachable through a
+      // path consisting only of path separators and the final wildcard.
+      // Splits inside a `<dir>/*` grant can leave the wildcard several
+      // separator-only levels below the directory node.
+      bool HasWildcardSuffixBelow() const {
+        for (const auto& [c, child] : children) {
+          bool only_separators = !child->prefix.empty();
+          size_t wildcard_count = 0;
+          for (char ch : child->prefix) {
+            if (ch == '*') {
+              wildcard_count++;
+            } else if (ch != node::kPathSeparator) {
+              only_separators = false;
+            }
+          }
+          if (wildcard_count == 1 && only_separators &&
+              child->wildcard_child != nullptr) {
+            return true;
+          }
+          if (wildcard_count == 0 && only_separators &&
+              child->HasWildcardSuffixBelow()) {
+            return true;
+          }
+        }
+        return false;
       }
     };
 
