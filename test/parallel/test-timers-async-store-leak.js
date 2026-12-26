@@ -124,3 +124,29 @@ function assertNoStore(resource) {
     assert.strictEqual(weakStore.deref(), undefined);
   }));
 }
+
+// Test that disable() clears vacated inline slot values so they can be GC'd
+// while other stores on the same frame remain active.
+{
+  const stores = [
+    new AsyncLocalStorage(),
+    new AsyncLocalStorage(),
+    new AsyncLocalStorage(),
+  ];
+  const weakRefs = [];
+  for (let i = 0; i < stores.length; i++) {
+    let val = { slot: i };
+    weakRefs.push(new WeakRef(val));
+    stores[i].enterWith(val);
+    val = null;
+  }
+  stores[0].disable();
+  setImmediate(common.mustCall(() => {
+    global.gc();
+    assert.strictEqual(weakRefs[0].deref(), undefined);
+    assert.deepStrictEqual(stores[1].getStore(), { slot: 1 });
+    assert.deepStrictEqual(stores[2].getStore(), { slot: 2 });
+    stores[1].disable();
+    stores[2].disable();
+  }));
+}
