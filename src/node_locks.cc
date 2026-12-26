@@ -24,6 +24,7 @@ using v8::Isolate;
 using v8::Local;
 using v8::LocalVector;
 using v8::MaybeLocal;
+using v8::Number;
 using v8::Object;
 using v8::ObjectTemplate;
 using v8::Promise;
@@ -40,41 +41,28 @@ static bool RejectBoth(Local<Context> ctx,
 }
 
 Lock::Lock(Environment* env,
-           const std::u16string& name,
+           std::u16string name,
            Mode mode,
-           const std::string& client_id,
+           std::string client_id,
+           Policy policy,
            Local<Promise::Resolver> waiting,
-           Local<Promise::Resolver> released)
-    : env_(env), name_(name), mode_(mode), client_id_(client_id) {
-  waiting_promise_.Reset(env_->isolate(), waiting);
-  released_promise_.Reset(env_->isolate(), released);
-}
+           Local<Promise::Resolver> released,
+           Local<Function> callback)
+    : env_(env),
+      name_(std::move(name)),
+      mode_(mode),
+      client_id_(std::move(client_id)),
+      policy_(policy),
+      waiting_promise_(env->isolate(), waiting),
+      released_promise_(env->isolate(), released),
+      callback_(env->isolate(), callback) {}
 
 void Lock::MemoryInfo(node::MemoryTracker* tracker) const {
-  tracker->TrackFieldWithSize("name", name_.size());
+  tracker->TrackFieldWithSize("name", name_.size() * sizeof(char16_t));
   tracker->TrackField("client_id", client_id_);
   tracker->TrackField("waiting_promise", waiting_promise_);
   tracker->TrackField("released_promise", released_promise_);
-}
-
-LockRequest::LockRequest(Environment* env,
-                         Local<Promise::Resolver> waiting,
-                         Local<Promise::Resolver> released,
-                         Local<Function> callback,
-                         const std::u16string& name,
-                         Lock::Mode mode,
-                         std::string client_id,
-                         bool steal,
-                         bool if_available)
-    : env_(env),
-      name_(name),
-      mode_(mode),
-      client_id_(std::move(client_id)),
-      steal_(steal),
-      if_available_(if_available) {
-  waiting_promise_.Reset(env_->isolate(), waiting);
-  released_promise_.Reset(env_->isolate(), released);
-  callback_.Reset(env_->isolate(), callback);
+  tracker->TrackField("callback", callback_);
 }
 
 Local<DictionaryTemplate> GetLockInfoTemplate(Environment* env) {
@@ -91,466 +79,251 @@ Local<DictionaryTemplate> GetLockInfoTemplate(Environment* env) {
   return tmpl;
 }
 
-// The request here can be either a Lock or a LockRequest.
 static MaybeLocal<Object> CreateLockInfoObject(Environment* env,
-                                               const auto& request) {
+                                               const Lock& lock) {
   auto tmpl = GetLockInfoTemplate(env);
   MaybeLocal<Value> values[] = {
-      ToV8Value(env->context(), request.name()),
-      request.mode() == Lock::Mode::Exclusive ? env->exclusive_string()
-                                              : env->shared_string(),
-      ToV8Value(env->context(), request.client_id()),
+      ToV8Value(env->context(), lock.name()),
+      lock.mode() == Lock::Mode::Exclusive ? env->exclusive_string()
+                                           : env->shared_string(),
+      ToV8Value(env->context(), lock.client_id()),
   };
 
   return NewDictionaryInstance(env->context(), tmpl, values);
 }
 
-bool LockManager::IsGrantable(const LockRequest* request) const {
-  // Steal requests bypass all normal granting rules
-  if (request->steal()) return true;
+// Called when the promise that the user callback returned settles.
+static void OnCallbackSettled(const FunctionCallbackInfo<Value>& info,
+                              LockManager::Outcome outcome) {
+  HandleScope handle_scope(info.GetIsolate());
+  Environment* env = Environment::GetCurrent(info);
+  std::shared_ptr<Lock> lock =
+      BaseObject::FromJSObject<LockHolder>(info.DataV2().As<Value>())->lock();
 
-  auto held_locks_iter = held_locks_.find(request->name());
-  // No existing locks for this resource name
-  if (held_locks_iter == held_locks_.end()) return true;
-
-  // Exclusive requests cannot coexist with any existing locks
-  if (request->mode() == Lock::Mode::Exclusive) return false;
-
-  // For shared requests, check if any existing lock is exclusive
-  for (const auto& existing_lock : held_locks_iter->second) {
-    if (existing_lock->mode() == Lock::Mode::Exclusive) return false;
+  LockManager* manager = LockManager::GetCurrent();
+  if (manager->Settle(lock.get(), outcome, info[0])) {
+    manager->ProcessReadyLocks(env);
   }
-  // All existing locks are shared, so this shared request can be granted
-  return true;
 }
 
-// Called when the user callback promise fulfills
-static void OnLockCallbackFulfilled(const FunctionCallbackInfo<Value>& info) {
-  HandleScope handle_scope(info.GetIsolate());
-  Environment* env = Environment::GetCurrent(info);
-
-  BaseObjectPtr<LockHolder> lock_holder{
-      BaseObject::FromJSObject<LockHolder>(info.DataV2().As<Value>())};
-  std::shared_ptr<Lock> lock = lock_holder->lock();
-
-  // Release the lock and continue processing the queue.
-  LockManager::GetCurrent()->ReleaseLockAndProcessQueue(
-      env, lock, info[0], false);
+static void OnCallbackFulfilled(const FunctionCallbackInfo<Value>& info) {
+  OnCallbackSettled(info, LockManager::Outcome::Fulfilled);
 }
 
-// Called when the user callback promise rejects
-static void OnLockCallbackRejected(const FunctionCallbackInfo<Value>& info) {
-  HandleScope handle_scope(info.GetIsolate());
-  Environment* env = Environment::GetCurrent(info);
-
-  BaseObjectPtr<LockHolder> lock_holder{
-      BaseObject::FromJSObject<LockHolder>(info.DataV2().As<Value>())};
-  std::shared_ptr<Lock> lock = lock_holder->lock();
-
-  LockManager::GetCurrent()->ReleaseLockAndProcessQueue(
-      env, lock, info[0], true);
+static void OnCallbackRejected(const FunctionCallbackInfo<Value>& info) {
+  OnCallbackSettled(info, LockManager::Outcome::Rejected);
 }
 
-// Called when the promise returned from the user's callback resolves
-static void OnIfAvailableFulfill(const FunctionCallbackInfo<Value>& info) {
-  HandleScope handle_scope(info.GetIsolate());
-  USE(info.DataV2().As<Value>().As<Promise::Resolver>()->Resolve(
-      info.GetIsolate()->GetCurrentContext(), info[0]));
+bool LockManager::IsAvailable(const Resource& resource, Lock::Mode mode) {
+  if (resource.held.empty()) return true;
+  return mode == Lock::Mode::Shared &&
+         resource.held.front()->mode() == Lock::Mode::Shared;
 }
 
-// Called when the promise returned from the user's callback rejects
-static void OnIfAvailableReject(const FunctionCallbackInfo<Value>& info) {
-  USE(info.DataV2().As<Value>().As<Promise::Resolver>()->Reject(
-      info.GetIsolate()->GetCurrentContext(), info[0]));
+void LockManager::Move(Lock* lock, LockList* from, LockList* to) {
+  // This does not invalidate the iterator.
+  to->splice(to->end(), *from, lock->client_position_);
 }
 
-bool LockManager::CleanupStolenLocks(Environment* env) {
-  std::vector<std::shared_ptr<Lock>> stolen_locks;
+void LockManager::Grant(Resource* resource,
+                        Lock* lock,
+                        Environment* current_env) {
+  CHECK(lock->state_ == Lock::State::Pending);
+  lock->state_ = Lock::State::Held;
+  lock->was_granted_ = true;
+  resource->held.splice(
+      resource->held.end(), resource->pending, lock->resource_position_);
 
-  // Locks stolen from another Environment remain held until their owner
-  // processes the queue, so their V8 handles stay on the owning thread.
-  {
-    Mutex::ScopedLock scoped_lock(mutex_);
+  Client& client = clients_.at(lock->env());
+  Move(lock, &client.pending, &client.ready);
+  if (lock->env() != current_env) WakeEnvironment(lock->env(), &client);
+}
 
-    for (auto resource_iter = held_locks_.begin();
-         resource_iter != held_locks_.end();) {
-      auto& resource_locks = resource_iter->second;
-      for (auto lock_iter = resource_locks.begin();
-           lock_iter != resource_locks.end();) {
-        if ((*lock_iter)->is_stolen() && (*lock_iter)->env() == env) {
-          stolen_locks.push_back(*lock_iter);
-          lock_iter = resource_locks.erase(lock_iter);
-        } else {
-          ++lock_iter;
-        }
-      }
-
-      if (resource_locks.empty()) {
-        resource_iter = held_locks_.erase(resource_iter);
-      } else {
-        ++resource_iter;
-      }
+void LockManager::Steal(Resource* resource, Environment* current_env) {
+  for (Lock* lock : resource->held) {
+    lock->state_ = Lock::State::Stolen;
+    Client& client = clients_.at(lock->env());
+    // The thread of the lock has to reject its promise. If the callback has not
+    // been called yet, that happens just before it is.
+    if (lock->callback_called_) {
+      Move(lock, &client.active, &client.stolen);
+      if (lock->env() != current_env) WakeEnvironment(lock->env(), &client);
     }
   }
+  resource->held.clear();
+}
 
-  if (stolen_locks.empty()) return true;
+void LockManager::Detach(Lock* lock) {
+  Resource& resource = resources_.at(lock->name());
+  auto& list =
+      lock->state_ == Lock::State::Held ? resource.held : resource.pending;
+  list.erase(lock->resource_position_);
+  lock->state_ = Lock::State::Done;
+}
 
-  Local<Context> context = env->context();
+void LockManager::UpdateResource(const std::u16string& name,
+                                 Environment* current_env) {
+  const auto it = resources_.find(name);
+  if (it == resources_.end()) return;
+  Resource& resource = it->second;
+  while (!resource.pending.empty() &&
+         IsAvailable(resource, resource.pending.front()->mode())) {
+    Grant(&resource, resource.pending.front(), current_env);
+  }
+  if (resource.held.empty() && resource.pending.empty()) resources_.erase(it);
+}
+
+bool LockManager::RejectStolenLocks(Environment* env, const LockList& locks) {
+  if (locks.empty()) return true;
   Local<Value> error =
       Exception::Error(FIXED_ONE_BYTE_STRING(env->isolate(), "LOCK_STOLEN"));
-  for (const auto& lock : stolen_locks) {
-    if (lock->released_promise()->Reject(context, error).IsNothing()) {
+  for (const auto& lock : locks) {
+    if (lock->released_promise()->Reject(env->context(), error).IsNothing()) {
       return false;
     }
   }
-
   return true;
 }
 
-/**
- * Web Locks algorithm implementation
- * https://w3c.github.io/web-locks/#algorithms
- */
-void LockManager::ProcessQueue(Environment* env) {
-  Isolate* isolate = env->isolate();
-  HandleScope handle_scope(isolate);
-  Local<Context> context = env->context();
-
-  // Settle stolen locks on the Environment that owns their V8 handles.
-  if (!CleanupStolenLocks(env)) return;
-
-  // The caller must hold mutex_ when recording a granted lock.
-  auto grant_lock = [this, env](LockRequest& request) {
-    auto lock = std::make_shared<Lock>(env,
-                                       request.name(),
-                                       request.mode(),
-                                       request.client_id(),
-                                       request.waiting_promise(),
-                                       request.released_promise());
-    held_locks_[request.name()].push_back(lock);
-    return lock;
-  };
-
+void LockManager::ProcessReadyLocks(Environment* env) {
   while (true) {
-    std::unique_ptr<LockRequest> grantable_request;
-    std::unique_ptr<LockRequest> if_available_request;
-    std::shared_ptr<Lock> granted_lock;
-    std::unordered_set<Environment*> other_envs_to_wake;
-
-    /**
-     * First pass over pending_queue_
-     * 1- Build first_seen_for_resource: the oldest pending request
-     *   for every resource name we encounter
-     * 2- Decide what to do with each entry:
-     *     – If it belongs to another Environment, remember that env only if
-     *       the request can make progress
-     *     – For our Environment, pick one of:
-     *         * grantable_request  – can be granted now
-     *         * if_available_request – user asked for ifAvailable and the
-     *           resource is currently busy
-     *         * otherwise we skip and keep scanning
-     */
-
+    HandleScope handle_scope(env->isolate());
+    LockList stolen;
+    std::shared_ptr<Lock> lock;
     {
-      std::unordered_map<std::u16string, LockRequest*> first_seen_for_resource;
-
       Mutex::ScopedLock scoped_lock(mutex_);
-      for (auto queue_iter = pending_queue_.begin();
-           queue_iter != pending_queue_.end();
-           ++queue_iter) {
-        LockRequest* request = queue_iter->get();
+      const auto it = clients_.find(env);
+      if (it == clients_.end()) return;
+      Client& client = it->second;
+      client.wakeup_queued = false;
+      stolen.swap(client.stolen);
 
-        // During a single pass, the first time we see a resource name is the
-        // earliest pending request
-        auto& first_for_resource = first_seen_for_resource[request->name()];
-        if (first_for_resource == nullptr) {
-          first_for_resource = request;  // Mark as first seen for this resource
-        }
-
-        bool has_earlier_request_for_same_resource =
-            (first_for_resource != request);
-
-        bool should_wait_for_earlier_requests = false;
-
-        if (has_earlier_request_for_same_resource) {
-          // Check if this request is compatible with the earliest pending
-          // request first_for_resource
-          if (request->mode() == Lock::Mode::Exclusive ||
-              first_for_resource->mode() == Lock::Mode::Exclusive) {
-            // Exclusive locks are incompatible with everything
-            should_wait_for_earlier_requests = true;
-          }
-          // If both are shared, they're compatible and can proceed
-        }
-
-        bool is_grantable =
-            !should_wait_for_earlier_requests && IsGrantable(request);
-
-        // Requests must be processed on their Environment's event loop. Wake
-        // another Environment only when it has a request that can make
-        // progress; otherwise blocked Environments would continuously wake
-        // each other.
-        if (request->env() != env) {
-          if (is_grantable || request->if_available()) {
-            other_envs_to_wake.insert(request->env());
-          }
-          continue;
-        }
-
-        if (!is_grantable) {
-          if (request->if_available()) {
-            // ifAvailable request when resource not available: grant with null
-            if_available_request = std::move(*queue_iter);
-            pending_queue_.erase(queue_iter);
-            break;
-          }
-          continue;
-        }
-
-        // Found a request that can be granted normally
-        grantable_request = std::move(*queue_iter);
-        pending_queue_.erase(queue_iter);
-        if (grantable_request->steal()) {
-          auto held_locks_iter = held_locks_.find(grantable_request->name());
-          if (held_locks_iter != held_locks_.end()) {
-            for (const auto& existing_lock : held_locks_iter->second) {
-              existing_lock->mark_stolen();
-              other_envs_to_wake.insert(existing_lock->env());
-            }
-          }
-        }
-
-        // Reserve the lock before another Environment can process the queue.
-        granted_lock = grant_lock(*grantable_request);
-        break;
-      }
-
-      // Keep target Environments alive until their wakeups are queued.
-      for (Environment* target_env : other_envs_to_wake) {
-        if (target_env != env) {
-          WakeEnvironment(target_env);
-        }
-      }
-
-      if (if_available_request || grantable_request) {
+      if (!client.ready.empty()) {
+        lock = client.ready.front();
+        client.cancelable.erase(lock->cancel_id_);
+        lock->callback_called_ = true;
         env->add_refs(-1);
+        switch (lock->state_) {
+          case Lock::State::Held:
+            Move(lock.get(), &client.ready, &client.active);
+            break;
+          case Lock::State::Stolen:
+            stolen.splice(stolen.end(), client.ready, lock->client_position_);
+            break;
+          case Lock::State::Done:
+            client.ready.pop_front();
+            break;
+          case Lock::State::Pending:
+            UNREACHABLE();
+        }
       }
     }
 
-    /**
-     * 1- We call the user callback immediately with `null` to signal
-     *    that the lock was not granted - Check wrapCallback function in
-     * locks.js 2- Depending on what the callback returns we settle the two
-     *    internal promises
-     * 3- No lock is added to held_locks_ in this path, so nothing to
-     *    remove later
-     */
-    if (if_available_request) {
-      Local<Value> null_arg = Null(isolate);
-      Local<Value> callback_result;
-      {
-        TryCatchScope try_catch_scope(env);
-        if (!if_available_request->callback()
-                 ->Call(context, Undefined(isolate), 1, &null_arg)
-                 .ToLocal(&callback_result)) {
-          // We don't really need to check the return value here since
-          // we're returning early in either case.
-          USE(RejectBoth(context,
-                         if_available_request->waiting_promise(),
-                         if_available_request->released_promise(),
-                         try_catch_scope.Exception()));
-          return;
-        }
-      }
-      if (callback_result->IsPromise()) {
-        Local<Promise> p = callback_result.As<Promise>();
-
-        Local<Function> on_fulfilled;
-        Local<Function> on_rejected;
-        CHECK(Function::New(context,
-                            OnIfAvailableFulfill,
-                            if_available_request->released_promise())
-                  .ToLocal(&on_fulfilled));
-        CHECK(Function::New(context,
-                            OnIfAvailableReject,
-                            if_available_request->released_promise())
-                  .ToLocal(&on_rejected));
-
-        {
-          TryCatchScope try_catch_scope(env);
-          if (p->Then(context, on_fulfilled, on_rejected).IsEmpty()) {
-            if (!try_catch_scope.CanContinue()) return;
-
-            Local<Value> err_val;
-            if (try_catch_scope.HasCaught() &&
-                !try_catch_scope.Exception().IsEmpty()) {
-              err_val = try_catch_scope.Exception();
-            } else {
-              err_val = Exception::Error(FIXED_ONE_BYTE_STRING(
-                  isolate, "Failed to attach promise handlers"));
-            }
-
-            USE(RejectBoth(context,
-                           if_available_request->waiting_promise(),
-                           if_available_request->released_promise(),
-                           err_val));
-            return;
-          }
-        }
-
-        // After handlers are attached, resolve waiting_promise with the
-        // promise.
-        USE(if_available_request->waiting_promise()
-                ->Resolve(context, p)
-                .IsNothing());
-        return;
-      }
-
-      // Non-promise callback result: settle both promises right away.
-      if (if_available_request->waiting_promise()
-              ->Resolve(context, callback_result)
-              .IsNothing()) {
-        return;
-      }
-      USE(if_available_request->released_promise()
-              ->Resolve(context, callback_result)
-              .IsNothing());
-      return;
-    }
-
-    if (!grantable_request) return;
-
-    // Until settlement takes over, an early return must undo the grant.
-    bool release_on_failure = true;
-    auto rollback_grant = OnScopeLeave([&] {
-      if (!release_on_failure) return;
-
-      {
-        Mutex::ScopedLock scoped_lock(mutex_);
-        ReleaseLock(granted_lock.get());
-        if (pending_queue_.empty()) return;
-
-        std::unordered_set<Environment*> envs_to_wake;
-        for (const auto& request : pending_queue_) {
-          Environment* target_env = request->env();
-          if (target_env != env && request->name() == granted_lock->name() &&
-              envs_to_wake.insert(target_env).second) {
-            WakeEnvironment(target_env);
-          }
-        }
-      }
-
-      // An early return can also leave requests for other names unprocessed.
-      // Keep this Environment alive for one more queue pass.
+    if (!RejectStolenLocks(env, stolen)) return;
+    if (!lock) return;
+    if (!RunCallback(env, lock)) {
+      // The other locks would block their resources if nothing else calls this
+      // function again.
       if (env->can_call_into_js()) {
-        env->SetImmediate([this](Environment* env) {
-          if (env->can_call_into_js()) ProcessQueue(env);
+        env->SetImmediate([](Environment* env) {
+          if (env->can_call_into_js()) GetCurrent()->ProcessReadyLocks(env);
         });
       }
-    });
-
-    // Settle locks this Environment lost to the steal before running the
-    // stealing callback. On failure, rollback_grant releases granted_lock.
-    if (grantable_request->steal() && !CleanupStolenLocks(env)) return;
-
-    // Create the lock info object.
-    Local<Object> lock_info;
-    if (!CreateLockInfoObject(env, *grantable_request).ToLocal(&lock_info)) {
       return;
-    }
-
-    // Call user callback
-    Local<Value> callback_arg = lock_info;
-    Local<Value> callback_result;
-    {
-      TryCatchScope try_catch_scope(env);
-      if (!grantable_request->callback()
-               ->Call(context, Undefined(isolate), 1, &callback_arg)
-               .ToLocal(&callback_result)) {
-        // We don't really need to check the return value here since
-        // we're returning early in either case.
-        USE(RejectBoth(context,
-                       grantable_request->waiting_promise(),
-                       grantable_request->released_promise(),
-                       try_catch_scope.Exception()));
-        return;
-      }
-    }
-
-    // Create LockHolder BaseObjects to safely manage the lock's lifetime
-    // until the user's callback promise settles.
-    auto lock_resolve_holder = LockHolder::Create(env, granted_lock);
-    auto lock_reject_holder = LockHolder::Create(env, granted_lock);
-    Local<Function> on_fulfilled_callback;
-    Local<Function> on_rejected_callback;
-
-    // Create fulfilled callback first
-    if (!Function::New(
-             context, OnLockCallbackFulfilled, lock_resolve_holder->object())
-             .ToLocal(&on_fulfilled_callback)) {
-      return;
-    }
-
-    // Create rejected callback second
-    if (!Function::New(
-             context, OnLockCallbackRejected, lock_reject_holder->object())
-             .ToLocal(&on_rejected_callback)) {
-      return;
-    }
-
-    // Handle promise chain
-    if (callback_result->IsPromise()) {
-      Local<Promise> promise = callback_result.As<Promise>();
-      {
-        TryCatchScope try_catch_scope(env);
-        if (promise->Then(context, on_fulfilled_callback, on_rejected_callback)
-                .IsEmpty()) {
-          if (!try_catch_scope.CanContinue()) return;
-
-          Local<Value> err_val;
-          if (try_catch_scope.HasCaught() &&
-              !try_catch_scope.Exception().IsEmpty()) {
-            err_val = try_catch_scope.Exception();
-          } else {
-            err_val = Exception::Error(FIXED_ONE_BYTE_STRING(
-                isolate, "Failed to attach promise handlers"));
-          }
-
-          USE(RejectBoth(context,
-                         grantable_request->waiting_promise(),
-                         grantable_request->released_promise(),
-                         err_val));
-          return;
-        }
-      }
-
-      // Lock granted: waiting_promise resolves now with the promise returned
-      // by the callback; on_fulfilled/on_rejected will release the lock when
-      // that promise settles.
-      release_on_failure = false;
-      if (grantable_request->waiting_promise()
-              ->Resolve(context, callback_result)
-              .IsNothing()) {
-        return;
-      }
-    } else {
-      if (grantable_request->waiting_promise()
-              ->Resolve(context, callback_result)
-              .IsNothing()) {
-        return;
-      }
-      Local<Value> promise_args[] = {callback_result};
-      if (on_fulfilled_callback
-              ->Call(context, Undefined(isolate), 1, promise_args)
-              .IsEmpty()) {
-        // Callback threw an error, handle it like a rejected promise
-        // The error is already propagated through the TryCatch in the
-        // callback
-        return;
-      }
-      release_on_failure = false;
     }
   }
+}
+
+bool LockManager::RunCallback(Environment* env,
+                              const std::shared_ptr<Lock>& lock) {
+  Isolate* isolate = env->isolate();
+  Local<Context> context = env->context();
+
+  // Until the promise of the callback is in charge of the lock, a return
+  // releases it.
+  auto release = OnScopeLeave([&] {
+    Mutex::ScopedLock scoped_lock(mutex_);
+    Release(lock.get());
+  });
+
+  // Rejects the promises with the exception that was caught.
+  const auto fail = [&](const TryCatchScope& try_catch) {
+    if (!try_catch.CanContinue()) return false;
+    Local<Value> error;
+    if (try_catch.HasCaught() && !try_catch.Exception().IsEmpty()) {
+      error = try_catch.Exception();
+    } else {
+      error = Exception::Error(
+          FIXED_ONE_BYTE_STRING(isolate, "Failed to attach promise handlers"));
+    }
+    return lock->waiting_promise()->Reject(context, error).IsJust() &&
+           Settle(lock.get(), Outcome::Rejected, error);
+  };
+
+  // The callback gets null if the lock was not available.
+  Local<Value> argument = Null(isolate);
+  if (lock->was_granted_) {
+    Local<Object> lock_info;
+    if (!CreateLockInfoObject(env, *lock).ToLocal(&lock_info)) return false;
+    argument = lock_info;
+  }
+
+  Local<Value> result;
+  {
+    TryCatchScope try_catch(env);
+    if (!lock->TakeCallback()
+             ->Call(context, Undefined(isolate), 1, &argument)
+             .ToLocal(&result)) {
+      return fail(try_catch);
+    }
+  }
+
+  if (!result->IsPromise()) {
+    return lock->waiting_promise()->Resolve(context, result).IsJust() &&
+           Settle(lock.get(), Outcome::Fulfilled, result);
+  }
+
+  BaseObjectPtr<LockHolder> holder = LockHolder::Create(env, lock);
+  Local<Function> on_fulfilled;
+  Local<Function> on_rejected;
+  if (!holder ||
+      !Function::New(context, OnCallbackFulfilled, holder->object())
+           .ToLocal(&on_fulfilled) ||
+      !Function::New(context, OnCallbackRejected, holder->object())
+           .ToLocal(&on_rejected)) {
+    return false;
+  }
+  {
+    TryCatchScope try_catch(env);
+    if (result.As<Promise>()
+            ->Then(context, on_fulfilled, on_rejected)
+            .IsEmpty()) {
+      return fail(try_catch);
+    }
+  }
+  release.active_ = false;
+  return lock->waiting_promise()->Resolve(context, result).IsJust();
+}
+
+void LockManager::Release(Lock* lock) {
+  if (lock->state_ != Lock::State::Held) return;
+  Detach(lock);
+  UpdateResource(lock->name(), lock->env());
+  // This can delete the lock, if the caller does not hold a reference to it.
+  clients_.at(lock->env()).active.erase(lock->client_position_);
+}
+
+bool LockManager::Settle(Lock* lock, Outcome outcome, Local<Value> value) {
+  {
+    Mutex::ScopedLock scoped_lock(mutex_);
+    if (lock->state_ == Lock::State::Stolen) return true;
+    Release(lock);
+  }
+  Local<Context> context = lock->env()->context();
+  Local<Promise::Resolver> promise = lock->released_promise();
+  return (outcome == Outcome::Fulfilled ? promise->Resolve(context, value)
+                                        : promise->Reject(context, value))
+      .IsJust();
 }
 
 /**
@@ -560,6 +333,7 @@ void LockManager::ProcessQueue(Environment* env) {
  * steal       : boolean  – whether to steal existing locks
  * ifAvailable : boolean  – only grant if immediately available
  * callback    : Function - JS callback
+ * cancelId    : number   - identifies the request for cancel(), or 0
  */
 void LockManager::Request(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
@@ -567,20 +341,26 @@ void LockManager::Request(const FunctionCallbackInfo<Value>& args) {
   HandleScope scope(isolate);
   Local<Context> context = env->context();
 
-  CHECK_EQ(args.Length(), 6);
+  CHECK_EQ(args.Length(), 7);
   CHECK(args[0]->IsString());    // name
   CHECK(args[1]->IsString());    // clientId
   CHECK(args[2]->IsString());    // mode
   CHECK(args[3]->IsBoolean());   // steal
   CHECK(args[4]->IsBoolean());   // ifAvailable
   CHECK(args[5]->IsFunction());  // callback
+  CHECK(args[6]->IsNumber());    // cancelId
 
   TwoByteValue resource_name(isolate, args[0]);
   Utf8Value client_id(isolate, args[1]);
   Utf8Value mode(isolate, args[2]);
-  bool steal = args[3]->BooleanValue(isolate);
-  bool if_available = args[4]->BooleanValue(isolate);
+  Lock::Policy policy = Lock::Policy::Wait;
+  if (args[3]->IsTrue()) {
+    policy = Lock::Policy::Steal;
+  } else if (args[4]->IsTrue()) {
+    policy = Lock::Policy::IfAvailable;
+  }
   Local<Function> callback = args[5].As<Function>();
+  const int64_t cancel_id = static_cast<int64_t>(args[6].As<Number>()->Value());
 
   Local<Promise::Resolver> waiting_promise;
   Local<Promise::Resolver> released_promise;
@@ -595,79 +375,107 @@ void LockManager::Request(const FunctionCallbackInfo<Value>& args) {
   waiting_promise->GetPromise()->MarkAsHandled();
   released_promise->GetPromise()->MarkAsHandled();
 
+  auto lock = std::make_shared<Lock>(env,
+                                     resource_name.ToU16String(),
+                                     mode.ToStringView() == "shared"
+                                         ? Lock::Mode::Shared
+                                         : Lock::Mode::Exclusive,
+                                     client_id.ToString(),
+                                     policy,
+                                     waiting_promise,
+                                     released_promise,
+                                     callback);
   LockManager* manager = GetCurrent();
   {
     Mutex::ScopedLock scoped_lock(manager->mutex_);
 
     // Register cleanup hook for the environment only once
-    if (manager->registered_envs_.insert(env).second) {
+    const auto [it, is_new_client] = manager->clients_.try_emplace(env);
+    if (is_new_client) {
       env->AddCleanupHook(LockManager::OnEnvironmentCleanup, env);
     }
+    Client& client = it->second;
+    Resource& resource = manager->resources_[lock->name()];
 
-    auto lock_request = std::make_unique<LockRequest>(
-        env,
-        waiting_promise,
-        released_promise,
-        callback,
-        resource_name.ToU16String(),
-        mode.ToStringView() == "shared" ? Lock::Mode::Shared
-                                        : Lock::Mode::Exclusive,
-        client_id.ToString(),
-        steal,
-        if_available);
+    // Keep the event loop alive until the callback is called.
     env->add_refs(1);
-    // Steal requests get priority by going to front of queue
-    if (steal) {
-      manager->pending_queue_.emplace_front(std::move(lock_request));
-    } else {
-      manager->pending_queue_.push_back(std::move(lock_request));
+    lock->client_position_ = client.pending.insert(client.pending.end(), lock);
+    lock->resource_position_ =
+        resource.pending.insert(resource.pending.end(), lock.get());
+    if (cancel_id != 0) {
+      lock->cancel_id_ = cancel_id;
+      client.cancelable.emplace(cancel_id, lock.get());
     }
+
+    switch (policy) {
+      case Lock::Policy::Wait:
+        break;
+      case Lock::Policy::Steal:
+        // This does not wait for the requests that are already in the queue.
+        manager->Steal(&resource, env);
+        manager->Grant(&resource, lock.get(), env);
+        break;
+      case Lock::Policy::IfAvailable:
+        if (resource.pending.size() > 1 ||
+            !IsAvailable(resource, lock->mode())) {
+          manager->Detach(lock.get());
+          Move(lock.get(), &client.pending, &client.ready);
+        }
+        break;
+    }
+    manager->UpdateResource(lock->name(), env);
   }
 
-  manager->ProcessQueue(env);
+  manager->ProcessReadyLocks(env);
 
   args.GetReturnValue().Set(released_promise->GetPromise());
 }
 
+/**
+ * cancelId : number - the cancelId of the request
+ * reason   : any    - what to reject the promise of the request with
+ *
+ * Returns false if the callback of the request was already called.
+ */
 void LockManager::Cancel(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
-  Local<Context> context = env->context();
 
   CHECK_EQ(args.Length(), 2);
-  CHECK(args[0]->IsPromise());
+  CHECK(args[0]->IsNumber());
+  const int64_t cancel_id = static_cast<int64_t>(args[0].As<Number>()->Value());
 
-  Local<Promise> released_promise = args[0].As<Promise>();
-  std::unique_ptr<LockRequest> canceled_request;
   LockManager* manager = GetCurrent();
+  std::shared_ptr<Lock> lock;
   {
     Mutex::ScopedLock scoped_lock(manager->mutex_);
 
-    for (auto request_iter = manager->pending_queue_.begin();
-         request_iter != manager->pending_queue_.end();
-         ++request_iter) {
-      if ((*request_iter)->env() == env &&
-          (*request_iter)
-              ->released_promise()
-              ->GetPromise()
-              ->StrictEquals(released_promise)) {
-        canceled_request = std::move(*request_iter);
-        manager->pending_queue_.erase(request_iter);
-        env->add_refs(-1);
-        break;
-      }
+    const auto client_iter = manager->clients_.find(env);
+    if (client_iter == manager->clients_.end()) {
+      return args.GetReturnValue().Set(false);
     }
+    Client& client = client_iter->second;
+    const auto it = client.cancelable.find(cancel_id);
+    if (it == client.cancelable.end()) {
+      return args.GetReturnValue().Set(false);
+    }
+    lock = *it->second->client_position_;
+    client.cancelable.erase(it);
+
+    // The lock can already be granted, or even stolen again, if its callback
+    // has not been called yet.
+    auto& list =
+        lock->state_ == Lock::State::Pending ? client.pending : client.ready;
+    list.erase(lock->client_position_);
+    env->add_refs(-1);
+    if (lock->state_ != Lock::State::Stolen) manager->Detach(lock.get());
+    manager->UpdateResource(lock->name(), env);
   }
 
-  if (!canceled_request) {
-    args.GetReturnValue().Set(false);
-    return;
-  }
-
-  USE(RejectBoth(context,
-                 canceled_request->waiting_promise(),
-                 canceled_request->released_promise(),
+  USE(RejectBoth(env->context(),
+                 lock->waiting_promise(),
+                 lock->released_promise(),
                  args[1]));
-  manager->ProcessQueue(env);
+  manager->ProcessReadyLocks(env);
   args.GetReturnValue().Set(true);
 }
 
@@ -692,26 +500,26 @@ void LockManager::Query(const FunctionCallbackInfo<Value>& args) {
   {
     Mutex::ScopedLock scoped_lock(manager->mutex_);
 
-    Local<Object> lock_info;
-    for (const auto& resource_entry : manager->held_locks_) {
-      for (const auto& held_lock : resource_entry.second) {
-        if (held_lock->env() == env) {
-          if (!CreateLockInfoObject(env, *held_lock).ToLocal(&lock_info)) {
-            // There should already be a pending exception scheduled.
-            return;
-          }
-          held_list.push_back(lock_info);
-        }
+    // Returns false if there is a pending exception.
+    const auto add = [&](const Lock& lock, LocalVector<Value>* list) {
+      Local<Object> lock_info;
+      if (!CreateLockInfoObject(env, lock).ToLocal(&lock_info)) return false;
+      list->push_back(lock_info);
+      return true;
+    };
+    const auto it = manager->clients_.find(env);
+    if (it != manager->clients_.end()) {
+      const Client& client = it->second;
+      for (const auto& lock : client.active) {
+        if (!add(*lock, &held_list)) return;
       }
-    }
-
-    for (const auto& pending_request : manager->pending_queue_) {
-      if (pending_request->env() == env) {
-        if (!CreateLockInfoObject(env, *pending_request).ToLocal(&lock_info)) {
-          // There should already be a pending exception scheduled.
+      for (const auto& lock : client.ready) {
+        if (lock->state_ == Lock::State::Held && !add(*lock, &held_list)) {
           return;
         }
-        pending_list.push_back(lock_info);
+      }
+      for (const auto& lock : client.pending) {
+        if (!add(*lock, &pending_list)) return;
       }
     }
   }
@@ -738,117 +546,47 @@ void LockManager::Query(const FunctionCallbackInfo<Value>& args) {
   }
 }
 
-// Runs after the user callback (or its returned promise) settles.
-void LockManager::ReleaseLockAndProcessQueue(Environment* env,
-                                             std::shared_ptr<Lock> lock,
-                                             Local<Value> callback_result,
-                                             bool was_rejected) {
-  bool was_stolen;
-  {
-    Mutex::ScopedLock scoped_lock(mutex_);
-    was_stolen = lock->is_stolen();
-    if (!was_stolen) {
-      ReleaseLock(lock.get());
-    }
-  }
-
-  Local<Context> context = env->context();
-
-  // Stolen locks are settled by their owning Environment.
-  if (!was_stolen) {
-    if (was_rejected) {
-      // Propagate rejection from the user callback
-      if (lock->released_promise()
-              ->Reject(context, callback_result)
-              .IsNothing())
-        return;
-    } else {
-      // Propagate fulfilment
-      if (lock->released_promise()
-              ->Resolve(context, callback_result)
-              .IsNothing())
-        return;
-    }
-  }
-
-  ProcessQueue(env);
-}
-
-// Remove a lock from held_locks_ when it's no longer needed
-void LockManager::ReleaseLock(Lock* lock) {
-  const std::u16string& resource_name = lock->name();
-  auto resource_iter = held_locks_.find(resource_name);
-  if (resource_iter == held_locks_.end()) return;
-
-  auto& resource_locks = resource_iter->second;
-  for (auto lock_iter = resource_locks.begin();
-       lock_iter != resource_locks.end();
-       ++lock_iter) {
-    if (lock_iter->get() == lock) {
-      resource_locks.erase(lock_iter);
-      if (resource_locks.empty()) held_locks_.erase(resource_iter);
-      break;
-    }
-  }
-}
-
 // Wakeup of target Environment's event loop
-void LockManager::WakeEnvironment(Environment* target_env) {
-  if (target_env == nullptr || target_env->is_stopping()) return;
+void LockManager::WakeEnvironment(Environment* target_env, Client* client) {
+  if (client->wakeup_queued || target_env->is_stopping()) return;
+  client->wakeup_queued = true;
 
   COUNT_GENERIC_USAGE("LockManager.WakeEnvironment");
 
-  // Schedule ProcessQueue in the target Environment on its event loop.
-  target_env->SetImmediateThreadsafe([](Environment* env_to_wake) {
-    if (env_to_wake != nullptr && !env_to_wake->is_stopping()) {
-      LockManager::GetCurrent()->ProcessQueue(env_to_wake);
-    }
+  // The mutex is held, so CleanupEnvironment() cannot have been called yet and
+  // the target Environment still exists.
+  target_env->SetImmediateThreadsafe([](Environment* env) {
+    if (!env->is_stopping()) GetCurrent()->ProcessReadyLocks(env);
   });
 }
 
 // Remove all held locks and pending requests that belong to an Environment
 // that is being destroyed
-void LockManager::CleanupEnvironment(Environment* env_to_cleanup) {
+void LockManager::CleanupEnvironment(Environment* env) {
+  // Deletes the locks after the mutex is released.
+  Client client;
   Mutex::ScopedLock scoped_lock(mutex_);
 
-  // Remove every held lock that belongs to this Environment.
-  for (auto resource_iter = held_locks_.begin();
-       resource_iter != held_locks_.end();) {
-    auto& resource_locks = resource_iter->second;
-    for (auto lock_iter = resource_locks.begin();
-         lock_iter != resource_locks.end();) {
-      if ((*lock_iter)->env() == env_to_cleanup) {
-        lock_iter = resource_locks.erase(lock_iter);
-      } else {
-        ++lock_iter;
+  const auto it = clients_.find(env);
+  if (it == clients_.end()) return;
+  client = std::move(it->second);
+  clients_.erase(it);
+  env->add_refs(
+      -static_cast<int64_t>(client.pending.size() + client.ready.size()));
+
+  // Take all of the locks out first, so that none of them is granted when
+  // another one is released.
+  const LockList* lists[] = {&client.pending, &client.ready, &client.active};
+  for (const LockList* list : lists) {
+    for (const auto& lock : *list) {
+      if (lock->state_ == Lock::State::Pending ||
+          lock->state_ == Lock::State::Held) {
+        Detach(lock.get());
       }
     }
-    if (resource_locks.empty()) {
-      resource_iter = held_locks_.erase(resource_iter);
-    } else {
-      ++resource_iter;
-    }
   }
-
-  // Remove every pending request submitted by this Environment.
-  std::unordered_set<Environment*> envs_to_wake;
-  for (auto request_iter = pending_queue_.begin();
-       request_iter != pending_queue_.end();) {
-    if ((*request_iter)->env() == env_to_cleanup) {
-      env_to_cleanup->add_refs(-1);
-      request_iter = pending_queue_.erase(request_iter);
-    } else {
-      envs_to_wake.insert((*request_iter)->env());
-      ++request_iter;
-    }
-  }
-
-  // Finally, remove it from registered_envs_
-  registered_envs_.erase(env_to_cleanup);
-
-  // Queue wakeups under mutex_ so target Environments cannot be destroyed.
-  for (Environment* env : envs_to_wake) {
-    WakeEnvironment(env);
+  for (const LockList* list : lists) {
+    for (const auto& lock : *list) UpdateResource(lock->name(), env);
   }
 }
 
@@ -889,10 +627,8 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(LockManager::Request);
   registry->Register(LockManager::Cancel);
   registry->Register(LockManager::Query);
-  registry->Register(OnLockCallbackFulfilled);
-  registry->Register(OnLockCallbackRejected);
-  registry->Register(OnIfAvailableFulfill);
-  registry->Register(OnIfAvailableReject);
+  registry->Register(OnCallbackFulfilled);
+  registry->Register(OnCallbackRejected);
 }
 
 void LockHolder::MemoryInfo(node::MemoryTracker* tracker) const {
