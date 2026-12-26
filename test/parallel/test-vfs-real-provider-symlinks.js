@@ -200,8 +200,19 @@ const myVfs = vfs.create(new vfs.RealFSProvider(root));
     const empty = path.join(dir, 'empty');
     fs.mkdirSync(empty);
     fs.symlinkSync('empty', link, 'dir');
-    assert.throws(() => myVfs.rmdirSync('/no-follow/link'), Error);
-    await assert.rejects(myVfs.promises.rmdir('/no-follow/link'), Error);
+    if (common.isWindows) {
+      // Windows removes a directory link itself.
+      myVfs.rmdirSync('/no-follow/link');
+      assertGone(link);
+      fs.symlinkSync('empty', link, 'dir');
+      await myVfs.promises.rmdir('/no-follow/link');
+      assertGone(link);
+    } else {
+      assert.throws(() => myVfs.rmdirSync('/no-follow/link'),
+                    { code: 'ENOTDIR' });
+      await assert.rejects(myVfs.promises.rmdir('/no-follow/link'),
+                           { code: 'ENOTDIR' });
+    }
     assert.strictEqual(fs.statSync(empty).isDirectory(), true);
   }
 
