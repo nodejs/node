@@ -31,21 +31,11 @@ using v8::Promise;
 using v8::PropertyAttribute;
 using v8::Value;
 
-// Reject two promises and return `false` on failure.
-static bool RejectBoth(Local<Context> ctx,
-                       Local<Promise::Resolver> first,
-                       Local<Promise::Resolver> second,
-                       Local<Value> reason) {
-  return first->Reject(ctx, reason).IsJust() &&
-         second->Reject(ctx, reason).IsJust();
-}
-
 Lock::Lock(Environment* env,
            std::u16string name,
            Mode mode,
            std::string client_id,
            Policy policy,
-           Local<Promise::Resolver> waiting,
            Local<Promise::Resolver> released,
            Local<Function> callback)
     : env_(env),
@@ -53,14 +43,12 @@ Lock::Lock(Environment* env,
       mode_(mode),
       client_id_(std::move(client_id)),
       policy_(policy),
-      waiting_promise_(env->isolate(), waiting),
       released_promise_(env->isolate(), released),
       callback_(env->isolate(), callback) {}
 
 void Lock::MemoryInfo(node::MemoryTracker* tracker) const {
   tracker->TrackFieldWithSize("name", name_.size() * sizeof(char16_t));
   tracker->TrackField("client_id", client_id_);
-  tracker->TrackField("waiting_promise", waiting_promise_);
   tracker->TrackField("released_promise", released_promise_);
   tracker->TrackField("callback", callback_);
 }
@@ -246,7 +234,7 @@ bool LockManager::RunCallback(Environment* env,
     Release(lock.get());
   });
 
-  // Rejects the promises with the exception that was caught.
+  // Rejects the promise with the exception that was caught.
   const auto fail = [&](const TryCatchScope& try_catch) {
     if (!try_catch.CanContinue()) return false;
     Local<Value> error;
@@ -256,8 +244,7 @@ bool LockManager::RunCallback(Environment* env,
       error = Exception::Error(
           FIXED_ONE_BYTE_STRING(isolate, "Failed to attach promise handlers"));
     }
-    return lock->waiting_promise()->Reject(context, error).IsJust() &&
-           Settle(lock.get(), Outcome::Rejected, error);
+    return Settle(lock.get(), Outcome::Rejected, error);
   };
 
   // The callback gets null if the lock was not available.
@@ -279,8 +266,7 @@ bool LockManager::RunCallback(Environment* env,
   }
 
   if (!result->IsPromise()) {
-    return lock->waiting_promise()->Resolve(context, result).IsJust() &&
-           Settle(lock.get(), Outcome::Fulfilled, result);
+    return Settle(lock.get(), Outcome::Fulfilled, result);
   }
 
   BaseObjectPtr<LockHolder> holder = LockHolder::Create(env, lock);
@@ -302,7 +288,7 @@ bool LockManager::RunCallback(Environment* env,
     }
   }
   release.active_ = false;
-  return lock->waiting_promise()->Resolve(context, result).IsJust();
+  return true;
 }
 
 void LockManager::Release(Lock* lock) {
@@ -362,17 +348,11 @@ void LockManager::Request(const FunctionCallbackInfo<Value>& args) {
   Local<Function> callback = args[5].As<Function>();
   const int64_t cancel_id = static_cast<int64_t>(args[6].As<Number>()->Value());
 
-  Local<Promise::Resolver> waiting_promise;
   Local<Promise::Resolver> released_promise;
+  if (!Promise::Resolver::New(context).ToLocal(&released_promise)) return;
 
-  if (!Promise::Resolver::New(context).ToLocal(&waiting_promise) ||
-      !Promise::Resolver::New(context).ToLocal(&released_promise)) {
-    return;
-  }
-
-  // Mark both internal promises as handled to prevent unhandled rejection
+  // Mark the internal promise as handled to prevent unhandled rejection
   // warnings
-  waiting_promise->GetPromise()->MarkAsHandled();
   released_promise->GetPromise()->MarkAsHandled();
 
   auto lock = std::make_shared<Lock>(env,
@@ -382,7 +362,6 @@ void LockManager::Request(const FunctionCallbackInfo<Value>& args) {
                                          : Lock::Mode::Exclusive,
                                      client_id.ToString(),
                                      policy,
-                                     waiting_promise,
                                      released_promise,
                                      callback);
   LockManager* manager = GetCurrent();
@@ -471,10 +450,7 @@ void LockManager::Cancel(const FunctionCallbackInfo<Value>& args) {
     manager->UpdateResource(lock->name(), env);
   }
 
-  USE(RejectBoth(env->context(),
-                 lock->waiting_promise(),
-                 lock->released_promise(),
-                 args[1]));
+  USE(lock->released_promise()->Reject(env->context(), args[1]));
   manager->ProcessReadyLocks(env);
   args.GetReturnValue().Set(true);
 }

@@ -19,7 +19,7 @@ class LockManager;
 
 // A request for a lock, and the lock itself once the request is granted.
 //
-// The promises and the callback belong to the thread of the Environment. Other
+// The promise and the callback belong to the thread of the Environment. Other
 // threads can grant or steal the lock, but they must not use the V8 handles, or
 // delete the object.
 class Lock final : public MemoryRetainer {
@@ -33,7 +33,6 @@ class Lock final : public MemoryRetainer {
        Mode mode,
        std::string client_id,
        Policy policy,
-       v8::Local<v8::Promise::Resolver> waiting,
        v8::Local<v8::Promise::Resolver> released,
        v8::Local<v8::Function> callback);
   ~Lock() = default;
@@ -51,10 +50,6 @@ class Lock final : public MemoryRetainer {
   // Environment that requested this lock.
   Environment* env() const { return env_; }
 
-  // Promise that resolves when the user callback completes.
-  v8::Local<v8::Promise::Resolver> waiting_promise() {
-    return waiting_promise_.Get(env_->isolate());
-  }
   // Promise that resolves when the lock is finally released.
   v8::Local<v8::Promise::Resolver> released_promise() {
     return released_promise_.Get(env_->isolate());
@@ -90,7 +85,6 @@ class Lock final : public MemoryRetainer {
   const Mode mode_;
   const std::string client_id_;
   const Policy policy_;
-  v8::Global<v8::Promise::Resolver> waiting_promise_;
   v8::Global<v8::Promise::Resolver> released_promise_;
   v8::Global<v8::Function> callback_;
 
