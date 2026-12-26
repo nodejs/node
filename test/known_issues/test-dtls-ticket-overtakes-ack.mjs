@@ -14,7 +14,7 @@
 // workaround can be removed.
 
 import {
-  hasCrypto, mustCall, mustCallAtLeast, platformTimeout, skip,
+  hasCrypto, mustCall, mustCallAtLeast, platformTimeout,
 } from '../common/index.mjs';
 import * as fixtures from '../common/fixtures.mjs';
 import assert from 'node:assert';
@@ -22,22 +22,24 @@ import { spawn } from 'node:child_process';
 import dgram from 'node:dgram';
 import { once } from 'node:events';
 
+// A known issue test is expected to fail, so where it cannot run it has to
+// fail too. Change these to skip() when this is no longer a known issue test.
 if (!hasCrypto) {
-  skip('missing crypto');
+  assert.fail('skipping: missing crypto');
 }
 
 if (!process.features.dtls) {
-  skip('DTLS is not enabled');
+  assert.fail('skipping: DTLS is not enabled');
 }
 
 if (process.config.variables.node_shared_openssl) {
-  skip('the openssl command may not match the shared library');
+  assert.fail('skipping: the openssl command may not match the shared library');
 }
 
 const { default: { opensslCli } } = await import('../common/crypto.js');
 
 if (!opensslCli) {
-  skip('missing openssl-cli');
+  assert.fail('skipping: missing openssl-cli');
 }
 
 const { connect } = await import('node:dtls');
@@ -62,7 +64,7 @@ for await (const chunk of server.stdout.iterator({ destroyOnReturn: false })) {
 }
 server.stdout.resume();
 if (port === undefined) {
-  skip('s_server did not start');
+  assert.fail('skipping: s_server did not start');
 }
 
 // The server's first datagrams in epoch 3, whose low bits are in the first
