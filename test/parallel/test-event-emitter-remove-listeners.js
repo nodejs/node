@@ -209,3 +209,33 @@ function listener2() {}
   stream.once('finish', common.mustCall());
   stream.end();
 }
+
+{
+  // The order of the other listeners is kept, whatever the position removed.
+  for (const length of [7, 32, 33, 100]) {
+    for (let position = 0; position < length; position++) {
+      const ee = new EventEmitter();
+      const listeners = Array.from({ length }, () => () => {});
+
+      ee.setMaxListeners(0);
+      for (const listener of listeners)
+        ee.on('foo', listener);
+      ee.removeListener('foo', () => {});
+      assert.deepStrictEqual(ee.listeners('foo'), listeners);
+      ee.removeListener('foo', listeners[position]);
+      assert.deepStrictEqual(ee.listeners('foo'), listeners.toSpliced(position, 1));
+    }
+  }
+}
+
+{
+  // The most recently added instance is removed first, also from a long list.
+  const ee = new EventEmitter();
+  const others = Array.from({ length: 100 }, () => () => {});
+
+  ee.setMaxListeners(0);
+  for (const listener of [listener1, ...others, listener1])
+    ee.on('foo', listener);
+  ee.removeListener('foo', listener1);
+  assert.deepStrictEqual(ee.listeners('foo'), [listener1, ...others]);
+}
