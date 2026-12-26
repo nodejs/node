@@ -15,6 +15,7 @@ export interface BufferBinding {
   indexOfString(buf: ArrayBufferView, needle: string, offset?: number, encoding?: number, isForward?: boolean, end?: number): number;
 
   copyArrayBuffer(destination: ArrayBuffer | SharedArrayBuffer, destinationOffset: number, source: ArrayBuffer | SharedArrayBuffer, sourceOffset: number, bytesToCopy: number): void;
+  copyAndDetachArrayBuffer(destination: ArrayBuffer, destinationOffset: number, source: ArrayBuffer, sourceOffset: number, bytesToCopy: number): boolean;
 
   swap16(buf: ArrayBufferView): ArrayBufferView;
   swap32(buf: ArrayBufferView): ArrayBufferView;

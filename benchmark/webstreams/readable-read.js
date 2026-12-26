@@ -4,7 +4,7 @@ const { ReadableStream } = require('node:stream/web');
 
 const bench = common.createBenchmark(main, {
   n: [1e5],
-  type: ['normal', 'byob'],
+  type: ['normal', 'byob', 'byob-split'],
 });
 
 async function main({ n, type }) {
@@ -43,6 +43,26 @@ async function main({ n, type }) {
       }
       bench.end(n);
       console.assert(x);
+      break;
+    }
+    case 'byob-split': {
+      // Every chunk is larger than the view, so that it takes several reads
+      // to consume it from the queue of the stream.
+      const rs = new ReadableStream({
+        type: 'bytes',
+        pull: function(controller) {
+          controller.enqueue(new Uint8Array(16 * 1024));
+        },
+      });
+      const reader = rs.getReader({ mode: 'byob' });
+      let view = new Uint8Array(4 * 1024);
+      bench.start();
+      for (let i = 0; i < n; i++) {
+        const { value } = await reader.read(view);
+        view = value;
+      }
+      bench.end(n);
+      console.assert(view.byteLength === 4 * 1024);
       break;
     }
   }

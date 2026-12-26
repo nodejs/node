@@ -13,13 +13,14 @@ const bench = common.createBenchmark(main, {
   n: [1e5],
   kind: [
     'readable-to-web',
+    'readable-to-web-bytes',
     'readable-from-web',
     'writable-to-web',
     'writable-from-web',
   ],
 });
 
-async function readableToWeb(n) {
+async function readableToWeb(n, options) {
   const chunk = Buffer.alloc(1024);
   let i = 0;
   const streamReadable = new Readable({
@@ -30,7 +31,7 @@ async function readableToWeb(n) {
         this.push(null);
     },
   });
-  const reader = Readable.toWeb(streamReadable).getReader();
+  const reader = Readable.toWeb(streamReadable, options).getReader();
   bench.start();
   while (!(await reader.read()).done);
   bench.end(n);
@@ -92,6 +93,9 @@ function main({ n, kind }) {
   switch (kind) {
     case 'readable-to-web':
       readableToWeb(n);
+      break;
+    case 'readable-to-web-bytes':
+      readableToWeb(n, { type: 'bytes' });
       break;
     case 'readable-from-web':
       readableFromWeb(n);
