@@ -35,6 +35,27 @@ const valid = [
   ]);
 }
 
+// Addresses and subnets do not need the type of the rule.
+{
+  const blockList = new BlockList();
+  blockList.fromJSON(['10.0.0.5', ' 192.168.1.0/24\n', '2001:DB8::/32', '::1', '1.1.1.1/8']);
+  assert.deepStrictEqual(blockList.rules, [
+    'Address: IPv6 ::1',
+    'Address: IPv4 10.0.0.5',
+    'Subnet: IPv4 1.1.1.1/8',
+    'Subnet: IPv6 2001:db8::/32',
+    'Subnet: IPv4 192.168.1.0/24',
+  ]);
+}
+
+// Strings that do not look like a rule are ignored.
+{
+  const blockList = new BlockList();
+  blockList.fromJSON(['', '1', '2024', '# comment', 'example.com', 'e.g. this',
+                      'note: something', 'version 1.2.3', '; 10.0.0.0/8']);
+  assert.strictEqual(blockList.size, 0);
+}
+
 // A malformed rule throws, and none of the rules are added.
 for (const [rule, code = 'ERR_INVALID_ARG_VALUE'] of [
   ['Address: IPv4 1.2.3.4.5', 'ERR_INVALID_ADDRESS'],
@@ -50,6 +71,19 @@ for (const [rule, code = 'ERR_INVALID_ARG_VALUE'] of [
   ['Range: IPv4 10.0.0.1'],
   ['Range: IPv4 10.0.0.1 - 10.0.0.9'],
   ['Range: IPv4 10.0.0.1-10.0.0.9-10.0.0.11'],
+  ['10.0.0', 'ERR_INVALID_ADDRESS'],
+  ['300.0.0.1', 'ERR_INVALID_ADDRESS'],
+  ['10.0.0/8', 'ERR_INVALID_ADDRESS'],
+  ['2001:db8:::/32', 'ERR_INVALID_ADDRESS'],
+  ['10.0.0.0/33', 'ERR_OUT_OF_RANGE'],
+  ['10.0.0.0/2455'],
+  ['10.0.0.0/'],
+  ['10/8'],
+  ['10.0.0.0/8 # comment'],
+  ['10.0.0.0/8, 11.0.0.0/8'],
+  ['10.0.0.1-10.0.0.9'],
+  ['10.0.0.1:80', 'ERR_INVALID_ADDRESS'],
+  ['fe80::1%eth0'],
 ]) {
   const blockList = new BlockList();
   for (const data of [[rule], JSON.stringify([rule])])
