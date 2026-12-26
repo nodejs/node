@@ -9,6 +9,9 @@
 #include "util-inl.h"
 #include "v8.h"
 
+#include <algorithm>
+#include <vector>
+
 namespace node::worker::locks {
 
 using node::errors::TryCatchScope;
@@ -67,14 +70,22 @@ Local<DictionaryTemplate> GetLockInfoTemplate(Environment* env) {
   return tmpl;
 }
 
+namespace {
+struct LockInfo {
+  std::u16string name;
+  Lock::Mode mode;
+  std::string client_id;
+};
+}  // namespace
+
 static MaybeLocal<Object> CreateLockInfoObject(Environment* env,
-                                               const Lock& lock) {
+                                               const LockInfo& info) {
   auto tmpl = GetLockInfoTemplate(env);
   MaybeLocal<Value> values[] = {
-      ToV8Value(env->context(), lock.name()),
-      lock.mode() == Lock::Mode::Exclusive ? env->exclusive_string()
-                                           : env->shared_string(),
-      ToV8Value(env->context(), lock.client_id()),
+      ToV8Value(env->context(), info.name),
+      info.mode == Lock::Mode::Exclusive ? env->exclusive_string()
+                                         : env->shared_string(),
+      ToV8Value(env->context(), info.client_id),
   };
 
   return NewDictionaryInstance(env->context(), tmpl, values);
@@ -119,6 +130,7 @@ void LockManager::Grant(Resource* resource,
   CHECK(lock->state_ == Lock::State::Pending);
   lock->state_ = Lock::State::Held;
   lock->was_granted_ = true;
+  lock->order_ = next_order_++;
   resource->held.splice(
       resource->held.end(), resource->pending, lock->resource_position_);
 
@@ -252,7 +264,11 @@ bool LockManager::RunCallback(Environment* env,
   Local<Value> argument = Null(isolate);
   if (lock->was_granted_) {
     Local<Object> lock_info;
-    if (!CreateLockInfoObject(env, *lock).ToLocal(&lock_info)) return false;
+    if (!CreateLockInfoObject(env,
+                              {lock->name(), lock->mode(), lock->client_id()})
+             .ToLocal(&lock_info)) {
+      return false;
+    }
     argument = lock_info;
   }
 
@@ -375,6 +391,7 @@ void LockManager::Request(const FunctionCallbackInfo<Value>& args) {
     Client& client = it->second;
     Resource& resource = manager->resources_[lock->name()];
 
+    lock->order_ = manager->next_order_++;
     // Keep the event loop alive until the callback is called.
     env->add_refs(1);
     lock->client_position_ = client.pending.insert(client.pending.end(), lock);
@@ -468,35 +485,47 @@ void LockManager::Query(const FunctionCallbackInfo<Value>& args) {
   // Always set the return value first so Javascript gets a promise
   args.GetReturnValue().Set(resolver->GetPromise());
 
-  LocalVector<Value> held_list(isolate);
-  LocalVector<Value> pending_list(isolate);
+  // Copy what is needed, because creating objects can take long and other
+  // threads need the mutex.
+  struct Snapshot {
+    uint64_t order;
+    LockInfo info;
+  };
+  std::vector<Snapshot> held;
+  std::vector<Snapshot> pending;
   LockManager* manager = GetCurrent();
-
   {
     Mutex::ScopedLock scoped_lock(manager->mutex_);
-
-    // Returns false if there is a pending exception.
-    const auto add = [&](const Lock& lock, LocalVector<Value>* list) {
-      Local<Object> lock_info;
-      if (!CreateLockInfoObject(env, lock).ToLocal(&lock_info)) return false;
-      list->push_back(lock_info);
-      return true;
+    const auto add = [](const std::list<Lock*>& locks,
+                        std::vector<Snapshot>* list) {
+      for (const Lock* lock : locks) {
+        list->push_back(
+            {lock->order_, {lock->name(), lock->mode(), lock->client_id()}});
+      }
     };
-    const auto it = manager->clients_.find(env);
-    if (it != manager->clients_.end()) {
-      const Client& client = it->second;
-      for (const auto& lock : client.active) {
-        if (!add(*lock, &held_list)) return;
-      }
-      for (const auto& lock : client.ready) {
-        if (lock->state_ == Lock::State::Held && !add(*lock, &held_list)) {
-          return;
-        }
-      }
-      for (const auto& lock : client.pending) {
-        if (!add(*lock, &pending_list)) return;
-      }
+    for (const auto& [_, resource] : manager->resources_) {
+      add(resource.held, &held);
+      add(resource.pending, &pending);
     }
+  }
+
+  // Returns an empty handle if there is a pending exception.
+  const auto to_array = [&](std::vector<Snapshot>* list) -> MaybeLocal<Array> {
+    std::ranges::sort(*list, {}, &Snapshot::order);
+    LocalVector<Value> values(isolate);
+    values.reserve(list->size());
+    for (const Snapshot& snapshot : *list) {
+      Local<Object> object;
+      if (!CreateLockInfoObject(env, snapshot.info).ToLocal(&object)) return {};
+      values.push_back(object);
+    }
+    return Array::New(isolate, values.data(), values.size());
+  };
+  Local<Array> held_list;
+  Local<Array> pending_list;
+  if (!to_array(&held).ToLocal(&held_list) ||
+      !to_array(&pending).ToLocal(&pending_list)) {
+    return;
   }
 
   auto tmpl = env->lock_query_template();
@@ -510,8 +539,8 @@ void LockManager::Query(const FunctionCallbackInfo<Value>& args) {
   }
 
   MaybeLocal<Value> values[] = {
-      Array::New(isolate, held_list.data(), held_list.size()),
-      Array::New(isolate, pending_list.data(), pending_list.size()),
+      held_list,
+      pending_list,
   };
 
   Local<Object> result;

@@ -186,7 +186,7 @@ describe('Web Locks with workers', () => {
         });
       `, { eval: true, workerData: name });
       t.after(() => shared.terminate());
-      assert.deepStrictEqual(await once(shared, 'message'), [{ pending: ['shared'] }]);
+      assert.deepStrictEqual(await once(shared, 'message'), [{ pending: ['exclusive', 'shared'] }]);
 
       const granted = once(shared, 'message');
       exclusive.postMessage('abort');

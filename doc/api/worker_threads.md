@@ -865,12 +865,30 @@ locks.request('my_resource', async (lock) => {
 
 <!-- YAML
 added: v24.5.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68619
+    description: The locks of all threads are now included, and not only those
+                 of the current thread.
 -->
 
 * Returns: {Promise}
 
 Resolves with a `LockManagerSnapshot` describing the currently held and pending
-locks for the current process.
+locks for the current process, including those of other threads. It has two
+arrays:
+
+* `held` {Object\[]} The locks that are held, in the order in which they were
+  granted.
+* `pending` {Object\[]} The requests that wait for a lock, in the order in which
+  they were made.
+
+Each lock or request has these properties:
+
+* `name` {string}
+* `mode` {string} Either `'exclusive'` or `'shared'`.
+* `clientId` {string} Identifies the thread that made the request, as
+  `` `node-${process.pid}-${threadId}` ``.
 
 ```mjs
 import { locks } from 'node:worker_threads';
