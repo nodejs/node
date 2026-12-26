@@ -186,6 +186,11 @@ Captures the current execution context and returns a function that accepts a
 function as an argument. Whenever the returned function is called, it
 calls the function passed to it within the captured context.
 
+If no async hooks are enabled when the snapshot is taken, invoking it restores
+the captured stores without creating a separate async resource. In this case,
+`executionAsyncId()` returns the ID of the caller, even if a hook is enabled
+after the snapshot was taken.
+
 ```js
 const asyncLocalStorage = new AsyncLocalStorage();
 const runInAsyncScope = asyncLocalStorage.run(123, () => AsyncLocalStorage.snapshot());
