@@ -181,9 +181,8 @@ bool DTLSContext::IsUnvalidatedPeer(SSL* ssl) {
 
 int DTLSContext::NewSessionCallback(SSL* ssl, SSL_SESSION* sess) {
   auto* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
-  if (session != nullptr) session->OnNewSessionTicket();
-  // Not taking the reference: the session is read back through
-  // SSL_get1_session() when JavaScript asks for it.
+  if (session != nullptr) session->OnNewSessionTicket(sess);
+  // Not taking the reference: the session keeps a copy.
   return 0;
 }
 
@@ -742,6 +741,13 @@ void DTLSContext::New(const FunctionCallbackInfo<Value>& args) {
     // timeout and past it.
     SSL_CTX_set_session_cache_mode(
         ctx.get(), SSL_SESS_CACHE_SERVER | SSL_SESS_CACHE_NO_INTERNAL);
+
+    // OpenSSL sends the first DTLS 1.3 session ticket and the session the
+    // second, once the first is acknowledged; see
+    // DTLSSession::SendSecondTicket().
+    // TODO(@jasnell): Leave this at OpenSSL's default of two once OpenSSL no
+    // longer acknowledges tickets it discards, and remove SendSecondTicket().
+    SSL_CTX_set_num_tickets(ctx.get(), 1);
   } else {
     // Client session caching for resumption.
     SSL_CTX_set_session_cache_mode(

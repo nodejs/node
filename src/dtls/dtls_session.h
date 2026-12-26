@@ -19,6 +19,10 @@
 
 #include "dtls.h"
 
+#include <deque>
+#include <string>
+#include <vector>
+
 namespace node::dtls {
 
 class DTLSContext;
@@ -52,6 +56,12 @@ class DTLSSession final : public AsyncWrap {
                              v8::Local<v8::Context> context,
                              Environment* env);
   static void RegisterExternalReferences(ExternalReferenceRegistry* registry);
+
+  // Test-only (--expose-internals): replace the AEAD usage limits of every
+  // session whose handshake completes afterwards. Takes the confidentiality
+  // and integrity limits as numbers; 0 restores the negotiated cipher's own.
+  static void SetAeadLimitsForTesting(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
 
   // Create a new DTLS session.
   // |endpoint| - the owning endpoint (for sending packets)
@@ -97,6 +107,11 @@ class DTLSSession final : public AsyncWrap {
   // Send application data to the peer.
   int Send(const uint8_t* data, size_t len);
 
+  // Start a DTLS 1.3 KeyUpdate, asking the peer to update its own sending
+  // keys too when |request_peer| is set. Throws and returns false if the
+  // session cannot update its keys now.
+  bool UpdateKey(bool request_peer);
+
   // Initiate a graceful shutdown (sends close_notify).
   void Close();
 
@@ -121,7 +136,8 @@ class DTLSSession final : public AsyncWrap {
 
   // A new resumable session is available; reported once Cycle() is done,
   // since OpenSSL calls this from inside SSL_read() or SSL_do_handshake().
-  void OnNewSessionTicket() { ticket_pending_ = true; }
+  // Several can arrive in one pass, as retransmitted tickets do.
+  void OnNewSessionTicket(const SSL_SESSION* session);
 
   void MemoryInfo(MemoryTracker* tracker) const override;
   SET_MEMORY_INFO_NAME(DTLSSession)
@@ -160,6 +176,7 @@ class DTLSSession final : public AsyncWrap {
   static void WasReused(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetVerifyError(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DoStart(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void DoUpdateKey(const v8::FunctionCallbackInfo<v8::Value>& args);
 
  public:
   // The core state machine pump. Processes pending OpenSSL I/O:
@@ -192,6 +209,17 @@ class DTLSSession final : public AsyncWrap {
   // resolves the session from the SSL and does nothing unless that session has
   // a keylog listener.
   static void SSLKeylogCallback(const SSL* ssl, const char* line);
+
+  // OpenSSL message callback, installed on every session's SSL. Counts the
+  // KeyUpdate messages sent and received and the records counted against
+  // the AEAD usage limits; nothing reaches JavaScript.
+  static void SSLMsgCallback(int write_p,
+                             int version,
+                             int content_type,
+                             const void* buf,
+                             size_t len,
+                             SSL* ssl,
+                             void* arg);
 
   // Hold an exception thrown by a callback that ran inside the handshake, to
   // be emitted once SSL_do_handshake() has returned. Emitting it there and
@@ -249,6 +277,65 @@ class DTLSSession final : public AsyncWrap {
   // Emit a new resumable session reported by OnNewSessionTicket().
   void EmitSessionTicket();
 
+  // Report that the update started by UpdateKey() has completed.
+  void EmitKeyUpdate();
+
+  // Send a KeyUpdate the peer asked for (update_requested) now rather than
+  // with the next application data record.
+  void AnswerKeyUpdateRequest();
+
+  // Whether anything this side has sent -- the last flight of the handshake,
+  // or a KeyUpdate -- is still to be acknowledged.
+  bool HasUnacknowledgedFlight() const;
+
+  // Whether a KeyUpdate can be started now, or has to wait.
+  bool CanStartKeyUpdate() const;
+
+  // Start the KeyUpdate that an UpdateKey() could not start at once, once
+  // CanStartKeyUpdate().
+  void StartDeferredKeyUpdate();
+
+  // Server: send the second DTLS 1.3 session ticket once the first has been
+  // acknowledged.
+  void SendSecondTicket();
+
+  // Set confidentiality_limit_ and integrity_limit_ for the negotiated
+  // cipher once the handshake has completed.
+  void SetUsageLimits();
+
+  // Records this session has rejected under its current receiving keys.
+  uint64_t CurrentRejections() const;
+
+  // The usage limit a session has reached, if any; integrity first, since
+  // a session under attack should say so. The confidentiality limit counts
+  // as reached one record short of it, which leaves that record for the
+  // close_notify.
+  enum class UsageLimit { kNone, kIntegrity, kConfidentiality };
+  UsageLimit ReachedUsageLimit() const;
+  uint64_t ConfidentialityCutoff() const;
+
+  // The error a session fails with at a usage limit:
+  // ERR_DTLS_INTEGRITY_LIMIT or ERR_DTLS_CONFIDENTIALITY_LIMIT.
+  std::string UsageLimitMessage(UsageLimit limit) const;
+  v8::Local<v8::Object> UsageLimitException(UsageLimit limit) const;
+
+  // Whether a usage limit, or the point at which this side starts an
+  // automatic key update, has been reached.
+  bool UsageLimitDue() const;
+
+  // Act on the AEAD usage limits: start an automatic key update when a
+  // DTLS 1.3 session nears one, and fail the session when one is reached.
+  // False if the session failed and has been torn down.
+  bool CheckUsageLimits();
+
+  // Write application data held by Send() while a KeyUpdate was awaiting its
+  // ACK. False if the session failed and has been torn down.
+  bool FlushDeferredSends();
+
+  // Hold application data for FlushDeferredSends(). Throws and returns false
+  // if that would exceed kMaxDeferredSendBytes.
+  bool DeferSend(const uint8_t* data, size_t len);
+
   // Hand a newly validated session to the endpoint, which emits it to
   // JavaScript, then deliver the keylog lines derived before that.
   void Announce();
@@ -276,7 +363,66 @@ class DTLSSession final : public AsyncWrap {
   int cycle_depth_ = 0;
   bool address_validated_ = true;
   bool announced_ = true;
-  bool ticket_pending_ = false;
+
+  // Client: the resumable session session.session reports, and those not
+  // yet reported to session.onsessionticket. Copies, taken as OpenSSL hands
+  // each over, rather than the connection's own session: a ticket can arrive
+  // before the ACK that completes the handshake, and on completing it OpenSSL
+  // retires the connection's session as the one just used
+  // (tls_finish_handshake() in statem_lib.c), which by then is the ticket's,
+  // marking it as not resumable.
+  ncrypto::SSLSessionPointer ticket_;
+  std::vector<ncrypto::SSLSessionPointer> pending_tickets_;
+
+  // Server: whether OpenSSL sent a ticket as the handshake completed, and
+  // whether SendSecondTicket() has another to send.
+  bool first_ticket_sent_ = false;
+  bool second_ticket_due_ = false;
+
+  // The handshake message_seq of the last KeyUpdate counted as sent. OpenSSL
+  // reports a retransmission through the message callback exactly as it does
+  // the first transmission, and the sequence number is what tells them apart.
+  bool key_update_sent_ = false;
+  uint16_t key_update_seq_ = 0;
+
+  // An UpdateKey() that has not completed: its KeyUpdate has not been
+  // acknowledged, or it requested the peer's and that has not arrived.
+  bool key_update_pending_ = false;
+  // The KeyUpdate type (SSL_KEY_UPDATE_*) that UpdateKey() could not start
+  // yet, or SSL_KEY_UPDATE_NONE; see StartDeferredKeyUpdate().
+  int deferred_key_update_ = SSL_KEY_UPDATE_NONE;
+  bool awaiting_peer_key_update_ = false;
+
+  // AEAD usage limits (RFC 9147 section 4.5.3), from SetUsageLimits(); 0
+  // for none. The confidentiality limit is on the records protected with one
+  // key, the integrity limit on the records that fail authentication under
+  // one key.
+  uint64_t confidentiality_limit_ = 0;
+  uint64_t integrity_limit_ = 0;
+  // From the endpoint's ccm8IntegrityLimit option, when the session is
+  // created.
+  uint64_t ccm8_integrity_limit_ = 128;
+  // Counted from the message callback once the handshake has completed.
+  // records_protected_ is the records this session has written under its
+  // current sending keys. records_seen_ is the protected records it has
+  // read a header for under its current receiving keys and
+  // records_authenticated_ those of them that decrypted; OpenSSL discards
+  // the rest without reporting them, so the difference is the rejections.
+  // rejected_before_ carries the rejections under earlier receiving keys for
+  // sessionStats.recordsRejected.
+  bool count_records_ = false;
+  uint64_t records_protected_ = 0;
+  uint64_t records_seen_ = 0;
+  uint64_t records_authenticated_ = 0;
+  uint64_t rejected_before_ = 0;
+  // A key update CheckUsageLimits() started that has not completed. An
+  // UpdateKey() made meanwhile completes with it.
+  bool auto_key_update_ = false;
+
+  // Application data accepted by Send() while OpenSSL would not write it,
+  // in order, and its total size.
+  std::deque<std::vector<uint8_t>> deferred_sends_;
+  size_t deferred_send_bytes_ = 0;
 
   // Absolute time by which an unannounced session must validate its peer, or
   // 0 once it has. Short and separate from the handshake deadline: a session
