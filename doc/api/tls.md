@@ -1012,6 +1012,8 @@ changes:
   * `SNICallback`: See [`tls.createServer()`][]
   * `ALPNCallback`: See [`tls.createServer()`][]
   * `allowRenegotiation`: See [`tls.createServer()`][]
+  * `serverCertificateHashes`: See [`tls.connect()`][]. Only supported for
+    client sockets (`isServer` is `false`).
   * `session` {Buffer} A `Buffer` instance containing a TLS session.
   * `requestOCSP` {boolean} If `true`, specifies that the OCSP status request
     extension will be added to the client hello and an `'OCSPResponse'` event
@@ -1977,6 +1979,23 @@ changes:
   * `allowRenegotiation` {boolean} If `true`, the client accepts renegotiation
     requested by the server. Renegotiation is deprecated (see [DEP0213][]).
     **Default:** `false`.
+  * `serverCertificateHashes` {Object\[]} An optional array of certificate
+    hashes for custom server certificate verification as defined in the
+    [W3C WebTransport specification](https://www.w3.org/TR/webtransport/#certificate-hashes).
+    This option should only be used for WebTransport connections.
+    Each entry must be an object with:
+    * `algorithm` {string} Case-insensitive hash algorithm identifier
+      (`'sha-256'`, `'sha-384'`, or `'sha-512'`; unknown algorithms are
+      ignored).
+    * `value` {ArrayBuffer|TypedArray|DataView|Buffer} Raw digest bytes of the
+      DER-encoded leaf certificate.
+      When non-empty, standard CA chain and host name verification are replaced
+      with custom verification requiring an X.509v3 leaf certificate whose
+      validity period is at most 14 days, currently valid, uses a non-RSA/non-DSA
+      public key, is not on the Node.js SPKI blocklist, and matches at least one
+      configured hash (with no fallback to Web PKI). Cannot be combined with
+      `rejectUnauthorized: false`, `session`, or a custom `checkServerIdentity`.
+      An empty array (`[]`) uses standard verification.
   * `highWaterMark` {number} Consistent with the readable stream `highWaterMark` parameter.
     **Default:** `16 * 1024`.
   * `timeout`: {number} If set and if a socket is created internally, will call

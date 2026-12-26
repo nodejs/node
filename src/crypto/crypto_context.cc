@@ -30,6 +30,7 @@
 #endif
 
 #include <array>
+#include <memory>
 #include <set>
 
 namespace node {
@@ -1556,6 +1557,125 @@ CRLStack CollectVerifyCRLs(X509_STORE_CTX* ctx,
 }
 #endif
 
+int ServerCertificateHashesIndex() {
+  static const int index = SSL_get_ex_new_index(
+      0,
+      nullptr,
+      nullptr,
+      nullptr,
+      // NOLINTNEXTLINE(runtime/int) -- CRYPTO_EX_free signature.
+      [](void*, void* data, CRYPTO_EX_DATA*, int, long, void*) {
+        delete static_cast<ServerCertificateHashes*>(data);
+      });
+  CHECK_NE(index, -1);
+  return index;
+}
+
+const ServerCertificateHashes* GetServerCertificateHashes(SSL* ssl) {
+  if (ssl == nullptr) return nullptr;
+  return static_cast<const ServerCertificateHashes*>(
+      SSL_get_ex_data(ssl, ServerCertificateHashesIndex()));
+}
+
+int VerifyServerCertificateHashes(X509_STORE_CTX* ctx,
+                                  const ServerCertificateHashes& config) {
+  X509* leaf = X509_STORE_CTX_get0_cert(ctx);
+  if (leaf == nullptr) {
+    X509_STORE_CTX_set_error(ctx, X509_V_ERR_UNSPECIFIED);
+    return 0;
+  }
+
+  X509View view(leaf);
+
+  // Per W3C WebTransport custom certificate requirements:
+  // 1. Certificate MUST be an X.509v3 certificate.
+  auto version = view.getVersion();
+  if (!version.has_value() || *version != 3) {
+    X509_STORE_CTX_set_error(ctx, X509_V_ERR_APPLICATION_VERIFICATION);
+    return 0;
+  }
+
+  // 2. Current time MUST be within the validity period, and the validity
+  //    period MUST NOT exceed 14 days (2 weeks).
+  auto valid_from = view.getValidFromTime();
+  auto valid_to = view.getValidToTime();
+  if (!valid_from.has_value() || !valid_to.has_value()) {
+    X509_STORE_CTX_set_error(ctx, X509_V_ERR_APPLICATION_VERIFICATION);
+    return 0;
+  }
+  constexpr int64_t kMaxValiditySeconds = 14 * 24 * 60 * 60;
+  if (valid_to.value() < valid_from.value() ||
+      (valid_to.value() - valid_from.value()) > kMaxValiditySeconds) {
+    X509_STORE_CTX_set_error(ctx, X509_V_ERR_APPLICATION_VERIFICATION);
+    return 0;
+  }
+#if NCRYPTO_USE_OPENSSL_PROVIDER && OPENSSL_VERSION_PREREQ(4, 0)
+  int time_err = X509_V_OK;
+  if (X509_check_certificate_times(
+          X509_STORE_CTX_get0_param(ctx), leaf, &time_err) != 1) {
+    X509_STORE_CTX_set_error(
+        ctx, time_err != X509_V_OK ? time_err : X509_V_ERR_UNSPECIFIED);
+    return 0;
+  }
+#elif NCRYPTO_USE_OPENSSL_PROVIDER || NCRYPTO_USE_BORINGSSL
+  const int not_before_cmp = X509_cmp_current_time(X509_get0_notBefore(leaf));
+  if (not_before_cmp == 0) {
+    X509_STORE_CTX_set_error(ctx, X509_V_ERR_ERROR_IN_CERT_NOT_BEFORE_FIELD);
+    return 0;
+  }
+  if (not_before_cmp > 0) {
+    X509_STORE_CTX_set_error(ctx, X509_V_ERR_CERT_NOT_YET_VALID);
+    return 0;
+  }
+  const int not_after_cmp = X509_cmp_current_time(X509_get0_notAfter(leaf));
+  if (not_after_cmp == 0) {
+    X509_STORE_CTX_set_error(ctx, X509_V_ERR_ERROR_IN_CERT_NOT_AFTER_FIELD);
+    return 0;
+  }
+  if (not_after_cmp < 0) {
+    X509_STORE_CTX_set_error(ctx, X509_V_ERR_CERT_HAS_EXPIRED);
+    return 0;
+  }
+#else
+#error "Unsupported crypto backend"
+#endif
+
+  // 3. Public key MUST NOT be an RSA key (or legacy weak DSA key).
+  auto pubkey = view.getPublicKey();
+  if (!pubkey.value) {
+    X509_STORE_CTX_set_error(ctx, X509_V_ERR_APPLICATION_VERIFICATION);
+    return 0;
+  }
+  if (pubkey.value.isRsaVariant() || pubkey.value.isA(KeyAlgorithm::DSA)) {
+    X509_STORE_CTX_set_error(ctx, X509_V_ERR_APPLICATION_VERIFICATION);
+    return 0;
+  }
+
+  // 4. DER-encoded leaf certificate hash MUST match at least one entry.
+  bool matched = false;
+  unsigned char md[EVP_MAX_MD_SIZE];
+  unsigned int md_len = 0;
+  for (const auto& entry : config.hashes) {
+    if (X509_digest(leaf, entry.digest, md, &md_len) != 1) {
+      X509_STORE_CTX_set_error(ctx, X509_V_ERR_UNSPECIFIED);
+      return 0;
+    }
+    if (md_len == entry.value.size() &&
+        memcmp(md, entry.value.data(), md_len) == 0) {
+      matched = true;
+      break;
+    }
+  }
+
+  if (!matched) {
+    X509_STORE_CTX_set_error(ctx, X509_V_ERR_APPLICATION_VERIFICATION);
+    return 0;
+  }
+
+  X509_STORE_CTX_set_error(ctx, X509_V_OK);
+  return 1;
+}
+
 // Installed with SSL_CTX_set_cert_verify_callback on every SSL_CTX Node.js
 // creates. It wraps X509_verify_cert so that a chain through a blocked
 // public key is reported as X509_V_ERR_CERT_REVOKED even when the trust
@@ -1571,11 +1691,43 @@ CRLStack CollectVerifyCRLs(X509_STORE_CTX* ctx,
 // reads the error back into the verify result either way, so
 // socket.authorizationError reports CERT_REVOKED.
 //
+// When serverCertificateHashes are attached to the SSL* (via
+// SetServerCertificateHashes), it replaces standard X509_verify_cert chain
+// validation with W3C WebTransport custom certificate verification
+// (VerifyServerCertificateHashes) while still enforcing the SPKI blocklist on
+// the leaf certificate.
+//
 // This is the only cert-verify callback Node.js installs; keep any other
 // per-chain adjustments here, since a second registration would replace it.
 int CertVerifyCallback(X509_STORE_CTX* ctx, void*) {
   SSL* ssl = static_cast<SSL*>(
       X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx()));
+
+  if (const auto* cert_hashes = GetServerCertificateHashes(ssl);
+      cert_hashes != nullptr && cert_hashes->configured) {
+    X509* leaf = X509_STORE_CTX_get0_cert(ctx);
+    int ok = 1;
+    if (leaf != nullptr) {
+      // Always enforce the SPKI blocklist: a compromised key is rejected even
+      // when pinned via serverCertificateHashes, and CERT_REVOKED takes
+      // precedence over custom verification errors.
+      SpkiCheck spki_result = CheckSPKI(leaf);
+      if (spki_result != SpkiCheck::kAllowed) {
+        X509_STORE_CTX_set_error(ctx,
+                                 spki_result == SpkiCheck::kBlocked
+                                     ? X509_V_ERR_CERT_REVOKED
+                                     : X509_V_ERR_UNSPECIFIED);
+        ok = 0;
+      }
+    }
+    if (ok == 1) {
+      ok = VerifyServerCertificateHashes(ctx, *cert_hashes);
+    }
+    if (ok == 1) return 1;
+    auto verify_cb = ssl != nullptr ? SSL_get_verify_callback(ssl) : nullptr;
+    if (verify_cb == nullptr) return 0;
+    return verify_cb(0, ctx) ? 1 : 0;
+  }
 #ifdef OPENSSL_IS_BORINGSSL
   CRLStack crls;
   if (const auto* overlay = GetVerifyCRLs(ssl)) {
@@ -1669,6 +1821,75 @@ int CertVerifyCallback(X509_STORE_CTX* ctx, void*) {
 
 void InstallCertVerifyCallback(SSL_CTX* ctx) {
   SSL_CTX_set_cert_verify_callback(ctx, CertVerifyCallback, nullptr);
+}
+
+bool SetServerCertificateHashes(SSL* ssl, ServerCertificateHashes hashes) {
+  CHECK_NOT_NULL(ssl);
+  CHECK(hashes.configured);
+  const int index = ServerCertificateHashesIndex();
+  auto* existing =
+      static_cast<ServerCertificateHashes*>(SSL_get_ex_data(ssl, index));
+  auto owned = std::make_unique<ServerCertificateHashes>(std::move(hashes));
+  if (SSL_set_ex_data(ssl, index, owned.get()) != 1) {
+    return false;
+  }
+  owned.release();
+  delete existing;
+  return true;
+}
+
+std::optional<ServerCertificateHashes> ParseServerCertificateHashes(
+    Environment* env, Local<Array> array) {
+  ServerCertificateHashes result;
+  uint32_t len = array->Length();
+  CHECK_GT(len, 0u);
+
+  result.configured = true;
+  result.hashes.reserve(len);
+
+  Local<Context> context = env->context();
+  Local<String> algorithm_key =
+      FIXED_ONE_BYTE_STRING(env->isolate(), "algorithm");
+  Local<String> value_key = FIXED_ONE_BYTE_STRING(env->isolate(), "value");
+
+  for (uint32_t i = 0; i < len; i++) {
+    Local<Value> item_val;
+    if (!array->Get(context, i).ToLocal(&item_val)) return std::nullopt;
+    CHECK(item_val->IsObject());
+    Local<Object> item = item_val.As<Object>();
+
+    Local<Value> alg_val;
+    Local<Value> hash_val;
+    if (!item->Get(context, algorithm_key).ToLocal(&alg_val) ||
+        !item->Get(context, value_key).ToLocal(&hash_val)) {
+      return std::nullopt;
+    }
+    CHECK(alg_val->IsString());
+    CHECK(hash_val->IsArrayBufferView());
+
+    Utf8Value alg_utf8(env->isolate(), alg_val);
+    std::string_view alg(*alg_utf8, alg_utf8.length());
+
+    Digest digest;
+    if (alg == "sha-256") {
+      digest = Digest::SHA256;
+    } else if (alg == "sha-384") {
+      digest = Digest::SHA384;
+    } else if (alg == "sha-512") {
+      digest = Digest::SHA512;
+    } else {
+      // Per W3C WebTransport spec, unknown hash algorithms are ignored while
+      // still keeping custom certificate verification enabled.
+      continue;
+    }
+
+    ArrayBufferViewContents<uint8_t> view(hash_val);
+    std::vector<uint8_t> bytes(view.data(), view.data() + view.length());
+
+    result.hashes.push_back(ServerCertificateHash{digest, std::move(bytes)});
+  }
+
+  return result;
 }
 
 void SecureContext::Initialize(Environment* env, Local<Object> target) {

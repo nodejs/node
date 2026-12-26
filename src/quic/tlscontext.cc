@@ -804,6 +804,21 @@ Maybe<TLSContext::Options> TLSContext::Options::From(Environment* env,
     return Nothing<Options>();
   }
 
+  Local<Value> hashes_val;
+  if (!params->Get(env->context(), state.server_certificate_hashes_string())
+           .ToLocal(&hashes_val)) {
+    return Nothing<Options>();
+  }
+  if (!hashes_val->IsUndefined()) {
+    CHECK(hashes_val->IsArray());
+    auto parsed_hashes =
+        crypto::ParseServerCertificateHashes(env, hashes_val.As<Array>());
+    if (!parsed_hashes.has_value()) {
+      return Nothing<Options>();
+    }
+    options.server_certificate_hashes = std::move(*parsed_hashes);
+  }
+
   return Just<Options>(options);
 }
 
@@ -835,6 +850,10 @@ std::string TLSContext::Options::ToString() const {
   res += prefix + "certs: " + std::to_string(certs.size());
   res += prefix + "ca: " + std::to_string(ca.size());
   res += prefix + "crl: " + std::to_string(crl.size());
+  res += prefix + "server certificate hashes: " +
+         (server_certificate_hashes.configured
+              ? std::to_string(server_certificate_hashes.hashes.size())
+              : std::string("none"));
   res += indent.Close();
   return res;
 }
@@ -844,6 +863,12 @@ void TLSContext::Options::MemoryInfo(MemoryTracker* tracker) const {
   tracker->TrackField("certs", certs);
   tracker->TrackField("ca", ca);
   tracker->TrackField("crl", crl);
+  size_t hashes_size = server_certificate_hashes.hashes.size() *
+                       sizeof(crypto::ServerCertificateHash);
+  for (const auto& entry : server_certificate_hashes.hashes) {
+    hashes_size += entry.value.capacity();
+  }
+  tracker->TrackFieldWithSize("server_certificate_hashes", hashes_size);
 }
 
 const TLSContext::Options TLSContext::Options::kDefault = {};
@@ -938,7 +963,15 @@ void TLSSession::Initialize(
         return;
       }
 
-      if (options.verify_hostname) {
+      if (options.server_certificate_hashes.configured) {
+        SSLPointerRef ssl_ref(ossl_context_);
+        if (!crypto::SetServerCertificateHashes(
+                ssl_ref->get(), options.server_certificate_hashes)) {
+          validation_error_ = "Failed to set server certificate hashes";
+          ossl_context_.reset();
+          return;
+        }
+      } else if (options.verify_hostname) {
         if (!ossl_context_.set_verify_hostname(options.servername)) {
           validation_error_ = "Failed to set verify hostname";
           ossl_context_.reset();
