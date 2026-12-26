@@ -233,6 +233,10 @@ Clears all rules from the `BlockList`.
 added:
  - v24.5.0
  - v22.19.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Malformed rules now throw an error.
 -->
 
 ```js
@@ -248,6 +252,11 @@ blockList.fromJSON(JSON.stringify(data));
 ```
 
 * `value` Blocklist.rules
+
+Adds the rules in `value`, which is an array of strings in the format of
+[`blockList.rules`][], or a JSON string of such an array. An error is thrown,
+and no rules are added, if a rule is malformed. Strings that do not resemble a
+rule are ignored.
 
 ### `BlockList.isBlockList(value)`
 
@@ -2668,6 +2677,7 @@ console.log('listening on', server.address().port);
 [`ERR_INVALID_ARG_VALUE`]: errors.md#err_invalid_arg_value
 [`ERR_SOCKET_HANDLE_ADOPTED`]: errors.md#err_socket_handle_adopted
 [`EventEmitter`]: events.md#class-eventemitter
+[`blockList.rules`]: #blocklistrules
 [`child_process.fork()`]: child_process.md#child_processforkmodulepath-args-options
 [`dns.lookup()`]: dns.md#dnslookuphostname-options-callback
 [`dns.lookup()` hints]: dns.md#supported-getaddrinfo-flags
