@@ -5,6 +5,7 @@ const common = require('../common');
 // Tests how navigator.locks.request() calls the callback and settles.
 
 const assert = require('node:assert');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { test } = require('node:test');
 
 const { locks } = navigator;
@@ -57,4 +58,80 @@ test('does not replace an error of the callback', async () => {
     locks.request('error', () => new Promise(() => {})), { name: 'AbortError' });
   await locks.request('error', { steal: true }, common.mustCall());
   await stolen;
+});
+
+// The callback is called in the same way with and without a signal.
+for (const withSignal of [false, true]) {
+  const options = withSignal ? { signal: new AbortController().signal } : {};
+  const suffix = withSignal ? 'with a signal' : 'without a signal';
+
+  test(`calls the callback after request() returns, ${suffix}`, async () => {
+    let returned = false;
+    const request = locks.request('async', options, common.mustCall(() => {
+      assert.strictEqual(returned, true);
+    }));
+    returned = true;
+    await request;
+  });
+
+  test(`holds the lock until a thenable is settled, ${suffix}`, async () => {
+    for (const outcome of ['resolve', 'reject']) {
+      let active = false;
+      const thenable = {
+        then(resolve, reject) {
+          setTimeout(() => {
+            active = false;
+            (outcome === 'resolve' ? resolve : reject)('value');
+          }, common.platformTimeout(20));
+        },
+      };
+      const results = Promise.allSettled([
+        locks.request('thenable', options, common.mustCall(() => {
+          active = true;
+          return thenable;
+        })),
+        locks.request('thenable', options, common.mustCall(() => active)),
+      ]);
+      assert.deepStrictEqual(await results, [
+        outcome === 'resolve' ?
+          { status: 'fulfilled', value: 'value' } :
+          { status: 'rejected', reason: 'value' },
+        { status: 'fulfilled', value: false },
+      ]);
+    }
+  });
+
+  test(`calls the callback in the context of the request, ${suffix}`, async () => {
+    const storage = new AsyncLocalStorage();
+    const { promise: gate, resolve: release } = Promise.withResolvers();
+    const getStore = common.mustCall(() => storage.getStore(), 2);
+    const requests = [
+      storage.run('holder', () => locks.request('context', options, () => gate)),
+      storage.run('first', () => locks.request('context', options, getStore)),
+      storage.run('second', () => locks.request('context', options, async () => getStore())),
+    ];
+    storage.run('releaser', release);
+    assert.deepStrictEqual(await Promise.all(requests), [undefined, 'first', 'second']);
+  });
+}
+
+test('rejects if the signal is aborted just before the callback', async () => {
+  const controller = new AbortController();
+  const request = locks.request('gap', { signal: controller.signal },
+                                common.mustNotCall());
+  // The lock is granted, but the callback is not called yet.
+  controller.abort('reason');
+  assert.deepStrictEqual(await Promise.allSettled([request]),
+                         [{ status: 'rejected', reason: 'reason' }]);
+  await locks.request('gap', common.mustCall());
+});
+
+test('ignores a signal that is aborted after the callback is called', async () => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  assert.strictEqual(await locks.request('late', { signal }, async () => {
+    controller.abort();
+    await new Promise(setImmediate);
+    return 'value';
+  }), 'value');
 });
