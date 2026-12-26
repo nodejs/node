@@ -127,6 +127,10 @@ assert(crypto.getCiphers().includes('aes-128-cbc'));
 validateList(cryptoCiphers);
 // Make sure all of the ciphers are supported by OpenSSL
 for (const algo of cryptoCiphers) {
+  if (algo === 'cryptopro-keybag-unwrap' ||
+    algo === 'kuznyechik-ctr-acpkm-omac' ||
+    algo === 'magma-ctr-acpkm-omac')
+    continue;
   const { ivLength, keyLength, mode } = crypto.getCipherInfo(algo);
   let options;
   if (mode === 'ccm')

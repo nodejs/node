@@ -3557,6 +3557,8 @@ const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHAKE_192F("SLH-DSA-SHAKE-192f", Family
 const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHAKE_192S("SLH-DSA-SHAKE-192s", Family::SLHDSA);
 const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHAKE_256F("SLH-DSA-SHAKE-256f", Family::SLHDSA);
 const KeyAlgorithm KeyAlgorithm::SLH_DSA_SHAKE_256S("SLH-DSA-SHAKE-256s", Family::SLHDSA);
+const KeyAlgorithm KeyAlgorithm::GOST2012_256("gost2012_256", Family::GOST);
+const KeyAlgorithm KeyAlgorithm::GOST2012_512("gost2012_512", Family::GOST);
 // NOLINTEND(whitespace/line_length)
 // clang-format on
 
@@ -3594,6 +3596,8 @@ const KeyAlgorithm* const kKeyAlgorithms[] = {
     &KeyAlgorithm::SLH_DSA_SHAKE_192S,
     &KeyAlgorithm::SLH_DSA_SHAKE_256F,
     &KeyAlgorithm::SLH_DSA_SHAKE_256S,
+    &KeyAlgorithm::GOST2012_256,
+    &KeyAlgorithm::GOST2012_512,
 };
 }  // namespace
 
@@ -3616,6 +3620,10 @@ bool KeyAlgorithm::isPqc() const {
 
 bool KeyAlgorithm::isOkp() const {
   return family_ == Family::EdDSA || family_ == Family::XDH;
+}
+
+bool KeyAlgorithm::isGost() const {
+  return family_ == Family::GOST;
 }
 
 bool KeyAlgorithm::isOneShot() const {
