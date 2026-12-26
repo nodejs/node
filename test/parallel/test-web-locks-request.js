@@ -31,3 +31,19 @@ test('rejects with the reason of the signal, even if it is falsy', async () => {
     await assert.rejects(request, { name: 'AbortError' });
   }));
 });
+
+test('checks the options before the signal', async () => {
+  const signal = AbortSignal.abort();
+  const callback = common.mustNotCall();
+  for (const [name, options] of [
+    ['-name', {}],
+    ['name', { steal: true }],
+    ['name', { ifAvailable: true }],
+    ['name', { steal: true, mode: 'shared' }],
+  ]) {
+    await assert.rejects(locks.request(name, { ...options, signal }, callback),
+                         { name: 'NotSupportedError' });
+  }
+  await assert.rejects(locks.request('name', { signal }, callback),
+                       { name: 'AbortError' });
+});
