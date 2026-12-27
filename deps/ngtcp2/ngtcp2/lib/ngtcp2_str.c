@@ -74,6 +74,13 @@ uint8_t *ngtcp2_encode_hex(uint8_t *dest, const uint8_t *data, size_t len) {
   return dest;
 }
 
+uint8_t *ngtcp2_encode_hex_byte(uint8_t *dest, uint8_t b) {
+  *dest++ = (uint8_t)LOWER_XDIGITS[b >> 4];
+  *dest++ = (uint8_t)LOWER_XDIGITS[b & 0xFU];
+
+  return dest;
+}
+
 size_t ngtcp2_encode_uint_hexlen(uint64_t n) {
   size_t i;
   uint8_t d;
@@ -355,11 +362,12 @@ static size_t count_digit(uint64_t x) {
 
 size_t ngtcp2_encode_uintlen(uint64_t n) { return count_digit(n); }
 
+static const uint8_t uint_digits[] =
+  "00010203040506070809101112131415161718192021222324252627282930313233343536"
+  "37383940414243444546474849505152535455565758596061626364656667686970717273"
+  "7475767778798081828384858687888990919293949596979899";
+
 uint8_t *ngtcp2_encode_uint(uint8_t *dest, uint64_t n) {
-  static const uint8_t uint_digits[] =
-    "00010203040506070809101112131415161718192021222324252627282930313233343536"
-    "37383940414243444546474849505152535455565758596061626364656667686970717273"
-    "7475767778798081828384858687888990919293949596979899";
   uint8_t *p;
   const uint8_t *tp;
 
@@ -396,4 +404,21 @@ uint8_t *ngtcp2_encode_uint(uint8_t *dest, uint64_t n) {
   p[1] = *tp;
 
   return dest;
+}
+
+uint8_t *ngtcp2_encode_duration_msf(uint8_t *dest, ngtcp2_duration d) {
+  uint64_t ms = d / NGTCP2_MILLISECONDS;
+  uint32_t sub = (uint32_t)(d % NGTCP2_MILLISECONDS);
+
+  dest = ngtcp2_encode_uint(dest, ms);
+  *dest++ = '.';
+
+  if (sub == 0) {
+    return ngtcp2_cpymem(dest, "000000", 6);
+  }
+
+  dest = ngtcp2_cpymem(dest, &uint_digits[(sub / 10000) * 2], 2);
+  dest = ngtcp2_cpymem(dest, &uint_digits[((sub / 100) % 100) * 2], 2);
+
+  return ngtcp2_cpymem(dest, &uint_digits[(sub % 100) * 2], 2);
 }

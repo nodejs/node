@@ -64,8 +64,7 @@ typedef struct ngtcp2_dcidtr {
      a remote endpoint.  They are considered inactive. */
   ngtcp2_static_ringbuf_dcid_unused unused;
   /* bound is a set of Destination Connection IDs which are bound to
-     particular paths.  These paths are not validated yet.  They are
-     considered inactive. */
+     particular paths.  These paths may be validated and/or active. */
   ngtcp2_static_ringbuf_dcid_bound bound;
   /* retired is a set of Destination Connection ID retired by local
      endpoint.  Keep them in 3*PTO to catch packets in flight along
@@ -79,9 +78,15 @@ typedef struct ngtcp2_dcidtr {
     /* len is the number of sequence numbers that seq contains. */
     size_t len;
   } retire_unacked;
+  struct {
+    /* cid_tokens tracks the active Destination Connection ID. */
+    ngtcp2_cid_token3 cid_tokens[NGTCP2_DCIDTR_MAX_UNUSED_DCID_SIZE];
+    /* len is the number of elements that cid_tokens contains. */
+    size_t len;
+  } active;
 } ngtcp2_dcidtr;
 
-typedef int (*ngtcp2_dcidtr_cb)(const ngtcp2_dcid *dcid, void *user_data);
+typedef int (*ngtcp2_dcidtr_cb)(ngtcp2_dcid *dcid, void *user_data);
 
 /*
  * ngtcp2_dcidtr_init initializes |dtr|.
@@ -172,7 +177,7 @@ int ngtcp2_dcidtr_verify_cid_uniqueness(const ngtcp2_dcidtr *dtr,
                                         const ngtcp2_cid *cid);
 
 /*
- * ngtcp2_dcidtr_retire_inactive_dcid_prior_to retires inactive
+ * ngtcp2_dcidtr_retire_unused_or_bound_dcid_prior_to retires
  * Destination Connection IDs (unused or bound) whose seq is less than
  * |seq|.  For each retired ngtcp2_dcid, |on_retire|, if specified, is
  * called with |user_data|.
@@ -180,10 +185,9 @@ int ngtcp2_dcidtr_verify_cid_uniqueness(const ngtcp2_dcidtr *dtr,
  * This function returns 0 if it succeeds, or negative error code that
  * |on_retire| returns.
  */
-int ngtcp2_dcidtr_retire_inactive_dcid_prior_to(ngtcp2_dcidtr *dtr,
-                                                uint64_t seq,
-                                                ngtcp2_dcidtr_cb on_retire,
-                                                void *user_data);
+int ngtcp2_dcidtr_retire_unused_or_bound_dcid_prior_to(
+  ngtcp2_dcidtr *dtr, uint64_t seq, ngtcp2_dcidtr_cb on_retire,
+  void *user_data);
 
 /*
  * ngtcp2_dcidtr_retire_active_dcid adds an active |dcid| to the
@@ -226,6 +230,12 @@ int ngtcp2_dcidtr_remove_stale_retired_dcid(ngtcp2_dcidtr *dtr,
                                             void *user_data);
 
 /*
+ * ngtcp2_dcidtr_clear_retired_dcid removes all retired Destination
+ * Connection IDs without notifying their removal.
+ */
+void ngtcp2_dcidtr_clear_retired_dcid(ngtcp2_dcidtr *dtr);
+
+/*
  * ngtcp2_dcidtr_pop_bound_dcid removes Destination Connection ID that
  * is bound to |path|, and copies it into the object pointed by
  * |dest|.
@@ -238,6 +248,18 @@ int ngtcp2_dcidtr_remove_stale_retired_dcid(ngtcp2_dcidtr *dtr,
  */
 int ngtcp2_dcidtr_pop_bound_dcid(ngtcp2_dcidtr *dtr, ngtcp2_dcid *dest,
                                  const ngtcp2_path *path);
+
+/*
+ * ngtcp2_dcidtr_push_bound_dcid adds the |dcid| to the bound list.
+ * This might retire the DCID if the list is full.  For each retired
+ * ngtcp2_dcid, |on_retire|, if specified, is called with |user_data|.
+ *
+ * This function returns 0 if it succeeds, or negative error code that
+ * |on_retire| returns.
+ */
+int ngtcp2_dcidtr_push_bound_dcid(ngtcp2_dcidtr *dtr, const ngtcp2_dcid *dcid,
+                                  ngtcp2_tstamp ts, ngtcp2_dcidtr_cb on_retire,
+                                  void *user_data);
 
 /*
  * ngtcp2_dcidtr_earliest_bound_ts returns earliest timestamp when a
@@ -299,16 +321,31 @@ size_t ngtcp2_dcidtr_unused_len(const ngtcp2_dcidtr *dtr);
 size_t ngtcp2_dcidtr_bound_len(const ngtcp2_dcidtr *dtr);
 
 /*
+ * ngtcp2_dcidtr_activated_bound_len returns the number of the bound
+ * Destination Connection IDs that have been activated.
+ */
+size_t ngtcp2_dcidtr_activated_bound_len(const ngtcp2_dcidtr *dtr);
+
+/*
+ * ngtcp2_dcidtr_get_activated_bound_dcid stores the activated bound
+ * Destination Connection IDs to the buffer pointed by |dest|.  The
+ * buffer must have at least ngtcp2_dcidtr_activated_bound_len(dtr)
+ * elements to store.
+ */
+size_t ngtcp2_dcidtr_get_activated_bound_dcid(const ngtcp2_dcidtr *dtr,
+                                              ngtcp2_cid_token2 *dest);
+
+/*
  * ngtcp2_dcidtr_retired_len returns the number of retired Destination
  * Connection ID.
  */
 size_t ngtcp2_dcidtr_retired_len(const ngtcp2_dcidtr *dtr);
 
 /*
- * ngtcp2_dcidtr_inactive_len returns the number of unused and bound
- * Destination Connection ID.
+ * ngtcp2_dcidtr_unused_or_bound_len returns the number of unused and
+ * bound Destination Connection ID.
  */
-size_t ngtcp2_dcidtr_inactive_len(const ngtcp2_dcidtr *dtr);
+size_t ngtcp2_dcidtr_unused_or_bound_len(const ngtcp2_dcidtr *dtr);
 
 /*
  * ngtcp2_dcidtr_unused_full returns nonzero if the buffer of unused
@@ -327,5 +364,35 @@ int ngtcp2_dcidtr_unused_empty(const ngtcp2_dcidtr *dtr);
  * Destination Connection ID is full.
  */
 int ngtcp2_dcidtr_bound_full(const ngtcp2_dcidtr *dtr);
+
+/*
+ * ngtcp2_dcidtr_track_active_cid_token tracks |dcid| which has been
+ * activated.
+ */
+void ngtcp2_dcidtr_track_active_cid_token(ngtcp2_dcidtr *dtr,
+                                          const ngtcp2_dcid *dcid);
+
+/*
+ * ngtcp2_dcidtr_untrack_active_cid_token untracks the Destination
+ * Connection ID identified by |seq|.  If there is no such Destination
+ * Connection ID tracked, this function does nothing.
+ */
+void ngtcp2_dcidtr_untrack_active_cid_token(ngtcp2_dcidtr *dtr, uint64_t seq);
+
+/*
+ * ngtcp2_dcidtr_tracked_active_cid_token_len returns the number of
+ * the activated Destination Connection IDs tracked.
+ */
+size_t ngtcp2_dcidtr_tracked_active_cid_token_len(const ngtcp2_dcidtr *dtr);
+
+/*
+ * ngtcp2_dcidtr_get_tracked_active_cid_token stores the activated
+ * Destination Connection IDs to the buffer pointed by |dest|.  The
+ * buffer must have at least
+ * ngtcp2_dcidtr_tracked_active_cid_token_len(dtr) elements to store.
+ * This function returns the number of elements stored.
+ */
+size_t ngtcp2_dcidtr_get_tracked_active_cid_token(const ngtcp2_dcidtr *dtr,
+                                                  ngtcp2_cid_token3 *dest);
 
 #endif /* !defined(NGTCP2_DCIDTR_H) */

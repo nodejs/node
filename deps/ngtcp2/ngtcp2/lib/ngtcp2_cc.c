@@ -113,6 +113,7 @@ void ngtcp2_cc_reno_init(ngtcp2_cc_reno *reno, ngtcp2_log *log,
         .log = log,
         .on_pkt_acked = ngtcp2_cc_reno_cc_on_pkt_acked,
         .congestion_event = ngtcp2_cc_reno_cc_congestion_event,
+        .on_ecn_ce = ngtcp2_cc_reno_cc_congestion_event,
         .on_persistent_congestion = ngtcp2_cc_reno_cc_on_persistent_congestion,
         .reset = ngtcp2_cc_reno_cc_reset,
       },
@@ -123,7 +124,8 @@ void ngtcp2_cc_reno_init(ngtcp2_cc_reno *reno, ngtcp2_log *log,
 
 static int in_congestion_recovery(const ngtcp2_conn_stat *cstat,
                                   ngtcp2_tstamp sent_time) {
-  return cstat->congestion_recovery_start_ts != UINT64_MAX &&
+  return sent_time != UINT64_MAX &&
+         cstat->congestion_recovery_start_ts != UINT64_MAX &&
          sent_time <= cstat->congestion_recovery_start_ts;
 }
 
@@ -233,6 +235,56 @@ static void cubic_cc_reset(ngtcp2_cc_cubic *cubic, ngtcp2_conn_stat *cstat) {
   init_pacing_rate(cstat);
 }
 
+static void cubic_cc_end_app_limited(ngtcp2_cubic_vars *v, ngtcp2_tstamp ts) {
+  if (v->app_limited_start_ts == UINT64_MAX) {
+    return;
+  }
+
+  v->app_limited_duration += ts - v->app_limited_start_ts;
+  v->app_limited_start_ts = UINT64_MAX;
+}
+
+static void cubic_cc_on_pkt_sent(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
+                                 const ngtcp2_cc_pkt *pkt) {
+  ngtcp2_cc_cubic *cubic = ngtcp2_struct_of(cc, ngtcp2_cc_cubic, cc);
+  ngtcp2_cubic_vars *v = &cubic->current;
+  ngtcp2_tstamp idle_start_ts;
+  size_t i;
+
+  if (cstat->bytes_in_flight || v->epoch_start == UINT64_MAX) {
+    return;
+  }
+
+  /* This send ends a gap with no packets in flight.  Start at the
+     last delivery or send, whichever is later, and merge any pause
+     already observed while processing ACKs. */
+  idle_start_ts = ngtcp2_max(cubic->rst->delivered_ts, v->epoch_start);
+  for (i = NGTCP2_PKTNS_ID_INITIAL; i < NGTCP2_PKTNS_ID_MAX; ++i) {
+    if (cstat->last_tx_pkt_ts[i] != UINT64_MAX) {
+      idle_start_ts = ngtcp2_max(idle_start_ts, cstat->last_tx_pkt_ts[i]);
+    }
+  }
+
+  v->app_limited_start_ts = ngtcp2_min(v->app_limited_start_ts, idle_start_ts);
+  cubic_cc_end_app_limited(v, pkt->sent_ts);
+}
+
+static int cubic_cc_on_loss_recovery_start(ngtcp2_cc *cc,
+                                           ngtcp2_conn_stat *cstat,
+                                           ngtcp2_tstamp sent_ts) {
+  ngtcp2_cc_cubic *cubic = ngtcp2_struct_of(cc, ngtcp2_cc_cubic, cc);
+
+  if (in_congestion_recovery(cstat, sent_ts)) {
+    return 0;
+  }
+
+  cubic->undo.v = cubic->current;
+  cubic->undo.cwnd = cstat->cwnd;
+  cubic->undo.ssthresh = cstat->ssthresh;
+
+  return 1;
+}
+
 void ngtcp2_cc_cubic_init(ngtcp2_cc_cubic *cubic, ngtcp2_log *log,
                           ngtcp2_conn_stat *cstat, ngtcp2_rst *rst) {
   *cubic = (ngtcp2_cc_cubic){
@@ -240,10 +292,12 @@ void ngtcp2_cc_cubic_init(ngtcp2_cc_cubic *cubic, ngtcp2_log *log,
       {
         .log = log,
         .on_ack_recv = ngtcp2_cc_cubic_cc_on_ack_recv,
+        .on_pkt_sent = cubic_cc_on_pkt_sent,
+        .on_loss_recovery_start = cubic_cc_on_loss_recovery_start,
         .congestion_event = ngtcp2_cc_cubic_cc_congestion_event,
+        .on_ecn_ce = ngtcp2_cc_cubic_cc_congestion_event,
         .on_spurious_congestion = ngtcp2_cc_cubic_cc_on_spurious_congestion,
         .on_persistent_congestion = ngtcp2_cc_cubic_cc_on_persistent_congestion,
-        .on_pkt_lost_confirmed = ngtcp2_cc_cubic_cc_on_pkt_lost_confirmed,
         .reset = ngtcp2_cc_cubic_cc_reset,
       },
     .rst = rst,
@@ -328,9 +382,10 @@ void ngtcp2_cc_cubic_cc_on_ack_recv(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
   int round_start;
   int is_app_limited =
     cubic->rst->rs.is_app_limited && !cubic->rst->is_cwnd_limited;
+  uint64_t weight;
 
   if (ack->bytes_delivered == 0 ||
-      in_congestion_recovery(cstat, ack->largest_pkt_sent_ts)) {
+      in_congestion_recovery(cstat, ack->latest_acked_pkt_sent_ts)) {
     return;
   }
 
@@ -344,7 +399,7 @@ void ngtcp2_cc_cubic_cc_on_ack_recv(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
   if (cstat->cwnd < cstat->ssthresh) {
     /* slow-start */
     if (!is_app_limited) {
-      if (cubic->hs.css_round) {
+      if (cubic->hs.css_round && cstat->ssthresh == UINT64_MAX) {
         cstat->cwnd += ack->bytes_delivered / NGTCP2_HS_CSS_GROWTH_DIVISOR;
       } else {
         cstat->cwnd += ack->bytes_delivered;
@@ -357,6 +412,10 @@ void ngtcp2_cc_cubic_cc_on_ack_recv(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
                        " bytes acked, slow start cwnd=", cstat->cwnd);
     }
 
+    if (cstat->ssthresh != UINT64_MAX) {
+      return;
+    }
+
     if (round_start) {
       cubic->hs.last_round_min_rtt = cubic->hs.current_round_min_rtt;
       cubic->hs.current_round_min_rtt = UINT64_MAX;
@@ -367,18 +426,22 @@ void ngtcp2_cc_cubic_cc_on_ack_recv(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
       }
     }
 
-    cubic->hs.current_round_min_rtt =
-      ngtcp2_min(cubic->hs.current_round_min_rtt, ack->rtt);
-    ++cubic->hs.rtt_sample_count;
+    if (ack->rtt != UINT64_MAX) {
+      cubic->hs.current_round_min_rtt =
+        ngtcp2_min(cubic->hs.current_round_min_rtt, ack->rtt);
+      ++cubic->hs.rtt_sample_count;
+    }
 
     if (cubic->hs.css_round) {
-      if (cubic->hs.current_round_min_rtt < cubic->hs.css_baseline_min_rtt) {
+      if (cubic->hs.rtt_sample_count >= NGTCP2_HS_N_RTT_SAMPLE &&
+          cubic->hs.current_round_min_rtt < cubic->hs.css_baseline_min_rtt) {
         cubic->hs.css_baseline_min_rtt = UINT64_MAX;
         cubic->hs.css_round = 0;
         return;
       }
 
-      if (cubic->hs.css_round >= NGTCP2_HS_CSS_ROUNDS) {
+      /* css_round includes the round currently in progress. */
+      if (cubic->hs.css_round > NGTCP2_HS_CSS_ROUNDS) {
         ngtcp2_log_info(cubic->cc.log, NGTCP2_LOG_EVENT_CCA,
                         "HyStart++ exit slow start");
 
@@ -413,6 +476,24 @@ void ngtcp2_cc_cubic_cc_on_ack_recv(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
   }
 
   /* congestion avoidance */
+  if (cubic->current.epoch_start == UINT64_MAX) {
+    cubic->current.epoch_start = ts;
+
+    if (cubic->current.w_max == 0) {
+      /* Persistent congestion resets these values except for ssthresh.
+         Do the same like when exiting slow start with HyStart++. */
+      cubic->current.epoch_start = ts;
+      cubic->current.w_max = cstat->cwnd;
+      cubic->current.k_m = 0;
+
+      if (cubic->current.cwnd_prior == 0) {
+        cubic->current.cwnd_prior = cstat->cwnd;
+      }
+
+      cubic->current.w_est = cstat->cwnd;
+    }
+  }
+
   if (is_app_limited) {
     if (cubic->current.app_limited_start_ts == UINT64_MAX) {
       cubic->current.app_limited_start_ts = ts;
@@ -421,11 +502,7 @@ void ngtcp2_cc_cubic_cc_on_ack_recv(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
     return;
   }
 
-  if (cubic->current.app_limited_start_ts != UINT64_MAX) {
-    cubic->current.app_limited_duration +=
-      ts - cubic->current.app_limited_start_ts;
-    cubic->current.app_limited_start_ts = UINT64_MAX;
-  }
+  cubic_cc_end_app_limited(&cubic->current, ts);
 
   w_cubic = cubic_cc_compute_w_cubic(cubic, cstat,
                                      ts - cubic->current.app_limited_duration);
@@ -441,22 +518,15 @@ void ngtcp2_cc_cubic_cc_on_ack_recv(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
     target = w_cubic_next;
   }
 
-  bytes_acked = ack->bytes_delivered * cstat->max_tx_udp_payload_size;
-  m = (bytes_acked + cubic->current.pending_est_bytes_acked) / cstat->cwnd;
+  weight = cubic->current.w_est < cubic->current.cwnd_prior ? 9 : 17;
+  m = cubic->current.pending_est_bytes_acked +
+      weight * ack->bytes_delivered * cstat->max_tx_udp_payload_size;
 
-  cubic->current.pending_est_bytes_acked += bytes_acked;
-  cubic->current.pending_est_bytes_acked -= m * cstat->cwnd;
-
-  assert(cubic->current.pending_est_bytes_acked < cstat->cwnd);
-
-  if (cubic->current.w_est < cubic->current.cwnd_prior) {
-    cubic->current.w_est += m * 9 / 17;
-  } else {
-    cubic->current.w_est += m;
-  }
+  cubic->current.pending_est_bytes_acked = m % (17 * cstat->cwnd);
+  cubic->current.w_est += m / (17 * cstat->cwnd);
 
   if (cubic->current.w_est > w_cubic) {
-    cstat->cwnd = cubic->current.w_est;
+    cstat->cwnd = ngtcp2_max(cstat->cwnd, cubic->current.w_est);
   } else {
     bytes_acked = (target - cstat->cwnd) * ack->bytes_delivered;
     m = (bytes_acked + cubic->current.pending_bytes_acked) / cstat->cwnd;
@@ -477,6 +547,15 @@ void ngtcp2_cc_cubic_cc_on_ack_recv(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
                    " w_est=", cubic->current.w_est);
 }
 
+static uint64_t compute_k_radicand(uint64_t cwnd_delta,
+                                   size_t max_udp_payload_size) {
+  const uint64_t scale = 5ULL << 29;
+  uint64_t q = cwnd_delta / max_udp_payload_size;
+  uint64_t r = cwnd_delta % max_udp_payload_size;
+
+  return q * scale + r * scale / max_udp_payload_size;
+}
+
 void ngtcp2_cc_cubic_cc_congestion_event(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
                                          ngtcp2_tstamp sent_ts,
                                          const ngtcp2_cc_ack *ack,
@@ -489,15 +568,9 @@ void ngtcp2_cc_cubic_cc_congestion_event(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
     return;
   }
 
-  if (cubic->undo.cwnd < cstat->cwnd) {
-    cubic->undo.v = cubic->current;
-    cubic->undo.cwnd = cstat->cwnd;
-    cubic->undo.ssthresh = cstat->ssthresh;
-  }
-
   cstat->congestion_recovery_start_ts = ts;
 
-  cubic->current.epoch_start = ts;
+  cubic->current.epoch_start = UINT64_MAX;
   cubic->current.app_limited_start_ts = UINT64_MAX;
   cubic->current.app_limited_duration = 0;
   cubic->current.pending_bytes_acked = 0;
@@ -533,7 +606,7 @@ void ngtcp2_cc_cubic_cc_congestion_event(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,
   cwnd_delta = cubic->current.w_max - cstat->cwnd;
 
   cubic->current.k_m =
-    ngtcp2_cbrt((cwnd_delta << 30) * 10 / 4 / cstat->max_tx_udp_payload_size);
+    ngtcp2_cbrt(compute_k_radicand(cwnd_delta, cstat->max_tx_udp_payload_size));
 
   set_pacing_rate(cstat);
 
@@ -571,29 +644,16 @@ void ngtcp2_cc_cubic_cc_on_persistent_congestion(ngtcp2_cc *cc,
                                                  ngtcp2_conn_stat *cstat,
                                                  ngtcp2_tstamp ts) {
   ngtcp2_cc_cubic *cubic = ngtcp2_struct_of(cc, ngtcp2_cc_cubic, cc);
+  uint64_t cwnd_prior = cubic->current.cwnd_prior;
   (void)ts;
 
   cubic_cc_reset(cubic, cstat);
+  cubic->current.cwnd_prior = cwnd_prior;
 
   cstat->cwnd = 2 * cstat->max_tx_udp_payload_size;
   cstat->congestion_recovery_start_ts = UINT64_MAX;
 
   set_pacing_rate(cstat);
-}
-
-void ngtcp2_cc_cubic_cc_on_pkt_lost_confirmed(ngtcp2_cc *cc,
-                                              ngtcp2_conn_stat *cstat,
-                                              ngtcp2_tstamp ts) {
-  ngtcp2_cc_cubic *cubic = ngtcp2_struct_of(cc, ngtcp2_cc_cubic, cc);
-  (void)cstat;
-  (void)ts;
-
-  /* The loss is real.  Discard the snapshot so that a spurious
-     congestion detected later does not restore the state from before
-     this loss. */
-  cubic_vars_reset(&cubic->undo.v);
-  cubic->undo.cwnd = 0;
-  cubic->undo.ssthresh = 0;
 }
 
 void ngtcp2_cc_cubic_cc_reset(ngtcp2_cc *cc, ngtcp2_conn_stat *cstat,

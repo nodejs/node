@@ -88,6 +88,18 @@ void ngtcp2_pq_free(ngtcp2_pq *pq);
 int ngtcp2_pq_push(ngtcp2_pq *pq, ngtcp2_pq_entry *item);
 
 /*
+ * ngtcp2_pq_sift_up performs sift up operation against |item|.
+ * |item| needs not to be stored at |item|->index.
+ */
+void ngtcp2_pq_sift_up(ngtcp2_pq *pq, ngtcp2_pq_entry *item);
+
+/*
+ * ngtcp2_pq_sift_down performs sift down operation against |item|.
+ * |item| needs not to be stored at |item|->index.
+ */
+void ngtcp2_pq_sift_down(ngtcp2_pq *pq, ngtcp2_pq_entry *item);
+
+/*
  * ngtcp2_pq_top returns item at the top of |pq|.  It is undefined if
  * |pq| is empty.
  */
@@ -114,5 +126,10 @@ size_t ngtcp2_pq_size(const ngtcp2_pq *pq);
  * |item| otherwise the behavior is undefined.
  */
 void ngtcp2_pq_remove(ngtcp2_pq *pq, ngtcp2_pq_entry *item);
+
+/*
+ * ngtcp2_pq_clear removes all items from |pq|.
+ */
+void ngtcp2_pq_clear(ngtcp2_pq *pq);
 
 #endif /* !defined(NGTCP2_PQ_H) */

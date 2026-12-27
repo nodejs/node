@@ -122,8 +122,14 @@ uint64_t ngtcp2_strm_rx_offset(const ngtcp2_strm *strm) {
    NGTCP2_MIN_STREAM_DATALEN bytes of that range. */
 static int strm_rob_heavily_fragmented(const ngtcp2_strm *strm) {
   size_t ngap = ngtcp2_ksl_len(&strm->rx.rob->gapksl);
-  uint64_t rx_offset = ngtcp2_rob_first_gap_offset(strm->rx.rob);
+  uint64_t rx_offset;
   uint64_t span;
+
+  if (ngap <= 128) {
+    return 0;
+  }
+
+  rx_offset = ngtcp2_rob_first_gap_offset(strm->rx.rob);
 
   assert(strm->rx.last_offset >= rx_offset);
 
@@ -154,19 +160,27 @@ ngtcp2_ssize ngtcp2_strm_recv_reordering(ngtcp2_strm *strm, const uint8_t *data,
   }
 
   if (strm_rob_heavily_fragmented(strm)) {
-    return NGTCP2_ERR_INTERNAL;
+    return NGTCP2_ERR_EXCESSIVE_LOAD;
   }
 
   return nwrite;
 }
 
-void ngtcp2_strm_update_rx_offset(ngtcp2_strm *strm, uint64_t offset) {
+int ngtcp2_strm_update_rx_offset(ngtcp2_strm *strm, uint64_t offset) {
   if (strm->rx.rob == NULL) {
     strm->rx.cont_offset = offset;
-    return;
+    return 0;
   }
 
   ngtcp2_rob_remove_prefix(strm->rx.rob, offset);
+
+  /* Advancing the read offset shrinks the range that backs the
+     remaining gaps. */
+  if (strm_rob_heavily_fragmented(strm)) {
+    return NGTCP2_ERR_EXCESSIVE_LOAD;
+  }
+
+  return 0;
 }
 
 void ngtcp2_strm_shutdown(ngtcp2_strm *strm, uint32_t flags) {
@@ -200,7 +214,7 @@ int ngtcp2_strm_streamfrq_push(ngtcp2_strm *strm, ngtcp2_frame_chain *frc) {
       return rv;
     }
   } else if (ngtcp2_ksl_len(strm->tx.streamfrq) >= 8000) {
-    return NGTCP2_ERR_INTERNAL;
+    return NGTCP2_ERR_EXCESSIVE_LOAD;
   }
 
   return ngtcp2_ksl_insert(strm->tx.streamfrq, NULL, &frc->fr.stream.offset,
@@ -319,6 +333,7 @@ static int strm_streamfrq_unacked_pop(ngtcp2_strm *strm,
       return rv;
     }
 
+    nfrc->flags |= frc->flags & NGTCP2_FRAME_CHAIN_FLAG_VEC_TAIL_SPLIT;
     nfr = &nfrc->fr.stream;
     memcpy(nfr->data, fr->data + end_idx,
            sizeof(nfr->data[0]) * (fr->datacnt - end_idx));
@@ -344,6 +359,9 @@ static int strm_streamfrq_unacked_pop(ngtcp2_strm *strm,
 
     if (end_base_offset) {
       ++end_idx;
+      frc->flags |= NGTCP2_FRAME_CHAIN_FLAG_VEC_TAIL_SPLIT;
+    } else {
+      frc->flags &= ~NGTCP2_FRAME_CHAIN_FLAG_VEC_TAIL_SPLIT;
     }
 
     memmove(fr->data, fr->data + idx, sizeof(fr->data[0]) * (end_idx - idx));
@@ -379,6 +397,7 @@ int ngtcp2_strm_streamfrq_pop(ngtcp2_strm *strm, ngtcp2_frame_chain **pfrc,
   ngtcp2_vec data[NGTCP2_MAX_STREAM_DATACNT];
   size_t datacnt;
   uint64_t unacked_offset;
+  int tail_split;
 
   if (strm->tx.streamfrq == NULL || ngtcp2_ksl_len(strm->tx.streamfrq) == 0) {
     *pfrc = NULL;
@@ -418,7 +437,8 @@ int ngtcp2_strm_streamfrq_pop(ngtcp2_strm *strm, ngtcp2_frame_chain **pfrc,
 
   if (datalen > left) {
     datacnt = 0;
-    ngtcp2_vec_split(data, &datacnt, fr->data, &fr->datacnt, left,
+    tail_split = 0;
+    ngtcp2_vec_split(data, &datacnt, fr->data, &fr->datacnt, &tail_split, left,
                      NGTCP2_MAX_STREAM_DATACNT);
 
     assert(fr->datacnt > 0);
@@ -432,6 +452,7 @@ int ngtcp2_strm_streamfrq_pop(ngtcp2_strm *strm, ngtcp2_frame_chain **pfrc,
       return rv;
     }
 
+    nfrc->flags |= frc->flags & NGTCP2_FRAME_CHAIN_FLAG_VEC_TAIL_SPLIT;
     nfr = &nfrc->fr.stream;
     nfr->type = fr->type;
     nfr->flags = 0;
@@ -448,6 +469,12 @@ int ngtcp2_strm_streamfrq_pop(ngtcp2_strm *strm, ngtcp2_frame_chain **pfrc,
       ngtcp2_frame_chain_objalloc_del(frc, strm->frc_objalloc, strm->mem);
 
       return rv;
+    }
+
+    if (tail_split) {
+      frc->flags |= NGTCP2_FRAME_CHAIN_FLAG_VEC_TAIL_SPLIT;
+    } else {
+      frc->flags &= ~NGTCP2_FRAME_CHAIN_FLAG_VEC_TAIL_SPLIT;
     }
 
     fr->fin = 0;
@@ -487,8 +514,18 @@ int ngtcp2_strm_streamfrq_pop(ngtcp2_strm *strm, ngtcp2_frame_chain **pfrc,
       break;
     }
 
-    nmerged = ngtcp2_vec_merge(data, &datacnt, nfr->data, &nfr->datacnt, left,
-                               NGTCP2_MAX_STREAM_DATACNT);
+    tail_split = (frc->flags & NGTCP2_FRAME_CHAIN_FLAG_VEC_TAIL_SPLIT);
+
+    nmerged = ngtcp2_vec_merge(data, &datacnt, &tail_split, nfr->data,
+                               &nfr->datacnt, left, NGTCP2_MAX_STREAM_DATACNT);
+    if (tail_split ||
+        (nfr->datacnt == 0 &&
+         (nfrc->flags & NGTCP2_FRAME_CHAIN_FLAG_VEC_TAIL_SPLIT))) {
+      frc->flags |= NGTCP2_FRAME_CHAIN_FLAG_VEC_TAIL_SPLIT;
+    } else {
+      frc->flags &= ~NGTCP2_FRAME_CHAIN_FLAG_VEC_TAIL_SPLIT;
+    }
+
     if (nmerged == 0) {
       rv = ngtcp2_ksl_insert(strm->tx.streamfrq, NULL, &nfr->offset, nfrc);
       if (rv != 0) {
@@ -542,6 +579,7 @@ int ngtcp2_strm_streamfrq_pop(ngtcp2_strm *strm, ngtcp2_frame_chain **pfrc,
     return rv;
   }
 
+  nfrc->flags |= frc->flags & NGTCP2_FRAME_CHAIN_FLAG_VEC_TAIL_SPLIT;
   nfr = &nfrc->fr.stream;
   nfr->type = fr->type;
   nfr->flags = fr->flags;
@@ -572,6 +610,23 @@ uint64_t ngtcp2_strm_streamfrq_unacked_offset(const ngtcp2_strm *strm) {
        ngtcp2_ksl_it_next(&it)) {
     frc = ngtcp2_ksl_it_get(&it);
     fr = &frc->fr.stream;
+
+    if (fr->datacnt == 0) {
+      /* 0 length STREAM frame is sent only when it carries fin that
+         has not been acknowledged, or it is the one that opens a
+         stream.  Otherwise, strm_streamfrq_unacked_pop just deletes
+         it. */
+      if (fr->fin) {
+        if (!(strm->flags & NGTCP2_STRM_FLAG_FIN_ACKED)) {
+          return fr->offset;
+        }
+      } else if (fr->offset == 0 && strm->tx.offset == 0 &&
+                 !(strm->flags & NGTCP2_STRM_FLAG_ANY_ACKED)) {
+        return fr->offset;
+      }
+
+      continue;
+    }
 
     gap = ngtcp2_strm_get_unacked_range_after(strm, fr->offset);
 
@@ -706,7 +761,7 @@ int ngtcp2_strm_ack_data(ngtcp2_strm *strm, uint64_t offset, uint64_t len) {
   }
 
   if (ngtcp2_ksl_len(&strm->tx.acked_offset->gap) >= 4000) {
-    return NGTCP2_ERR_INTERNAL;
+    return NGTCP2_ERR_EXCESSIVE_LOAD;
   }
 
   return 0;
@@ -767,4 +822,16 @@ size_t ngtcp2_strm_discard_ordered_data(ngtcp2_strm *strm, uint64_t rx_offset) {
   }
 
   return (size_t)(rx_offset - orig_rx_offset);
+}
+
+void ngtcp2_strm_discard_rx_data(ngtcp2_strm *strm) {
+  if (!strm->rx.rob) {
+    return;
+  }
+
+  strm->rx.cont_offset = ngtcp2_strm_rx_offset(strm);
+
+  ngtcp2_rob_free(strm->rx.rob);
+  ngtcp2_mem_free(strm->mem, strm->rx.rob);
+  strm->rx.rob = NULL;
 }

@@ -97,6 +97,14 @@ typedef enum {
    ngtcp2_settings.token that client sends in its Initial packet. */
 #define NGTCP2_MAX_TOKENLEN 512
 
+/* NGTCP2_MAX_INFLIGHT_NEW_TOKEN_FRAMES is the maximum number of
+   NEW_TOKEN frames that are eligible for sending and retransmission.
+   If NEW_TOKEN frame is generated that would exceed the limit,
+   ngtcp2_conn stops resending the oldest NEW_TOKEN frame.  This does
+   not stop submitting new NEW_TOKEN frame that would exceeds the
+   limit. */
+#define NGTCP2_MAX_INFLIGHT_NEW_TOKEN_FRAMES 16
+
 /* NGTCP2_WRITE_PKT_FLAG_NONE indicates that no flag is set. */
 #define NGTCP2_WRITE_PKT_FLAG_NONE 0x00U
 /* NGTCP2_WRITE_PKT_FLAG_REQUIRE_PADDING indicates that packet other
@@ -200,6 +208,12 @@ void ngtcp2_path_challenge_entry_init(ngtcp2_path_challenge_entry *pcent,
 /* NGTCP2_CONN_FLAG_CLIENT_INITIAL_CALLED is set when
    ngtcp2_callbacks.client_initial has been called successfully. */
 #define NGTCP2_CONN_FLAG_CLIENT_INITIAL_CALLED 0x80000U
+/* NGTCP2_CONN_FLAG_DCID_STATUS_STARTED is set when the current
+   Destination Connection ID is activated upon the completion of
+   handshake.  ngtcp2_callbacks.dcid_status2 and
+   ngtcp2_callbacks.dcid_status are not called until this flag is
+   set. */
+#define NGTCP2_CONN_FLAG_DCID_STATUS_STARTED 0x100000U
 
 typedef struct ngtcp2_pktns {
   struct {
@@ -348,6 +362,8 @@ struct ngtcp2_conn {
   ngtcp2_cid retry_scid;
   /* hs_local_addr is a local address used during handshake. */
   ngtcp2_sockaddr_union hs_local_addr;
+  /* hs_remote_addr is a remote address used during handshake. */
+  ngtcp2_sockaddr_union hs_remote_addr;
   ngtcp2_pktns *in_pktns;
   ngtcp2_pktns *hs_pktns;
   ngtcp2_pktns pktns;
@@ -445,6 +461,15 @@ struct ngtcp2_conn {
          etc. */
       ngtcp2_duration compensation;
     } pacing;
+
+    struct {
+      /* next_seq is the sequence number of the next NEW_TOKEN frame.
+         It is incremented by 1 for each NEW_TOKEN.  Only the
+         NGTCP2_MAX_INFLIGHT_NEW_TOKEN_FRAMES most recent submitted
+         NEW_TOKEN frames are eligible for transmission or
+         retransmission. */
+      uint64_t next_seq;
+    } token;
   } tx;
 
   struct {
@@ -820,6 +845,12 @@ void ngtcp2_conn_tx_strmq_pop(ngtcp2_conn *conn);
 int ngtcp2_conn_tx_strmq_push(ngtcp2_conn *conn, ngtcp2_strm *strm);
 
 /*
+ * ngtcp2_conn_tx_strmq_sift_down applies ngtcp2_pq_sift_down to strmq
+ * assuming that strm->cycle is increased.
+ */
+void ngtcp2_conn_tx_strmq_sift_down(ngtcp2_conn *conn, ngtcp2_strm *strm);
+
+/*
  * ngtcp2_conn_tx_strmq_push_if_not pushes |strm| into
  * |conn|->tx.strmq if |strm| is not pushed yet.
  *
@@ -1119,5 +1150,21 @@ void ngtcp2_conn_add_path_history(ngtcp2_conn *conn, const ngtcp2_dcid *dcid,
 const ngtcp2_path_history_entry *
 ngtcp2_conn_find_path_history(const ngtcp2_conn *conn, const ngtcp2_path *path,
                               ngtcp2_tstamp ts);
+
+/*
+ * ngtcp2_conn_start_dcid_status starts notifying an application of
+ * the status of Destination Connection ID by activating the current
+ * Destination Connection ID.  It is called when handshake completes.
+ * Destination Connection IDs that have been retired by then are
+ * removed because they have never been activated, and thus must not
+ * be deactivated.
+ *
+ * This function returns 0 if it succeeds, or one of the following
+ * negative error codes:
+ *
+ * NGTCP2_ERR_CALLBACK_FAILURE
+ *     User callback failed.
+ */
+int ngtcp2_conn_start_dcid_status(ngtcp2_conn *conn);
 
 #endif /* !defined(NGTCP2_CONN_H) */
