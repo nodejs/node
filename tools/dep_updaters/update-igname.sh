@@ -5,12 +5,44 @@ set -ex
 
 BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 DEPS_DIR="$BASE_DIR/deps"
+[ -z "$NODE" ] && NODE="$BASE_DIR/out/Release/node"
+[ -x "$NODE" ] || NODE=$(command -v node)
 
 # shellcheck disable=SC1091
 . "$BASE_DIR/tools/dep_updaters/utils.sh"
 
-NEW_UPSTREAM_SHA1=$(git ls-remote "https://github.com/jasnell/igname.git" HEAD | awk '{print $1}')
-NEW_VERSION=$(echo "$NEW_UPSTREAM_SHA1" | head -c 7)
+VERSION_H="$BASE_DIR/deps/igname/include/igname/igname.hpp"
+CURRENT_MAJOR_VERSION=$(sed -n 's/^#define IGNAME_VERSION_MAJOR //p' "$VERSION_H")
+CURRENT_MINOR_VERSION=$(sed -n 's/^#define IGNAME_VERSION_MINOR //p' "$VERSION_H")
+CURRENT_PATCH_VERSION=$(sed -n 's/^#define IGNAME_VERSION_PATCH //p' "$VERSION_H")
+CURRENT_VERSION="$CURRENT_MAJOR_VERSION.$CURRENT_MINOR_VERSION.$CURRENT_PATCH_VERSION"
+
+NODE_OUT="$("$NODE" --input-type=module <<'EOF'
+import assert from 'node:assert';
+const res = await fetch('https://api.github.com/repos/nodejs/igname/releases/latest',
+  process.env.GITHUB_TOKEN && {
+    headers: {
+      "Authorization": `Bearer ${process.env.GITHUB_TOKEN}`
+    },
+  });
+if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
+const { tag_name, assets } = await res.json();
+const { browser_download_url, digest } = assets.find(({ name }) => name.includes('header-only'));
+assert.match(digest, /^sha256:/);
+console.log(tag_name.replace(/^v/, ''));
+console.log(browser_download_url);
+console.log(digest.slice('sha256:'.length));
+EOF
+)"
+{
+  IFS= read -r NEW_VERSION
+  IFS= read -r TARBALL_URL
+  IFS= read -r TARBALL_SHA256
+} <<EOF
+$NODE_OUT
+EOF
+
+compare_dependency_version "igname" "$NEW_VERSION" "$CURRENT_VERSION"
 
 echo "Making temporary workspace..."
 
@@ -26,40 +58,14 @@ trap cleanup INT TERM EXIT
 
 echo "Fetching igname source archive..."
 IGNAME_TARBALL="$WORKSPACE/out.tgz"
-curl -fsSLo "$IGNAME_TARBALL" "https://github.com/jasnell/igname/archive/$NEW_UPSTREAM_SHA1.tar.gz"
-log_and_verify_sha256sum "igname" "$IGNAME_TARBALL"
+curl -fsSLo "$IGNAME_TARBALL" "$TARBALL_URL"
+log_and_verify_sha256sum "igname" "$IGNAME_TARBALL" "$TARBALL_SHA256  $IGNAME_TARBALL"
 
-echo "Comparing $NEW_VERSION with the current files"
-
-# The files that are vendored: the headers, the GYP file, the license and the
-# README.
-IGNAME_FILES="LICENSE README.md igname.gyp include"
-
-(
-  set --
-  for p in $IGNAME_FILES; do
-    set -- "$@" "*/$p"
-  done
-  tar -xzf "$IGNAME_TARBALL" -C "$WORKSPACE" --wildcards --no-wildcards-match-slash "$@"
-)
+tar -xzf "$IGNAME_TARBALL" -C "$WORKSPACE"
 STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 
-UP_TO_DATE=true
-for p in $IGNAME_FILES; do
-  if ! diff -r "$STAGING_DIR/$p" "$DEPS_DIR/igname/$p" > /dev/null 2>&1; then
-    UP_TO_DATE=false
-  fi
-done
-
-if [ "$UP_TO_DATE" = "true" ]; then
-  echo "Skipped because igname is on the latest version."
-  exit 0
-fi
-
-echo "Replacing existing igname (except GN build files)"
-for p in $IGNAME_FILES; do
-  replace_dir "$DEPS_DIR/igname/$p" "$STAGING_DIR/$p"
-done
+cp "$DEPS_DIR/igname/"*.gn* "$STAGING_DIR/."
+replace_dir "$DEPS_DIR/igname" "$STAGING_DIR"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need
