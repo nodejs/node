@@ -39,3 +39,15 @@ else
         '';
       };
   }
+  // nixpkgs.lib.optionalAttrs (builtins.currentSystem == "aarch64-darwin") {
+    # TODO: remove this hack once upstream test failure is fixed.
+    # https://github.com/NixOS/nixpkgs/issues/607838
+    ccache =
+      let
+        inherit (nixpkgs) buildPackages ccache;
+        ccacheWithLLVM22 = ccache.override {
+          stdenv = buildPackages.llvmPackages_22.libcxxStdenv;
+        };
+      in
+      ccacheWithLLVM22.overrideAttrs { doCheck = false; };
+  }
