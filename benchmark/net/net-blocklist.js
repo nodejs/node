@@ -1,6 +1,7 @@
 'use strict';
 
 const common = require('../common.js');
+const assert = require('node:assert');
 const { BlockList, SocketAddress } = require('net');
 
 const hasAddAddresses = typeof BlockList.prototype.addAddresses === 'function';
@@ -84,7 +85,9 @@ function benchCheck(n, ruleCount, ruleType, checkResult) {
 
   // For 'hit', use an address that's in the list.
   // For 'miss', use an address that's not in the list.
-  const address = checkResult === 'hit' ? '10.0.0.1' : '192.168.255.255';
+  const hitAddress = ruleType === 'subnet' ? '172.0.0.1' : '10.0.0.1';
+  const address = checkResult === 'hit' ? hitAddress : '192.168.255.255';
+  assert.strictEqual(blockList.check(address), checkResult === 'hit');
 
   bench.start();
   for (let i = 0; i < n; i++) {
@@ -98,8 +101,10 @@ function benchCheck(n, ruleCount, ruleType, checkResult) {
 function benchCheckWithSocketAddress(n, ruleCount, ruleType, checkResult) {
   const blockList = buildBlockList(ruleCount, ruleType);
 
-  const address = checkResult === 'hit' ? '10.0.0.1' : '192.168.255.255';
+  const hitAddress = ruleType === 'subnet' ? '172.0.0.1' : '10.0.0.1';
+  const address = checkResult === 'hit' ? hitAddress : '192.168.255.255';
   const sa = new SocketAddress({ address });
+  assert.strictEqual(blockList.check(sa), checkResult === 'hit');
 
   bench.start();
   for (let i = 0; i < n; i++) {
