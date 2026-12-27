@@ -3,7 +3,10 @@
 
 #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
 
+#include <array>
 #include <cinttypes>
+#include <optional>
+#include <string>
 #include "ada.h"
 #include "aliased_buffer.h"
 #include "node.h"
@@ -11,9 +14,6 @@
 #include "util.h"
 #include "v8-fast-api-calls.h"
 #include "v8.h"
-
-#include <optional>
-#include <string>
 
 namespace node {
 class ExternalReferenceRegistry;
@@ -61,6 +61,16 @@ class BindingData : public SnapshotableObject {
   static void Format(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetOrigin(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Parse(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void ParseFastFallback(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
+  static int32_t FastParse(v8::Local<v8::Object> receiver,
+                           const v8::FastOneByteString& input);
+  static int32_t FastParseWithBase(v8::Local<v8::Object> receiver,
+                                   const v8::FastOneByteString& input,
+                                   const v8::FastOneByteString& base);
+  static void TakeParsedHref(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void ThrowInvalidURLCallback(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
   static void PathToFileURL(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Update(const v8::FunctionCallbackInfo<v8::Value>& args);
 
@@ -73,13 +83,31 @@ class BindingData : public SnapshotableObject {
   static void RegisterExternalReferences(ExternalReferenceRegistry* registry);
 
  private:
+  struct BaseUrlCacheEntry {
+    std::string key;
+    ada::url_aggregator parsed;
+  };
+
   static constexpr size_t kURLComponentsLength = 9;
-  AliasedUint32Array url_components_buffer_;
+  static constexpr size_t kBaseUrlCacheSize = 4;
+  static constexpr size_t kMaxCachedBaseUrlLength = 256;
+  AliasedInt32Array url_components_buffer_;
+  std::array<BaseUrlCacheEntry, kBaseUrlCacheSize> base_url_cache_;
+  size_t base_url_cache_count_ = 0;
+  std::string pending_href_;
 
   void UpdateComponents(const ada::url_components& components,
                         const ada::scheme::type type);
+  const ada::url_aggregator* LookupCachedBaseUrl(std::string_view base_view);
+  const ada::url_aggregator* CacheAsciiBaseUrl(std::string_view base_view,
+                                               ada::url_aggregator&& parsed);
+  const ada::url_aggregator* GetOrParseBaseUrl(
+      v8::Isolate* isolate,
+      v8::Local<v8::String> base_string,
+      ada::result<ada::url_aggregator>* uncached_out);
 
   static v8::CFunction fast_can_parse_methods_[];
+  static v8::CFunction fast_parse_methods_[];
 };
 
 void ThrowInvalidURL(Environment* env,
