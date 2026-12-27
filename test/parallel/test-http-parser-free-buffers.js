@@ -80,6 +80,22 @@ function createParser() {
   assert.strictEqual(bufferSize('strings'), 0);
 }
 
+{
+  // Header size limits that do not fit in 32 bits are supported.
+  for (const maxHeaderSize of [2 ** 32, 2 ** 32 + 10, Number.MAX_SAFE_INTEGER]) {
+    const parser = parsers.ctor();
+    parser[kOnHeadersComplete] = common.mustCall((major, minor, headers) => {
+      assert.deepStrictEqual(headers, ['X', 'a'.repeat(100_000)]);
+      return 0;
+    });
+    parser[kOnMessageComplete] = common.mustCall();
+    parser.initialize(HTTPParser.REQUEST, {}, maxHeaderSize);
+    parser.execute(Buffer.from(`GET / HTTP/1.1\r\nX: ${'a'.repeat(50_000)}`));
+    parser.execute(Buffer.from(`${'a'.repeat(50_000)}\r\n\r\n`));
+    freeParser(parser);
+  }
+}
+
 const head = 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n';
 
 function chunkedRequest(char, count, trailers = '') {
