@@ -4730,11 +4730,16 @@ try {
 added:
   - v18.8.0
   - v16.18.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68649
+    description: Lowering the maximum now closes the excess idle parsers.
 -->
 
 * `max` {number} **Default:** `1000`.
 
-Set the maximum number of idle HTTP parsers.
+Set the maximum number of idle HTTP parsers. If there are currently more than
+`max` idle parsers, the excess parsers are closed asynchronously.
 
 ## `http.setGlobalProxyFromEnv([proxyEnv])`
 

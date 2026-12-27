@@ -572,6 +572,9 @@ bool AsyncWrap::IsDoneInitializing() const {
 }
 
 AsyncWrap::~AsyncWrap() {
+  // Either never initialized, or destroy was already emitted, for example
+  // because the object was sitting in a pool.
+  if (async_id_ == kInvalidAsyncId) return;
   EmitTraceEventDestroy();
   EmitDestroy(true /* from gc */);
 }
