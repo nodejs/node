@@ -1,4 +1,4 @@
-/* auto-generated on 2026-12-08 14:59:44 -0500. Do not edit! */
+/* auto-generated on 2026-12-20 16:58:10 -0500. Do not edit! */
 #include "merve.h"
 
 /* begin file src/parser.cpp */
@@ -353,10 +353,13 @@ static error_location makeErrorLocation(const char* source, const char* end, con
 // Lexer state class
 class CJSLexer {
 private:
+  static constexpr char kExportObjectBrace = 'E';
+
   const char* source;
   const char* pos;
   const char* end;
   const char* lastTokenPos;
+  const char* exportObjectPos;
 
   uint16_t templateStackDepth;
   uint16_t openTokenDepth;
@@ -409,6 +412,7 @@ private:
 
   // String comparison helpers using string_view for cleaner, more maintainable code
   static constexpr bool matchesAt(const char* p, const char* end_pos, std::string_view expected) {
+    if (p >= end_pos) return expected.empty();
     size_t available = static_cast<size_t>(end_pos - p);
     if (available < expected.size()) return false;
     for (size_t i = 0; i < expected.size(); ++i) {
@@ -431,15 +435,17 @@ private:
   }
 
   constexpr bool readPrecedingKeyword(const char* p, std::string_view keyword) const {
-    if (p - static_cast<ptrdiff_t>(keyword.size()) + 1 < source) return false;
+    if (!p || p < source || static_cast<size_t>(p - source) + 1 < keyword.size()) return false;
     const char* start = p - keyword.size() + 1;
     return matchesAt(start, end, keyword) && (start == source || isBrOrWsOrPunctuatorNotDot(*(start - 1)));
   }
 
   // Keyword detection
   constexpr bool isExpressionKeyword(const char* p) const {
+    if (p <= source) return false;
     switch (*p) {
       case 'd':
+        if (p - source < 2) return false;
         switch (*(p - 1)) {
           case 'i':
             return readPrecedingKeyword(p - 2, "vo");
@@ -451,6 +457,7 @@ private:
       case 'e':
         switch (*(p - 1)) {
           case 's':
+            if (p - source < 3) return false;
             switch (*(p - 2)) {
               case 'l':
                 return p - 3 >= source && *(p - 3) == 'e' && keywordStart(p - 3);
@@ -460,12 +467,12 @@ private:
                 return false;
             }
           case 't':
-            return readPrecedingKeyword(p - 2, "dele");
+            return p - source >= 2 && readPrecedingKeyword(p - 2, "dele");
           default:
             return false;
         }
       case 'f':
-        if (*(p - 1) != 'o' || *(p - 2) != 'e')
+        if (p - source < 4 || *(p - 1) != 'o' || *(p - 2) != 'e')
           return false;
         switch (*(p - 3)) {
           case 'c':
@@ -485,6 +492,7 @@ private:
       case 't':
         return readPrecedingKeyword(p - 1, "awai");
       case 'w':
+        if (p - source < 2) return false;
         switch (*(p - 1)) {
           case 'e':
             return p - 2 >= source && *(p - 2) == 'n' && keywordStart(p - 2);
@@ -504,6 +512,7 @@ private:
   }
 
   constexpr bool isExpressionTerminator(const char* curPos) const {
+    if (curPos <= source) return *curPos == ';' || *curPos == ')';
     switch (*curPos) {
       case '>':
         return *(curPos - 1) == '=';
@@ -528,7 +537,7 @@ private:
       syntaxError(lexer_error::OPEN_TOKEN_OVERFLOW, tokenPos);
       return false;
     }
-    if (type == '{')
+    if (type == '{' || type == kExportObjectBrace)
       openClassPosStack[openTokenDepth] = isClass;
     openTokenTypeStack_[openTokenDepth] = type;
     openTokenPosStack_[openTokenDepth++] = tokenPos;
@@ -541,14 +550,12 @@ private:
       const char* error_pos = at ? at : pos;
       last_error_location = makeErrorLocation(source, end, error_pos);
     }
-    pos = end + 1;
+    pos = end;
   }
 
   char commentWhitespace() {
-    char ch;
-    do {
-      if (pos >= end) return '\0';
-      ch = *pos;
+    while (pos < end) {
+      char ch = *pos;
       if (ch == '/') {
         char next_ch = pos + 1 < end ? *(pos + 1) : '\0';
         if (next_ch == '/')
@@ -562,12 +569,13 @@ private:
       } else {
         countNewline(ch);
       }
-    } while (pos++ < end);
-    return ch;
+      if (pos < end) pos++;
+    }
+    return '\0';
   }
 
   void lineComment() {
-    while (pos++ < end) {
+    while (++pos < end) {
       char ch = *pos;
       if (ch == '\n' || ch == '\r') {
         countNewline(ch);
@@ -578,9 +586,9 @@ private:
 
   void blockComment() {
     pos++;
-    while (pos++ < end) {
+    while (++pos < end) {
       char ch = *pos;
-      if (ch == '*' && *(pos + 1) == '/') {
+      if (ch == '*' && pos + 1 < end && *(pos + 1) == '/') {
         pos++;
         return;
       }
@@ -589,7 +597,7 @@ private:
   }
 
   void stringLiteral(char quote) {
-    while (pos++ < end) {
+    while (++pos < end) {
       char ch = *pos;
       if (ch == quote)
         return;
@@ -598,7 +606,7 @@ private:
         ch = *++pos;
         if (ch == '\r') {
           ++line;
-          if (*(pos + 1) == '\n')
+          if (pos + 1 < end && *(pos + 1) == '\n')
             pos++;
         } else if (ch == '\n') {
           ++line;
@@ -610,12 +618,13 @@ private:
   }
 
   void regularExpression() {
-    while (pos++ < end) {
+    while (++pos < end) {
       char ch = *pos;
       if (ch == '/')
         return;
       if (ch == '[') {
         regexCharacterClass();
+        if (last_error) return;
       } else if (ch == '\\') {
         if (pos + 1 < end)
           pos++;
@@ -626,7 +635,7 @@ private:
   }
 
   void regexCharacterClass() {
-    while (pos++ < end) {
+    while (++pos < end) {
       char ch = *pos;
       if (ch == ']')
         return;
@@ -640,20 +649,18 @@ private:
   }
 
   void templateString() {
-    while (pos++ < end) {
+    while (++pos < end) {
       char ch = *pos;
-      if (ch == '$' && *(pos + 1) == '{') {
+      if (ch == '$' && pos + 1 < end && *(pos + 1) == '{') {
         pos++;
         if (templateStackDepth >= STACK_DEPTH) {
           syntaxError(lexer_error::TEMPLATE_NEST_OVERFLOW);
           return;
         }
-        if (openTokenDepth >= STACK_DEPTH) {
-          syntaxError(lexer_error::OPEN_TOKEN_OVERFLOW);
+        if (!pushOpenToken('{', pos))
           return;
-        }
         templateStack_[templateStackDepth++] = templateDepth;
-        templateDepth = ++openTokenDepth;
+        templateDepth = openTokenDepth;
         return;
       }
       if (ch == '`')
@@ -788,6 +795,7 @@ private:
       const char* reexportStart = pos;
       if (ch == '\'' || ch == '"') {
         stringLiteral(ch);
+        if (last_error) return false;
         const char* reexportEnd = ++pos;
         ch = commentWhitespace();
         if (ch == ')') {
@@ -809,88 +817,77 @@ private:
     return false;
   }
 
-  // Helper to parse property value in object literal (identifier or require())
-  bool tryParsePropertyValue(char& ch) {
-    if (ch == 'r' && tryParseRequire(RequireType::ExportAssign)) {
-      ch = *pos;
-      return true;
-    }
-    if (identifier(ch)) {
-      ch = *pos;
-      return true;
-    }
-    return false;
-  }
+  void readExportProperty() {
+    const char* revertPos = pos;
+    uint32_t revertLine = line;
+    pos++;
+    char ch = commentWhitespace();
 
-  void tryParseLiteralExports() {
-    const char* revertPos = pos - 1;
-    while (pos++ < end) {
-      char ch = commentWhitespace();
-      const char* startPos = pos;
+    if (ch == '.' && matchesAt(pos + 1, end, "..")) {
+      pos += 3;
+      if (commentWhitespace() == 'r') {
+        size_t prev = re_exports.size();
+        if (tryParseRequire(RequireType::ExportAssign)) {
+          pos++;
+          char next_ch = commentWhitespace();
+          if (next_ch != ',' && next_ch != '}') re_exports.resize(prev);
+        }
+        if (last_error) return;
+      }
+    } else {
+      bool methodOnly = false;
+      const char* nameStart = pos;
+      uint32_t exportLine = line;
       if (identifier(ch)) {
-        const char* endPos = pos;
+        std::string_view key(nameStart, pos - nameStart);
         ch = commentWhitespace();
-
-        // Check if this is a getter syntax: get identifier() { ... }
-        if (ch != ':' && endPos - startPos == 3 && matchesAt(startPos, end, "get") && identifier(ch)) {
-          ch = commentWhitespace();
-          if (ch == '(') {
-            // This is a getter, stop parsing here (early termination)
-            pos = revertPos;
-            return;
-          }
+        if (ch == ':' || ch == '(' || ch == ',' || ch == '}') {
+          addExport(key, exportLine);
+          ch = '\0';
+        } else if (key == "async") {
+          methodOnly = true;
+        } else {
+          ch = '\0';
         }
-
-        if (ch == ':') {
-          pos++;
-          ch = commentWhitespace();
-          if (!tryParsePropertyValue(ch)) {
-            pos = revertPos;
-            return;
-          }
-        }
-        addExport(std::string_view(startPos, endPos - startPos), line);
-      } else if (ch == '\'' || ch == '"') {
-        const char* start = pos;
-        stringLiteral(ch);
-        const char* end_pos = ++pos;
-        ch = commentWhitespace();
-        if (ch == ':') {
-          pos++;
-          ch = commentWhitespace();
-          if (!tryParsePropertyValue(ch)) {
-            pos = revertPos;
-            return;
-          }
-          addExport(std::string_view(start, end_pos - start), line);
-        }
-      } else if (ch == '.' && matchesAt(pos + 1, end, "..")) {
-        pos += 3;
-        if (pos < end && *pos == 'r' && tryParseRequire(RequireType::ExportAssign)) {
-          pos++;
-        } else if (pos < end && !identifier(*pos)) {
-          pos = revertPos;
-          return;
-        }
-        ch = commentWhitespace();
-      } else {
-        pos = revertPos;
-        return;
       }
-
-      if (ch == '}')
-        return;
-
-      if (ch != ',') {
-        pos = revertPos;
-        return;
+      if (ch == '*') {
+        methodOnly = true;
+        pos++;
+        ch = commentWhitespace();
+      }
+      bool computed = (ch == '[');
+      if (computed) {
+        pos++;
+        ch = commentWhitespace();
+      }
+      nameStart = pos;
+      exportLine = line;
+      const char* nameEnd = nullptr;
+      if (ch == '\'' || ch == '"') {
+        stringLiteral(ch);
+        if (last_error) return;
+        nameEnd = ++pos;
+      } else if (!computed && methodOnly && identifier(ch)) {
+        nameEnd = pos;
+      }
+      if (nameEnd) {
+        ch = commentWhitespace();
+        if (computed) {
+          if (ch != ']') nameEnd = nullptr;
+          else { pos++; ch = commentWhitespace(); }
+        }
+        if (nameEnd && (ch == '(' || (!methodOnly && ch == ':')))
+          addExport(std::string_view(nameStart, nameEnd - nameStart), exportLine);
       }
     }
+    pos = revertPos;
+    line = revertLine;
   }
 
   void tryParseExportsDotAssign(bool assign) {
     pos += 7;
     const char* revertPos = pos - 1;
+    uint32_t revertLine = line;
     char ch = commentWhitespace();
     switch (ch) {
       case '.': {
@@ -913,6 +910,7 @@ private:
         if (ch == '\'' || ch == '"') {
           const char* startPos = pos;
           stringLiteral(ch);
+          if (last_error) return;
           const char* endPos = ++pos;
           ch = commentWhitespace();
           if (ch != ']') break;
@@ -925,25 +923,27 @@ private:
       }
       case '=': {
         if (assign) {
+          if (pos + 1 < end && *(pos + 1) == '=') break;
           re_exports.clear();
           pos++;
           ch = commentWhitespace();
-          if (ch == '{') {
-            tryParseLiteralExports();
-            return;
-          }
+          if (ch == '{')
+            exportObjectPos = pos;
           if (ch == 'r')
             tryParseRequire(RequireType::ExportAssign);
         }
         break;
       }
     }
+    if (last_error) return;
     pos = revertPos;
+    line = revertLine;
   }
 
   void tryParseModuleExportsDotAssign() {
     pos += 6;
     const char* revertPos = pos - 1;
+    uint32_t revertLine = line;
     char ch = commentWhitespace();
     if (ch == '.') {
       pos++;
@@ -954,6 +954,7 @@ private:
       }
     }
     pos = revertPos;
+    line = revertLine;
   }
 
   bool tryParseObjectHasOwnProperty(std::string_view it_id) {
@@ -1022,6 +1023,7 @@ private:
           if (ch != '\'' && ch != '"') break;
           exportStart = pos;
           stringLiteral(ch);
+          if (last_error) return;
           exportEnd = ++pos;
           ch = commentWhitespace();
           if (ch != ',') break;
@@ -1093,6 +1095,7 @@ private:
               ch = commentWhitespace();
               if (ch == '\'' || ch == '"') {
                 stringLiteral(ch);
+                if (last_error) return;
               } else {
                 break;
               }
@@ -1165,7 +1168,7 @@ private:
           if (ch != '{') break;
           pos++;
           ch = commentWhitespace();
-          if (ch != 'i' || *(pos + 1) != 'f') break;
+          if (ch != 'i' || pos + 1 >= end || *(pos + 1) != 'f') break;
           pos += 2;
           ch = commentWhitespace();
           if (ch != '(') break;
@@ -1187,7 +1190,7 @@ private:
             if (ch != quot) break;
             pos++;
             ch = commentWhitespace();
-            if (ch != '|' || *(pos + 1) != '|') break;
+            if (ch != '|' || pos + 1 >= end || *(pos + 1) != '|') break;
             pos += 2;
             ch = commentWhitespace();
             if (!matchesAt(pos, end, it_id)) break;
@@ -1214,7 +1217,7 @@ private:
               pos++;
             ch = commentWhitespace();
 
-            if (ch == 'i' && *(pos + 1) == 'f') {
+            if (ch == 'i' && pos + 1 < end && *(pos + 1) == 'f') {
               bool inIf = true;
               pos += 2;
               ch = commentWhitespace();
@@ -1233,7 +1236,7 @@ private:
                 if (ch == ';')
                   pos++;
                 ch = commentWhitespace();
-                if (ch == 'i' && *(pos + 1) == 'f') {
+                if (ch == 'i' && pos + 1 < end && *(pos + 1) == 'f') {
                   pos += 2;
                   ch = commentWhitespace();
                   if (ch != '(') break;
@@ -1254,7 +1257,7 @@ private:
                 ch = commentWhitespace();
                 if (!readExportsOrModuleDotExports(ch)) break;
                 ch = commentWhitespace();
-                if (ch != '&' || *(pos + 1) != '&') break;
+                if (ch != '&' || pos + 1 >= end || *(pos + 1) != '&') break;
                 pos += 2;
                 ch = commentWhitespace();
                 if (!readExportsOrModuleDotExports(ch)) break;
@@ -1307,7 +1310,7 @@ private:
             pos++;
             ch = commentWhitespace();
             if (ch == '&') {
-              if (*(pos + 1) != '&') break;
+              if (pos + 1 >= end || *(pos + 1) != '&') break;
               pos += 2;
               ch = commentWhitespace();
               if (ch != '!') break;
@@ -1519,6 +1522,7 @@ private:
         starExportStack->id = std::string_view(bPos + 1, static_cast<size_t>(id_end - bPos));
         while (bPos > source && *bPos == ' ')
           bPos--;
+        if (bPos <= source) return;
         switch (*bPos) {
           case 'r':
             if (!readPrecedingKeyword(bPos - 1, "va"))
@@ -1588,6 +1592,7 @@ private:
 public:
   CJSLexer(std::vector<export_entry>& out_exports, std::vector<export_entry>& out_re_exports)
     : source(nullptr), pos(nullptr), end(nullptr), lastTokenPos(nullptr),
+      exportObjectPos(nullptr),
       templateStackDepth(0), openTokenDepth(0), templateDepth(0),
       line(1),
       lastSlashWasDivision(false), nextBraceIsClass(false),
@@ -1597,11 +1602,12 @@ public:
 
   bool parse(std::string_view file_contents) {
     source = file_contents.data();
-    pos = source - 1;
+    pos = source;
     end = source + file_contents.size();
-    // Initialize lastTokenPos to before source to detect start-of-input condition
+    // Initialize lastTokenPos to nullptr to detect start-of-input condition
     // when checking if '/' should be treated as regex vs division operator
-    lastTokenPos = source - 1;
+    lastTokenPos = nullptr;
+    exportObjectPos = nullptr;
 
     templateStackDepth = 0;
     openTokenDepth = 0;
@@ -1616,8 +1622,6 @@ public:
 
     // Handle shebang
     if (file_contents.size() >= 2 && source[0] == '#' && source[1] == '!') {
-      if (file_contents.size() == 2)
-        return true;
       pos += 2;
       while (pos < end) {
         ch = *pos;
@@ -1625,10 +1629,11 @@ public:
           break;
         pos++;
       }
-      lastTokenPos = pos;  // Update lastTokenPos after shebang
+      if (pos >= end)
+        return true;
     }
 
-    while (pos++ < end) {
+    for (; pos < end; pos += (pos < end ? 1 : 0)) {
       ch = *pos;
 
       if (ch == ' ' || (ch < 14 && ch > 8)) {
@@ -1645,7 +1650,7 @@ public:
             continue;
           case 'r': {
             const char* startPos = pos;
-            if (tryParseRequire(RequireType::Import) && keywordStart(startPos))
+            if (tryParseRequire(RequireType::Import) && keywordStart(startPos) && startPos > source)
               tryBacktrackAddStarExportBinding(startPos - 1);
             lastTokenPos = pos;
             continue;
@@ -1658,7 +1663,7 @@ public:
                 pos++;
                 openTokenTypeStack_[openTokenDepth] = '(';
                 openTokenPosStack_[openTokenDepth++] = lastTokenPos;
-                if (tryParseRequire(RequireType::Import) && keywordStart(startPos))
+                if (pos < end && tryParseRequire(RequireType::Import) && keywordStart(startPos) && startPos > source)
                   tryBacktrackAddStarExportBinding(startPos - 1);
               }
             } else if (pos + 8 < end && matchesAt(pos + 1, end, "_export") && (keywordStart(pos) || *(pos - 1) == '.')) {
@@ -1668,7 +1673,7 @@ public:
               if (*pos == '(') {
                 openTokenTypeStack_[openTokenDepth] = '(';
                 openTokenPosStack_[openTokenDepth++] = lastTokenPos;
-                if (*(pos + 1) == 'r') {
+                if (pos + 1 < end && *(pos + 1) == 'r') {
                   pos++;
                   tryParseRequire(RequireType::ExportStar);
                 }
@@ -1689,7 +1694,7 @@ public:
           }
           break;
         case 'c':
-          if (keywordStart(pos) && matchesAt(pos + 1, end, "lass") && isBrOrWs(*(pos + 5)))
+          if (pos + 5 < end && keywordStart(pos) && matchesAt(pos + 1, end, "lass") && isBrOrWs(*(pos + 5)))
             nextBraceIsClass = true;
           break;
         case 'm':
@@ -1711,11 +1716,26 @@ public:
           }
           openTokenDepth--;
           break;
-        case '{':
-          if (!pushOpenToken('{', lastTokenPos, nextBraceIsClass))
-            return false;
-          nextBraceIsClass = false;
+        case '[':
+          if (openTokenDepth > 0 && (openTokenTypeStack_[openTokenDepth - 1] == kExportObjectBrace ||
+                                     openTokenTypeStack_[openTokenDepth - 1] == '['))
+            if (!pushOpenToken('[', lastTokenPos)) return false;
           break;
+        case ']':
+          if (openTokenDepth > 0 && openTokenTypeStack_[openTokenDepth - 1] == '[') openTokenDepth--;
+          break;
+        case ',':
+          if (openTokenDepth > 0 && openTokenTypeStack_[openTokenDepth - 1] == kExportObjectBrace) readExportProperty();
+          break;
+        case '{': {
+          bool isExportObj = (pos == exportObjectPos);
+          if (isExportObj) exportObjectPos = nullptr;
+          if (!pushOpenToken(isExportObj ? kExportObjectBrace : '{', lastTokenPos, !isExportObj && nextBraceIsClass))
+            return false;
+          if (isExportObj) readExportProperty();
+          else nextBraceIsClass = false;
+          break;
+        }
         case '}':
           if (openTokenDepth == 0) {
             syntaxError(lexer_error::UNEXPECTED_BRACE);
@@ -1744,8 +1764,8 @@ public:
             blockComment();
             continue;
           } else {
-            // Check if lastTokenPos is before the source (start of input)
-            bool isStartOfInput = lastTokenPos < source;
+            // Check if lastTokenPos is null (start of input)
+            bool isStartOfInput = lastTokenPos == nullptr;
             char lastToken = isStartOfInput ? '\0' : *lastTokenPos;
 
             if ((isExpressionPunctuator(lastToken) &&
@@ -1753,7 +1773,7 @@ public:
                  !(lastToken == '+' && lastTokenPos > source && *(lastTokenPos - 1) == '+') &&
                  !(lastToken == '-' && lastTokenPos > source && *(lastTokenPos - 1) == '-')) ||
                 (lastToken == ')' && isParenKeyword(openTokenPosStack_[openTokenDepth])) ||
-                (lastToken == '}' && (openTokenPosStack_[openTokenDepth] < source || isExpressionTerminator(openTokenPosStack_[openTokenDepth]) || openClassPosStack[openTokenDepth])) ||
+                (lastToken == '}' && (openTokenPosStack_[openTokenDepth] == nullptr || isExpressionTerminator(openTokenPosStack_[openTokenDepth]) || openClassPosStack[openTokenDepth])) ||
                 (lastToken == '/' && lastSlashWasDivision) ||
                 (!isStartOfInput && isExpressionKeyword(lastTokenPos)) ||
                 !lastToken || isStartOfInput) {
@@ -1781,7 +1801,7 @@ public:
         syntaxError(lexer_error::UNTERMINATED_TEMPLATE_STRING, end);
       } else if (openTokenDepth != 0) {
         const char open_ch = openTokenTypeStack_[openTokenDepth - 1];
-        if (open_ch == '{') {
+        if (open_ch == '{' || open_ch == kExportObjectBrace) {
           syntaxError(lexer_error::UNTERMINATED_BRACE, end);
         } else {
           syntaxError(lexer_error::UNTERMINATED_PAREN, end);
