@@ -3,6 +3,7 @@ const common = require('../common');
 if (!common.hasCrypto) common.skip('missing crypto');
 
 const assert = require('assert');
+const { once } = require('events');
 const https = require('https');
 const net = require('net');
 const tls = require('tls');
@@ -254,7 +255,7 @@ test('picks certificates by server name', async () => {
     cert: fixtures.readKey('agent3-cert.pem'),
   });
   assert.deepStrictEqual(await tlsRequest(port), {
-    cn: 'agent1', alpn: false, body: 'undefined',
+    cn: 'agent1', alpn: false, body: 'false',
   });
   assert.deepStrictEqual(await tlsRequest(port, { servername: 'three.example' }), {
     cn: 'agent3', alpn: false, body: 'three.example',
@@ -604,7 +605,8 @@ test('SNICallback and ALPNCallback errors are tlsClientErrors', async () => {
   withSni.on('tlsClientError', common.mustCall((err, socket) => {
     assert.strictEqual(err, sniError);
     assert.ok(socket instanceof tls.TLSSocket);
-    assert.strictEqual(socket.servername, 'a.example');
+    // Like a TLSSocket whose handshake is not done.
+    assert.strictEqual(socket.servername, null);
   }));
   await new Promise((resolve) => withSni.listen(0, '127.0.0.1', resolve));
   await assert.rejects(tlsRequest(withSni.address().port,
@@ -861,24 +863,21 @@ test('an alert during the handshake is a tlsClientError', async () => {
   await stop(server);
 });
 
-test('writes before the connection is secure close it', async () => {
+test('writes before the connection is secure wait for it', async () => {
   const { server, port } = await start(common.mustNotCall());
-  const closed = new Promise((resolve) => {
-    server.on('connection', common.mustCall((socket) => {
-      socket.on('close', resolve);
-      socket.write('too early');
-    }));
-  });
+  server.on('connection', common.mustCall((socket) => {
+    assert.strictEqual(socket.servername, null);
+    socket.write('early');
+  }));
   const socket = tls.connect({
     port,
     host: '127.0.0.1',
     rejectUnauthorized: false,
-  }, common.mustNotCall());
-  socket.on('error', () => {});
-  await Promise.all([
-    closed,
-    new Promise((resolve) => socket.on('close', resolve)),
-  ]);
+  });
+  socket.setEncoding('latin1');
+  const [data] = await once(socket, 'data');
+  assert.strictEqual(data, 'early');
+  socket.destroy();
   await stop(server);
 });
 
@@ -983,6 +982,152 @@ test('upgraded connections outlive the request timeouts', async () => {
   upgraded.write('still here');
   assert.strictEqual(await read(upgraded, 'still here'), 'still here');
   upgraded.destroy();
+  await stop(server);
+});
+
+test('what the transport does not implement fails loudly', async () => {
+  for (const [name, value] of [
+    ['pskCallback', () => {}],
+    ['pskIdentityHint', 'hint'],
+  ]) {
+    assert.throws(() => https.createServer({
+      batched: true,
+      ...tlsOptions,
+      [name]: value,
+    }), { code: 'ERR_INVALID_ARG_VALUE' });
+  }
+  const { server, port } = await start(common.mustCall((req, res) => {
+    for (const method of [
+      'exportKeyingMaterial', 'getCertificate', 'getSession', 'renegotiate',
+      'setMaxSendFragment',
+    ]) {
+      assert.throws(() => req.socket[method](), {
+        code: 'ERR_METHOD_NOT_IMPLEMENTED',
+        message: `The ${method} method is not implemented`,
+      });
+    }
+    res.end('ok');
+  }));
+  for (const event of ['newSession', 'resumeSession', 'OCSPRequest']) {
+    assert.throws(() => server.on(event, common.mustNotCall()),
+                  { code: 'ERR_INVALID_ARG_VALUE' });
+    assert.strictEqual(server.listenerCount(event), 0);
+  }
+  // Raw sockets would need the TLS handling of tls.Server first.
+  assert.throws(() => server.emit('connection', new net.Socket()),
+                { code: 'ERR_INVALID_ARG_VALUE' });
+  assert.strictEqual((await tlsRequest(port)).body, 'ok');
+  await stop(server);
+});
+
+// Sends a request for `path` and resolves with the socket once the request
+// is written. Nothing of the response is read yet.
+function slowClient(port, path) {
+  return new Promise((resolve) => {
+    const socket = tls.connect({
+      port,
+      host: '127.0.0.1',
+      rejectUnauthorized: false,
+    });
+    socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`,
+                 () => resolve(socket));
+  });
+}
+
+// Resolves with the body of the response `socket` receives.
+async function readBody(socket) {
+  const chunks = [];
+  socket.on('data', (chunk) => chunks.push(chunk));
+  await once(socket, 'close');
+  const response = Buffer.concat(chunks);
+  return response.subarray(response.indexOf('\r\n\r\n') + 4);
+}
+
+test('large responses reach clients that read them late', async () => {
+  const large = Buffer.alloc(8 * 1024 * 1024);
+  for (let i = 0; i < large.length; i++) large[i] = (i * 31) % 251;
+  const { server, port } = await start(common.mustCall((req, res) => {
+    if (req.url === '/large') {
+      res.end(large);
+    } else if (req.url === '/pieces') {
+      // Short and long writes share TLS records.
+      res.setHeader('Content-Length', 3 * 100 + large.length);
+      for (let i = 0; i < 100; i++) res.write('abc');
+      res.end(large);
+    } else {
+      res.end('ok');
+    }
+  }, 4));
+  for (const path of ['/large', '/pieces']) {
+    const socket = await slowClient(port, path);
+    // The server has answered as much as the client lets it by now.
+    assert.strictEqual((await tlsRequest(port)).body, 'ok');
+    const body = await readBody(socket);
+    const prefix = path === '/pieces' ? 300 : 0;
+    assert.strictEqual(body.length, prefix + large.length);
+    assert.strictEqual(body.subarray(0, prefix).toString(),
+                       'abc'.repeat(prefix / 3));
+    assert.strictEqual(Buffer.compare(body.subarray(prefix), large), 0);
+  }
+  await stop(server);
+});
+
+test('what a client sends during a server name lookup is bounded', async () => {
+  let transport;
+  const server = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    SNICallback: common.mustCall((servername, callback) => {
+      // Much more than the server reads while the handshake waits.
+      transport.write(Buffer.alloc(1024 * 1024), common.mustCall(async () => {
+        assert.strictEqual((await tlsRequest(port)).body, 'ok');
+        callback(null, null);
+      }));
+    }),
+  }, common.mustCall((req, res) => res.end('ok')));
+  const error = new Promise((resolve) => {
+    server.on('tlsClientError', common.mustCall(resolve));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  transport = net.connect(port, '127.0.0.1');
+  transport.on('error', () => {});
+  const socket = tls.connect({
+    socket: transport,
+    servername: 'a.example',
+    rejectUnauthorized: false,
+  });
+  socket.on('error', () => {});
+  // The handshake goes on with what was sent, which is no TLS record.
+  assert.match((await error).code, /^ERR_SSL_/);
+  transport.destroy();
+  await stop(server);
+});
+
+test('connections closed while ALPNCallback runs are gone', async () => {
+  let ofServer;
+  const server = https.createServer({
+    batched: true,
+    ...tlsOptions,
+    ALPNCallback: common.mustCall(({ protocols }) => {
+      // Runs before the handshake goes on.
+      process.nextTick(() => ofServer.destroy());
+      return protocols[0];
+    }),
+  }, common.mustNotCall());
+  server.on('connection', common.mustCall((socket) => { ofServer = socket; }));
+  server.on('secureConnection', common.mustNotCall());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const socket = tls.connect({
+    port: server.address().port,
+    host: '127.0.0.1',
+    ALPNProtocols: ['http/1.1'],
+    rejectUnauthorized: false,
+  }, common.mustNotCall());
+  socket.on('error', common.mustCall((err) => {
+    assert.strictEqual(err.code, 'ECONNRESET');
+  }));
+  await new Promise((resolve) => socket.on('close', resolve));
   await stop(server);
 });
 

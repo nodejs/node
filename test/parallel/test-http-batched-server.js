@@ -264,6 +264,12 @@ test('chunked request bodies', async () => {
                          '3\r\nabc\r\n4\r\ndefg\r\n0\r\n\r\n');
   assert.match(text, /Content-Length: 7\r\n/);
   assert.match(text, /\r\n\r\nabcdefg$/);
+  // Trailers are not part of this API.
+  const trailed = await raw(
+    port,
+    'POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n' +
+    'Connection: close\r\n\r\n3\r\nabc\r\n0\r\nX-Trailer: 1\r\n\r\n');
+  assert.match(trailed, /\r\n\r\nabc$/);
   await stop(server);
 });
 
@@ -463,6 +469,41 @@ test('close() stops listening and closes idle connections', async () => {
   await new Promise((resolve) => server.close(resolve));
   agent.destroy();
   await assert.rejects(fetch(`http://127.0.0.1:${port}/`), TypeError);
+});
+
+test('requests and bodies are delivered in the order they arrive', async () => {
+  const events = [];
+  const { server, port } = await start(common.mustCall((req, res) => {
+    events.push(`request ${req.url}`);
+    req.on('data', (chunk) => events.push(`data ${req.url} ${chunk}`));
+    req.on('end', () => {
+      events.push(`end ${req.url}`);
+      res.end('ok');
+    });
+  }, 2));
+  const text = await raw(
+    port,
+    'POST /1 HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc' +
+    'GET /2 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+  assert.strictEqual(countResponses(text), 2);
+  assert.deepStrictEqual(events, [
+    'request /1', 'data /1 abc', 'end /1', 'request /2', 'end /2',
+  ]);
+  await stop(server);
+});
+
+test('a timeout leaves a response that has started alone', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.on('close', common.mustCall());
+    res.write('part');
+    // The head of the request that follows is late from now on.
+    server.headersTimeout = 1;
+  }));
+  const text = await raw(port, 'GET /1 HTTP/1.1\r\nHost: x\r\n\r\n' +
+                               'GET /2 HTTP/1.1\r\nHo');
+  assert.strictEqual(countResponses(text), 1);
+  assert.match(text, /\r\n\r\n4\r\npart\r\n$/);
+  await stop(server);
 });
 
 (async () => {

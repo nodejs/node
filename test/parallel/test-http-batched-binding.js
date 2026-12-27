@@ -22,7 +22,9 @@ const kUserConnectionClose = 1 << 4;
 const kTimeout = 0xFFFFFFFB;
 const kConnectionOpen = 0xFFFFFFFA;
 const kDrop = 0xFFFFFFF3;
-const kFirstMarker = 0xFFFFFFF2;
+// The count of request heads that come before the records that follow.
+const kHeads = 0xFFFFFFF1;
+const kFirstMarker = kHeads;
 // Markers that are followed by a length and that many bytes.
 const kWithPayload = new Set([
   0xFFFFFFFD, 0xFFFFFFF9, 0xFFFFFFF8, 0xFFFFFFF6, 0xFFFFFFF5, 0xFFFFFFF4,
@@ -125,7 +127,7 @@ function markers(bodies) {
       payload = bodies.latin1Slice(at + 4, at + 4 + length);
       at += 4 + length;
     }
-    list.push({ id, marker, payload });
+    if (marker !== kHeads) list.push({ id, marker, payload });
   }
   return list;
 }
@@ -148,6 +150,16 @@ test('calls that cannot be served return an error code', async () => {
   if (!common.isWindows) {
     assert.strictEqual(handle.listenFd(0x7ffffff0, 511, true), UV_EBADF);
     assert.strictEqual(handle.adopt(0x7ffffff0), UV_EINVAL);
+    // The duplicate of a descriptor that cannot listen is closed.
+    const fs = require('fs');
+    const file = fs.openSync(__filename, 'r');
+    const open = () => fs.readdirSync('/dev/fd').length;
+    const before = open();
+    for (let i = 0; i < 8; i++) {
+      assert.strictEqual(handle.listenFd(file, 511, true), UV_EINVAL);
+    }
+    assert.strictEqual(open(), before);
+    fs.closeSync(file);
   }
   // unref() before listen() applies to the listener.
   handle.unref();
@@ -625,7 +637,6 @@ test('TLS connections', { skip: !common.hasCrypto }, async () => {
   });
   const { handle } = server;
   handle.setSecureContext(context.context, false, false, undefined);
-  handle.setRenegotiation(false, 3, 600);
   const port = listen(server);
 
   // Before the handshake there is no cipher to report.
@@ -726,6 +737,78 @@ test('TLS connections', { skip: !common.hasCrypto }, async () => {
                /^HTTP\/1\.1 408 Request Timeout\r\n/);
   assert.strictEqual(open, true);
   stalled.destroy();
+  handle.close();
+  await server.closed;
+});
+
+// eslint-disable-next-line node-core/crypto-check
+test('TLS output that has to wait', { skip: !common.hasCrypto }, async () => {
+  const tls = require('tls');
+  const fixtures = require('../common/fixtures');
+  const context = tls.createSecureContext({
+    key: fixtures.readKey('agent1-key.pem'),
+    cert: fixtures.readKey('agent1-cert.pem'),
+  });
+  // The connection accepted last.
+  let connection;
+  let body = 'a'.repeat(kLarge);
+  const server = create(common.mustCall((id) => {
+    apply(server.handle, record(kOpComplete, id, { ...ok, body }));
+    body = 'ok';
+  }, 2), {
+    flags: kAnnounceConnections,
+    onRecords: common.mustCallAtLeast((bodies) => {
+      if (bodies === undefined) return;
+      for (const { id, marker } of markers(bodies)) {
+        if (marker === kConnectionOpen) connection = id;
+      }
+    }),
+  });
+  const { handle } = server;
+  handle.setSecureContext(context.context, false, false, undefined);
+  const port = listen(server);
+  const connect = (options, onSecure) => {
+    const socket = tls.connect({
+      port,
+      host: '127.0.0.1',
+      rejectUnauthorized: false,
+      ...options,
+    }, onSecure);
+    return socket;
+  };
+
+  // A response that closes the connection, to a client that reads it late:
+  // the close_notify alert and the end of the stream follow the last byte.
+  const slow = connect();
+  await new Promise((resolve) => slow.write(get, resolve));
+  // The server has written what the client lets it by now.
+  const other = connect({}, () => other.write(get));
+  let received = '';
+  other.setEncoding('latin1');
+  other.on('data', (chunk) => { received += chunk; });
+  await closed(other);
+  assert.match(received, /\r\n\r\nok$/);
+  let length = 0;
+  slow.on('data', (chunk) => { length += chunk.length; });
+  slow.on('end', common.mustCall());
+  await closed(slow);
+  assert.ok(length > kLarge);
+  assert.ok(length < kLarge + 1024);
+
+  // What ALPNCallback asks of the connection of the handshake it runs in
+  // is done when that step of the handshake returns: the connection ends,
+  // without the bytes that wait for the handshake.
+  handle.setAlpnCallback(common.mustCall(() => {
+    apply(handle, Buffer.concat([
+      record(kOpConnectionRaw, connection, { body: 'early' }),
+      record(kOpShutdown, connection),
+    ]));
+    return 0;
+  }));
+  const ended = connect({ ALPNProtocols: ['http/1.1'] });
+  ended.on('error', () => {});
+  ended.on('data', common.mustNotCall());
+  await closed(ended);
   handle.close();
   await server.closed;
 });

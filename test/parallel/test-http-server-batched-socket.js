@@ -427,6 +427,73 @@ test('upgrade streams apply backpressure in both directions', async () => {
   await stop(server);
 });
 
+const getAndClose = 'GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n';
+const upgradeWithoutBody = 'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: echo\r\n' +
+                           'Connection: Upgrade\r\n\r\n';
+
+test('socket methods that need a handle are not implemented', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    for (const method of ['setTypeOfService', 'getTypeOfService']) {
+      assert.throws(() => req.socket[method](0), {
+        code: 'ERR_METHOD_NOT_IMPLEMENTED',
+        message: `The ${method} method is not implemented`,
+      });
+    }
+    res.end('ok');
+  }));
+  assert.match(await raw(port, (socket) => socket.write(getAndClose)), /ok$/);
+  await stop(server);
+});
+
+test("the socket of 'connection' closes when it is handed over", async () => {
+  for (const request of [upgradeWithoutBody, upgrade]) {
+    const { server, port } = await start(common.mustNotCall());
+    let announced;
+    let closed = false;
+    const onClose = common.mustCall((hadError) => {
+      assert.strictEqual(hadError, false);
+      closed = true;
+    });
+    server.on('connection', common.mustCall((socket) => {
+      announced = socket;
+      socket.on('close', onClose);
+    }));
+    server.on('upgrade', common.mustCall((req, stream) => {
+      assert.notStrictEqual(stream, announced);
+      assert.strictEqual(closed, true);
+      assert.strictEqual(announced.destroyed, true);
+      assert.strictEqual(announced.readable, false);
+      assert.strictEqual(announced.writable, false);
+      req.resume();
+      stream.end(switching);
+    }));
+    assert.strictEqual(await raw(port, (socket) => socket.write(request)),
+                       switching);
+    await stop(server);
+  }
+});
+
+test('child processes do not inherit handed over connections', async () => {
+  const { spawn } = require('child_process');
+  const { server, port } = await start(common.mustNotCall());
+  let child;
+  server.on('upgrade', common.mustCall((req, stream) => {
+    child = spawn(process.execPath, ['-e', 'process.stdin.resume()'],
+                  { stdio: ['pipe', 'ignore', 'ignore'] });
+    // A copy of the descriptor in the child would keep the connection open
+    // after this process closes it.
+    child.on('spawn', common.mustCall(() => {
+      stream.write(switching, common.mustCall(() => stream.destroy()));
+    }));
+  }));
+  assert.strictEqual(
+    await raw(port, (socket) => socket.write(upgradeWithoutBody)), switching);
+  const exited = new Promise((resolve) => child.on('exit', resolve));
+  child.stdin.end();
+  await exited;
+  await stop(server);
+});
+
 (async () => {
   for (const { name, fn } of tests) {
     try {

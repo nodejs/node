@@ -419,6 +419,31 @@ test('streams emitted as connections are served by node:http', async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
+test('requests can have more than 65535 headers', async () => {
+  const count = 70000;
+  const { server, port } = await start(common.mustCall((req, res) => {
+    assert.strictEqual(req.rawHeaders.length, 2 * (count + 2));
+    assert.strictEqual(req.rawHeaders.at(-2), 'Connection');
+    assert.strictEqual(req.headersDistinct.a.length, count);
+    res.end('ok');
+  }), { maxHeaderSize: 1024 * 1024 });
+  server.maxHeadersCount = 100000;
+  const text = await raw(port, 'GET / HTTP/1.1\r\nHost: x\r\n' +
+                               'a: b\r\n'.repeat(count) +
+                               'Connection: close\r\n\r\n');
+  assert.match(text, /ok$/);
+  await stop(server);
+});
+
+test('limits that are not finite numbers are no limits', async () => {
+  const { server, port } = await start(common.mustCall((req, res) => {
+    res.end('ok');
+  }), { keepAlive: true, keepAliveInitialDelay: 2 ** 60 });
+  server.maxConnections = Infinity;
+  assert.match(await raw(port, getAndClose), /ok$/);
+  await stop(server);
+});
+
 (async () => {
   for (const { name, fn } of tests) {
     try {

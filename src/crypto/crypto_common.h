@@ -29,6 +29,11 @@ v8::MaybeLocal<v8::Value> GetCert(Environment* env,
 v8::MaybeLocal<v8::Object> GetCipherInfo(Environment* env,
                                          const ncrypto::SSLPointer& ssl);
 
+// The `code` of the error for an OpenSSL reason string in the SSL library:
+// "this error" gives "ERR_SSL_THIS_ERROR", which is close to the name of the
+// error macro. OpenSSL has no API to recover that name from the number.
+std::string GetSSLErrorCode(std::string_view reason);
+
 v8::MaybeLocal<v8::Object> GetEphemeralKey(Environment* env,
                                            const ncrypto::SSLPointer& ssl);
 

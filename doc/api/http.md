@@ -4055,18 +4055,30 @@ The differences with the default server are:
   HTTP servers use: addresses, `write()`, `end()`, `destroy()`,
   `setTimeout()`, `pause()`, `resume()` and the `'close'`, `'timeout'` and
   `'drain'` events. It does not emit `'data'`: the data of the connection
-  belongs to the server.
+  belongs to the server. `setTypeOfService()` and `getTypeOfService()` throw
+  [`ERR_METHOD_NOT_IMPLEMENTED`][].
+* Connections that fail, for example with `ECONNRESET`, are closed without an
+  `'error'` event on the socket and without a `'clientError'` event on the
+  server. Requests and responses are aborted as usual.
 * `'upgrade'` and `'connect'` listeners receive a [`net.Socket`][] for the
   connection, or a {stream.Duplex} when the connection uses TLS, when the
-  request has a body, or on Windows.
+  request has a body, or on Windows. The socket that `'connection'` announced
+  emits `'close'` when the connection is handed over.
 * Streams emitted as `'connection'` by user code are served by the default
-  implementation.
+  implementation. A server created with [`https.createServer()`][] throws
+  instead.
 * Pipelined requests are parsed ahead, up to 32 per connection.
 * Listening on file descriptors handed over by the cluster primary is not
   supported on Windows.
-* With [`https.createServer()`][], the `'newSession'` and `'resumeSession'`
-  events, PSK and OCSP are not supported, and the socket of `'connection'` is
-  the TLS socket rather than the underlying TCP socket.
+* With [`https.createServer()`][]:
+  * The socket of `'connection'` is the TLS socket rather than the underlying
+    TCP socket.
+  * The `pskCallback` and `pskIdentityHint` options, `allowRenegotiation: true`
+    and listeners for the `'newSession'`, `'resumeSession'` and
+    `'OCSPRequest'` events throw. Clients cannot renegotiate.
+  * The methods of [`tls.TLSSocket`][] that need the TLS session of the
+    connection, such as `exportKeyingMaterial()`, `getSession()` and
+    `setMaxSendFragment()`, throw [`ERR_METHOD_NOT_IMPLEMENTED`][].
 * Connections are not async resources of their own: requests run in the
   async context of the server.
 
@@ -5131,6 +5143,7 @@ const agent2 = new http.Agent({ proxyEnv: process.env });
 [`Agent`]: #class-httpagent
 [`Buffer.byteLength()`]: buffer.md#static-method-bufferbytelengthstring-encoding
 [`Duplex`]: stream.md#class-streamduplex
+[`ERR_METHOD_NOT_IMPLEMENTED`]: errors.md#err_method_not_implemented
 [`HPE_HEADER_OVERFLOW`]: errors.md#hpe_header_overflow
 [`Headers`]: globals.md#class-headers
 [`TypeError`]: errors.md#class-typeerror
@@ -5216,6 +5229,7 @@ const agent2 = new http.Agent({ proxyEnv: process.env });
 [`socket.setTimeout()`]: net.md#socketsettimeouttimeout-callback
 [`socket.unref()`]: net.md#socketunref
 [`stream.getDefaultHighWaterMark()`]: stream.md#streamgetdefaulthighwatermarkobjectmode
+[`tls.TLSSocket`]: tls.md#class-tlstlssocket
 [`url.parse()`]: url.md#urlparseurlstring-parsequerystring-slashesdenotehost
 [`writable.cork()`]: stream.md#writablecork
 [`writable.destroy()`]: stream.md#writabledestroyerror
