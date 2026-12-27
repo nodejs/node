@@ -7,7 +7,7 @@
 const common = require('../common.js');
 
 const bench = common.createBenchmark(main, {
-  type: ['simple', 'large-header', 'chunked-body'],
+  type: ['simple', 'browser', 'large-header', 'chunked-body'],
   n: [1e5],
 }, {
   flags: ['--expose-internals', '--no-warnings'],
@@ -17,6 +17,19 @@ function getReads(type) {
   switch (type) {
     case 'simple':
       return ['GET / HTTP/1.1\r\nHost: localhost\r\n\r\n'];
+    case 'browser':
+      return [
+        'GET /path?query=1 HTTP/1.1\r\nHost: localhost:3000\r\n' +
+        'Connection: keep-alive\r\nCache-Control: max-age=0\r\n' +
+        'Upgrade-Insecure-Requests: 1\r\n' +
+        'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36\r\n' +
+        'Accept: text/html,application/xhtml+xml,application/xml;q=0.9\r\n' +
+        'Sec-Fetch-Site: none\r\nSec-Fetch-Mode: navigate\r\n' +
+        'Sec-Fetch-User: ?1\r\nSec-Fetch-Dest: document\r\n' +
+        'Accept-Encoding: gzip, deflate, br, zstd\r\n' +
+        'Accept-Language: en-US,en;q=0.9\r\n' +
+        'Cookie: session=0123456789abcdef\r\n\r\n',
+      ];
     case 'large-header':
       // Too large for the string storage of the parser when it is split over
       // multiple reads.
