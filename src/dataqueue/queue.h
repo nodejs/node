@@ -191,6 +191,9 @@ class DataQueue : public MemoryRetainer {
     // idempotent and cannot preserve that quality, subsequent reads
     // must fail with an error when a variance is detected.
     virtual bool is_idempotent() const = 0;
+
+    // When true, the entry can be safely cloned across Environments/threads.
+    virtual bool is_cloneable() const = 0;
   };
 
   // Creates an idempotent DataQueue with a pre-established collection
@@ -289,6 +292,10 @@ class DataQueue : public MemoryRetainer {
   // A DataQueue is idempotent only if all of its member entries are
   // idempotent.
   virtual bool is_idempotent() const = 0;
+
+  // A DataQueue is cloneable only if all of its member entries are
+  // cloneable.
+  virtual bool is_cloneable() const = 0;
 
   // True only if cap is called or the data queue is a limited to a
   // fixed size.

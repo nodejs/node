@@ -46,9 +46,12 @@ class DataQueueImpl final : public DataQueue,
                             public std::enable_shared_from_this<DataQueueImpl> {
  public:
   // Constructor for an idempotent, fixed sized DataQueue.
-  DataQueueImpl(std::vector<std::unique_ptr<Entry>>&& list, uint64_t size)
+  DataQueueImpl(std::vector<std::unique_ptr<Entry>>&& list,
+                uint64_t size,
+                bool cloneable)
       : entries_(std::move(list)),
         idempotent_(true),
+        cloneable_(cloneable),
         size_(size),
         capped_size_(0) {}
 
@@ -85,6 +88,7 @@ class DataQueueImpl final : public DataQueue,
     uint64_t len = end - start;
     uint64_t remaining = end - start;
     std::vector<std::unique_ptr<Entry>> slices;
+    bool cloneable = true;
 
     if (remaining > 0) {
       for (const auto& entry : entries_) {
@@ -98,7 +102,11 @@ class DataQueueImpl final : public DataQueue,
 
         uint64_t chunkStart = start;
         uint64_t len = std::min(remaining, entrySize - chunkStart);
-        slices.emplace_back(entry->slice(chunkStart, chunkStart + len));
+        auto sliced = entry->slice(chunkStart, chunkStart + len);
+        if (!sliced->is_cloneable()) {
+          cloneable = false;
+        }
+        slices.emplace_back(std::move(sliced));
         remaining -= len;
         start = 0;
 
@@ -106,12 +114,19 @@ class DataQueueImpl final : public DataQueue,
       }
     }
 
-    return std::make_shared<DataQueueImpl>(std::move(slices), len);
+    return std::make_shared<DataQueueImpl>(std::move(slices), len, cloneable);
   }
 
   std::optional<uint64_t> size() const override { return size_; }
 
   bool is_idempotent() const override { return idempotent_; }
+
+  bool is_cloneable() const override {
+    if (idempotent_) return cloneable_;
+    return std::all_of(entries_.begin(), entries_.end(), [](const auto& entry) {
+      return entry->is_cloneable();
+    });
+  }
 
   bool is_capped() const override { return capped_size_.has_value(); }
 
@@ -222,6 +237,7 @@ class DataQueueImpl final : public DataQueue,
  private:
   std::vector<std::unique_ptr<Entry>> entries_;
   bool idempotent_;
+  bool cloneable_ = true;
   std::optional<uint64_t> size_ = std::nullopt;
   std::optional<uint64_t> capped_size_ = std::nullopt;
   bool locked_to_reader_ = false;
@@ -653,6 +669,8 @@ class EmptyEntry final : public EntryImpl {
 
   bool is_idempotent() const override { return true; }
 
+  bool is_cloneable() const override { return true; }
+
   SET_NO_MEMORY_INFO()
   SET_MEMORY_INFO_NAME(EmptyEntry)
   SET_SELF_SIZE(EmptyEntry)
@@ -765,6 +783,8 @@ class InMemoryEntry final : public EntryImpl {
 
   bool is_idempotent() const override { return true; }
 
+  bool is_cloneable() const override { return true; }
+
   void MemoryInfo(node::MemoryTracker* tracker) const override {
     tracker->TrackField(
         "store", backing_store_, "std::shared_ptr<v8::BackingStore>");
@@ -824,6 +844,8 @@ class DataQueueEntry : public EntryImpl {
   // idempotent and cannot preserve that quality, subsequent reads
   // must fail with an error when a variance is detected.
   bool is_idempotent() const override { return data_queue_->is_idempotent(); }
+
+  bool is_cloneable() const override { return data_queue_->is_cloneable(); }
 
   void MemoryInfo(node::MemoryTracker* tracker) const override {
     tracker->TrackField(
@@ -936,6 +958,8 @@ class FdEntry final : public EntryImpl {
   std::optional<uint64_t> size() const override { return end_ - start_; }
 
   bool is_idempotent() const override { return true; }
+
+  bool is_cloneable() const override { return false; }
 
   Environment* env() const { return env_; }
 
@@ -1199,9 +1223,14 @@ std::shared_ptr<DataQueue> DataQueue::CreateIdempotent(
   // Any entry is invalid for an idempotent DataQueue if any of the entries
   // are nullptr or is not idempotent.
   uint64_t size = 0;
-  const auto isInvalid = [&size](auto& item) {
+  bool cloneable = true;
+  const auto isInvalid = [&size, &cloneable](auto& item) {
     if (item == nullptr || !item->is_idempotent()) {
       return true;  // true means the entry is not valid here.
+    }
+
+    if (!item->is_cloneable()) {
+      cloneable = false;
     }
 
     // To keep from having to iterate over the entries
@@ -1222,7 +1251,7 @@ std::shared_ptr<DataQueue> DataQueue::CreateIdempotent(
     return nullptr;
   }
 
-  return std::make_shared<DataQueueImpl>(std::move(list), size);
+  return std::make_shared<DataQueueImpl>(std::move(list), size, cloneable);
 }
 
 std::shared_ptr<DataQueue> DataQueue::Create(std::optional<uint64_t> capped) {

@@ -5,12 +5,14 @@ const assert = require('assert');
 const {
   writeFileSync,
   openAsBlob,
+  openAsBlobSync,
 } = require('fs');
 
 const {
   unlink
 } = require('fs/promises');
-const { Blob } = require('buffer');
+const { Blob, File, resolveObjectURL } = require('buffer');
+const { MessageChannel, Worker } = require('worker_threads');
 
 const tmpdir = require('../common/tmpdir');
 const testfile = tmpdir.resolve('test-file-backed-blob.txt');
@@ -144,9 +146,79 @@ writeFileSync(testfile5, '');
   // We currently do not allow File-backed blobs to be cloned or transferred
   // across worker threads. This is largely because the underlying FdEntry
   // is bound to the Environment/Realm under which is was created.
-  const blob = await openAsBlob(__filename);
-  assert.throws(() => structuredClone(blob), {
+  const expectedError = {
     code: 'ERR_INVALID_STATE',
-    message: 'Invalid state: File-backed Blobs are not cloneable'
-  });
+    message: 'Invalid state: File-backed Blobs are not cloneable',
+  };
+
+  const blob = await openAsBlob(__filename);
+  const syncBlob = openAsBlobSync(__filename);
+  const emptyFile = tmpdir.resolve('test-file-backed-blob-empty-clone.txt');
+  writeFileSync(emptyFile, '');
+  const emptyBlob = await openAsBlob(emptyFile);
+
+  const objectURL = URL.createObjectURL(blob);
+  const { port1, port2 } = new MessageChannel();
+
+  try {
+    const resolvedBlob = resolveObjectURL(objectURL);
+    const derivedNonCloneable = [
+      blob,
+      syncBlob,
+      blob.slice(),
+      blob.slice(0, 10),
+      blob.slice(0, 20).slice(5, 10),
+      syncBlob.slice(0, 10),
+      new Blob([blob]),
+      new Blob(['prefix', blob, 'suffix']),
+      new Blob([new Blob([blob])]),
+      new Blob(['prefix', blob]).slice(6, 12),
+      new File([blob], 'file.txt'),
+      new File([blob], 'file.txt').slice(0, 10),
+      resolvedBlob,
+      emptyBlob,
+      new Blob([emptyBlob]),
+    ];
+
+    for (const candidate of derivedNonCloneable) {
+      assert.throws(() => structuredClone(candidate), expectedError);
+      assert.throws(() => port1.postMessage(candidate), expectedError);
+    }
+
+    // Slices that contain no file-backed entries remain safely cloneable.
+    const emptySlice = structuredClone(blob.slice(0, 0));
+    assert.strictEqual(await emptySlice.text(), '');
+
+    const inMemoryPrefix = structuredClone(new Blob(['hello', blob]).slice(0, 5));
+    assert.strictEqual(await inMemoryPrefix.text(), 'hello');
+
+    const inMemorySuffix = structuredClone(new Blob([blob, 'world']).slice(blob.size));
+    assert.strictEqual(await inMemorySuffix.text(), 'world');
+
+    // Posting a derived file-backed blob from a worker must reject cleanly
+    // instead of sending an FdEntry bound to the worker's Environment.
+    const worker = new Worker(`
+      const assert = require('assert');
+      const { openAsBlob } = require('fs');
+      const { parentPort } = require('worker_threads');
+      openAsBlob(${JSON.stringify(__filename)}).then((b) => {
+        assert.throws(() => parentPort.postMessage(b.slice()), {
+          code: 'ERR_INVALID_STATE',
+          message: 'Invalid state: File-backed Blobs are not cloneable',
+        });
+        parentPort.postMessage('ok');
+      });
+    `, { eval: true });
+    const [msg] = await new Promise((resolve, reject) => {
+      worker.once('message', (m) => resolve([m]));
+      worker.once('error', reject);
+    });
+    assert.strictEqual(msg, 'ok');
+    await worker.terminate();
+  } finally {
+    URL.revokeObjectURL(objectURL);
+    port1.close();
+    port2.close();
+    await unlink(emptyFile);
+  }
 })().then(common.mustCall());

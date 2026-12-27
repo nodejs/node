@@ -164,6 +164,7 @@ Local<FunctionTemplate> Blob::GetConstructorTemplate(Environment* env) {
     tmpl->SetClassName(FIXED_ONE_BYTE_STRING(env->isolate(), "Blob"));
     SetProtoMethod(isolate, tmpl, "getReader", GetReader);
     SetProtoMethod(isolate, tmpl, "slice", ToSlice);
+    SetProtoMethod(isolate, tmpl, "isCloneable", IsCloneable);
     env->set_blob_constructor_template(tmpl);
   }
   return tmpl;
@@ -285,6 +286,12 @@ void Blob::ToSlice(const FunctionCallbackInfo<Value>& args) {
   uint64_t end = static_cast<uint64_t>(args[1].As<Number>()->Value());
   BaseObjectPtr<Blob> slice = blob->Slice(env, start, end);
   if (slice) args.GetReturnValue().Set(slice->object());
+}
+
+void Blob::IsCloneable(const FunctionCallbackInfo<Value>& args) {
+  Blob* blob;
+  ASSIGN_OR_RETURN_UNWRAP(&blob, args.This());
+  args.GetReturnValue().Set(blob->data_queue_->is_cloneable());
 }
 
 void Blob::MemoryInfo(MemoryTracker* tracker) const {
@@ -456,10 +463,13 @@ BaseObjectPtr<BaseObject> Blob::BlobTransferData::Deserialize(
 }
 
 BaseObject::TransferMode Blob::GetTransferMode() const {
-  return TransferMode::kCloneable;
+  return data_queue_->is_cloneable()
+             ? TransferMode::kCloneable
+             : TransferMode::kDisallowCloneAndTransfer;
 }
 
 std::unique_ptr<worker::TransferData> Blob::CloneForMessaging() const {
+  CHECK_NE(GetTransferMode(), TransferMode::kDisallowCloneAndTransfer);
   return std::make_unique<BlobTransferData>(data_queue_);
 }
 
@@ -611,6 +621,7 @@ void Blob::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(Blob::New);
   registry->Register(Blob::GetReader);
   registry->Register(Blob::ToSlice);
+  registry->Register(Blob::IsCloneable);
   registry->Register(Blob::StoreDataObject);
   registry->Register(Blob::GetDataObject);
   registry->Register(Blob::RevokeObjectURL);
