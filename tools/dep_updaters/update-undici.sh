@@ -37,18 +37,17 @@ echo "$NEW_VERSION"
 # This function exit with 0 if new version and current version are the same
 compare_dependency_version "undici" "$NEW_VERSION" "$CURRENT_VERSION"
 
-rm -rf deps/undici/src
-rm -f deps/undici/undici.js
-
-TARBALL=$(mktemp 2> /dev/null || mktemp -t 'tmp')
+WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
 
 cleanup () {
   EXIT_CODE=$?
-  [ -e "$TARBALL" ] && rm "$TARBALL"
+  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
   exit $EXIT_CODE
 }
 
 trap cleanup INT TERM EXIT
+
+TARBALL="$WORKSPACE/out.tgz"
 
 echo "Fetching UNDICI source archive..."
 curl -fsSLo "$TARBALL" "https://github.com/nodejs/undici/archive/refs/tags/v$NEW_VERSION.tar.gz"
@@ -63,7 +62,7 @@ tar -xzf "$TARBALL" -C "$WORKSPACE" --wildcards --no-wildcards-match-slash \
 STAGING_DIR="$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 
 (
-  cd "$DEPS_DIR/undici/src"
+  cd "$STAGING_DIR"
 
   "$NODE" "$NPM" ci --ignore-scripts
   "$NODE" "$NPM" run build:wasm > lib/llhttp/wasm_build_env.txt
@@ -84,9 +83,6 @@ cat > "$ROOT/src/undici_version.h" <<EOF
 #define UNDICI_VERSION "$NEW_VERSION"
 #endif  // SRC_UNDICI_VERSION_H_
 EOF
-
-mv "$DEPS_DIR/undici/src/undici-fetch.js" "$DEPS_DIR/undici/undici.js"
-cp "$DEPS_DIR/undici/src/LICENSE" "$DEPS_DIR/undici/LICENSE"
 
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need
