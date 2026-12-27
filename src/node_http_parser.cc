@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <cstdlib>  // free()
 #include <cstring>  // strdup(), strchr()
+#include <memory>
 #include <vector>
 
 // This is a binding to llhttp (https://github.com/nodejs/llhttp)
@@ -118,8 +119,14 @@ class BindingData : public BaseObject {
   std::vector<char> parser_buffer;
   bool parser_buffer_in_use = false;
 
+  // Joins the body spans of a single read. This is shared by all parsers: a
+  // parser only uses it while llhttp is running, and always delivers its
+  // contents before running any JS, which could execute another parser.
+  std::vector<char> body_buffer;
+
   void MemoryInfo(MemoryTracker* tracker) const override {
     tracker->TrackField("parser_buffer", parser_buffer);
+    tracker->TrackField("body_buffer", body_buffer);
   }
   SET_SELF_SIZE(BindingData)
   SET_MEMORY_INFO_NAME(BindingData)
@@ -127,19 +134,23 @@ class BindingData : public BaseObject {
 
 class Parser;
 
+// Storage for strings that have to outlive the input that they were parsed
+// from, because the headers are split over multiple reads. That is not common,
+// so the slab is only allocated when it is needed.
 class StringPtrAllocator {
  public:
-  // Memory impact: ~8KB per parser (66 StringPtr × 128 bytes).
   static constexpr size_t kSlabSize = 8192;
 
   StringPtrAllocator() = default;
 
   // Allocate memory from the slab. Returns nullptr if full.
   char* TryAllocate(size_t size) {
+    used_ = true;
     if (length_ + size > kSlabSize) {
       return nullptr;
     }
-    char* ptr = buffer_ + length_;
+    if (!buffer_) buffer_ = std::make_unique_for_overwrite<char[]>(kSlabSize);
+    char* ptr = buffer_.get() + length_;
     length_ += size;
     return ptr;
   }
@@ -147,7 +158,7 @@ class StringPtrAllocator {
   // Extend the string at ptr in place. Returns false if it is not the last
   // allocation in the slab, or if the slab is full.
   bool TryExtend(const char* ptr, size_t old_size, size_t added_size) {
-    if (!Contains(ptr) || ptr + old_size != buffer_ + length_ ||
+    if (!Contains(ptr) || ptr + old_size != buffer_.get() + length_ ||
         length_ + added_size > kSlabSize) {
       return false;
     }
@@ -157,15 +168,32 @@ class StringPtrAllocator {
 
   // Check if pointer is within this allocator's buffer.
   bool Contains(const char* ptr) const {
-    return ptr >= buffer_ && ptr < buffer_ + kSlabSize;
+    return buffer_ && ptr >= buffer_.get() && ptr < buffer_.get() + kSlabSize;
   }
 
-  // Reset allocator for new message.
-  void Reset() { length_ = 0; }
+  // Whether there was any allocation since the last Reset(). If not, then all
+  // StringPtrs that use this allocator point to the input, or to nothing.
+  bool used() const { return used_; }
+
+  // Make the whole slab available again. All StringPtrs that use this allocator
+  // have to be reset first.
+  void Reset() {
+    length_ = 0;
+    used_ = false;
+  }
+
+  // Like Reset(), but also free the slab.
+  void Release() {
+    Reset();
+    buffer_.reset();
+  }
+
+  size_t AllocatedSize() const { return buffer_ ? kSlabSize : 0; }
 
  private:
-  char buffer_[kSlabSize];
+  std::unique_ptr<char[]> buffer_;
   size_t length_ = 0;
+  bool used_ = false;
 };
 
 struct StringPtr {
@@ -206,6 +234,9 @@ struct StringPtr {
     str_ = nullptr;
     size_ = 0;
   }
+
+  // Size of the owned heap allocation, if any.
+  size_t HeapSize() const { return capacity_; }
 
   void Update(const char* str, size_t size, StringPtrAllocator* allocator) {
     const size_t new_size = size_ + size;
@@ -348,19 +379,27 @@ class Parser : public AsyncWrap, public StreamListener {
     kInternalFieldCount
   };
 
-  SET_NO_MEMORY_INFO()
+  void MemoryInfo(MemoryTracker* tracker) const override {
+    size_t strings_size = allocator_.AllocatedSize() + url_.HeapSize() +
+                          status_message_.HeapSize();
+    for (const StringPtr& field : fields_) strings_size += field.HeapSize();
+    for (const StringPtr& value : values_) strings_size += value.HeapSize();
+    tracker->TrackFieldWithSize("strings", strings_size);
+  }
   SET_MEMORY_INFO_NAME(Parser)
   SET_SELF_SIZE(Parser)
 
+  // AsyncWrap only reports true once its constructor has run the init() hook,
+  // but parsers do that in Initialize(). There is no JS running during the
+  // construction of a parser, so it can always be included in heap snapshots.
+  bool IsDoneInitializing() const override { return true; }
+
   int on_message_begin() {
-    num_fields_ = num_values_ = 0;
+    ResetStrings();
     headers_completed_ = false;
     chunk_extensions_nread_ = 0;
     received_data_ = true;
     last_message_start_ = uv_hrtime();
-    allocator_.Reset();
-    url_.Reset();
-    status_message_.Reset();
 
     if (connectionsList_ != nullptr) {
       connectionsList_->PushActive(this);
@@ -418,10 +457,17 @@ class Parser : public AsyncWrap, public StreamListener {
 
       num_fields_++;
       if (num_fields_ == kMaxHeaderFieldsCount) {
-        // ran out of space - flush to javascript land
+        // Ran out of space - flush to javascript land. If these are trailers,
+        // then the body has to be delivered first, see body_buffer.
+        if (!FlushBody()) {
+          llhttp_set_error_reason(&parser_, "HPE_JS_EXCEPTION:JS Exception");
+          return HPE_USER;
+        }
+        if (is_being_freed_) return 0;
         Flush();
+        ResetHeaders();
+        if (is_being_freed_) return 0;
         num_fields_ = 1;
-        num_values_ = 0;
       }
       fields_[num_fields_ - 1].Reset();
     }
@@ -497,8 +543,6 @@ class Parser : public AsyncWrap, public StreamListener {
         argv[A_URL] = url_.ToString(env());
     }
 
-    num_fields_ = 0;
-    num_values_ = 0;
     header_pairs_ = 0;
 
     // METHOD
@@ -513,6 +557,10 @@ class Parser : public AsyncWrap, public StreamListener {
           Integer::New(env()->isolate(), parser_.status_code);
       argv[A_STATUS_MESSAGE] = status_message_.ToString(env());
     }
+
+    // All strings were passed to JS. Clear them, so that Save() does not copy
+    // them.
+    ResetStrings();
 
     // VERSION
     argv[A_VERSION_MAJOR] = Integer::New(env()->isolate(), parser_.http_major);
@@ -559,11 +607,19 @@ class Parser : public AsyncWrap, public StreamListener {
     if (pending_body_len_ == 0) {
       pending_body_ = at;
     } else {
-      if (body_buf_.empty()) {
-        body_buf_.reserve(kMaxBufferedBodySize);
-        body_buf_.assign(pending_body_, pending_body_ + pending_body_len_);
+      if (body_buffer_ == nullptr) {
+        std::vector<char>& buffer = binding_data_->body_buffer;
+        if (buffer.empty()) buffer.resize(kMaxBufferedBodySize);
+        body_buffer_ = buffer.data();
+        memcpy(body_buffer_, pending_body_, pending_body_len_);
+        pending_body_ = body_buffer_;
       }
-      body_buf_.insert(body_buf_.end(), at, at + length);
+      if (length == 1) {
+        // Avoid the call for tiny chunks.
+        body_buffer_[pending_body_len_] = *at;
+      } else {
+        memcpy(body_buffer_ + pending_body_len_, at, length);
+      }
     }
     pending_body_len_ += length;
 
@@ -573,26 +629,21 @@ class Parser : public AsyncWrap, public StreamListener {
   bool FlushBody() {
     if (pending_body_len_ == 0) return true;
 
-    const char* data = body_buf_.empty() ? pending_body_ : body_buf_.data();
+    const char* data = pending_body_;
     size_t length = pending_body_len_;
+    pending_body_ = nullptr;
     pending_body_len_ = 0;
+    body_buffer_ = nullptr;
 
-    if (got_exception_) {
-      body_buf_.clear();
-      return true;
-    }
+    if (got_exception_) return true;
 
     Environment* env = this->env();
     HandleScope handle_scope(env->isolate());
 
     Local<Value> cb = CachedCallback(kOnBody, kOnBodyCallback);
-    if (!cb->IsFunction()) {
-      body_buf_.clear();
-      return true;
-    }
+    if (!cb->IsFunction()) return true;
 
     Local<Value> buffer = Buffer::Copy(env, data, length).ToLocalChecked();
-    body_buf_.clear();
 
     if (MakeCallback(cb.As<Function>(), 1, &buffer).IsEmpty()) {
       got_exception_ = true;
@@ -606,6 +657,7 @@ class Parser : public AsyncWrap, public StreamListener {
     HandleScope scope(env()->isolate());
 
     if (!FlushBody()) return -1;
+    if (is_being_freed_) return 0;
 
     if (connectionsList_ != nullptr) {
       connectionsList_->PopActive(this);
@@ -613,8 +665,11 @@ class Parser : public AsyncWrap, public StreamListener {
 
     last_message_start_ = 0;
 
-    if (num_fields_)
+    if (num_fields_) {
       Flush();  // Flush trailing HTTP headers.
+      ResetStrings();
+      if (is_being_freed_) return 0;
+    }
 
     header_pairs_ = 0;
 
@@ -689,6 +744,9 @@ class Parser : public AsyncWrap, public StreamListener {
     parser->EmitTraceEventDestroy();
     parser->EmitDestroy();
     parser->ClearCachedCallbacks();
+    // Do not retain memory while the parser is idle in the pool.
+    parser->ResetStrings();
+    parser->allocator_.Release();
   }
 
   // TODO(@anonrig): Add V8 Fast API
@@ -702,6 +760,27 @@ class Parser : public AsyncWrap, public StreamListener {
       parser->connectionsList_->Pop(parser);
       parser->connectionsList_->PopActive(parser);
     }
+  }
+
+  // Clear the header strings. If strings were copied, then this has to be
+  // called before num_fields_ and num_values_ are lowered, so that the entries
+  // after those never own memory or point to the slab.
+  void ResetHeaders() {
+    if (allocator_.used()) {
+      for (size_t i = 0; i < num_fields_; i++) fields_[i].Reset();
+      for (size_t i = 0; i < num_values_; i++) values_[i].Reset();
+    }
+    num_fields_ = 0;
+    num_values_ = 0;
+  }
+
+  // Clear all strings. This can run in a parser callback, with llhttp on the
+  // stack.
+  void ResetStrings() {
+    ResetHeaders();
+    url_.Reset();
+    status_message_.Reset();
+    allocator_.Reset();
   }
 
   void Save() {
@@ -1101,10 +1180,16 @@ class Parser : public AsyncWrap, public StreamListener {
   }
 
   void ClearCachedCallbacks() {
+    if (cached_callbacks_ == 0) return;
+    // Writing internal fields is relatively slow, only clear those in use.
+    Local<Object> obj = object();
     Local<Value> undefined = Undefined(env()->isolate());
-    object()->SetInternalField(kOnHeadersCompleteCallback, undefined);
-    object()->SetInternalField(kOnBodyCallback, undefined);
-    object()->SetInternalField(kOnMessageCompleteCallback, undefined);
+    for (int field = kOnHeadersCompleteCallback; field < kInternalFieldCount;
+         field++) {
+      if (cached_callbacks_ & (1 << field))
+        obj->SetInternalField(field, undefined);
+    }
+    cached_callbacks_ = 0;
   }
 
   // Keep cached callbacks on the JS object so they do not keep the parser
@@ -1115,7 +1200,10 @@ class Parser : public AsyncWrap, public StreamListener {
     if (cb->IsFunction()) return cb;
 
     cb = obj->Get(env()->context(), index).ToLocalChecked();
-    if (cb->IsFunction()) obj->SetInternalField(field, cb);
+    if (cb->IsFunction()) {
+      obj->SetInternalField(field, cb);
+      cached_callbacks_ |= 1 << field;
+    }
     return cb;
   }
 
@@ -1164,10 +1252,7 @@ class Parser : public AsyncWrap, public StreamListener {
 #endif
 
     header_nread_ = 0;
-    url_.Reset();
-    status_message_.Reset();
-    num_fields_ = 0;
-    num_values_ = 0;
+    ResetStrings();
     have_flushed_ = false;
     got_exception_ = false;
     is_being_freed_ = false;
@@ -1218,13 +1303,13 @@ class Parser : public AsyncWrap, public StreamListener {
 
 
   llhttp_t parser_;
-  StringPtrAllocator allocator_;             // shared slab for all StringPtrs
+  StringPtrAllocator allocator_;             // used by all StringPtrs
   StringPtr fields_[kMaxHeaderFieldsCount];  // header fields
   StringPtr values_[kMaxHeaderFieldsCount];  // header values
   StringPtr url_;
   StringPtr status_message_;
-  size_t num_fields_;
-  size_t num_values_;
+  size_t num_fields_ = 0;
+  size_t num_values_ = 0;
   bool have_flushed_;
   bool got_exception_;
   bool is_being_freed_ = false;
@@ -1232,7 +1317,10 @@ class Parser : public AsyncWrap, public StreamListener {
   const char* current_buffer_data_;
   const char* pending_body_ = nullptr;
   size_t pending_body_len_ = 0;
-  std::vector<char> body_buf_;
+  // Bit set of the internal fields that hold a cached callback.
+  uint32_t cached_callbacks_ = 0;
+  // The shared body_buffer, while pending_body_ points to it.
+  char* body_buffer_ = nullptr;
   bool headers_completed_ = false;
   size_t header_pairs_ = 0;
   size_t max_header_pairs_ = 0;
