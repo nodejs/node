@@ -50,6 +50,7 @@
 #include <utility>
 #include <vector>
 
+#if !defined(IGNAME_COMPILED) || defined(IGNAME_IMPLEMENTATION)
 #if defined(IGNAME_USE_SIMDUTF)
 #include "simdutf.h"
 #endif
@@ -59,10 +60,31 @@
 #else
 #include <charconv>
 #endif
+#endif
 
-#define IGNAME_VERSION_MAJOR 0
-#define IGNAME_VERSION_MINOR 1
-#define IGNAME_VERSION_PATCH 0
+#if defined(IGNAME_COMPILED)
+#if defined(IGNAME_SHARED)
+#if defined(_WIN32)
+#if defined(IGNAME_IMPLEMENTATION)
+#define IGNAME_API __declspec(dllexport)
+#else
+#define IGNAME_API __declspec(dllimport)
+#endif
+#else
+#define IGNAME_API __attribute__((visibility("default")))
+#endif
+#else
+#define IGNAME_API
+#endif
+#define IGNAME_DEF IGNAME_API
+#else
+#define IGNAME_API
+#define IGNAME_DEF inline
+#endif
+
+#define IGNAME_VERSION_MAJOR 0  // x-release-please-major
+#define IGNAME_VERSION_MINOR 1  // x-release-please-minor
+#define IGNAME_VERSION_PATCH 1  // x-release-please-patch
 
 namespace igname {
 
@@ -164,11 +186,12 @@ enum class ResolveStatus : uint8_t {
 // matched against the null/bool/int/float patterns; other untagged scalars
 // and scalars tagged "!" are strings. The core schema tags
 // (tag:yaml.org,2002:{null,bool,int,float,str}) force the type.
-ResolveStatus ResolveScalar(std::string_view value, ScalarStyle style,
-                            std::string_view tag, ScalarValue* out);
+IGNAME_API ResolveStatus ResolveScalar(std::string_view value,
+                                       ScalarStyle style,
+                                       std::string_view tag, ScalarValue* out);
 
 // Resolves an untagged plain scalar. Never fails.
-ScalarValue ResolvePlainScalar(std::string_view value);
+IGNAME_API ScalarValue ResolvePlainScalar(std::string_view value);
 
 inline constexpr std::string_view kCoreTagPrefix = "tag:yaml.org,2002:";
 
@@ -326,7 +349,16 @@ inline void AppendUtf8(std::string* out, uint32_t cp) {
 
 // Returns the offset of the first invalid byte, or `size` if `data` is valid
 // UTF-8 (no overlong forms, no surrogates, nothing above U+10FFFF).
-inline size_t ValidateUtf8(const char* data, size_t size) {
+#if defined(IGNAME_COMPILED) && !defined(IGNAME_IMPLEMENTATION)
+IGNAME_API size_t ValidateUtf8(const char* data, size_t size);
+IGNAME_API void LocateOffset(std::string_view text, size_t offset, Result* r);
+IGNAME_API void FindNonPrintable(std::string_view text,
+                                 std::vector<uint32_t>* out);
+IGNAME_API bool PrepareInput(std::string_view in, std::string* storage,
+                             std::string_view* out, bool* non_printable,
+                             Result* r);
+#else
+IGNAME_DEF size_t ValidateUtf8(const char* data, size_t size) {
 #if defined(IGNAME_USE_SIMDUTF)
   if (simdutf::validate_utf8(data, size)) return size;
   return simdutf::validate_utf8_with_errors(data, size).count;
@@ -378,7 +410,8 @@ inline size_t ValidateUtf8(const char* data, size_t size) {
 }
 
 // Computes a 1-based line and code point column for an offset.
-inline void LocateOffset(std::string_view text, size_t offset, Result* r) {
+IGNAME_DEF void LocateOffset(std::string_view text, size_t offset,
+                                Result* r) {
   uint32_t line = 1;
   size_t line_start = 0;
   for (size_t i = 0; i < offset && i < text.size(); ++i) {
@@ -397,8 +430,8 @@ inline void LocateOffset(std::string_view text, size_t offset, Result* r) {
 
 // Appends the offsets of DEL, the C1 controls other than NEL, U+FFFE and
 // U+FFFF in valid UTF-8 `text`.
-inline void FindNonPrintable(std::string_view text,
-                             std::vector<uint32_t>* out) {
+IGNAME_DEF void FindNonPrintable(std::string_view text,
+                                    std::vector<uint32_t>* out) {
   const char* begin = text.data();
   const char* end = begin + text.size();
   for (const char* q = begin;
@@ -467,9 +500,9 @@ inline bool Transcode(std::string_view in, int unit, bool big_endian,
 // is needed. `*non_printable` is set if the text contains DEL, a C1 control
 // other than NEL, U+FFFE or U+FFFF, which YAML allows only in quoted scalars
 // (the parser checks where they are).
-inline bool PrepareInput(std::string_view in, std::string* storage,
-                         std::string_view* out, bool* non_printable,
-                         Result* r) {
+IGNAME_DEF bool PrepareInput(std::string_view in, std::string* storage,
+                                std::string_view* out, bool* non_printable,
+                                Result* r) {
   const auto* b = reinterpret_cast<const uint8_t*>(in.data());
   const size_t n = in.size();
   int unit = 1;
@@ -600,6 +633,7 @@ inline bool PrepareInput(std::string_view in, std::string* storage,
   *non_printable = has_non_printable;
   return true;
 }
+#endif  // !IGNAME_COMPILED || IGNAME_IMPLEMENTATION
 
 template <typename Handler>
 class Parser {
@@ -2109,6 +2143,7 @@ class Parser {
 
 // --- Numbers ----------------------------------------------------------------
 
+#if !defined(IGNAME_COMPILED) || defined(IGNAME_IMPLEMENTATION)
 inline bool ParseDouble(std::string_view s, double* out) {
   if (!s.empty() && s[0] == '+') s.remove_prefix(1);
 #if defined(IGNAME_USE_FAST_FLOAT) ||                                  \
@@ -2281,6 +2316,7 @@ inline int CoreBool(std::string_view s) {
   if (s == "false" || s == "False" || s == "FALSE") return 0;
   return -1;
 }
+#endif  // !IGNAME_COMPILED || IGNAME_IMPLEMENTATION
 
 }  // namespace detail
 
@@ -2291,7 +2327,8 @@ namespace detail {
 inline bool MayResolveToNonString(char c) { return Has(c, kNonStringStart); }
 }  // namespace detail
 
-inline ScalarValue ResolvePlainScalar(std::string_view s) {
+#if !defined(IGNAME_COMPILED) || defined(IGNAME_IMPLEMENTATION)
+IGNAME_DEF ScalarValue ResolvePlainScalar(std::string_view s) {
   ScalarValue v;
   if (s.empty()) {
     v.kind = ScalarKind::kNull;
@@ -2335,8 +2372,10 @@ inline ScalarValue ResolvePlainScalar(std::string_view s) {
   }
 }
 
-inline ResolveStatus ResolveScalar(std::string_view value, ScalarStyle style,
-                                   std::string_view tag, ScalarValue* out) {
+IGNAME_DEF ResolveStatus ResolveScalar(std::string_view value,
+                                          ScalarStyle style,
+                                          std::string_view tag,
+                                          ScalarValue* out) {
   *out = ScalarValue();
   if (tag.empty()) {
     if (style == ScalarStyle::kPlain) *out = ResolvePlainScalar(value);
@@ -2382,6 +2421,7 @@ inline ResolveStatus ResolveScalar(std::string_view value, ScalarStyle style,
   }
   return ResolveStatus::kUnknownTag;
 }
+#endif  // !IGNAME_COMPILED || IGNAME_IMPLEMENTATION
 
 template <typename Handler>
 Result Parse(std::string_view input, Handler& handler,

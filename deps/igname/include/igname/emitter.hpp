@@ -270,7 +270,10 @@ inline StringAnalysis AnalyzeString(std::string_view s,
 // True if a YAML 1.1 parser would resolve `s` to something other than a
 // string (booleans like yes/on, and number- or date-like text). Errs on the
 // side of quoting.
-inline bool IsYaml11Ambiguous(std::string_view s) {
+#if defined(IGNAME_COMPILED) && !defined(IGNAME_IMPLEMENTATION)
+IGNAME_API bool IsYaml11Ambiguous(std::string_view s);
+#else
+IGNAME_DEF bool IsYaml11Ambiguous(std::string_view s) {
   if (s.empty()) return false;
   // YAML 1.1 booleans: y, yes, n, no, on, off in lower, title and upper case.
   if (s.size() <= 3) {
@@ -317,6 +320,7 @@ inline bool IsYaml11Ambiguous(std::string_view s) {
   }
   return true;
 }
+#endif  // !IGNAME_COMPILED || IGNAME_IMPLEMENTATION
 
 // Remembers recently written short keys that were written plain, so that a
 // key repeated in many mappings (the property names of many objects of the
@@ -460,7 +464,10 @@ class KeyCache {
   uint32_t skip_ = 0;    // lookups left to skip
 };
 
-inline void FormatDouble(double v, std::string* out) {
+#if defined(IGNAME_COMPILED) && !defined(IGNAME_IMPLEMENTATION)
+IGNAME_API void FormatDouble(double v, std::string* out);
+#else
+IGNAME_DEF void FormatDouble(double v, std::string* out) {
   if (std::isnan(v)) {
     out->append(".nan");
     return;
@@ -498,6 +505,7 @@ inline void FormatDouble(double v, std::string* out) {
   }
   if (integral) out->append(".0");
 }
+#endif  // !IGNAME_COMPILED || IGNAME_IMPLEMENTATION
 
 }  // namespace detail
 
@@ -1597,6 +1605,10 @@ class Emitter {
   bool ascii_only_ = true;
   size_t documents_ = 0;
 };
+
+#if defined(IGNAME_COMPILED) && !defined(IGNAME_IMPLEMENTATION)
+extern template class IGNAME_API Emitter<StringSink>;
+#endif
 
 }  // namespace igname
 
