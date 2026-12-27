@@ -196,7 +196,10 @@ int nghttp2_adjust_local_window_size(int32_t *local_window_size_ptr,
     return 0;
   }
 
-  if (*local_window_size_ptr + *delta_ptr < 0 ||
+  /* *local_window_size_ptr could be negative if local endpoint
+     reduced SETTINGS_INITIAL_WINDOW_SIZE, so do the addition in 64
+     bits to avoid signed integer overflow. */
+  if ((int64_t)*local_window_size_ptr + (int64_t)*delta_ptr < 0 ||
       *recv_window_size_ptr < INT32_MIN - *delta_ptr ||
       *recv_reduction_ptr > INT32_MAX + *delta_ptr) {
     return NGHTTP2_ERR_FLOW_CONTROL;
@@ -230,12 +233,16 @@ int nghttp2_increase_local_window_size(int32_t *local_window_size_ptr,
     return NGHTTP2_ERR_FLOW_CONTROL;
   }
 
-  *local_window_size_ptr += delta;
   /* If there is recv_reduction due to earlier window_size
      reduction, we have to adjust it too. */
   recv_reduction_delta = nghttp2_min_int32(*recv_reduction_ptr, delta);
-  *recv_reduction_ptr -= recv_reduction_delta;
 
+  if (*recv_window_size_ptr > INT32_MAX - recv_reduction_delta) {
+    return NGHTTP2_ERR_FLOW_CONTROL;
+  }
+
+  *local_window_size_ptr += delta;
+  *recv_reduction_ptr -= recv_reduction_delta;
   *recv_window_size_ptr += recv_reduction_delta;
 
   /* recv_reduction_delta must be paid from *delta_ptr, since it was
@@ -380,16 +387,21 @@ int nghttp2_check_header_name(const uint8_t *name, size_t len) {
 
 int nghttp2_check_nonempty_header_name(const uint8_t *name, size_t len) {
   const uint8_t *last;
-  int rv;
+  int rv = 1;
 
   for (last = name + len; name != last; ++name) {
-    rv = VALID_HD_NAME_CHARS[*name];
-    if (rv != 1) {
-      return rv;
+    switch (VALID_HD_NAME_CHARS[*name]) {
+    case 0:
+      /* Keep scanning because a character in [A-Z] takes precedence
+         over other invalid characters. */
+      rv = 0;
+      break;
+    case 2:
+      return 2;
     }
   }
 
-  return 1;
+  return rv;
 }
 
 static const uint8_t VALID_HD_VALUE_CHARS[256] = {

@@ -161,6 +161,8 @@ typedef struct {
   size_t payloadleft;
   /* padding length for the current frame */
   size_t padlen;
+  /* the sum of field name and value length + overhead */
+  size_t field_blocklen;
   nghttp2_inbound_state state;
   /* Small fixed sized buffer. */
   uint8_t raw_sbuf[32];
@@ -216,6 +218,9 @@ struct nghttp2_session {
      9218 extensible prioritization scheme. */
   struct {
     nghttp2_pq ob_data;
+    /* Maximum cycle set to this urgency level since ob_data is
+       emptied. */
+    uint64_t max_cycle;
   } sched[NGHTTP2_EXTPRI_URGENCY_LEVELS];
   nghttp2_active_outbound_item aob;
   nghttp2_inbound_frame iframe;
@@ -242,6 +247,11 @@ struct nghttp2_session {
   /* The number of incoming streams. This will be capped by
      local_settings.max_concurrent_streams. */
   size_t num_incoming_streams;
+  /* The number of streams counted in num_incoming_streams for which
+     RST_STREAM has been queued, but not sent yet (that is, they are
+     in NGHTTP2_STREAM_CLOSING state).  Remote endpoint might have
+     already closed these streams. */
+  size_t num_incoming_closing_streams;
   /* The number of incoming reserved streams.  This is the number of
      streams in reserved (remote) state.  RFC 7540 does not limit this
      number.  nghttp2 offers
@@ -260,10 +270,6 @@ struct nghttp2_session {
      |closed_stream_head|.  The current implementation only keeps
      incoming streams and session is initialized as server. */
   size_t num_closed_streams;
-  /* The number of idle streams kept in |streams| hash.  The current
-     implementation only keeps idle streams if session is initialized
-     as server. */
-  size_t num_idle_streams;
   /* The number of bytes allocated for nvbuf */
   size_t nvbuflen;
   /* Counter for detecting flooding in outbound queue.  If it exceeds
@@ -300,7 +306,7 @@ struct nghttp2_session {
   /* Counter of unique ID of PING. Wraps when it exceeds
      NGHTTP2_MAX_UNIQUE_ID */
   uint32_t next_unique_id;
-  /* This is the last-stream-ID we have sent in GOAWAY */
+  /* This is the last-stream-ID we have submitted in GOAWAY */
   int32_t local_last_stream_id;
   /* This is the value in GOAWAY frame received from remote endpoint. */
   int32_t remote_last_stream_id;
@@ -336,6 +342,9 @@ struct nghttp2_session {
   /* Unacked local SETTINGS_MAX_CONCURRENT_STREAMS value. We use this
      to refuse the incoming stream if it exceeds this value. */
   uint32_t pending_local_max_concurrent_stream;
+  /* The pending SETTINGS_MAX_HEADER_LIST_SIZE value.  We use this to
+     refuse the too large field block. */
+  uint32_t pending_max_header_list_size;
   /* The bitwise OR of zero or more of NGHTTP2_TYPEMASK_* values to
      indicate that the default handling of extension frame is
      enabled. */
@@ -778,8 +787,7 @@ nghttp2_stream *nghttp2_session_get_stream(nghttp2_session *session,
 
 /*
  * This function behaves like nghttp2_session_get_stream(), but it
- * returns stream object even if it is marked as closed or in
- * NGHTTP2_STREAM_IDLE state.
+ * returns stream object even if it is marked as closed.
  */
 nghttp2_stream *nghttp2_session_get_stream_raw(nghttp2_session *session,
                                                int32_t stream_id);

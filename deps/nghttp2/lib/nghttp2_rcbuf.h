@@ -42,6 +42,8 @@ struct nghttp2_rcbuf {
   size_t len;
   /* Reference count */
   int32_t ref;
+  /* Context specific flags */
+  uint32_t flags;
 };
 
 /*
