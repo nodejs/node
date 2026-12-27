@@ -91,6 +91,18 @@ void nghttp3_pq_free(nghttp3_pq *pq);
 int nghttp3_pq_push(nghttp3_pq *pq, nghttp3_pq_entry *item);
 
 /*
+ * nghttp3_pq_sift_up performs sift up operation against |item|.
+ * |item| needs not to be stored at |item|->index.
+ */
+void nghttp3_pq_sift_up(nghttp3_pq *pq, nghttp3_pq_entry *item);
+
+/*
+ * nghttp3_pq_sift_down performs sift down operation against |item|.
+ * |item| needs not to be stored at |item|->index.
+ */
+void nghttp3_pq_sift_down(nghttp3_pq *pq, nghttp3_pq_entry *item);
+
+/*
  * nghttp3_pq_top returns item at the top of |pq|.  It is undefined if
  * |pq| is empty.
  */

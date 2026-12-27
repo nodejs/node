@@ -42,6 +42,8 @@ struct nghttp3_rcbuf {
   size_t len;
   /* Reference count */
   int32_t ref;
+  /* flags is the context specific flags */
+  uint32_t flags;
 };
 
 /*
