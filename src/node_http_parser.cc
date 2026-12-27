@@ -144,6 +144,17 @@ class StringPtrAllocator {
     return ptr;
   }
 
+  // Extend the string at ptr in place. Returns false if it is not the last
+  // allocation in the slab, or if the slab is full.
+  bool TryExtend(const char* ptr, size_t old_size, size_t added_size) {
+    if (!Contains(ptr) || ptr + old_size != buffer_ + length_ ||
+        length_ + added_size > kSlabSize) {
+      return false;
+    }
+    length_ += added_size;
+    return true;
+  }
+
   // Check if pointer is within this allocator's buffer.
   bool Contains(const char* ptr) const {
     return ptr >= buffer_ && ptr < buffer_ + kSlabSize;
@@ -158,6 +169,9 @@ class StringPtrAllocator {
 };
 
 struct StringPtr {
+  // Parser limits the size of the headers to this.
+  static constexpr size_t kMaxSize = UINT32_MAX;
+
   StringPtr() = default;
   ~StringPtr() { Reset(); }
 
@@ -168,7 +182,7 @@ struct StringPtr {
   // so. This is called at the end of each http_parser_execute() so as not
   // to leak references. See issue #2438 and test-http-parser-bad-ref.js.
   void Save(StringPtrAllocator* allocator) {
-    if (str_ == nullptr || on_heap_ ||
+    if (str_ == nullptr || capacity_ != 0 ||
         (allocator != nullptr && allocator->Contains(str_))) {
       return;
     }
@@ -181,51 +195,49 @@ struct StringPtr {
         return;
       }
     }
-    char* s = new char[size_];
-    memcpy(s, str_, size_);
-    str_ = s;
-    on_heap_ = true;
+    MoveToHeap(size_);
   }
 
   void Reset() {
-    if (on_heap_) {
+    if (capacity_ != 0) {
       delete[] str_;
-      on_heap_ = false;
+      capacity_ = 0;
     }
     str_ = nullptr;
     size_ = 0;
   }
 
   void Update(const char* str, size_t size, StringPtrAllocator* allocator) {
+    const size_t new_size = size_ + size;
+    CHECK_LE(new_size, kMaxSize);
     if (str_ == nullptr) {
       str_ = str;
-    } else if (on_heap_ ||
+    } else if (capacity_ != 0 ||
                (allocator != nullptr && allocator->Contains(str_)) ||
                str_ + size_ != str) {
       // Non-consecutive input, make a copy
-      const size_t new_size = size_ + size;
-      char* new_str = nullptr;
-
-      // Try allocator first (if not already on heap)
-      if (!on_heap_ && allocator != nullptr) {
-        new_str = allocator->TryAllocate(new_size);
+      if (capacity_ != 0) {
+        // Grow geometrically, so that strings that arrive in many small
+        // fragments are not copied each time.
+        if (new_size > capacity_) {
+          MoveToHeap(std::max(new_size, size_t{capacity_} * 2));
+        }
+      } else if (allocator == nullptr ||
+                 !allocator->TryExtend(str_, size_, size)) {
+        // Try allocator first, fall back to heap
+        char* new_str =
+            allocator != nullptr ? allocator->TryAllocate(new_size) : nullptr;
+        if (new_str != nullptr) {
+          memcpy(new_str, str_, size_);
+          str_ = new_str;
+        } else {
+          MoveToHeap(new_size);
+        }
       }
-
-      if (new_str != nullptr) {
-        memcpy(new_str, str_, size_);
-        memcpy(new_str + size_, str, size);
-        str_ = new_str;
-      } else {
-        // Fall back to heap
-        char* s = new char[new_size];
-        memcpy(s, str_, size_);
-        memcpy(s + size_, str, size);
-        if (on_heap_) delete[] str_;
-        str_ = s;
-        on_heap_ = true;
-      }
+      // str_ points to the slab or the heap now, with enough space.
+      memcpy(const_cast<char*>(str_) + size_, str, size);
     }
-    size_ += size;
+    size_ = static_cast<uint32_t>(new_size);
   }
 
   Local<String> ToString(Environment* env) const {
@@ -244,9 +256,25 @@ struct StringPtr {
   }
 
   const char* str_ = nullptr;
-  bool on_heap_ = false;
-  size_t size_ = 0;
+  uint32_t size_ = 0;
+  // Size of the allocation if str_ is owned heap memory, zero otherwise.
+  uint32_t capacity_ = 0;
+
+ private:
+  // Copy the string to a new heap allocation.
+  void MoveToHeap(size_t capacity) {
+    capacity = std::clamp<size_t>(capacity, 1, kMaxSize);
+    CHECK_LE(size_, capacity);
+    char* s = new char[capacity];
+    memcpy(s, str_, size_);
+    if (capacity_ != 0) delete[] str_;
+    str_ = s;
+    capacity_ = static_cast<uint32_t>(capacity);
+  }
 };
+
+// There are many of these in each parser.
+static_assert(sizeof(StringPtr) <= 16);
 
 // Intrusive doubly-linked list node, linked to itself when not in a list.
 struct ParserListNode {
@@ -1144,7 +1172,8 @@ class Parser : public AsyncWrap, public StreamListener {
     got_exception_ = false;
     is_being_freed_ = false;
     headers_completed_ = false;
-    max_http_header_size_ = max_http_header_size;
+    max_http_header_size_ =
+        std::min<uint64_t>(max_http_header_size, StringPtr::kMaxSize);
     header_pairs_ = 0;
     max_header_pairs_ = max_header_pairs;
   }
