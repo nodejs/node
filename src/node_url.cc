@@ -23,10 +23,13 @@ namespace url {
 
 using v8::CFunction;
 using v8::Context;
+using v8::FastOneByteString;
 using v8::FunctionCallbackInfo;
 using v8::HandleScope;
 using v8::Isolate;
 using v8::Local;
+using v8::MaybeLocal;
+using v8::NewStringType;
 using v8::Object;
 using v8::ObjectTemplate;
 using v8::SnapshotCreator;
@@ -34,6 +37,31 @@ using v8::String;
 using v8::Value;
 
 namespace {
+
+constexpr int32_t kParseFallback = -2;
+constexpr int32_t kParseInvalid = -1;
+constexpr int32_t kParsePendingHref = 0;
+constexpr int32_t kParseReuseInput = 1;
+
+// Serialized WHATWG URL hrefs from ada::url_aggregator are always pure ASCII
+// (non-ASCII bytes are percent-encoded or punycode-encoded). Creating the V8
+// one-byte string directly avoids ToV8Value's redundant UTF-8/ASCII scan.
+MaybeLocal<Value> NewAsciiV8String(Isolate* isolate, std::string_view value) {
+  if (value.size() > String::kMaxLength) [[unlikely]] {
+    isolate->ThrowException(ERR_STRING_TOO_LONG(isolate));
+    return {};
+  }
+  DCHECK(simdutf::validate_ascii(value.data(), value.size()));
+  Local<String> str;
+  if (!String::NewFromOneByte(isolate,
+                              reinterpret_cast<const uint8_t*>(value.data()),
+                              NewStringType::kNormal,
+                              static_cast<int>(value.size()))
+           .ToLocal(&str)) [[unlikely]] {
+    return {};
+  }
+  return str;
+}
 
 // Parse a V8 string as a URL. One-byte ASCII inputs are parsed in place
 // without allocating a UTF-8 copy. When `reuse_input` is non-null it is set
@@ -71,6 +99,79 @@ ada::result<ada::url_aggregator> ParseUrlFromV8String(
 
 void BindingData::MemoryInfo(MemoryTracker* tracker) const {
   tracker->TrackField("url_components_buffer", url_components_buffer_);
+  tracker->TrackField("pending_href", pending_href_);
+  size_t cache_size = 0;
+  for (size_t i = 0; i < base_url_cache_count_; ++i) {
+    cache_size += base_url_cache_[i].key.capacity() +
+                  base_url_cache_[i].parsed.get_href().size();
+  }
+  tracker->TrackFieldWithSize("base_url_cache", cache_size);
+}
+
+const ada::url_aggregator* BindingData::LookupCachedBaseUrl(
+    std::string_view base_view) {
+  for (size_t i = 0; i < base_url_cache_count_; ++i) {
+    if (base_url_cache_[i].key == base_view) {
+      if (i > 0) [[unlikely]] {
+        BaseUrlCacheEntry hit = std::move(base_url_cache_[i]);
+        for (size_t j = i; j > 0; --j) {
+          base_url_cache_[j] = std::move(base_url_cache_[j - 1]);
+        }
+        base_url_cache_[0] = std::move(hit);
+      }
+      return &base_url_cache_[0].parsed;
+    }
+  }
+  return nullptr;
+}
+
+const ada::url_aggregator* BindingData::CacheAsciiBaseUrl(
+    std::string_view base_view, ada::url_aggregator&& parsed) {
+  const size_t shift_from = base_url_cache_count_ < kBaseUrlCacheSize
+                                ? base_url_cache_count_++
+                                : kBaseUrlCacheSize - 1;
+  for (size_t i = shift_from; i > 0; --i) {
+    base_url_cache_[i] = std::move(base_url_cache_[i - 1]);
+  }
+  base_url_cache_[0].key.assign(base_view.data(), base_view.size());
+  base_url_cache_[0].parsed = std::move(parsed);
+  return &base_url_cache_[0].parsed;
+}
+
+const ada::url_aggregator* BindingData::GetOrParseBaseUrl(
+    Isolate* isolate,
+    Local<String> base_string,
+    ada::result<ada::url_aggregator>* uncached_out) {
+  {
+    String::ValueView view(isolate, base_string);
+    if (view.is_one_byte()) {
+      const char* data = reinterpret_cast<const char*>(view.data8());
+      const size_t length = static_cast<size_t>(view.length());
+      const std::string_view base_view(data, length);
+      if (length <= kMaxCachedBaseUrlLength) [[likely]] {
+        // Every cached key is validated ASCII, so a byte-for-byte match
+        // guarantees base_view is pure ASCII without rescanning.
+        if (const ada::url_aggregator* cached =
+                LookupCachedBaseUrl(base_view)) {
+          return cached;
+        }
+      }
+      if (simdutf::validate_ascii(data, length)) [[likely]] {
+        auto parsed = ada::parse<ada::url_aggregator>(base_view, nullptr);
+        if (!parsed) {
+          return nullptr;
+        }
+        if (length <= kMaxCachedBaseUrlLength) [[likely]] {
+          return CacheAsciiBaseUrl(base_view, std::move(parsed.value()));
+        }
+        *uncached_out = std::move(parsed);
+        return &uncached_out->value();
+      }
+    }
+  }
+  Utf8Value utf8(isolate, base_string);
+  *uncached_out = ada::parse<ada::url_aggregator>(utf8.ToStringView(), nullptr);
+  return uncached_out->has_value() ? &uncached_out->value() : nullptr;
 }
 
 BindingData::BindingData(Realm* realm, Local<Object> object)
@@ -90,6 +191,11 @@ bool BindingData::PrepareForSerialization(Local<Context> context,
   // We'll just re-initialize the buffers in the constructor since their
   // contents can be thrown away once consumed in the previous call.
   url_components_buffer_.Release();
+  for (size_t i = 0; i < base_url_cache_count_; ++i) {
+    base_url_cache_[i].key.clear();
+  }
+  base_url_cache_count_ = 0;
+  pending_href_.clear();
   // Return true because we need to maintain the reference to the binding from
   // JS land.
   return true;
@@ -210,8 +316,7 @@ void BindingData::PathToFileURL(const FunctionCallbackInfo<Value>& args) {
   binding_data->UpdateComponents(out->get_components(), out->type);
 
   Local<Value> ret;
-  if (ToV8Value(realm->context(), out->get_href(), isolate).ToLocal(&ret))
-      [[likely]] {
+  if (NewAsciiV8String(isolate, out->get_href()).ToLocal(&ret)) [[likely]] {
     args.GetReturnValue().Set(ret);
   }
 }
@@ -289,8 +394,7 @@ void BindingData::GetOrigin(const FunctionCallbackInfo<Value>& args) {
   std::string origin = out->get_origin();
 
   Local<Value> ret;
-  if (ToV8Value(env->context(), origin, env->isolate()).ToLocal(&ret))
-      [[likely]] {
+  if (NewAsciiV8String(env->isolate(), origin).ToLocal(&ret)) [[likely]] {
     args.GetReturnValue().Set(ret);
   }
 }
@@ -415,11 +519,12 @@ void BindingData::Parse(const FunctionCallbackInfo<Value>& args) {
   Isolate* isolate = realm->isolate();
   Local<String> input_string = args[0].As<String>();
 
-  ada::result<ada::url_aggregator> base;
-  ada::url_aggregator* base_pointer = nullptr;
+  ada::result<ada::url_aggregator> uncached_base;
+  const ada::url_aggregator* base_pointer = nullptr;
   if (args[1]->IsString()) {
-    base = ParseUrlFromV8String(isolate, args[1].As<String>(), nullptr);
-    if (!base) {
+    base_pointer = binding_data->GetOrParseBaseUrl(
+        isolate, args[1].As<String>(), &uncached_base);
+    if (base_pointer == nullptr) {
       if (raise_exception) {
         Utf8Value input(isolate, input_string);
         Utf8Value base_utf8(isolate, args[1]);
@@ -428,7 +533,6 @@ void BindingData::Parse(const FunctionCallbackInfo<Value>& args) {
       }
       return;
     }
-    base_pointer = &base.value();
   }
 
   bool reuse_input = false;
@@ -457,11 +561,108 @@ void BindingData::Parse(const FunctionCallbackInfo<Value>& args) {
   }
 
   Local<Value> ret;
-  if (ToV8Value(realm->context(), out->get_href(), isolate).ToLocal(&ret))
-      [[likely]] {
+  if (NewAsciiV8String(isolate, out->get_href()).ToLocal(&ret)) [[likely]] {
     args.GetReturnValue().Set(ret);
   }
 }
+
+// The fast API's slow fallback must not convert or flatten strings either: it
+// uses the same unsupported lazy-deoptimization continuation as the fast
+// callbacks. Return a Smi sentinel so JavaScript calls the regular binding.
+void BindingData::ParseFastFallback(const FunctionCallbackInfo<Value>& args) {
+  args.GetReturnValue().Set(kParseFallback);
+}
+
+int32_t BindingData::FastParse(Local<Object> receiver,
+                               const FastOneByteString& input) {
+  TRACK_V8_FAST_API_CALL("url.parse");
+  const std::string_view input_view(input.data, input.length);
+  if (!simdutf::validate_ascii(input_view.data(), input_view.size()))
+      [[unlikely]] {
+    return kParseFallback;
+  }
+  auto out = ada::parse<ada::url_aggregator>(input_view, nullptr);
+  if (!out) {
+    return kParseInvalid;
+  }
+  BindingData* binding_data = FromJSObject<BindingData>(receiver);
+  binding_data->UpdateComponents(out->get_components(), out->type);
+  const std::string_view href = out->get_href();
+  if (href == input_view) {
+    return kParseReuseInput;
+  }
+  binding_data->pending_href_.assign(href.data(), href.size());
+  return kParsePendingHref;
+}
+
+int32_t BindingData::FastParseWithBase(Local<Object> receiver,
+                                       const FastOneByteString& input,
+                                       const FastOneByteString& base) {
+  TRACK_V8_FAST_API_CALL("url.parse.withBase");
+  const std::string_view input_view(input.data, input.length);
+  if (!simdutf::validate_ascii(input_view.data(), input_view.size()))
+      [[unlikely]] {
+    return kParseFallback;
+  }
+
+  BindingData* binding_data = FromJSObject<BindingData>(receiver);
+  const std::string_view base_view(base.data, base.length);
+  ada::result<ada::url_aggregator> uncached_base;
+  const ada::url_aggregator* base_pointer = nullptr;
+
+  if (base_view.size() <= kMaxCachedBaseUrlLength) [[likely]] {
+    // Every cached key is validated ASCII, so a byte-for-byte match
+    // guarantees base_view is pure ASCII without rescanning.
+    base_pointer = binding_data->LookupCachedBaseUrl(base_view);
+  }
+  if (base_pointer == nullptr) {
+    if (!simdutf::validate_ascii(base_view.data(), base_view.size()))
+        [[unlikely]] {
+      return kParseFallback;
+    }
+    auto parsed_base = ada::parse<ada::url_aggregator>(base_view, nullptr);
+    if (!parsed_base) {
+      return kParseInvalid;
+    }
+    if (base_view.size() <= kMaxCachedBaseUrlLength) [[likely]] {
+      base_pointer = binding_data->CacheAsciiBaseUrl(
+          base_view, std::move(parsed_base.value()));
+    } else {
+      uncached_base = std::move(parsed_base);
+      base_pointer = &uncached_base.value();
+    }
+  }
+
+  auto out = ada::parse<ada::url_aggregator>(input_view, base_pointer);
+  if (!out) {
+    return kParseInvalid;
+  }
+  binding_data->UpdateComponents(out->get_components(), out->type);
+  const std::string_view href = out->get_href();
+  if (href == input_view) {
+    return kParseReuseInput;
+  }
+  binding_data->pending_href_.assign(href.data(), href.size());
+  return kParsePendingHref;
+}
+
+void BindingData::TakeParsedHref(const FunctionCallbackInfo<Value>& args) {
+  Realm* realm = Realm::GetCurrent(args);
+  BindingData* binding_data = realm->GetBindingData<BindingData>();
+  Local<Value> ret;
+  if (NewAsciiV8String(realm->isolate(), binding_data->pending_href_)
+          .ToLocal(&ret)) [[likely]] {
+    args.GetReturnValue().Set(ret);
+  }
+  if (binding_data->pending_href_.capacity() > 4096) [[unlikely]] {
+    std::string().swap(binding_data->pending_href_);
+  } else {
+    binding_data->pending_href_.clear();
+  }
+}
+
+CFunction BindingData::fast_parse_methods_[] = {
+    CFunction::Make(FastParse), CFunction::Make(FastParseWithBase)};
 
 void BindingData::Update(const FunctionCallbackInfo<Value>& args) {
   CHECK(args[0]->IsString());    // href
@@ -542,23 +743,22 @@ void BindingData::Update(const FunctionCallbackInfo<Value>& args) {
   binding_data->UpdateComponents(out->get_components(), out->type);
 
   Local<Value> ret;
-  if (ToV8Value(realm->context(), out->get_href(), isolate).ToLocal(&ret))
-      [[likely]] {
+  if (NewAsciiV8String(isolate, out->get_href()).ToLocal(&ret)) [[likely]] {
     args.GetReturnValue().Set(ret);
   }
 }
 
 void BindingData::UpdateComponents(const ada::url_components& components,
                                    const ada::scheme::type type) {
-  url_components_buffer_[0] = components.protocol_end;
-  url_components_buffer_[1] = components.username_end;
-  url_components_buffer_[2] = components.host_start;
-  url_components_buffer_[3] = components.host_end;
-  url_components_buffer_[4] = components.port;
-  url_components_buffer_[5] = components.pathname_start;
-  url_components_buffer_[6] = components.search_start;
-  url_components_buffer_[7] = components.hash_start;
-  url_components_buffer_[8] = type;
+  url_components_buffer_[0] = static_cast<int32_t>(components.protocol_end);
+  url_components_buffer_[1] = static_cast<int32_t>(components.username_end);
+  url_components_buffer_[2] = static_cast<int32_t>(components.host_start);
+  url_components_buffer_[3] = static_cast<int32_t>(components.host_end);
+  url_components_buffer_[4] = static_cast<int32_t>(components.port);
+  url_components_buffer_[5] = static_cast<int32_t>(components.pathname_start);
+  url_components_buffer_[6] = static_cast<int32_t>(components.search_start);
+  url_components_buffer_[7] = static_cast<int32_t>(components.hash_start);
+  url_components_buffer_[8] = static_cast<int32_t>(type);
   static_assert(kURLComponentsLength == 9,
                 "kURLComponentsLength should be up-to-date");
 }
@@ -571,6 +771,13 @@ void BindingData::CreatePerIsolateProperties(IsolateData* isolate_data,
   SetMethodNoSideEffect(isolate, target, "format", Format);
   SetMethodNoSideEffect(isolate, target, "getOrigin", GetOrigin);
   SetMethod(isolate, target, "parse", Parse);
+  SetFastMethod(isolate,
+                target,
+                "parseFast",
+                ParseFastFallback,
+                {fast_parse_methods_, 2});
+  SetMethod(isolate, target, "takeParsedHref", TakeParsedHref);
+  SetMethod(isolate, target, "throwInvalidURL", ThrowInvalidURLCallback);
   SetMethod(isolate, target, "pathToFileURL", PathToFileURL);
   SetMethod(isolate, target, "update", Update);
   SetMethodNoSideEffect(isolate, target, "canParse", CanParse);
@@ -596,6 +803,12 @@ void BindingData::RegisterExternalReferences(
   registry->Register(Format);
   registry->Register(GetOrigin);
   registry->Register(Parse);
+  registry->Register(ParseFastFallback);
+  for (const CFunction& method : fast_parse_methods_) {
+    registry->Register(method);
+  }
+  registry->Register(TakeParsedHref);
+  registry->Register(ThrowInvalidURLCallback);
   registry->Register(PathToFileURL);
   registry->Register(Update);
   registry->Register(CanParse);
@@ -603,6 +816,39 @@ void BindingData::RegisterExternalReferences(
   for (const CFunction& method : fast_can_parse_methods_) {
     registry->Register(method);
   }
+}
+
+void BindingData::ThrowInvalidURLCallback(
+    const FunctionCallbackInfo<Value>& args) {
+  CHECK_GE(args.Length(), 1);
+  CHECK(args[0]->IsString());
+
+  Realm* realm = Realm::GetCurrent(args);
+  Environment* env = realm->env();
+  Isolate* isolate = realm->isolate();
+  Local<Context> context = realm->context();
+
+  Local<Value> err = ERR_INVALID_URL(isolate, "Invalid URL");
+  DCHECK(err->IsObject());
+  Local<Object> err_object = err.As<Object>();
+
+  // CreateDataProperty, not Set: Set would run setters for these names found
+  // on the prototype chain (for example on Object.prototype), handing them
+  // the input, which may contain credentials, and leaving the error without
+  // the property.
+  if (err_object->CreateDataProperty(context, env->input_string(), args[0])
+          .IsNothing()) [[unlikely]] {
+    return;
+  }
+
+  if (args.Length() > 1 && args[1]->IsString()) {
+    if (err_object->CreateDataProperty(context, env->base_string(), args[1])
+            .IsNothing()) [[unlikely]] {
+      return;
+    }
+  }
+
+  isolate->ThrowException(err);
 }
 
 void ThrowInvalidURL(node::Environment* env,
