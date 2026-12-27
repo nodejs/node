@@ -1,6 +1,6 @@
 {
   "name": "amaro",
-  "description": "Node.js TypeScript and REPL helpers built on SWC, compiled to WebAssembly",
+  "description": "Node.js TypeScript stripping built on SWC Next, compiled to WebAssembly",
   "version": "1.2.0",
   "license": "Apache-2.0",
   "repository": {
