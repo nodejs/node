@@ -167,6 +167,50 @@ async function testForceCloseCases() {
       expectedLineCount: 2,
     },
     {
+      name: 'HTTP/1.1 Connection: close + empty Connection header',
+      request: 'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      handler: common.mustCall((req, res) => {
+        res.writeHead(200, { 'Connection': '   ', 'Content-Length': '2' });
+        res.end('ok');
+        assert.strictEqual(res.shouldKeepAlive, false);
+      }),
+      expectedTokens: ['close'],
+      expectedLineCount: 1,
+    },
+    {
+      name: 'HTTP/1.1 Connection: close + comma-only Connection header',
+      request: 'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      handler: common.mustCall((req, res) => {
+        res.writeHead(200, { 'Connection': ' , , ', 'Content-Length': '2' });
+        res.end('ok');
+        assert.strictEqual(res.shouldKeepAlive, false);
+      }),
+      expectedTokens: ['close'],
+      expectedLineCount: 1,
+    },
+    {
+      name: 'HTTP/1.1 Connection: close + Connection: x-foo, close (preserves formatting without duplicate close)',
+      request: 'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      handler: common.mustCall((req, res) => {
+        res.writeHead(200, { 'Connection': 'x-foo, close', 'Content-Length': '2' });
+        res.end('ok');
+        assert.strictEqual(res.shouldKeepAlive, false);
+      }),
+      expectedTokens: ['x-foo', 'close'],
+      expectedLineCount: 1,
+    },
+    {
+      name: 'HTTP/1.1 Connection: close + non-string Connection header value',
+      request: 'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+      handler: common.mustCall((req, res) => {
+        res.writeHead(200, { 'Connection': 123, 'Content-Length': '2' });
+        res.end('ok');
+        assert.strictEqual(res.shouldKeepAlive, false);
+      }),
+      expectedTokens: ['123', 'close'],
+      expectedLineCount: 2,
+    },
+    {
       name: 'HTTP/1.0 without keep-alive + Connection: keep-alive response',
       request: 'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n',
       handler: common.mustCall((req, res) => {
@@ -270,7 +314,8 @@ async function testChunkedNoBodyStatusForcesClose() {
     }
   }
 
-  // Also verify partial token preservation when 204 + chunked rewrites Connection.
+  // Also verify partial token preservation and existing close token when
+  // 204 + chunked rewrites Connection.
   {
     const server = http.createServer(common.mustCall((req, res) => {
       res.writeHead(204, [
@@ -291,6 +336,53 @@ async function testChunkedNoBodyStatusForcesClose() {
       assert.strictEqual(body, '');
       assert.match(head, /^X-Mid: ok$/m);
       assert.deepStrictEqual(getConnectionTokens(head), ['x-custom', 'close']);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+
+  {
+    const server = http.createServer(common.mustCall((req, res) => {
+      res.writeHead(204, {
+        'Connection': 'keep-alive, close',
+        'Transfer-Encoding': 'chunked',
+      });
+      res.end();
+      assert.strictEqual(res.shouldKeepAlive, false);
+      assert.strictEqual(res._last, true);
+    }));
+    await new Promise((resolve) => server.listen(0, resolve));
+    try {
+      const { head, body } = await sendRawExpectClose(
+        server,
+        'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n',
+      );
+      assert.strictEqual(body, '');
+      assert.deepStrictEqual(getConnectionTokens(head), ['close']);
+      assert.strictEqual(getConnectionLines(head).length, 1);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+
+  // 204 + chunked when forceClose is already true (incoming Connection: close)
+  // and when no user Connection header is provided.
+  for (const reqHeader of ['Connection: close\r\n', '']) {
+    const server = http.createServer(common.mustCall((req, res) => {
+      res.writeHead(204, { 'Transfer-Encoding': 'chunked' });
+      res.end();
+      assert.strictEqual(res.shouldKeepAlive, false);
+      assert.strictEqual(res._last, true);
+    }));
+    await new Promise((resolve) => server.listen(0, resolve));
+    try {
+      const { head, body } = await sendRawExpectClose(
+        server,
+        `GET / HTTP/1.1\r\nHost: localhost\r\n${reqHeader}\r\n`,
+      );
+      assert.strictEqual(body, '');
+      assert.deepStrictEqual(getConnectionTokens(head), ['close']);
+      assert.strictEqual(getConnectionLines(head).length, 1);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
