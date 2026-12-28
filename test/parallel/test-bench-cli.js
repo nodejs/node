@@ -53,6 +53,16 @@ for (const option of [
   assert.match(result.stderr, /--bench and related options require node:bench to be enabled/);
 }
 
+// Neither the command-line runner nor the modules emit a warning.
+for (const args of [
+  ['--bench', '--bench-reporter=json', fixtures.path('bench-runner/a.cjs')],
+  ['-e', 'require("node:bench"); require("node:bench/reporters");'],
+]) {
+  const result = spawnNode(args);
+  assert.strictEqual(result.status, 0);
+  assert.strictEqual(result.stderr, '');
+}
+
 {
   const result = spawnBench([]);
   assert.strictEqual(result.status, 1);
