@@ -5,11 +5,10 @@ const tmpdir = require('../common/tmpdir');
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const path = require('node:path');
 
 tmpdir.refresh();
 
-const testFile = path.join(tmpdir.path, 'sample.test.js');
+const testFile = tmpdir.resolve('sample.test.js');
 fs.writeFileSync(testFile, `
 const { test } = require('node:test');
 test('fast add', () => console.log('RAN fast add'));

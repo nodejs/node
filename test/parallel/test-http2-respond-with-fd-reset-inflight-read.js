@@ -16,11 +16,10 @@ process.env.UV_THREADPOOL_SIZE = '1';
 const crypto = require('crypto');
 const fs = require('fs');
 const http2 = require('http2');
-const path = require('path');
 const tmpdir = require('../common/tmpdir');
 
 tmpdir.refresh();
-const file = path.join(tmpdir.path, 'respondwithfd-reset.bin');
+const file = tmpdir.resolve('respondwithfd-reset.bin');
 fs.writeFileSync(file, Buffer.alloc(1024 * 1024, 'a'));
 
 const kRounds = 10;
