@@ -8,6 +8,7 @@
 #include "node_buffer.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
+#include "simdutf.h"
 #include "string_bytes.h"
 #include "util-inl.h"
 #include "v8.h"
@@ -161,7 +162,9 @@ int StreamBase::UseUserBuffer(const FunctionCallbackInfo<Value>& args) {
   CHECK(Buffer::HasInstance(args[0]));
 
   uv_buf_t buf = uv_buf_init(Buffer::Data(args[0]), Buffer::Length(args[0]));
-  PushStreamListener(new CustomBufferJSListener(buf));
+  Local<ArrayBuffer> array_buffer = args[0].As<v8::ArrayBufferView>()->Buffer();
+  PushStreamListener(
+      new CustomBufferJSListener(array_buffer->GetBackingStore(), buf));
   return 0;
 }
 
@@ -193,6 +196,39 @@ int StreamBase::FinishWrite(const v8::FunctionCallbackInfo<v8::Value>& args,
   }
   return res.err;
 }
+
+namespace {
+
+// Same as StringBytes::Write(), but copies one-byte strings out with
+// String::WriteOneByte(), which does not flatten them: strings written to a
+// stream are often built by concatenation (e.g. HTTP headers) and not used
+// again.
+size_t WriteStringWithoutFlattening(Isolate* isolate,
+                                    char* buf,
+                                    size_t buflen,
+                                    Local<String> string,
+                                    enum encoding enc) {
+  const size_t length = string->Length();
+  if (length == 0) return 0;
+  if (string->IsOneByte()) {
+    if ((enc == ASCII || enc == LATIN1) && buflen >= length) {
+      string->WriteOneByteV2(
+        isolate, 0, length, reinterpret_cast<uint8_t*>(buf));
+      return length;
+    }
+    if (enc == UTF8 && buflen >= 3 * length) {
+      // Latin-1 takes at most 2 UTF-8 bytes per char: convert from the last
+      // third into the first two.
+      char* latin1 = buf + 2 * length;
+      string->WriteOneByteV2(
+          isolate, 0, length, reinterpret_cast<uint8_t*>(latin1));
+      return simdutf::convert_latin1_to_utf8(latin1, length, buf);
+    }
+  }
+  return StringBytes::Write(isolate, buf, buflen, string, enc);
+}
+
+}  // namespace
 
 int StreamBase::Writev(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
@@ -295,11 +331,8 @@ int StreamBase::Writev(const FunctionCallbackInfo<Value>& args) {
       if (!chunks->Get(context, i * 2 + 1).ToLocal(&next_chunk))
         return -1;
       enum encoding encoding = ParseEncoding(isolate, next_chunk);
-      str_size = StringBytes::Write(isolate,
-                                    str_storage,
-                                    str_size,
-                                    string,
-                                    encoding);
+      str_size = WriteStringWithoutFlattening(
+          isolate, str_storage, str_size, string, encoding);
       bufs[i].base = str_storage;
       bufs[i].len = str_size;
       offset += str_size;
@@ -369,7 +402,7 @@ int StreamBase::WriteString(const FunctionCallbackInfo<Value>& args) {
   if (args[2]->IsObject())
     send_handle_obj = args[2].As<Object>();
 
-  // Compute the size of the storage that the string will be flattened into.
+  // Compute the size of the storage that the string will be written into.
   // For UTF8 strings that are very long, go ahead and take the hit for
   // computing their actual size, rather than tripling the storage.
   size_t storage_size;
@@ -392,11 +425,8 @@ int StreamBase::WriteString(const FunctionCallbackInfo<Value>& args) {
   bool try_write = HasDoTryWrite() && storage_size <= sizeof(stack_storage) &&
                    (!IsIPCPipe() || send_handle_obj.IsEmpty());
   if (try_write) {
-    data_size = StringBytes::Write(isolate,
-                                   stack_storage,
-                                   storage_size,
-                                   string,
-                                   enc);
+    data_size = WriteStringWithoutFlattening(
+        isolate, stack_storage, storage_size, string, enc);
     buf = uv_buf_init(stack_storage, data_size);
 
     uv_buf_t* bufs = &buf;
@@ -430,11 +460,8 @@ int StreamBase::WriteString(const FunctionCallbackInfo<Value>& args) {
     // Write it
     bs = ArrayBuffer::NewBackingStore(
         isolate, storage_size, BackingStoreInitializationMode::kUninitialized);
-    data_size = StringBytes::Write(isolate,
-                                   static_cast<char*>(bs->Data()),
-                                   storage_size,
-                                   string,
-                                   enc);
+    data_size = WriteStringWithoutFlattening(
+        isolate, static_cast<char*>(bs->Data()), storage_size, string, enc);
   }
 
   CHECK_LE(data_size, storage_size);
@@ -720,6 +747,12 @@ void StreamResource::ClearError() {
 uv_buf_t EmitToJSStreamListener::OnStreamAlloc(size_t suggested_size) {
   CHECK_NOT_NULL(stream_);
   Environment* env = static_cast<StreamBase*>(stream_)->stream_env();
+  // Reads that ask for less than a slab (e.g. decrypted TLS records, which
+  // are allocated at their exact size) get their own buffer: as views over
+  // a shared slab, any one of them kept by JS would keep the whole slab
+  // alive, along with every other read that was carved out of it.
+  if (suggested_size < StreamReadSlab::kSlabSize)
+    return env->allocate_managed_buffer(suggested_size);
   return env->stream_read_slab().Allocate(env->isolate(), suggested_size);
 }
 
@@ -790,8 +823,11 @@ void CustomBufferJSListener::OnStreamRead(ssize_t nread, const uv_buf_t& buf) {
                              StreamBase::SKIP_NREAD_CHECKS);
   Local<Value> next_buf_v;
   if (ret.ToLocal(&next_buf_v) && !next_buf_v->IsUndefined()) {
+    Local<ArrayBuffer> array_buffer =
+        next_buf_v.As<v8::ArrayBufferView>()->Buffer();
     buffer_.base = Buffer::Data(next_buf_v);
     buffer_.len = Buffer::Length(next_buf_v);
+    backing_store_ = array_buffer->GetBackingStore();
   }
 }
 
