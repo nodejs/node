@@ -653,7 +653,7 @@ added:
   - v19.2.0
   - v18.13.0
 changes:
-  - version: REPLACEME
+  - version: v24.24.1
     pr-url: https://github.com/nodejs/node/pull/66708
     description: Watch mode is now stable.
 -->

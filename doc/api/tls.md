@@ -1692,7 +1692,7 @@ decrease overall server throughput.
 ### `tlsSocket.socket`
 
 <!-- YAML
-added: REPLACEME
+added: v24.24.1
 -->
 
 * Type: {net.Socket|stream.Duplex|null}
