@@ -171,6 +171,7 @@ added:
 * `onMessage` {Function} The handler to receive channel messages
   * `message` {any} The message data
   * `name` {string|symbol} The name of the channel
+* Returns: {undefined}
 
 Register a message handler to subscribe to this channel. This message handler
 will be run synchronously whenever a message is published to the channel. Any
@@ -357,7 +358,7 @@ added:
  - v14.17.0
 -->
 
-* Returns: {boolean} If there are active subscribers
+* Type: {boolean} If there are active subscribers
 
 Check if there are active subscribers to this channel. This is helpful if
 the message you want to send might be expensive to prepare.
@@ -394,6 +395,7 @@ added:
 -->
 
 * `message` {any} The message to send to the channel subscribers
+* Returns: {undefined}
 
 Publish a message to any subscribers to the channel. This will trigger
 message handlers synchronously so they will execute within the same context.
@@ -440,6 +442,7 @@ changes:
 * `onMessage` {Function} The handler to receive channel messages
   * `message` {any} The message data
   * `name` {string|symbol} The name of the channel
+* Returns: {undefined}
 
 Register a message handler to subscribe to this channel. This message handler
 will be run synchronously whenever a message is published to the channel. Any
@@ -536,6 +539,7 @@ added:
 
 * `store` {AsyncLocalStorage} The store to which to bind the context data
 * `transform` {Function} Transform context data before setting the store context
+* Returns: {undefined}
 
 When [`channel.runStores(context, ...)`][] is called, the given context data
 will be applied to any store bound to the channel. If the store has already been
@@ -623,6 +627,7 @@ added:
 * `fn` {Function} Handler to run within the entered storage context
 * `thisArg` {any} The receiver to be used for the function call.
 * `...args` {any} Optional arguments to pass to the function.
+* Returns: {any}
 
 Applies the given data to any AsyncLocalStorage instances bound to the channel
 for the duration of the given function, then publishes to the channel within
@@ -778,6 +783,7 @@ added:
   * `asyncStart` {Function} The [`asyncStart` event][] subscriber
   * `asyncEnd` {Function} The [`asyncEnd` event][] subscriber
   * `error` {Function} The [`error` event][] subscriber
+* Returns: {undefined}
 
 Helper to subscribe a collection of functions to the corresponding channels.
 This is the same as calling [`channel.subscribe(onMessage)`][] on each channel
@@ -1128,7 +1134,7 @@ added:
  - v20.13.0
 -->
 
-* Returns: {boolean} `true` if any of the individual channels has a subscriber,
+* Type: {boolean} `true` if any of the individual channels has a subscriber,
   `false` if not.
 
 This is a helper method available on a [`TracingChannel`][] instance to check if
@@ -1179,7 +1185,7 @@ dynamically.
 added: v26.1.0
 -->
 
-* Returns: {boolean} `true` if any of the individual channels has a subscriber,
+* Type: {boolean} `true` if any of the individual channels has a subscriber,
   `false` if not.
 
 Check if any of the `start` or `end` channels have subscribers.
@@ -1213,6 +1219,7 @@ added: v26.1.0
 * `handlers` {Object} Set of channel subscribers
   * `start` {Function} The start event subscriber
   * `end` {Function} The end event subscriber
+* Returns: {undefined}
 
 Subscribe to the bounded channel events. This is equivalent to calling
 [`channel.subscribe(onMessage)`][] on each channel individually.
@@ -1939,24 +1946,24 @@ closing the stream can be retrieved using the `stream.rstCode` property.
 ##### Event: `'tracing:module.require:start'`
 
 * `event` {Object} containing the following properties
-  * `id` Argument passed to `require()`. Module name.
-  * `parentFilename` Name of the module that attempted to require(id).
+  * `id` {string} Argument passed to `require()`. Module name.
+  * `parentFilename` {string|undefined} Name of the module that attempted to require(id).
 
 Emitted when `require()` is executed. See [`start` event][].
 
 ##### Event: `'tracing:module.require:end'`
 
 * `event` {Object} containing the following properties
-  * `id` Argument passed to `require()`. Module name.
-  * `parentFilename` Name of the module that attempted to require(id).
+  * `id` {string} Argument passed to `require()`. Module name.
+  * `parentFilename` {string|undefined} Name of the module that attempted to require(id).
 
 Emitted when a `require()` call returns. See [`end` event][].
 
 ##### Event: `'tracing:module.require:error'`
 
 * `event` {Object} containing the following properties
-  * `id` Argument passed to `require()`. Module name.
-  * `parentFilename` Name of the module that attempted to require(id).
+  * `id` {string} Argument passed to `require()`. Module name.
+  * `parentFilename` {string|undefined} Name of the module that attempted to require(id).
 * `error` {Error}
 
 Emitted when a `require()` throws an error. See [`error` event][].
@@ -1964,27 +1971,27 @@ Emitted when a `require()` throws an error. See [`error` event][].
 ##### Event: `'tracing:module.import:asyncStart'`
 
 * `event` {Object} containing the following properties
-  * `id` Argument passed to `import()`. Module name.
-  * `parentURL` URL object of the module that attempted to import(id).
+  * `url` {string} Module specifier passed to `import()`.
+  * `parentURL` {string|undefined} URL string of the importing module, if available.
 
 Emitted when `import()` is invoked. See [`asyncStart` event][].
 
 ##### Event: `'tracing:module.import:asyncEnd'`
 
 * `event` {Object} containing the following properties
-  * `id` Argument passed to `import()`. Module name.
-  * `parentURL` URL object of the module that attempted to import(id).
+  * `url` {string} Module specifier passed to `import()`.
+  * `parentURL` {string|undefined} URL string of the importing module, if available.
 
 Emitted when `import()` has completed. See [`asyncEnd` event][].
 
 ##### Event: `'tracing:module.import:error'`
 
 * `event` {Object} containing the following properties
-  * `id` Argument passed to `import()`. Module name.
-  * `parentURL` URL object of the module that attempted to import(id).
+  * `url` {string} Module specifier passed to `import()`.
+  * `parentURL` {string|undefined} URL string of the importing module, if available.
 * `error` {Error}
 
-Emitted when a `import()` throws an error. See [`error` event][].
+Emitted when `import()` rejects. See [`error` event][].
 
 #### NET
 

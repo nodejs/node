@@ -692,7 +692,7 @@ added: v24.7.0
 * `decapsulationAlgorithm` {string|Algorithm}
 * `decapsulationKey` {CryptoKey}
 * `ciphertext` {ArrayBuffer|TypedArray|DataView|Buffer}
-* Returns: {Promise} Fulfills with {ArrayBuffer} upon success.
+* Returns: {Promise\<ArrayBuffer>}
 
 A message recipient uses their asymmetric private key to decrypt an
 "encapsulated key" (ciphertext), thereby recovering a temporary symmetric
@@ -715,7 +715,7 @@ added: v24.7.0
 * `sharedKeyAlgorithm` {string|Algorithm|HmacImportParams|AesDerivedKeyParams|KmacImportParams}
 * `extractable` {boolean}
 * `keyUsages` {string\[]} See [Key usages][].
-* Returns: {Promise} Fulfills with {CryptoKey} upon success.
+* Returns: {Promise\<CryptoKey>}
 
 A message recipient uses their asymmetric private key to decrypt an
 "encapsulated key" (ciphertext), thereby recovering a temporary symmetric
@@ -740,7 +740,7 @@ changes:
 * `algorithm` {RsaOaepParams|AesCtrParams|AesCbcParams|AeadParams}
 * `key` {CryptoKey}
 * `data` {ArrayBuffer|TypedArray|DataView|Buffer}
-* Returns: {Promise} Fulfills with an {ArrayBuffer} upon success.
+* Returns: {Promise\<ArrayBuffer>}
 
 Using the method and parameters specified in `algorithm` and the keying
 material provided by `key`, this method attempts to decipher the
@@ -776,7 +776,7 @@ changes:
 * `algorithm` {EcdhKeyDeriveParams|HkdfParams|Pbkdf2Params|Argon2Params}
 * `baseKey` {CryptoKey}
 * `length` {number|null} **Default:** `null`
-* Returns: {Promise} Fulfills with an {ArrayBuffer} upon success.
+* Returns: {Promise\<ArrayBuffer>}
 
 <!--lint enable maximum-line-length remark-lint-->
 
@@ -817,7 +817,7 @@ changes:
 * `derivedKeyType` {string|Algorithm|HmacImportParams|AesDerivedKeyParams|KmacImportParams}
 * `extractable` {boolean}
 * `keyUsages` {string\[]} See [Key usages][].
-* Returns: {Promise} Fulfills with a {CryptoKey} upon success.
+* Returns: {Promise\<CryptoKey>}
 
 <!--lint enable maximum-line-length remark-lint-->
 
@@ -855,7 +855,7 @@ changes:
 
 * `algorithm` {string|Algorithm|CShakeParams|TurboShakeParams|KangarooTwelveParams}
 * `data` {ArrayBuffer|TypedArray|DataView|Buffer}
-* Returns: {Promise} Fulfills with an {ArrayBuffer} upon success.
+* Returns: {Promise\<ArrayBuffer>}
 
 Using the method identified by `algorithm`, this method attempts to
 generate a digest of `data`. If successful, the returned promise is resolved
@@ -873,7 +873,7 @@ added: v24.7.0
 
 * `encapsulationAlgorithm` {string|Algorithm}
 * `encapsulationKey` {CryptoKey}
-* Returns: {Promise} Fulfills with {EncapsulatedBits} upon success.
+* Returns: {Promise\<EncapsulatedBits>}
 
 Uses a message recipient's asymmetric public key to encrypt a temporary symmetric key.
 This encrypted key is the "encapsulated key" represented as {EncapsulatedBits}.
@@ -894,7 +894,7 @@ added: v24.7.0
 * `sharedKeyAlgorithm` {string|Algorithm|HmacImportParams|AesDerivedKeyParams|KmacImportParams}
 * `extractable` {boolean}
 * `keyUsages` {string\[]} See [Key usages][].
-* Returns: {Promise} Fulfills with {EncapsulatedKey} upon success.
+* Returns: {Promise\<EncapsulatedKey>}
 
 Uses a message recipient's asymmetric public key to encrypt a temporary symmetric key.
 This encrypted key is the "encapsulated key" represented as {EncapsulatedKey}.
@@ -918,7 +918,7 @@ changes:
 * `algorithm` {RsaOaepParams|AesCtrParams|AesCbcParams|AeadParams}
 * `key` {CryptoKey}
 * `data` {ArrayBuffer|TypedArray|DataView|Buffer}
-* Returns: {Promise} Fulfills with an {ArrayBuffer} upon success.
+* Returns: {Promise\<ArrayBuffer>}
 
 Using the method and parameters specified by `algorithm` and the keying
 material provided by `key`, this method attempts to encipher `data`.
@@ -967,7 +967,7 @@ changes:
 
 * `format` {string} See [Key formats][].
 * `key` {CryptoKey}
-* Returns: {Promise} Fulfills with an {ArrayBuffer|Object} upon success.
+* Returns: {Promise\<ArrayBuffer|Object>}
 
 Exports the given key into the specified format, if supported.
 
@@ -993,7 +993,7 @@ added: v24.7.0
 
 * `key` {CryptoKey} A private key from which to derive the corresponding public key.
 * `keyUsages` {string\[]} See [Key usages][].
-* Returns: {Promise} Fulfills with a {CryptoKey} upon success.
+* Returns: {Promise\<CryptoKey>}
 
 Derives the public key from a given private key.
 
@@ -1031,7 +1031,7 @@ changes:
 
 * `extractable` {boolean}
 * `keyUsages` {string\[]} See [Key usages][].
-* Returns: {Promise} Fulfills with a {CryptoKey|CryptoKeyPair} upon success.
+* Returns: {Promise\<CryptoKey|CryptoKeyPair>}
 
 Using the parameters provided in `algorithm`, this method
 attempts to generate new keying material. Depending on the algorithm used
@@ -1094,7 +1094,7 @@ changes:
 
 * `extractable` {boolean}
 * `keyUsages` {string\[]} See [Key usages][].
-* Returns: {Promise} Fulfills with a {CryptoKey} upon success.
+* Returns: {Promise\<CryptoKey>}
 
 This method attempts to interpret the provided `keyData`
 as the given `format` to create a {CryptoKey} instance using the provided
@@ -1127,7 +1127,7 @@ changes:
 * `algorithm` {string|Algorithm|RsaPssParams|EcdsaParams|ContextParams|KmacParams}
 * `key` {CryptoKey}
 * `data` {ArrayBuffer|TypedArray|DataView|Buffer}
-* Returns: {Promise} Fulfills with an {ArrayBuffer} upon success.
+* Returns: {Promise\<ArrayBuffer>}
 
 <!--lint enable maximum-line-length remark-lint-->
 
@@ -1165,7 +1165,7 @@ changes:
 
 * `extractable` {boolean}
 * `keyUsages` {string\[]} See [Key usages][].
-* Returns: {Promise} Fulfills with a {CryptoKey} upon success.
+* Returns: {Promise\<CryptoKey>}
 
 In cryptography, "wrapping a key" refers to exporting and then encrypting the
 keying material. This method attempts to decrypt a wrapped
@@ -1203,7 +1203,7 @@ changes:
 * `key` {CryptoKey}
 * `signature` {ArrayBuffer|TypedArray|DataView|Buffer}
 * `data` {ArrayBuffer|TypedArray|DataView|Buffer}
-* Returns: {Promise} Fulfills with a {boolean} upon success.
+* Returns: {Promise\<boolean>}
 
 <!--lint enable maximum-line-length remark-lint-->
 
@@ -1234,7 +1234,7 @@ changes:
 * `key` {CryptoKey}
 * `wrappingKey` {CryptoKey}
 * `wrapAlgorithm` {string|Algorithm|RsaOaepParams|AesCtrParams|AesCbcParams|AeadParams}
-* Returns: {Promise} Fulfills with an {ArrayBuffer} upon success.
+* Returns: {Promise\<ArrayBuffer>}
 
 <!--lint enable maximum-line-length remark-lint-->
 
@@ -1319,7 +1319,7 @@ added: v15.0.0
 added: v15.0.0
 -->
 
-* Type: {number} The size in bits of the generated authentication tag.
+* Type: {number|undefined} The size in bits of the generated authentication tag.
 
 ### Class: `AesDerivedKeyParams`
 
@@ -1446,7 +1446,7 @@ added: v24.8.0
 added: v24.8.0
 -->
 
-* Type: {ArrayBuffer|TypedArray|DataView|Buffer}
+* Type: {ArrayBuffer|TypedArray|DataView|Buffer|undefined}
 
 Represents the optional associated data.
 
@@ -1504,7 +1504,7 @@ Represents the number of passes.
 added: v24.8.0
 -->
 
-* Type: {ArrayBuffer|TypedArray|DataView|Buffer}
+* Type: {ArrayBuffer|TypedArray|DataView|Buffer|undefined}
 
 Represents the optional secret value.
 
@@ -1514,7 +1514,7 @@ Represents the optional secret value.
 added: v24.8.0
 -->
 
-* Type: {number}
+* Type: {number|undefined}
 
 Represents the Argon2 version number. The default and currently only defined version is `19` (`0x13`).
 
@@ -1799,7 +1799,7 @@ Identifies one of the [Hash algorithms][].
 added: v15.0.0
 -->
 
-* Type: {number}
+* Type: {number|undefined}
 
 The optional number of bits in the HMAC key. This is optional and should
 be omitted for most cases.
@@ -1838,7 +1838,7 @@ Identifies one of the [Hash algorithms][].
 added: v15.0.0
 -->
 
-* Type: {number}
+* Type: {number|undefined}
 
 The number of bits to generate for the HMAC key. If omitted,
 the length will be determined by the hash algorithm used.
@@ -1912,7 +1912,7 @@ added: v24.8.0
 added: v24.8.0
 -->
 
-* Type: {number}
+* Type: {number|undefined}
 
 The optional number of bits in the KMAC key. This is optional and should
 be omitted for most cases. The key length must be at least 32 and a multiple of 8.
@@ -1937,7 +1937,7 @@ added: v24.8.0
 added: v24.8.0
 -->
 
-* Type: {number}
+* Type: {number|undefined}
 
 The number of bits to generate for the KMAC key. If omitted,
 the length will be determined by the KMAC algorithm used.
@@ -2135,7 +2135,7 @@ added: v15.0.0
 added: v15.0.0
 -->
 
-* Type: {ArrayBuffer|TypedArray|DataView|Buffer}
+* Type: {ArrayBuffer|TypedArray|DataView|Buffer|undefined}
 
 An additional collection of bytes that will not be encrypted, but will be bound
 to the generated ciphertext.

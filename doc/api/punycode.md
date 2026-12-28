@@ -46,6 +46,7 @@ added: v0.5.1
 -->
 
 * `string` {string}
+* Returns: {string}
 
 The `punycode.decode()` method converts a [Punycode][] string of ASCII-only
 characters to the equivalent string of Unicode codepoints.
@@ -62,6 +63,7 @@ added: v0.5.1
 -->
 
 * `string` {string}
+* Returns: {string}
 
 The `punycode.encode()` method converts a string of Unicode codepoints to a
 [Punycode][] string of ASCII-only characters.
@@ -78,6 +80,7 @@ added: v0.6.1
 -->
 
 * `domain` {string}
+* Returns: {string}
 
 The `punycode.toASCII()` method converts a Unicode string representing an
 Internationalized Domain Name to [Punycode][]. Only the non-ASCII parts of the
@@ -98,6 +101,7 @@ added: v0.6.1
 -->
 
 * `domain` {string}
+* Returns: {string}
 
 The `punycode.toUnicode()` method converts a string representing a domain name
 containing [Punycode][] encoded characters into Unicode. Only the [Punycode][]
@@ -116,6 +120,8 @@ punycode.toUnicode('example.com');       // 'example.com'
 added: v0.7.0
 -->
 
+* Type: {Object}
+
 ### `punycode.ucs2.decode(string)`
 
 <!-- YAML
@@ -123,6 +129,7 @@ added: v0.7.0
 -->
 
 * `string` {string}
+* Returns: {integer\[]}
 
 The `punycode.ucs2.decode()` method returns an array containing the numeric
 codepoint values of each Unicode symbol in the string.
@@ -140,6 +147,7 @@ added: v0.7.0
 -->
 
 * `codePoints` {integer\[]}
+* Returns: {string}
 
 The `punycode.ucs2.encode()` method returns a string based on an array of
 numeric code point values.

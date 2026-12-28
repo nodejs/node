@@ -190,12 +190,53 @@ professionalism across all documents.
   * `byteOffset` {integer} Index of first byte to expose. **Default:** `0`.
   ```
 * **Returns:**
+
   ```markdown
   * Returns: {type|type2} Optional description.
   ```
+
   Example:
+
   ```markdown
   * Returns: {AsyncHook} A reference to `asyncHook`.
+  ```
+
+  Give the complete return type in braces. Use `{undefined}` when a
+  function returns no value and `{never}` when it never returns normally.
+  Include all possible results in the type, and describe when each applies
+  in the optional description or the text below the list. Use `{void}`
+  for a callback whose return value is ignored.
+
+  Specify the fulfillment type of a promise, the element type of an array
+  or iterator, and the key and value types of a map. Use a tuple for a
+  fixed sequence of values. For example:
+
+  ```markdown
+  * Returns: {Promise\<integer|undefined>}
+  * Returns: {Promise\<undefined>}
+  * Returns: {AsyncIterator\<fs.Dirent>}
+  * Returns: {string\[]}
+  * Returns: {Map\<integer, \[string, string]>}
+  ```
+
+  For a short callback signature, use an arrow and mark optional arguments
+  with `?` after their names. For example:
+
+  ```markdown
+  * `callback` {(err: Error|null, value?: string) => void}
+  ```
+
+  To describe individual callback arguments, nest the arguments and return
+  type under the callback. List returned object fields under `Returns:`.
+  Use `* Type: {type}` for properties. When several APIs return the same
+  object shape, define it once under a `Type:` heading and refer to it by name.
+
+  ```markdown
+  * `filter` {Function}
+    * `path` {string}
+    * Returns: {boolean|Promise\<boolean>}
+  * Returns: {Promise\<Object>}
+    * `path` {string}
   ```
 
 ***

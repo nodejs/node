@@ -530,11 +530,12 @@ added: v23.8.0
 
 * `address` {string|net.SocketAddress}
 * `options` {quic.SessionOptions}
-* Returns: {Promise} a promise for a {quic.QuicSession} or {quic.Http3Session},
-  depending on ALPN negotiation, if [`sessionOptions.autoStart`][] is true
-  (the default) or for a {quic.QuicConnection} otherwise.
+* Returns: {Promise\<quic.QuicSession|quic.Http3Session|quic.QuicConnection>}
 
-Initiate a new client-side session.
+Initiate a new client-side session. When [`sessionOptions.autoStart`][] is
+`true` (the default), the promise fulfills with a `quic.QuicSession` or
+`quic.Http3Session` depending on ALPN negotiation. When it is `false`, the
+promise fulfills with a `quic.QuicConnection`.
 
 ```mjs
 import { connect } from 'node:quic';
@@ -575,7 +576,7 @@ added: v23.8.0
 
 * `onsession` {quic.OnSessionCallback}
 * `options` {quic.SessionOptions}
-* Returns: {Promise} a promise for a {quic.QuicEndpoint}
+* Returns: {Promise\<quic.QuicEndpoint>}
 
 Configures the endpoint to listen as a server. When a new session is initiated by
 a remote peer, the given `onsession` callback will be invoked with the created
@@ -728,7 +729,7 @@ temporarily reject new sessions while it catches up.
 added: v23.8.0
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Gracefully close the endpoint. The endpoint will close and destroy itself when
 all currently open sessions close. Once called, new sessions will be rejected.
@@ -741,7 +742,7 @@ Returns a promise that is fulfilled when the endpoint is destroyed.
 added: v23.8.0
 -->
 
-* Type: {Promise}
+* Type: {Promise\<undefined>}
 
 A promise that is fulfilled when the endpoint is destroyed. This will be the same promise that is
 returned by the `endpoint.close()` function. Read only.
@@ -764,6 +765,7 @@ added: v23.8.0
 -->
 
 * `error` {any}
+* Returns: {Promise\<undefined>}
 
 Forcefully closes the endpoint by forcing all open sessions to be immediately
 closed.
@@ -837,6 +839,7 @@ added:
 * `options` {object}
   * `replace` {boolean} If `true`, replaces the entire SNI map. If `false`
     (the default), merges the entries into the existing map.
+* Returns: {undefined}
 
 Replaces or updates the SNI TLS contexts for this endpoint. This allows
 changing the TLS identity (key/certificate) used for specific host names
@@ -869,6 +872,8 @@ The statistics collected for an active endpoint. Read only.
 <!-- YAML
 added: v23.8.0
 -->
+
+* Returns: {Promise\<undefined>}
 
 Calls `endpoint.close()` and returns a promise that fulfills when the
 endpoint has closed.
@@ -1127,7 +1132,7 @@ added:
  - v24.20.0
 -->
 
-* Type: {Promise} for an {Object}
+* Type: {Promise\<Object>}
   * `local` {net.SocketAddress} The local socket address.
   * `remote` {net.SocketAddress} The remote socket address.
   * `servername` {string} The SNI server name negotiated during the handshake.
@@ -1157,7 +1162,7 @@ completes, the promise will be rejected.
 added: v23.8.0
 -->
 
-* Type: {Promise}
+* Type: {Promise\<undefined>}
 
 A promise that is fulfilled once the connection is destroyed.
 
@@ -1191,6 +1196,7 @@ added: v23.8.0
     the `CONNECTION_CLOSE` frame. Per RFC 9000, this is for diagnostic purposes
     only and should not be used for machine-readable error descriptions. If its
     UTF-8 encoding exceeds 256 bytes, it is truncated to at most 256 bytes.
+* Returns: {undefined}
 
 Immediately destroy the connection. All streams will be destroyed and the
 connection will be closed. This can be called whether or not a session has been
@@ -1472,6 +1478,8 @@ Return the current statistics for the connection. Read only.
 added: v23.8.0
 -->
 
+* Returns: {undefined}
+
 Initiate a key update for the connection.
 
 ### `connection[Symbol.asyncDispose]()`
@@ -1479,6 +1487,8 @@ Initiate a key update for the connection.
 <!-- YAML
 added: v23.8.0
 -->
+
+* Returns: {Promise\<undefined>}
 
 Calls `connection.destroy()`. To close gracefully, dispose of the session
 started on the connection instead.
@@ -1547,7 +1557,7 @@ added: v23.8.0
     the `CONNECTION_CLOSE` frame. Per RFC 9000, this is for diagnostic purposes
     only and should not be used for machine-readable error descriptions. If its
     UTF-8 encoding exceeds 256 bytes, it is truncated to at most 256 bytes.
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Initiate a graceful close of the session. Existing streams will be allowed
 to complete but no new streams will be opened. Once all streams have closed,
@@ -1722,10 +1732,9 @@ added: v23.8.0
 * `datagram` {string|ArrayBufferView}
 * `encoding` {string} The encoding to use if `datagram` is a string.
   **Default:** `'utf8'`.
-* Returns: a {bigint} datagram ID.
+* Returns: {bigint} The datagram ID.
 
-Sends an unreliable datagram to the remote peer, returning a promise for
-the datagram ID.
+Sends an unreliable datagram to the remote peer.
 
 If `datagram` is a string, it will be encoded using the specified `encoding`.
 
@@ -1798,6 +1807,8 @@ is `0` to `65535`.
 <!-- YAML
 added: v23.8.0
 -->
+
+* Returns: {Promise\<undefined>}
 
 Calls `session.close()` and returns a promise that fulfills when the
 session has closed.
@@ -2114,7 +2125,7 @@ added: v23.8.0
 added: v26.10.0
 -->
 
-* Type: {Promise}
+* Type: {Promise\<undefined>}
 
 A promise that is immediately fulfilled, if the stream fits within
 flow control limits or fulfilled when the pending stream is opened.
@@ -2143,7 +2154,7 @@ stream; its body and headers are queued until it is opened.
 added: v23.8.0
 -->
 
-* Type: {Promise}
+* Type: {Promise\<undefined>}
 
 A promise that is fulfilled when the stream is fully closed. It resolves
 when the stream closes without a QUIC error, including idle timeout and a
@@ -2175,6 +2186,7 @@ changes:
     **not transmitted on the wire** — neither `RESET_STREAM` nor
     `STOP_SENDING` carry a reason field. Provided for application logging
     and for use by the [`stream.onerror`][] callback.
+* Returns: {undefined}
 
 Immediately and abruptly destroys the stream. If `error` is provided and
 [`stream.onerror`][] is set, the `onerror` callback is invoked before
@@ -2257,6 +2269,7 @@ added: v23.8.0
 * `code` {number|bigint} The application error code to send to the peer. Must
   be a non-negative 62-bit unsigned varint
   (`0n <= code <= 2n ** 62n - 1n`). **Default:** `0n`.
+* Returns: {undefined}
 
 Tells the peer that this end will not send any more data on this stream,
 sending a `RESET_STREAM` frame carrying `code`. The readable side is left
@@ -2278,6 +2291,7 @@ added: v23.8.0
 * `code` {number|bigint} The application error code to send to the peer. Must
   be a non-negative 62-bit unsigned varint
   (`0n <= code <= 2n ** 62n - 1n`). **Default:** `0n`.
+* Returns: {undefined}
 
 Asks the peer to stop sending data on this stream, sending a `STOP_SENDING`
 frame carrying `code`. The writable side is left open, so this end can
@@ -2596,6 +2610,7 @@ added:
   * `incremental` {boolean} When `true`, data from this stream may be
     interleaved with data from other streams of the same priority level.
     **Default:** `false`.
+* Returns: {undefined}
 
 Sets the priority of the stream. Throws `ERR_INVALID_STATE` if the session
 does not support priority (e.g. non-HTTP/3). Has no effect if the stream
@@ -2609,7 +2624,7 @@ added:
  - v24.20.0
 -->
 
-* Returns: {AsyncIterableIterator} yielding {Uint8Array\[]}
+* Returns: {AsyncIterableIterator\<Uint8Array\[]>}
 
 The stream implements `Symbol.asyncIterator`, making it directly usable
 in `for await...of` loops. Each iteration yields a batch of `Uint8Array`
@@ -2716,6 +2731,7 @@ added:
 
 * `body` {string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView |
   Blob | FileHandle | AsyncIterable | Iterable | Promise | null}
+* Returns: {undefined}
 
 Sets the outbound body source for the stream. Can only be called once.
 Mutually exclusive with [`stream.writer`][].
@@ -4716,7 +4732,7 @@ added: v27.0.0-alpha.0.4.0
 -->
 
 * `options` {Object} The same options as [`session.close()`][].
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Initiates a graceful shutdown of the HTTP/3 session, sending a `GOAWAY` frame to
 the peer. Requests already in progress are allowed to complete, but no new ones
@@ -4729,10 +4745,10 @@ returned promise behaves as for [`session.close()`][].
 added: v27.0.0-alpha.0.4.0
 -->
 
+* `options` {Object} The same options as [`session.createBidirectionalStream()`][].
 * Returns: {quic.QuicStream}
 
-Opens an HTTP/3 request stream. Takes the same options as
-[`session.createBidirectionalStream()`][].
+Opens an HTTP/3 request stream.
 
 HTTP/3 has no server-initiated request streams, so calling this on a server
 session throws `ERR_INVALID_STATE`.

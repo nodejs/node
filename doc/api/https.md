@@ -58,6 +58,8 @@ changes:
                  sessions reuse.
 -->
 
+* Extends: {http.Agent}
+
 An [`Agent`][] object for HTTPS similar to [`http.Agent`][]. See
 [`https.request()`][] for more information.
 
@@ -160,7 +162,7 @@ changes:
   * `timeout` {integer} The number of milliseconds to wait for the remaining
     connections to end before destroying them. Must be greater than `0`.
     **Default:** no timeout.
-* `callback` {Function}
+* `callback` {(err?: Error) => void}
 * Returns: {https.Server}
 
 See [`server.close()`][] in the `node:http` module.
@@ -175,6 +177,8 @@ changes:
    description: No longer experimental.
 -->
 
+* Returns: {Promise\<undefined>}
+
 Calls [`server.close()`][httpsServerClose] and returns a promise that
 fulfills when the server has closed.
 
@@ -184,6 +188,8 @@ fulfills when the server has closed.
 added: v18.2.0
 -->
 
+* Returns: {undefined}
+
 See [`server.closeAllConnections()`][] in the `node:http` module.
 
 ### `server.closeIdleConnections()`
@@ -191,6 +197,8 @@ See [`server.closeAllConnections()`][] in the `node:http` module.
 <!-- YAML
 added: v18.2.0
 -->
+
+* Returns: {undefined}
 
 See [`server.closeIdleConnections()`][] in the `node:http` module.
 
@@ -205,6 +213,8 @@ added: v11.3.0
 See [`server.headersTimeout`][] in the `node:http` module.
 
 ### `server.listen()`
+
+* Returns: {https.Server}
 
 Starts the HTTPS server listening for encrypted connections.
 This method is identical to [`server.listen()`][] from [`net.Server`][].
@@ -237,7 +247,7 @@ added: v0.11.2
 -->
 
 * `msecs` {number} **Default:** `120000` (2 minutes)
-* `callback` {Function}
+* `callback` {(socket: net.Socket) => void}
 * Returns: {https.Server}
 
 See [`server.setTimeout()`][] in the `node:http` module.
@@ -275,6 +285,8 @@ added: v0.3.4
 * `options` {Object} Accepts `options` from [`tls.createServer()`][],
   [`tls.createSecureContext()`][] and [`http.createServer()`][].
 * `requestListener` {Function} A listener to be added to the `'request'` event.
+  * `request` {http.IncomingMessage}
+  * `response` {http.ServerResponse}
 * Returns: {https.Server}
 
 ```mjs
@@ -375,6 +387,7 @@ changes:
 * `options` {Object | string | URL} Accepts the same `options` as
   [`https.request()`][], with the method set to GET by default.
 * `callback` {Function}
+  * `response` {http.IncomingMessage}
 * Returns: {http.ClientRequest}
 
 Like [`http.get()`][] but for HTTPS.
@@ -428,6 +441,8 @@ changes:
                  default.
 -->
 
+* Type: {https.Agent}
+
 Global instance of [`https.Agent`][] for all HTTPS client requests. Diverges
 from a default [`https.Agent`][] configuration by having `keepAlive` enabled and
 a `timeout` of 5 seconds.
@@ -475,10 +490,11 @@ changes:
 * `url` {string | URL}
 * `options` {Object | string | URL} Accepts all `options` from
   [`http.request()`][], with some differences in default values:
-  * `protocol` **Default:** `'https:'`
-  * `port` **Default:** `443`
-  * `agent` **Default:** `https.globalAgent`
+  * `protocol` {string} **Default:** `'https:'`
+  * `port` {number} **Default:** `443`
+  * `agent` {http.Agent|boolean} **Default:** `https.globalAgent`
 * `callback` {Function}
+  * `response` {http.IncomingMessage}
 * Returns: {http.ClientRequest}
 
 Makes a request to a secure web server.

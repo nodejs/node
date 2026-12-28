@@ -78,21 +78,18 @@ added: v0.3.3
 -->
 
 * Returns: {Object\[]}
+  * `model` {string}
+  * `speed` {number} (in MHz)
+  * `times` {Object}
+    * `user` {number} The number of milliseconds the CPU has spent in user mode.
+    * `nice` {number} The number of milliseconds the CPU has spent in nice mode.
+    * `sys` {number} The number of milliseconds the CPU has spent in sys mode.
+    * `idle` {number} The number of milliseconds the CPU has spent in idle mode.
+    * `irq` {number} The number of milliseconds the CPU has spent in irq mode.
 
 Returns an array of objects containing information about each logical CPU core.
 The array will be empty if no CPU information is available, such as if the
 `/proc` file system is unavailable.
-
-The properties included on each object include:
-
-* `model` {string}
-* `speed` {number} (in MHz)
-* `times` {Object}
-  * `user` {number} The number of milliseconds the CPU has spent in user mode.
-  * `nice` {number} The number of milliseconds the CPU has spent in nice mode.
-  * `sys` {number} The number of milliseconds the CPU has spent in sys mode.
-  * `idle` {number} The number of milliseconds the CPU has spent in idle mode.
-  * `irq` {number} The number of milliseconds the CPU has spent in irq mode.
 
 ```js
 [
@@ -233,7 +230,7 @@ Returns the host name of the operating system as a string.
 added: v0.3.3
 -->
 
-* Returns: {number\[]}
+* Returns: {\[number, number, number]}
 
 Returns an array containing the 1, 5, and 15 minute load averages.
 
@@ -274,27 +271,24 @@ changes:
     description: The `family` property now returns a number instead of a string.
 -->
 
-* Returns: {Object}
+* Returns: {Record\<string, Object\[]>}
+  * `address` {string} The assigned IPv4 or IPv6 address
+  * `netmask` {string} The IPv4 or IPv6 network mask
+  * `family` {'IPv4'|'IPv6'}
+  * `mac` {string} The MAC address of the network interface
+  * `internal` {boolean} `true` if the network interface is a loopback or
+    similar interface that is not remotely accessible; otherwise `false`
+  * `scopeid` {number|undefined} The numeric IPv6 scope ID (only specified when `family`
+    is `IPv6`)
+  * `cidr` {string|null} The assigned IPv4 or IPv6 address with the routing prefix
+    in CIDR notation. If the `netmask` is invalid, this property is set
+    to `null`.
 
 Returns an object containing network interfaces that have been assigned a
 network address.
 
 Each key on the returned object identifies a network interface. The associated
 value is an array of objects that each describe an assigned network address.
-
-The properties available on the assigned network address object include:
-
-* `address` {string} The assigned IPv4 or IPv6 address
-* `netmask` {string} The IPv4 or IPv6 network mask
-* `family` {string} Either `IPv4` or `IPv6`
-* `mac` {string} The MAC address of the network interface
-* `internal` {boolean} `true` if the network interface is a loopback or
-  similar interface that is not remotely accessible; otherwise `false`
-* `scopeid` {number} The numeric IPv6 scope ID (only specified when `family`
-  is `IPv6`)
-* `cidr` {string} The assigned IPv4 or IPv6 address with the routing prefix
-  in CIDR notation. If the `netmask` is invalid, this property is set
-  to `null`.
 
 ```json
 {
@@ -380,6 +374,7 @@ added: v10.10.0
 * `pid` {integer} The process ID to set scheduling priority for.
   **Default:** `0`.
 * `priority` {integer} The scheduling priority to assign to the process.
+* Returns: {undefined}
 
 Attempts to set the scheduling priority for the process specified by `pid`. If
 `pid` is not provided or is `0`, the process ID of the current process is used.
@@ -474,11 +469,15 @@ added: v6.0.0
     If `encoding` is set to `'buffer'`, the `username`, `shell`, and `homedir`
     values will be `Buffer` instances. **Default:** `'utf8'`.
 * Returns: {Object}
+  * `uid` {integer}
+  * `gid` {integer}
+  * `username` {string|Buffer}
+  * `homedir` {string|Buffer}
+  * `shell` {string|Buffer|null}
 
 Returns information about the currently effective user. On POSIX platforms,
-this is typically a subset of the password file. The returned object includes
-the `username`, `uid`, `gid`, `shell`, and `homedir`. On Windows, the `uid` and
-`gid` fields are `-1`, and `shell` is `null`.
+this is typically a subset of the password file. On Windows, the `uid`
+and `gid` fields are `-1`, and `shell` is `null`.
 
 The value of `homedir` returned by `os.userInfo()` is provided by the operating
 system. This differs from the result of `os.homedir()`, which queries

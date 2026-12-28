@@ -930,6 +930,8 @@ controller.abort(); // Stops the child process
 added: v0.7.10
 -->
 
+* Type: {boolean}
+
 On Windows, setting `options.detached` to `true` makes it possible for the
 child process to continue running after the parent exits. The child process
 will have its own console window. Once enabled for a child process,
@@ -1023,6 +1025,8 @@ changes:
     pr-url: https://github.com/nodejs/node/pull/2727
     description: The value `0` is now accepted as a file descriptor.
 -->
+
+* Type: {string|Array}
 
 The `options.stdio` option is used to configure the pipes that are established
 between the parent and child process. By default, the child's stdin, stdout,
@@ -1474,10 +1478,10 @@ instances of `ChildProcess`.
 added: v0.7.7
 -->
 
-* `code` {number} The exit code if the child process exited on its own, or
+* `code` {number|null} The exit code if the child process exited on its own, or
   `null` if the child process terminated due to a signal.
-* `signal` {string} The signal by which the child process was terminated, or
-  `null` if the child process did not terminated due to a signal.
+* `signal` {string|null} The signal by which the child process was terminated, or
+  `null` if the child process exited on its own.
 
 The `'close'` event is emitted after a process has ended _and_ the stdio
 streams of a child process have been closed. This is distinct from the
@@ -1563,10 +1567,10 @@ See also [`subprocess.kill()`][] and [`subprocess.send()`][].
 added: v0.1.90
 -->
 
-* `code` {number} The exit code if the child process exited on its own, or
+* `code` {number|null} The exit code if the child process exited on its own, or
   `null` if the child process terminated due to a signal.
-* `signal` {string} The signal by which the child process was terminated, or
-  `null` if the child process did not terminated due to a signal.
+* `signal` {string|null} The signal by which the child process was terminated, or
+  `null` if the child process exited on its own.
 
 The `'exit'` event is emitted after the child process ends. If the process
 exited, `code` is the final exit code of the process, otherwise `null`. If the
@@ -1593,7 +1597,7 @@ exit code.
 added: v0.5.9
 -->
 
-* `message` {Object} A parsed JSON object or primitive value.
+* `message` {Object|boolean|number|string|null} A parsed JSON object or primitive value.
 * `sendHandle` {Handle|undefined} `undefined` or a [`net.Socket`][],
   [`net.Server`][], [`net.BoundSocket`][], or [`dgram.Socket`][] object.
 
@@ -1649,6 +1653,8 @@ no IPC channel exists, this property is `undefined`.
 added: v7.1.0
 -->
 
+* Returns: {undefined}
+
 This method makes the IPC channel keep the event loop of the parent process
 running if `.unref()` has been called before.
 
@@ -1657,6 +1663,8 @@ running if `.unref()` has been called before.
 <!-- YAML
 added: v7.1.0
 -->
+
+* Returns: {undefined}
 
 This method makes the IPC channel not keep the event loop of the parent process
 running, and lets it finish even while the channel is open.
@@ -1678,6 +1686,8 @@ send and receive messages from a child process. When `subprocess.connected` is
 <!-- YAML
 added: v0.7.2
 -->
+
+* Returns: {undefined}
 
 Closes the IPC channel between parent and child processes, allowing the child
 process to exit gracefully once there are no other connections keeping it alive.
@@ -1822,6 +1832,8 @@ changes:
    description: No longer experimental.
 -->
 
+* Returns: {undefined}
+
 Calls [`subprocess.kill()`][] with `'SIGTERM'`.
 
 ### `subprocess.killed`
@@ -1870,6 +1882,8 @@ grep.stdin.end();
 <!-- YAML
 added: v0.7.10
 -->
+
+* Returns: {undefined}
 
 Calling `subprocess.ref()` after making a call to `subprocess.unref()` will
 restore the removed reference count for the child process, forcing the parent
@@ -1922,7 +1936,7 @@ changes:
     description: The `callback` parameter is supported now.
 -->
 
-* `message` {Object}
+* `message` {Object|boolean|number|string|null}
 * `sendHandle` {Handle|undefined} `undefined`, or a [`net.Socket`][],
   [`net.Server`][], [`net.BoundSocket`][], or [`dgram.Socket`][] object.
 * `options` {Object} The `options` argument, if present, is an object used to
@@ -1931,7 +1945,7 @@ changes:
   * `keepOpen` {boolean} A value that can be used when passing instances of
     `net.Socket`. When `true`, the socket is kept open in the sending process.
     **Default:** `false`.
-* `callback` {Function}
+* `callback` {(error: Error|null) => void}
 * Returns: {boolean}
 
 When an IPC channel has been established between the parent and child processes
@@ -2361,6 +2375,8 @@ subprocess.on('exit', (code, signal) => {
 <!-- YAML
 added: v0.7.10
 -->
+
+* Returns: {undefined}
 
 By default, the parent process will wait for the detached child process to exit.
 To prevent the parent process from waiting for a given `subprocess` to exit, use the

@@ -235,6 +235,7 @@ added:
 -->
 
 * `object` {any} Any arbitrary JavaScript value.
+* Returns: {undefined}
 
 Mark an object as not transferable. If `object` occurs in the transfer list of
 a [`port.postMessage()`][] call, an error is thrown. This is a no-op if
@@ -344,6 +345,7 @@ added:
 -->
 
 * `object` {any} Any arbitrary JavaScript value.
+* Returns: {undefined}
 
 Mark an object as not cloneable. If `object` is used as [`message`](#event-message) in
 a [`port.postMessage()`][] call, an error is thrown. This is a no-op if `object` is a
@@ -478,7 +480,7 @@ added:
 * `timeout` {number} Time to wait for the message to be delivered in milliseconds.
   By default it's `undefined`, which means wait forever. If the operation times out,
   a [`ERR_WORKER_MESSAGING_TIMEOUT`][] error is thrown.
-* Returns: {Promise} A promise which is fulfilled if the message was successfully processed by destination thread.
+* Returns: {Promise\<undefined>} Fulfills when the destination thread successfully processes the message.
 
 Sends a value to another worker, identified by its thread ID.
 
@@ -578,8 +580,8 @@ changes:
 -->
 
 * `port` {MessagePort|BroadcastChannel}
-
 * Returns: {Object|undefined}
+  * `message` {any} The message payload.
 
 Receive a single message from a given `MessagePort`. If no message is available,
 `undefined` is returned, otherwise an object with a single `message` property
@@ -679,6 +681,7 @@ changes:
 * `value` {any} Any arbitrary, cloneable JavaScript value that will be cloned
   and passed automatically to all new `Worker` instances. If `value` is passed
   as `undefined`, any previously set value for the `key` will be deleted.
+* Returns: {undefined}
 
 The `worker.setEnvironmentData()` API sets the content of
 `worker.getEnvironmentData()` in the current thread and all new `Worker`
@@ -714,6 +717,8 @@ On the corresponding worker object (if there is any), it is available as [`worke
 <!-- YAML
 added: v10.5.0
 -->
+
+* Type: {any}
 
 An arbitrary JavaScript value that contains a clone of the data passed
 to this thread's `Worker` constructor.
@@ -832,7 +837,8 @@ changes:
   never invoked before `locks.request()` returns. The lock is released
   automatically when the function returns, or—if the function returns a promise
   or another thenable—when that settles.
-* Returns: {Promise} Resolves once the lock has been released.
+* Returns: {Promise\<any>} Fulfills with the result of `callback` once the lock,
+  if granted, has been released.
 
 A pending lock request keeps its environment alive, including the main thread.
 It stops doing so when the request is granted or canceled with `signal`. If a
@@ -872,23 +878,19 @@ changes:
                  of the current thread.
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<Object>} Fulfills with a `LockManagerSnapshot` for all
+  threads in the current process.
+  * `held` {Object\[]} Currently held locks in the order they were granted.
+    * `name` {string} The lock name.
+    * `mode` {string} Either `'exclusive'` or `'shared'`.
+    * `clientId` {string}
+  * `pending` {Object\[]} Pending lock requests in the order they were made.
+    * `name` {string} The requested lock name.
+    * `mode` {string} Either `'exclusive'` or `'shared'`.
+    * `clientId` {string}
 
-Resolves with a `LockManagerSnapshot` describing the currently held and pending
-locks for the current process, including those of other threads. It has two
-arrays:
-
-* `held` {Object\[]} The locks that are held, in the order in which they were
-  granted.
-* `pending` {Object\[]} The requests that wait for a lock, in the order in which
-  they were made.
-
-Each lock or request has these properties:
-
-* `name` {string}
-* `mode` {string} Either `'exclusive'` or `'shared'`.
-* `clientId` {string} Identifies the thread that made the request, as
-  `` `node-${process.pid}-${threadId}` ``.
+In both arrays, `clientId` identifies the thread that made the request and
+has the form `` `node-${process.pid}-${threadId}` ``.
 
 ```mjs
 import { locks } from 'node:worker_threads';
@@ -989,6 +991,8 @@ added: v15.4.0
 added: v15.4.0
 -->
 
+* Returns: {undefined}
+
 Closes the `BroadcastChannel` connection.
 
 ### `broadcastChannel.onmessage`
@@ -1039,12 +1043,15 @@ added: v15.4.0
 -->
 
 * `message` {any} Any cloneable JavaScript value.
+* Returns: {undefined}
 
 ### `broadcastChannel.ref()`
 
 <!-- YAML
 added: v15.4.0
 -->
+
+* Returns: {BroadcastChannel}
 
 Opposite of `unref()`. Calling `ref()` on a previously `unref()`ed
 BroadcastChannel does _not_ let the program exit if it's the only active handle
@@ -1056,6 +1063,8 @@ has no effect.
 <!-- YAML
 added: v15.4.0
 -->
+
+* Returns: {BroadcastChannel}
 
 Calling `unref()` on a BroadcastChannel allows the thread to exit if this
 is the only active handle in the event system. If the BroadcastChannel is
@@ -1090,6 +1099,26 @@ port1.on('message', (message) => console.log('received', message));
 port2.postMessage({ foo: 'bar' });
 // Prints: received { foo: 'bar' } from the `port1.on('message')` listener
 ```
+
+### `channel.port1`
+
+<!-- YAML
+added: v10.5.0
+-->
+
+* Type: {MessagePort}
+
+The first end of the channel. Messages sent through `channel.port2` arrive here.
+
+### `channel.port2`
+
+<!-- YAML
+added: v10.5.0
+-->
+
+* Type: {MessagePort}
+
+The second end of the channel. Messages sent through `channel.port1` arrive here.
 
 ## Class: `MessagePort`
 
@@ -1191,6 +1220,8 @@ unavailable).
 added: v10.5.0
 -->
 
+* Returns: {undefined}
+
 Disables further sending of messages on either side of the connection.
 This method can be called when no further communication will happen over this
 `MessagePort`.
@@ -1237,6 +1268,7 @@ changes:
 
 * `value` {any}
 * `transferList` {Object\[]}
+* Returns: {boolean|undefined}
 
 Sends a JavaScript value to the receiving side of this channel.
 `value` is transferred in a way which is compatible with
@@ -1474,6 +1506,8 @@ If true, the `MessagePort` object will keep the Node.js event loop active.
 added: v10.5.0
 -->
 
+* Returns: {undefined}
+
 Opposite of `unref()`. Calling `ref()` on a previously `unref()`ed port does
 _not_ let the program exit if it's the only active handle left (the default
 behavior). If the port is `ref()`ed, calling `ref()` again has no effect.
@@ -1487,6 +1521,8 @@ listeners for the event exist.
 <!-- YAML
 added: v10.5.0
 -->
+
+* Returns: {undefined}
 
 Starts receiving messages on this `MessagePort`. When using this port
 as an event emitter, this is called automatically once `'message'`
@@ -1503,6 +1539,8 @@ until a new handler is set or the port is discarded.
 <!-- YAML
 added: v10.5.0
 -->
+
+* Returns: {undefined}
 
 Calling `unref()` on a port allows the thread to exit if this is the only
 active handle in the event system. If the port is already `unref()`ed calling
@@ -1669,7 +1707,7 @@ changes:
     `process.argv` in the worker. This is mostly similar to the `workerData`
     but the values are available on the global `process.argv` as if they
     were passed as CLI options to the script.
-  * `env` {Object} If set, specifies the initial value of `process.env` inside
+  * `env` {Object|symbol} If set, specifies the initial value of `process.env` inside
     the Worker thread. As a special value, [`worker.SHARE_ENV`][] may be used
     to specify that the parent thread and the child thread should share their
     environment variables; in that case, changes to one thread's `process.env`
@@ -1808,11 +1846,17 @@ added:
  - v22.19.0
 -->
 
-* Returns: {Promise}
+* `prev` {Object} The result of a previous call to `worker.cpuUsage()`.
+  * `user` {integer}
+  * `system` {integer}
+* Returns: {Promise\<Object>} Fulfills with the same fields as
+  [`process.threadCpuUsage()`][].
+  * `user` {integer} CPU time spent in user code in microseconds.
+  * `system` {integer} CPU time spent in system code in microseconds.
 
-This method returns a `Promise` that will resolve to an object identical to [`process.threadCpuUsage()`][],
-or reject with an [`ERR_WORKER_NOT_RUNNING`][] error if the worker is no longer running.
-This methods allows the statistics to be observed from outside the actual thread.
+Measures CPU usage from outside the worker thread. If `prev` is provided,
+the result is the difference since that call. The promise rejects with
+[`ERR_WORKER_NOT_RUNNING`][] if the worker has stopped.
 
 ### `worker.getHeapSnapshot([options])`
 
@@ -1831,8 +1875,8 @@ changes:
     **Default:** `false`.
   * `exposeNumericValues` {boolean} If true, expose numeric values in
     artificial fields. **Default:** `false`.
-* Returns: {Promise} A promise for a Readable Stream containing
-  a V8 heap snapshot
+* Returns: {Promise\<stream.Readable>} Fulfills with a stream containing a V8
+  heap snapshot.
 
 Returns a readable stream for a V8 snapshot of the current state of the Worker.
 See [`v8.getHeapSnapshot()`][] for more details.
@@ -1849,11 +1893,11 @@ added:
 - v22.16.0
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<HeapStatistics>}
 
-This method returns a `Promise` that will resolve to an object identical to [`v8.getHeapStatistics()`][],
-or reject with an [`ERR_WORKER_NOT_RUNNING`][] error if the worker is no longer running.
-This methods allows the statistics to be observed from outside the actual thread.
+Retrieves the same statistics as [`v8.getHeapStatistics()`][] from outside the
+worker thread. The promise rejects with [`ERR_WORKER_NOT_RUNNING`][] if the
+worker has stopped.
 
 ### `worker.performance`
 
@@ -1863,6 +1907,8 @@ added:
   - v14.17.0
   - v12.22.0
 -->
+
+* Type: {Object}
 
 An object that can be used to query performance information from a worker
 instance.
@@ -1949,6 +1995,7 @@ added: v10.5.0
 
 * `value` {any}
 * `transferList` {Object\[]}
+* Returns: {undefined}
 
 Send a message to the worker that is received via
 [`require('node:worker_threads').parentPort.on('message')`][].
@@ -1959,6 +2006,8 @@ See [`port.postMessage()`][] for more details.
 <!-- YAML
 added: v10.5.0
 -->
+
+* Returns: {undefined}
 
 Opposite of `unref()`, calling `ref()` on a previously `unref()`ed worker does
 _not_ let the program exit if it's the only active handle left (the default
@@ -1995,10 +2044,9 @@ added: v24.8.0
   * `sampleInterval` {number} Requested sampling interval in milliseconds. **Default:** `0`.
   * `maxBufferSize` {integer} Maximum number of samples to retain.
     **Default:** `4294967295`.
-* Returns: {Promise}
+* Returns: {Promise\<v8.CPUProfileHandle>}
 
-Starting a CPU profile then return a Promise that fulfills with an error
-or an `CPUProfileHandle` object. This API supports `await using` syntax.
+Starts a CPU profile. The handle supports `await using` syntax.
 
 ```cjs
 const { Worker } = require('node:worker_threads');
@@ -2049,10 +2097,9 @@ added: v24.9.0
     by major GC. **Default:** `false`.
   * `includeObjectsCollectedByMinorGC` {boolean} Include objects collected
     by minor GC. **Default:** `false`.
-* Returns: {Promise}
+* Returns: {Promise\<v8.HeapProfileHandle>}
 
-Starting a Heap profile then return a Promise that fulfills with an error
-or an `HeapProfileHandle` object. This API supports `await using` syntax.
+Starts a heap profile. The handle supports `await using` syntax.
 
 ```cjs
 const { Worker } = require('node:worker_threads');
@@ -2167,11 +2214,11 @@ changes:
                  Terminating is now a fully asynchronous operation.
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<integer|undefined>}
 
 Stop all JavaScript execution in the worker thread as soon as possible.
-Returns a Promise for the exit code that is fulfilled when the
-[`'exit'` event][] is emitted.
+The promise fulfills with the exit code when the [`'exit'` event][] is emitted,
+or with `undefined` if the worker has already stopped.
 
 ### `worker.threadId`
 
@@ -2204,6 +2251,8 @@ Inside the worker thread, it is available as [`require('node:worker_threads').th
 added: v10.5.0
 -->
 
+* Returns: {undefined}
+
 Calling `unref()` on a worker allows the thread to exit if this is the only
 active handle in the event system. If the worker is already `unref()`ed calling
 `unref()` again has no effect.
@@ -2215,6 +2264,8 @@ added:
  - v24.2.0
  - v22.18.0
 -->
+
+* Returns: {Promise\<undefined>}
 
 Calls [`worker.terminate()`][] when the dispose scope is exited.
 

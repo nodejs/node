@@ -188,6 +188,8 @@ changes:
 added: v19.8.0
 -->
 
+* Returns: {Record\<string, Object>}
+
 Return an import object that can be passed to `WebAssembly.instantiate()` if
 no other WASM imports are needed beyond those provided by WASI.
 
@@ -212,6 +214,7 @@ added:
 -->
 
 * `instance` {WebAssembly.Instance}
+* Returns: {integer}
 
 Attempt to begin execution of `instance` as a WASI command by invoking its
 `_start()` export. If `instance` does not contain a `_start()` export, or if
@@ -231,6 +234,7 @@ added:
 -->
 
 * `instance` {WebAssembly.Instance}
+* Returns: {undefined}
 
 Attempt to initialize `instance` as a WASI reactor by invoking its
 `_initialize()` export, if it is present. If `instance` contains a `_start()`
@@ -250,6 +254,7 @@ added: v24.4.0
 * `instance` {WebAssembly.Instance}
 * `options` {Object}
   * `memory` {WebAssembly.Memory} **Default:** `instance.exports.memory`.
+* Returns: {undefined}
 
 Set up WASI host bindings to `instance` without calling `initialize()`
 or `start()`. This method is useful when the WASI module is instantiated in
