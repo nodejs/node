@@ -642,6 +642,7 @@ MessagePortData::~MessagePortData() {
 
 void MessagePortData::MemoryInfo(MemoryTracker* tracker) const {
   Mutex::ScopedLock lock(mutex_);
+  tracker->TrackField("ready_messages", ready_messages_);
   tracker->TrackField("incoming_messages", incoming_messages_);
 }
 
@@ -800,28 +801,29 @@ MaybeLocal<Value> MessagePort::ReceiveMessage(
     Local<Value>* port_list,
     std::optional<WorkerExitNotification>* worker_exit) {
   std::shared_ptr<Message> received;
-  {
-    // Get the head of the message queue.
+  auto& ready = data_->ready_messages_;
+  if (ready.empty()) {
+    // Take all messages at once: locking for each one would contend with a
+    // thread that keeps sending.
     Mutex::ScopedLock lock(data_->mutex_);
-
-    Debug(this, "MessagePort has message");
-
-    bool wants_message =
-        receiving_messages_ ||
-        mode == MessageProcessingMode::kForceReadMessages;
-    // We have nothing to do if:
-    // - There are no pending messages
-    // - We are not intending to receive messages, and the message we would
-    //   receive is not the final "close" message.
-    if (data_->incoming_messages_.empty() ||
-        (!wants_message &&
-         !data_->incoming_messages_.front()->IsCloseMessage())) {
-      return env()->no_message_symbol();
-    }
-
-    received = data_->incoming_messages_.front();
-    data_->incoming_messages_.pop_front();
+    ready.swap(data_->incoming_messages_);
   }
+
+  Debug(this, "MessagePort has message");
+
+  bool wants_message =
+      receiving_messages_ ||
+      mode == MessageProcessingMode::kForceReadMessages;
+  // We have nothing to do if:
+  // - There are no pending messages
+  // - We are not intending to receive messages, and the message we would
+  //   receive is not the final "close" message.
+  if (ready.empty() || (!wants_message && !ready.front()->IsCloseMessage())) {
+    return env()->no_message_symbol();
+  }
+
+  received = std::move(ready.front());
+  ready.pop_front();
 
   if (received->IsWorkerExitMessage()) {
     if (worker_exit != nullptr) {
@@ -855,8 +857,9 @@ void MessagePort::OnMessage(MessageProcessingMode mode) {
   size_t processing_limit;
   if (mode == MessageProcessingMode::kNormalOperation) {
     Mutex::ScopedLock lock(data_->mutex_);
-    processing_limit = std::max(data_->incoming_messages_.size(),
-                                static_cast<size_t>(1000));
+    processing_limit = std::max(
+        data_->ready_messages_.size() + data_->incoming_messages_.size(),
+        static_cast<size_t>(1000));
   } else {
     processing_limit = std::numeric_limits<size_t>::max();
   }
@@ -1034,7 +1037,7 @@ Maybe<bool> MessagePort::PostMessage(Environment* env,
   }
 
   std::string error;
-  Maybe<bool> res = data_->Dispatch(msg, &error);
+  Maybe<bool> res = data_->Dispatch(std::move(msg), &error);
   if (res.IsNothing())
     return res;
 
@@ -1052,7 +1055,7 @@ Maybe<bool> MessagePortData::Dispatch(
       *error = "MessagePortData is not entangled.";
     return Nothing<bool>();
   }
-  return group_->Dispatch(this, message, error);
+  return group_->Dispatch(this, std::move(message), error);
 }
 
 static Maybe<bool> ReadIterable(Environment* env,
@@ -1193,7 +1196,7 @@ void MessagePort::Start() {
   Debug(this, "Start receiving messages");
   receiving_messages_ = true;
   Mutex::ScopedLock lock(data_->mutex_);
-  if (!data_->incoming_messages_.empty())
+  if (!data_->ready_messages_.empty() || !data_->incoming_messages_.empty())
     TriggerAsync();
 }
 
@@ -1631,6 +1634,12 @@ Maybe<bool> SiblingGroup::Dispatch(
         }
         return Just(true);
       }
+    }
+    if (size() == 2) {
+      // The only destination. Moving the message avoids updating its reference
+      // count while the receiving thread may already use it.
+      port->AddToIncomingQueue(std::move(message));
+      break;
     }
     port->AddToIncomingQueue(message);
   }

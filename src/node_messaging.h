@@ -230,6 +230,10 @@ class MessagePortData : public TransferData {
   SET_SELF_SIZE(MessagePortData)
 
  private:
+  // Messages taken from incoming_messages_ that are not delivered yet, older
+  // than all in there. Only used by the thread that owns this object, and not
+  // protected by mutex_.
+  std::deque<std::shared_ptr<Message>> ready_messages_;
   // This mutex protects all fields below it, with the exception of
   // sibling_.
   mutable Mutex mutex_;
