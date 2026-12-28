@@ -53,6 +53,7 @@ function runBenchmark(binary, file, options) {
   const args = [
     ...options.nodeArgs,
     '--no-warnings',
+    // Required by binaries in which node:bench is still behind a flag.
     '--experimental-bench',
     '--bench',
     '--bench-reporter=json',

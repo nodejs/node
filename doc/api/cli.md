@@ -541,12 +541,9 @@ Starts the Node.js command-line benchmark runner. At least one explicit file or
 glob pattern is required:
 
 ```console
-node --experimental-bench --bench benchmark.mjs
-node --experimental-bench --bench 'benchmarks/**/*.js'
+node --bench benchmark.mjs
+node --bench 'benchmarks/**/*.js'
 ```
-
-The `--experimental-bench` flag is required to use this flag or any other
-`--bench-*` option.
 
 Quote glob patterns to prevent expansion by the shell. Matching files are
 sorted and executed serially. By default, each file runs in a separate child
@@ -1474,16 +1471,6 @@ changes:
 
 Enable experimental import support for `.node` addons.
 
-### `--experimental-bench`
-
-<!-- YAML
-added: v26.9.0
--->
-
-> Stability: 1 - Experimental
-
-Enable the experimental `node:bench` module and command-line benchmark runner.
-
 ### `--experimental-dtls`
 
 <!-- YAML
@@ -2384,6 +2371,19 @@ added: v0.8.0
 -->
 
 Silence deprecation warnings.
+
+### `--no-experimental-bench`
+
+<!-- YAML
+added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68672
+    description: The benchmark runner is unflagged but still experimental.
+-->
+
+Disable the experimental [`node:bench`][] module, `--bench`, and all other
+`--bench-*` options.
 
 ### `--no-experimental-detect-module`
 
@@ -4496,7 +4496,6 @@ one is included in the list below.
 * `--entry-url`
 * `--experimental-abortcontroller`
 * `--experimental-addon-modules`
-* `--experimental-bench`
 * `--experimental-detect-module`
 * `--experimental-dtls`
 * `--experimental-eventsource`
@@ -4549,6 +4548,7 @@ one is included in the list below.
 * `--network-family-autoselection-attempt-timeout`
 * `--no-addons`
 * `--no-deprecation`
+* `--no-experimental-bench`
 * `--no-experimental-ffi`
 * `--no-experimental-global-navigator`
 * `--no-experimental-import-text`
@@ -5201,6 +5201,7 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`inspector.open()`]: inspector.md#inspectoropenport-host-wait
 [`module.setSourceMapsSupport()`]: module.md#modulesetsourcemapssupportenabled-options
 [`net.getDefaultAutoSelectFamilyAttemptTimeout()`]: net.md#netgetdefaultautoselectfamilyattempttimeout
+[`node:bench`]: bench.md
 [`node:ffi`]: ffi.md
 [`node:formats/jsonc`]: formats.md#jsonc
 [`node:formats/toml`]: formats.md#toml

@@ -1,4 +1,4 @@
-// Flags: --expose-gc --experimental-bench --no-warnings
+// Flags: --expose-gc --no-warnings
 'use strict';
 
 const common = require('../common');
@@ -75,7 +75,7 @@ for (const gc of ['always', true, null]) {
       expected: 0 },
   ]) {
     const result = spawnNode([
-      '--expose-gc', '--trace-gc', '--no-warnings', '--experimental-bench',
+      '--expose-gc', '--trace-gc', '--no-warnings',
       '--bench', '--bench-isolation=none', '--bench-reporter=json',
       '--bench-reporter-destination=stderr', ...args, fixture,
     ], env);
@@ -86,7 +86,7 @@ for (const gc of ['always', true, null]) {
   // Without --expose-gc, benchmarks that request collection fail.
   {
     const result = spawnNode([
-      '--no-warnings', '--experimental-bench', '--bench',
+      '--no-warnings', '--bench',
       '--bench-isolation=none', '--bench-reporter=json',
       '--bench-reporter-destination=stdout', fixture,
     ], { BENCH_GC_OPTION: 'once' });
@@ -101,7 +101,7 @@ for (const gc of ['always', true, null]) {
   // With process isolation, --bench-gc exposes gc to the child process.
   {
     const result = spawnNode([
-      '--no-warnings', '--experimental-bench', '--bench', '--bench-gc=sample',
+      '--no-warnings', '--bench', '--bench-gc=sample',
       '--bench-reporter=json', '--bench-reporter-destination=stdout', fixture,
     ]);
     assert.strictEqual(result.status, 0, result.stderr);
@@ -118,7 +118,7 @@ for (const gc of ['always', true, null]) {
   // Invalid --bench-gc values are rejected at startup.
   {
     const result = spawnNode([
-      '--experimental-bench', '--bench', '--bench-gc=always', fixture,
+      '--bench', '--bench-gc=always', fixture,
     ]);
     assert.strictEqual(result.status, 9);
     assert.match(result.stderr, /invalid value for --bench-gc/);

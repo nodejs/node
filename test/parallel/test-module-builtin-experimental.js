@@ -5,8 +5,6 @@ const common = require('../common');
 const { spawnSyncAndAssert } = require('../common/child_process');
 
 const experimentalBuiltins = [
-  ['bench', '--experimental-bench', true],
-  ['bench/reporters', '--experimental-bench', true],
   ['dtls', '--experimental-dtls', common.hasDtls],
   ['formats/jsonc', '--experimental-jsonc', true],
   ['formats/toml', '--experimental-toml', common.hasTOML],
@@ -46,6 +44,15 @@ for (const [id, flag] of schemelessExperimentalBuiltins) {
   ], { status: 0 });
 }
 
+// node:bench is enabled by default and can be disabled with
+// --no-experimental-bench.
+for (const id of ['node:bench', 'node:bench/reporters']) {
+  spawnSyncAndAssert(process.execPath, [
+    '--no-experimental-bench',
+    '-e', `const m = require('node:module'); if (m.builtinModules.includes('${id}')) process.exit(1); try { require('${id}'); } catch (e) { if (e.code === 'ERR_UNKNOWN_BUILTIN_MODULE') process.exit(0); } process.exit(1);`,
+  ], { status: 0 });
+}
+
 // node:ffi is enabled by default in builds with FFI support and can be
 // disabled with --no-experimental-ffi.
 if (common.hasFFI) {
@@ -62,7 +69,13 @@ spawnSyncAndAssert(process.execPath, [
   '-e', `const m = require('node:module'); if (m.builtinModules.includes('node:vfs')) process.exit(1); try { require('node:vfs'); } catch (e) { if (e.code === 'ERR_UNKNOWN_BUILTIN_MODULE') process.exit(0); } process.exit(1);`,
 ], { status: 0 });
 
-const schemeOnlyBuiltins = ['node:test', 'node:sea', 'node:vfs'];
+const schemeOnlyBuiltins = [
+  'node:bench',
+  'node:bench/reporters',
+  'node:test',
+  'node:sea',
+  'node:vfs',
+];
 if (common.hasFFI) {
   schemeOnlyBuiltins.push('node:ffi');
 }

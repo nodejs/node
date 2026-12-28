@@ -215,7 +215,7 @@ class EnvironmentOptions : public Options {
   DEFINE_BOOL_FIELD(enable_source_maps) = false;
   DEFINE_BOOL_FIELD(hide_internal_stack_frames) = false;
   DEFINE_BOOL_FIELD(experimental_addon_modules) = true;
-  DEFINE_BOOL_FIELD(experimental_bench) = EXPERIMENTALS_DEFAULT_VALUE;
+  DEFINE_BOOL_FIELD(experimental_bench) = true;
   DEFINE_BOOL_FIELD(experimental_eventsource) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_fileapi) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_ffi) = HAVE_FFI;
@@ -334,8 +334,8 @@ class EnvironmentOptions : public Options {
   void CheckOptions(std::vector<std::string>* errors,
                     std::vector<std::string>* argv) override;
 
-  // `--bench` and the other benchmark runner options are gated behind
-  // `--experimental-bench`, but the gate and the options it guards can come
+  // `--bench` and the other benchmark runner options are unavailable with
+  // `--no-experimental-bench`, but the gate and the options it guards can come
   // from different option sources, each of which is parsed in its own
   // options_parser::Parse() pass. CheckOptions() runs at the end of every
   // pass, so this constraint cannot be validated there: the gate may still

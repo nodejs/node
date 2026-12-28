@@ -1,4 +1,4 @@
-// Flags: --experimental-bench --no-warnings
+// Flags: --no-warnings
 'use strict';
 
 require('../common');
@@ -8,7 +8,6 @@ const { spawnSync } = require('child_process');
 function runScript(script) {
   return spawnSync(process.execPath, [
     '--no-warnings',
-    '--experimental-bench',
     '-e',
     script,
   ]);
