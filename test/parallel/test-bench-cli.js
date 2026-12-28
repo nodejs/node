@@ -26,7 +26,7 @@ function spawnNode(args, options = undefined) {
 
 function spawnBench(args, options = undefined) {
   return spawnNode([
-    '--no-warnings', '--experimental-bench', '--bench', ...args,
+    '--no-warnings', '--bench', ...args,
   ], options);
 }
 
@@ -48,9 +48,9 @@ for (const option of [
   '--bench-samples=1',
   '--bench-warmup=0',
 ]) {
-  const result = spawnNode([option]);
+  const result = spawnNode(['--no-experimental-bench', option]);
   assert.notStrictEqual(result.status, 0);
-  assert.match(result.stderr, /--experimental-bench is required/);
+  assert.match(result.stderr, /--bench and related options require node:bench to be enabled/);
 }
 
 {
@@ -91,7 +91,6 @@ for (const { patterns, message } of [
 ]) {
   const result = spawnNode([
     '--no-warnings',
-    '--experimental-bench',
     '--require', fixtures.path('bench-runner/fake-ipc.cjs'),
     '--bench',
     ...patterns,
@@ -422,12 +421,8 @@ if (common.hasInspector) {
 }
 
 {
-  // --experimental-bench is passed on the command line rather than via the
-  // config file's "nodeOptions" section because builds configured with
-  // --without-node-options ignore that section entirely.
   const result = spawnNode([
     '--no-warnings',
-    '--experimental-bench',
     `--config-file=${fixtures.path('bench-runner/node.config.json')}`,
     fixtures.path('bench-runner/a.cjs'),
   ]);

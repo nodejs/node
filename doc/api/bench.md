@@ -4,6 +4,11 @@
 
 <!-- YAML
 added: v26.9.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68672
+    description: The module is no longer behind `--experimental-bench` but still
+                 experimental.
 -->
 
 > Stability: 1.0 - Early Development
@@ -12,8 +17,7 @@ added: v26.9.0
 
 The `node:bench` module supports defining and running JavaScript benchmarks in
 the current process, and running one benchmark file in a fresh child process.
-The module is only available when Node.js is started with the
-`--experimental-bench` flag and can only be imported with the `node:` scheme:
+To access it:
 
 ```mjs
 import { bench, suite } from 'node:bench';
@@ -22,6 +26,8 @@ import { bench, suite } from 'node:bench';
 ```cjs
 const { bench, suite } = require('node:bench');
 ```
+
+This module is only available under the `node:` scheme.
 
 ## Example benchmark
 
@@ -56,7 +62,7 @@ suite('URL', () => {
 Run the benchmark from the command line:
 
 ```console
-node --experimental-bench --bench benchmark.mjs
+node --bench benchmark.mjs
 ```
 
 Benchmarks are executed serially in declaration order. Declared benchmarks are
@@ -220,8 +226,8 @@ declarations and a second call to `run()` is an error.
 The `--bench` flag runs one or more explicit benchmark files or glob patterns:
 
 ```console
-node --experimental-bench --bench benchmark.mjs
-node --experimental-bench --bench --bench-reporter=json 'benchmarks/**/*.js'
+node --bench benchmark.mjs
+node --bench --bench-reporter=json 'benchmarks/**/*.js'
 ```
 
 Files are sorted and executed serially. The default

@@ -512,7 +512,7 @@ void EnvironmentOptions::CheckBenchOptions(
     std::vector<std::string>* errors) const {
   if (has_bench_options && !experimental_bench) {
     errors->push_back(
-        "--experimental-bench is required to use --bench or related options");
+        "--bench and related options require node:bench to be enabled");
   }
 }
 
@@ -805,7 +805,8 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
   AddOption("--experimental-bench",
             "experimental node:bench module and benchmark runner",
             BOOL_FIELD(experimental_bench),
-            kAllowedInEnvvar);
+            kAllowedInEnvvar,
+            true);
   AddOption("--experimental-abortcontroller", "", NoOp{}, kAllowedInEnvvar);
   AddOption("--experimental-eventsource",
             "experimental EventSource API",
@@ -2444,9 +2445,12 @@ void GetOptionsAsFlags(const FunctionCallbackInfo<Value>& args) {
     const auto& option_info = item.second;
     auto field = option_info.field;
 
+    // The benchmark runner options only have a meaning together with --bench.
+    // Without it, their default values must not leak into child processes, such
+    // as those of the test runner, where they would look explicitly set.
     if (option_info.namespace_id ==
             NamespaceEnumToString(OptionNamespaces::kBenchRunnerNamespace) &&
-        !opts->per_isolate->per_env->experimental_bench) {
+        !opts->per_isolate->per_env->bench_runner) {
       continue;
     }
 

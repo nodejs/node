@@ -1,4 +1,4 @@
-// Flags: --experimental-bench --no-warnings
+// Flags: --no-warnings
 'use strict';
 
 const common = require('../common');
@@ -392,7 +392,6 @@ function testOperatorsWithoutStreamModule() {
       .then((types) => console.log(types.includes('bench:complete')));
   `;
   spawnSyncAndAssert(process.execPath, [
-    '--experimental-bench',
     '--no-warnings',
     '-e',
     script,

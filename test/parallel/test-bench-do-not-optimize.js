@@ -1,4 +1,4 @@
-// Flags: --expose-gc --experimental-bench --no-warnings
+// Flags: --expose-gc --no-warnings
 'use strict';
 
 const common = require('../common');

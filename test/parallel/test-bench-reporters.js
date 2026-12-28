@@ -1,4 +1,4 @@
-// Flags: --experimental-bench --no-warnings
+// Flags: --no-warnings
 'use strict';
 
 const common = require('../common');
@@ -134,7 +134,7 @@ bench('json failed', { samples: 1 }, () => {
   assert.match(specHeader, /^cpu: .*\(available parallelism: \d+\)$/m);
   assert.match(specHeader, /^memory: [\d.]+ \w+ total, [\d.]+ \w+ free/m);
   assert.match(specHeader, /^load average: [\d.]+, [\d.]+, [\d.]+$/m);
-  assert.match(specHeader, /^exec argv: --experimental-bench --no-warnings$/m);
+  assert.match(specHeader, /^exec argv: --no-warnings$/m);
   assert.strictEqual(specOutput.slice(specHeaderEnd),
                      'benchmark | samples | mean rate | 95% CI | ' +
                      'median rate | warning\n' +

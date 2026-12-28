@@ -6,7 +6,7 @@ const { spawnSync } = require('child_process');
 const fixtures = require('../common/fixtures');
 
 const result = spawnSync(process.execPath, [
-  '--no-warnings', '--experimental-bench', '--bench',
+  '--no-warnings', '--bench',
   '--require', fixtures.path('bench-runner/delayed-ack.cjs'),
   '--bench-reporter=json',
   fixtures.path('bench-runner/acknowledged-records.mjs'),
