@@ -98,6 +98,33 @@ describe('Coverage with source maps', async () => {
     t.assert.strictEqual(spawned.code, 0);
   });
 
+  await it('should merge a source-mapped file loaded by several test files', async (t) => {
+    const report = generateReport([
+      '# ------------------------------------------------------------',
+      '# file        | line % | branch % | funcs % | uncovered lines',
+      '# ------------------------------------------------------------',
+      '# a.test.mjs  | 100.00 |   100.00 |  100.00 | ',
+      '# b.test.mjs  | 100.00 |   100.00 |  100.00 | ',
+      '# src         |        |          |         | ',
+      '#  lib.mts    | 100.00 |   100.00 |  100.00 | ',
+      '# ------------------------------------------------------------',
+      '# all files   | 100.00 |   100.00 |  100.00 | ',
+      '# ------------------------------------------------------------',
+    ]);
+
+    const spawned = await common.spawnPromisified(process.execPath, [
+      ...flags,
+      'a.test.mjs',
+      'b.test.mjs',
+    ], {
+      cwd: fixtures.path('test-runner', 'source-maps', 'shared'),
+    });
+
+    t.assert.strictEqual(spawned.stderr, '');
+    t.assert.ok(spawned.stdout.includes(report));
+    t.assert.strictEqual(spawned.code, 0);
+  });
+
   await it('properly accounts for line endings in source maps', async (t) => {
     const report = generateReport([
       '# ------------------------------------------------------------------',
