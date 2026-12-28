@@ -7,11 +7,14 @@ added: v26.9.0
 changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68672
+    description: The module is now a release candidate.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68672
     description: The module is no longer behind `--experimental-bench` but still
                  experimental.
 -->
 
-> Stability: 1.0 - Early Development
+> Stability: 1.2 - Release candidate
 
 <!-- source_link=lib/bench.js -->
 

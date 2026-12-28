@@ -535,7 +535,7 @@ Error: Access to this API has been restricted. Use --allow-worker to manage perm
 added: v26.9.0
 -->
 
-> Stability: 1 - Experimental
+> Stability: 1.2 - Release candidate
 
 Starts the Node.js command-line benchmark runner. At least one explicit file or
 glob pattern is required:
@@ -560,7 +560,7 @@ This flag cannot be combined with `--test`, `--watch`, `--watch-path`,
 added: v27.0.0-alpha.0.2.0
 -->
 
-> Stability: 1 - Experimental
+> Stability: 1.2 - Release candidate
 
 Overrides the garbage collection mode for every selected benchmark. When `mode`
 is `'once'`, a full garbage collection runs before the first measured sample.
@@ -579,7 +579,7 @@ when `mode` is `'once'` or `'sample'`. With `--bench-isolation=none`,
 added: v26.9.0
 -->
 
-> Stability: 1 - Experimental
+> Stability: 1.2 - Release candidate
 
 Configures benchmark file isolation. When `mode` is `'process'`, each matching
 file runs in a separate child process. This is the default. Files are still run
@@ -598,7 +598,7 @@ The supported modes are `'process'` and `'none'`.
 added: v26.9.0
 -->
 
-> Stability: 1 - Experimental
+> Stability: 1.2 - Release candidate
 
 Only runs benchmarks whose full hierarchical name matches the JavaScript
 regular expression `pattern`. Non-matching benchmarks are reported as skipped.
@@ -609,7 +609,7 @@ regular expression `pattern`. Non-matching benchmarks are reported as skipped.
 added: v26.9.0
 -->
 
-> Stability: 1 - Experimental
+> Stability: 1.2 - Release candidate
 
 Specifies the destination for the corresponding benchmark reporter. The value
 can be `stdout`, `stderr`, or a file path. A single reporter defaults to
@@ -621,7 +621,7 @@ can be `stdout`, `stderr`, or a file path. A single reporter defaults to
 added: v26.9.0
 -->
 
-> Stability: 1 - Experimental
+> Stability: 1.2 - Release candidate
 
 Specifies a benchmark reporter. The built-in reporters are `spec` and `json`.
 The `json` reporter emits newline-delimited JSON. A custom reporter can be
@@ -637,7 +637,7 @@ have a corresponding `--bench-reporter-destination`. The default reporter is
 added: v26.9.0
 -->
 
-> Stability: 1 - Experimental
+> Stability: 1.2 - Release candidate
 
 Overrides the maximum number of measured callback invocations for every
 selected benchmark. A benchmark may finish earlier by calling
@@ -649,7 +649,7 @@ selected benchmark. A benchmark may finish earlier by calling
 added: v26.9.0
 -->
 
-> Stability: 1 - Experimental
+> Stability: 1.2 - Release candidate
 
 Overrides the number of unreported warmup callback invocations for every
 selected benchmark. `count` must be an integer between `0` and `4294967295`.
@@ -2389,11 +2389,14 @@ added: v26.9.0
 changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68672
-    description: The benchmark runner is unflagged but still experimental.
+    description: The benchmark runner is unflagged and is now a release
+                 candidate.
 -->
 
-Disable the experimental [`node:bench`][] module, `--bench`, and all other
-`--bench-*` options.
+> Stability: 1.2 - Release candidate
+
+Disable the [`node:bench`][] module, `--bench`, and all other `--bench-*`
+options.
 
 ### `--no-experimental-detect-module`
 
