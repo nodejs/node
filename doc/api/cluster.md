@@ -234,6 +234,9 @@ added: v0.7.0
 -->
 
 * `address` {Object}
+  * `address` {string|null|undefined}
+  * `port` {number}
+  * `addressType` {number|string|null}
 
 Similar to the `cluster.on('listening')` event, but specific to this worker.
 
@@ -577,6 +580,7 @@ added: v0.9.12
 
 * `signal` {string} Name of the kill signal to send to the worker
   process. **Default:** `'SIGTERM'`
+* Returns: {undefined}
 
 This function will kill the worker. In the primary worker, it does this by
 disconnecting the `worker.process`, and once disconnected, killing with
@@ -596,7 +600,7 @@ it is [`kill()`][].
 added: v0.7.0
 -->
 
-* Type: {ChildProcess}
+* Type: {child\_process.ChildProcess|Process}
 
 All workers are created using [`child_process.fork()`][], the returned object
 from this function is stored as `.process`. In a worker, the global `process`
@@ -618,7 +622,7 @@ changes:
     description: The `callback` parameter is supported now.
 -->
 
-* `message` {Object}
+* `message` {Object|boolean|number|string|null}
 * `sendHandle` {Handle}
 * `options` {Object} The `options` argument, if present, is an object used to
   parameterize the sending of certain types of handles. `options` supports
@@ -626,7 +630,7 @@ changes:
   * `keepOpen` {boolean} A value that can be used when passing instances of
     `net.Socket`. When `true`, the socket is kept open in the sending process.
     **Default:** `false`.
-* `callback` {Function}
+* `callback` {(error: Error|null) => void}
 * Returns: {boolean}
 
 Send a message to a worker or primary, optionally with a handle.
@@ -735,6 +739,9 @@ added: v0.7.0
 
 * `worker` {cluster.Worker}
 * `address` {Object}
+  * `address` {string|null|undefined}
+  * `port` {number}
+  * `addressType` {number|string|null}
 
 After calling `listen()` from a worker, when the `'listening'` event is emitted
 on the server, a `'listening'` event will also be emitted on `cluster` in the
@@ -818,8 +825,9 @@ If accuracy is important, use `cluster.settings`.
 added: v0.7.7
 -->
 
-* `callback` {Function} Called when all workers are disconnected and handles are
+* `callback` {() => void} Called when all workers are disconnected and handles are
   closed.
+* Returns: {undefined}
 
 Calls `.disconnect()` on each worker in `cluster.workers`.
 
@@ -853,6 +861,8 @@ deprecated: v16.0.0
 
 > Stability: 0 - Deprecated
 
+* Type: {boolean}
+
 Deprecated alias for [`cluster.isPrimary`][].
 
 ## `cluster.isPrimary`
@@ -883,10 +893,13 @@ True if the process is not a primary (it is the negation of `cluster.isPrimary`)
 added: v0.11.2
 -->
 
-The scheduling policy, either `cluster.SCHED_RR` for round-robin or
-`cluster.SCHED_NONE` to leave it to the operating system. This is a
-global setting and effectively frozen once either the first worker is spawned,
-or [`.setupPrimary()`][] is called, whichever comes first.
+* Type: {integer|undefined}
+
+In the primary process, the scheduling policy is either `cluster.SCHED_RR`
+for round-robin or `cluster.SCHED_NONE` to leave scheduling to the operating
+system. The policy is fixed when the first worker is spawned or
+[`.setupPrimary()`][] is called, whichever comes first. In a worker,
+`cluster.schedulingPolicy` is `undefined`.
 
 `SCHED_RR` is the default on all operating systems except Windows.
 Windows will change to `SCHED_RR` once libuv is able to effectively
@@ -965,6 +978,9 @@ changes:
 
 > Stability: 0 - Deprecated
 
+* `settings` {Object}
+* Returns: {undefined}
+
 Deprecated alias for [`.setupPrimary()`][].
 
 ## `cluster.setupPrimary([settings])`
@@ -974,6 +990,7 @@ added: v16.0.0
 -->
 
 * `settings` {Object} See [`cluster.settings`][].
+* Returns: {undefined}
 
 `setupPrimary` is used to change the default 'fork' behavior. Once called,
 the settings will be present in `cluster.settings`.
@@ -1027,7 +1044,7 @@ This can only be called from the primary process.
 added: v0.7.0
 -->
 
-* Type: {Object}
+* Type: {cluster.Worker|undefined}
 
 A reference to the current worker object. Not available in the primary process.
 
@@ -1061,11 +1078,11 @@ if (cluster.isPrimary) {
 added: v0.7.0
 -->
 
-* Type: {Object}
+* Type: {Record\<string, cluster.Worker|undefined>|undefined}
 
 A hash that stores the active worker objects, keyed by `id` field. This makes it
-easy to loop through all the workers. It is only available in the primary
-process.
+easy to loop through all the workers. In a worker, `cluster.workers` is
+`undefined`.
 
 A worker is removed from `cluster.workers` after the worker has disconnected
 _and_ exited. The order between these two events cannot be determined in

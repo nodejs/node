@@ -268,14 +268,19 @@ output something like:
 hello from foo [123]
 ```
 
-## `util.debug(section)`
+<a id="utildebugsection"></a>
+
+## `util.debug(section[, callback])`
 
 <!-- YAML
 added: v14.9.0
 -->
 
-Alias for `util.debuglog`. Usage allows for readability of that doesn't imply
-logging when only using `util.debuglog().enabled`.
+* `section` {string}
+* `callback` {Function} Receives the optimized logging function on first use.
+* Returns: {Function} The logging function.
+
+Alias for [`util.debuglog()`][].
 
 ## `util.deprecate(fn, msg[, code[, options]])`
 
@@ -610,11 +615,11 @@ changes:
     description: The API is no longer experimental.
 -->
 
-* `actual` {Array|string} The first value to compare
+* `actual` {string\[]|string} The first value to compare
 
-* `expected` {Array|string} The second value to compare
+* `expected` {string\[]|string} The second value to compare
 
-* Returns: {Array} An array of difference entries. Each entry is an array with two elements:
+* Returns: {\[integer, string]\[]} Each difference entry contains two elements:
   * `0` {number} Operation code: `-1` for delete, `0` for no-op/unchanged, `1` for insert
   * `1` {string} The value associated with the operation
 
@@ -705,6 +710,8 @@ changes:
 -->
 
 * `format` {string} A `printf`-like format string.
+* `...args` {any} Values to format.
+* Returns: {string} The formatted string.
 
 The `util.format()` method returns a formatted string using the first argument
 as a `printf`-like format string which can contain zero or more format
@@ -731,7 +738,6 @@ corresponding argument. Supported specifiers are:
   the full object not including non-enumerable properties and proxies.
 * `%c`: `CSS`. This specifier is ignored and will skip any CSS passed in.
 * `%%`: single percent sign (`'%'`). This does not consume an argument.
-* Returns: {string} The formatted string
 
 If a specifier does not have a corresponding argument, it is not replaced:
 
@@ -772,7 +778,7 @@ util.format('%% %s');
 Some input values can have a significant performance overhead that can block the
 event loop. Use this function with care and never in a hot code path.
 
-## `util.formatWithOptions(inspectOptions, format[, ...args])`
+## `util.formatWithOptions(inspectOptions[, format[, ...args]])`
 
 <!-- YAML
 added: v10.0.0
@@ -780,6 +786,8 @@ added: v10.0.0
 
 * `inspectOptions` {Object}
 * `format` {string}
+* `...args` {any} Values to format.
+* Returns: {string}
 
 This function is identical to [`util.format()`][], except in that it takes
 an `inspectOptions` argument which specifies options that are passed along to
@@ -981,7 +989,7 @@ added:
   - v14.17.0
 -->
 
-* Returns: {Map}
+* Returns: {Map\<integer, \[string, string]>}
 
 Returns a Map of all system error codes available from the Node.js API.
 The mapping between error codes and error names is platform-dependent.
@@ -1026,6 +1034,7 @@ added:
 -->
 
 * `enable` {boolean}
+* Returns: {undefined}
 
 Enable or disable printing a stack trace on `SIGINT`. The API is only available on the main thread.
 
@@ -1043,6 +1052,7 @@ changes:
 
 * `constructor` {Function}
 * `superConstructor` {Function}
+* Returns: {undefined}
 
 Usage of `util.inherits()` is discouraged. Please use the ES6 `class` and
 `extends` keywords to get language level inheritance support. Also note
@@ -1221,7 +1231,7 @@ changes:
     properties are included in the formatted result. {WeakMap} and
     {WeakSet} entries are also included as well as user defined prototype
     properties (excluding method properties). **Default:** `false`.
-  * `depth` {number} Specifies the number of times to recurse while formatting
+  * `depth` {number|null} Specifies the number of times to recurse while formatting
     `object`. This is useful for inspecting large objects. To recurse up to
     the maximum call stack size pass `Infinity` or `null`.
     **Default:** `2`.
@@ -1828,6 +1838,8 @@ See [Custom inspection functions on Objects][] for more details.
 added: v6.4.0
 -->
 
+* Type: {Object}
+
 The `defaultOptions` value allows customization of the default options used by
 `util.inspect`. This is useful for functions like `console.log` or
 `util.format` which implicitly call into `util.inspect`. It shall be set to an
@@ -1935,6 +1947,7 @@ added:
 -->
 
 * `promise` {Promise} The promise to mark as handled
+* Returns: {undefined}
 
 Marks a promise as handled so that unhandled rejections are ignored and are not
 reported to the `'unhandledrejection'` event.
@@ -2188,12 +2201,13 @@ const myParams = new MIMEParams();
 ### `mimeParams.delete(name)`
 
 * `name` {string}
+* Returns: {undefined}
 
 Remove all name-value pairs whose name is `name`.
 
 ### `mimeParams.entries()`
 
-* Returns: {Iterator}
+* Returns: {Iterator<\[string, string]>}
 
 Returns an iterator over each of the name-value pairs in the parameters.
 Each item of the iterator is a JavaScript `Array`. The first item of the array
@@ -2217,7 +2231,7 @@ Returns `true` if there is at least one name-value pair whose name is `name`.
 
 ### `mimeParams.keys()`
 
-* Returns: {Iterator}
+* Returns: {Iterator\<string>}
 
 Returns an iterator over the names of each name-value pair.
 
@@ -2249,6 +2263,7 @@ for (const name of params.keys()) {
 
 * `name` {string}
 * `value` {string}
+* Returns: {undefined}
 
 Sets the value in the `MIMEParams` object associated with `name` to
 `value`. If there are any pre-existing name-value pairs whose names are `name`,
@@ -2276,13 +2291,13 @@ console.log(params.toString());
 
 ### `mimeParams.values()`
 
-* Returns: {Iterator}
+* Returns: {Iterator\<string>}
 
 Returns an iterator over the values of each name-value pair.
 
 ### `mimeParams[Symbol.iterator]()`
 
-* Returns: {Iterator}
+* Returns: {Iterator<\[string, string]>}
 
 Alias for [`mimeParams.entries()`][].
 
@@ -2351,9 +2366,10 @@ changes:
       times. If `true`, all values will be collected in an array. If
       `false`, values for the option are last-wins. **Default:** `false`.
     * `short` {string} A single character alias for the option.
-    * `default` {string | boolean | string\[] | boolean\[]} The value to assign to
-      the option if it does not appear in the arguments to be parsed. The value
-      must match the type specified by the `type` property. If `multiple` is
+    * `default` {string | boolean | string\[] | boolean\[] | undefined} The value
+      to assign to the option if it does not appear in the arguments to be
+      parsed. Setting `default` to `undefined` is equivalent to omitting it.
+      Otherwise, the value must match the `type` property. If `multiple` is
       `true`, it must be an array. No default value is applied when the option
       does appear in the arguments to be parsed, even if the provided value
       is falsy.
@@ -2545,11 +2561,8 @@ changes:
     description: This API is no longer experimental.
 -->
 
-* `content` {string}
-
-The raw contents of a `.env` file.
-
-* Returns: {Object}
+* `content` {string} The raw contents of a `.env` file.
+* Returns: {Record\<string, string>}
 
 Given an example `.env` file:
 
@@ -2839,6 +2852,7 @@ changes:
 * `options` {Object}
   * `validateStream` {boolean} When true, `stream` is checked to see if it can handle colors. **Default:** `true`.
   * `stream` {Stream} A stream that will be validated if it can be colored. **Default:** `process.stdout`.
+* Returns: {string}
 
 This function returns a formatted text considering the `format` passed
 for printing in a terminal. It is aware of the terminal's capabilities
@@ -2964,6 +2978,7 @@ added:
 -->
 
 * `string` {string}
+* Returns: {string}
 
 Returns the `string` after replacing any surrogate code points
 (or equivalently, any unpaired surrogate code units) with the
@@ -2980,6 +2995,8 @@ changes:
    pr-url: https://github.com/nodejs/node/pull/57510
    description: Marking the API stable.
 -->
+
+* Returns: {AbortController}
 
 Creates and returns an {AbortController} instance whose {AbortSignal} is marked
 as transferable and can be used with `structuredClone()` or `postMessage()`.
@@ -3032,7 +3049,7 @@ changes:
   If `resource` is garbage collected before the `signal` aborts, the promise remains pending,
   allowing Node.js to stop tracking it.
   This helps prevent memory leaks in long-running or non-cancelable operations.
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Listens to abort event on the provided `signal` and returns a promise that resolves when the `signal` is aborted.
 If `resource` is provided, it weakly references the operation's associated object,
@@ -3095,6 +3112,8 @@ changes:
     pr-url: https://github.com/nodejs/node/pull/34055
     description: Exposed as `require('util/types')`.
 -->
+
+* Type: {Object}
 
 `util.types` provides type checks for different kinds of built-in objects.
 Unlike `instanceof` or `Object.prototype.toString.call(value)`, these checks do
@@ -3959,6 +3978,7 @@ deprecated: v6.0.0
 
 * `target` {Object}
 * `source` {Object}
+* Returns: {Object}
 
 The `util._extend()` method was never intended to be used outside of internal
 Node.js modules. The community found and used it anyway.
@@ -4031,6 +4051,7 @@ npx codemod@latest @nodejs/util-is
 [`signal(7)`]: https://man7.org/linux/man-pages/man7/signal.7.html
 [`target` and `handler`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Proxy#terminology
 [`tty.hasColors()`]: tty.md#writestreamhascolorscount-env
+[`util.debuglog()`]: #utildebuglogsection-callback
 [`util.diff()`]: #utildiffactual-expected
 [`util.format()`]: #utilformatformat-args
 [`util.inspect()`]: #utilinspectobject-options

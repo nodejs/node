@@ -3,7 +3,13 @@ name: Coverage Linux (without intl)
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
+    paths: &build-paths
+      - doc/api/*.md
+      - doc/type-map.json
+      - tools/generate_builtin_api.py
+      - typings/overloads.json
+      - typings/public.d.ts
+      - typings/undici.d.ts
       - lib/**/*.js
       - Makefile
       - src/**/*.cc
@@ -17,17 +23,7 @@ on:
   push:
     branches:
       - main
-    paths:
-      - lib/**/*.js
-      - Makefile
-      - src/**/*.cc
-      - src/**/*.h
-      - test/**
-      - tools/gyp/**
-      - tools/test.py
-      - .github/workflows/coverage-linux-without-intl.yml
-      - codecov.yml
-      - .nycrc
+    paths: *build-paths
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}

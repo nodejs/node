@@ -183,7 +183,7 @@ The global `console` is a special `Console` whose output is sent to
 new Console({ stdout: process.stdout, stderr: process.stderr });
 ```
 
-### `console.assert(value[, ...message])`
+### `console.assert([value, ...message])`
 
 <!-- YAML
 added: v0.1.101
@@ -196,6 +196,7 @@ changes:
 
 * `value` {any} The value tested for being truthy.
 * `...message` {any} All arguments besides `value` are used as error message.
+* Returns: {undefined}
 
 `console.assert()` writes a message if `value` is [falsy][] or omitted. It only
 writes a message and does not otherwise affect execution. The output always
@@ -220,6 +221,8 @@ console.assert();
 added: v8.3.0
 -->
 
+* Returns: {undefined}
+
 When `stdout` is a TTY, calling `console.clear()` will attempt to clear the
 TTY. When `stdout` is not a TTY, this method does nothing.
 
@@ -236,6 +239,7 @@ added: v8.3.0
 -->
 
 * `label` {string} The display label for the counter. **Default:** `'default'`.
+* Returns: {undefined}
 
 Maintains an internal counter specific to `label` and outputs to `stdout` the
 number of times `console.count()` has been called with the given `label`.
@@ -269,6 +273,7 @@ added: v8.3.0
 -->
 
 * `label` {string} The display label for the counter. **Default:** `'default'`.
+* Returns: {undefined}
 
 Resets the internal counter specific to `label`.
 
@@ -284,7 +289,7 @@ undefined
 >
 ```
 
-### `console.debug(data[, ...args])`
+### `console.debug([data, ...args])`
 
 <!-- YAML
 added: v8.0.0
@@ -296,10 +301,11 @@ changes:
 
 * `data` {any}
 * `...args` {any}
+* Returns: {undefined}
 
 The `console.debug()` function is an alias for [`console.log()`][].
 
-### `console.dir(obj[, options])`
+### `console.dir([obj[, options]])`
 
 <!-- YAML
 added: v0.1.101
@@ -309,12 +315,13 @@ added: v0.1.101
 * `options` {Object}
   * `showHidden` {boolean} If `true` then the object's non-enumerable and symbol
     properties will be shown too. **Default:** `false`.
-  * `depth` {number} Tells [`util.inspect()`][] how many times to recurse while
+  * `depth` {number|null} Tells [`util.inspect()`][] how many times to recurse while
     formatting the object. This is useful for inspecting large complicated
     objects. To make it recurse indefinitely, pass `null`. **Default:** `2`.
   * `colors` {boolean} If `true`, then the output will be styled with ANSI color
     codes. Colors are customizable;
     see [customizing `util.inspect()` colors][]. **Default:** `false`.
+* Returns: {undefined}
 
 Uses [`util.inspect()`][] on `obj` and prints the resulting string to `stdout`.
 This function bypasses any custom `inspect()` function defined on `obj`.
@@ -330,6 +337,7 @@ changes:
 -->
 
 * `...data` {any}
+* Returns: {undefined}
 
 This method calls `console.log()` passing it the arguments received.
 This method does not produce any XML formatting.
@@ -342,6 +350,7 @@ added: v0.1.100
 
 * `data` {any}
 * `...args` {any}
+* Returns: {undefined}
 
 Prints to `stderr` with newline. Multiple arguments can be passed, with the
 first used as the primary message and all additional used as substitution
@@ -367,6 +376,7 @@ added: v8.5.0
 -->
 
 * `...label` {any}
+* Returns: {undefined}
 
 Increases indentation of subsequent lines by spaces for `groupIndentation`
 length.
@@ -380,6 +390,8 @@ additional indentation.
   added: v8.5.0
 -->
 
+* Returns: {undefined}
+
 An alias for [`console.group()`][].
 
 ### `console.groupEnd()`
@@ -387,6 +399,8 @@ An alias for [`console.group()`][].
 <!-- YAML
 added: v8.5.0
 -->
+
+* Returns: {undefined}
 
 Decreases indentation of subsequent lines by spaces for `groupIndentation`
 length.
@@ -399,6 +413,7 @@ added: v0.1.100
 
 * `data` {any}
 * `...args` {any}
+* Returns: {undefined}
 
 The `console.info()` function is an alias for [`console.log()`][].
 
@@ -410,6 +425,7 @@ added: v0.1.100
 
 * `data` {any}
 * `...args` {any}
+* Returns: {undefined}
 
 Prints to `stdout` with newline. Multiple arguments can be passed, with the
 first used as the primary message and all additional used as substitution
@@ -426,7 +442,7 @@ console.log('count:', count);
 
 See [`util.format()`][] for more information.
 
-### `console.table(tabularData[, properties])`
+### `console.table([tabularData[, properties]])`
 
 <!-- YAML
 added: v10.0.0
@@ -434,6 +450,7 @@ added: v10.0.0
 
 * `tabularData` {any}
 * `properties` {string\[]} Alternate properties for constructing the table.
+* Returns: {undefined}
 
 Try to construct a table with the columns of the properties of `tabularData`
 (or use `properties`) and rows of `tabularData` and log it. Falls back to just
@@ -471,6 +488,7 @@ added: v0.1.104
 -->
 
 * `label` {string} **Default:** `'default'`
+* Returns: {undefined}
 
 Starts a timer that can be used to compute the duration of an operation. Timers
 are identified by a unique `label`. Use the same `label` when calling
@@ -493,6 +511,7 @@ changes:
 -->
 
 * `label` {string} **Default:** `'default'`
+* Returns: {undefined}
 
 Stops a timer that was previously started by calling [`console.time()`][] and
 prints the result to `stdout`:
@@ -512,6 +531,7 @@ added: v10.7.0
 
 * `label` {string} **Default:** `'default'`
 * `...data` {any}
+* Returns: {undefined}
 
 For a timer that was previously started by calling [`console.time()`][], prints
 the elapsed time and other `data` arguments to `stdout`:
@@ -533,6 +553,7 @@ added: v0.1.104
 
 * `message` {any}
 * `...args` {any}
+* Returns: {undefined}
 
 Prints to `stderr` the string `'Trace: '`, followed by the [`util.format()`][]
 formatted message and stack trace to the current position in the code.
@@ -561,6 +582,7 @@ added: v0.1.100
 
 * `data` {any}
 * `...args` {any}
+* Returns: {undefined}
 
 The `console.warn()` function is an alias for [`console.error()`][].
 
@@ -577,6 +599,7 @@ added: v8.0.0
 -->
 
 * `label` {string}
+* Returns: {undefined}
 
 This method does not display anything unless used in the inspector. The
 `console.profile()` method starts a JavaScript CPU profile with an optional
@@ -597,6 +620,7 @@ added: v8.0.0
 -->
 
 * `label` {string}
+* Returns: {undefined}
 
 This method does not display anything unless used in the inspector. Stops the
 current JavaScript CPU profiling session if one has been started and prints
@@ -613,6 +637,7 @@ added: v8.0.0
 -->
 
 * `label` {string}
+* Returns: {undefined}
 
 This method does not display anything unless used in the inspector. The
 `console.timeStamp()` method adds an event with the label `'label'` to the

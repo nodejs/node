@@ -2079,7 +2079,7 @@ changes:
 * `fn` {Function|AsyncFunction} The suite function declaring nested tests and
   suites. The first argument to this function is a [`SuiteContext`][] object.
   **Default:** A no-op function.
-* Returns: {Promise} Immediately fulfilled with `undefined`.
+* Returns: {Promise\<undefined>} Fulfills immediately.
 
 The `suite()` function is imported from the `node:test` module.
 
@@ -2090,6 +2090,8 @@ added:
   - v22.0.0
   - v20.13.0
 -->
+
+* Returns: {Promise\<undefined>}
 
 Shorthand for skipping a suite. This is the same as
 [`suite([name], { skip: true }[, fn])`][suite options].
@@ -2102,6 +2104,8 @@ added:
   - v20.13.0
 -->
 
+* Returns: {Promise\<undefined>}
+
 Shorthand for marking a suite as `TODO`. This is the same as
 [`suite([name], { todo: true }[, fn])`][suite options].
 
@@ -2112,6 +2116,8 @@ added:
   - v22.0.0
   - v20.13.0
 -->
+
+* Returns: {Promise\<undefined>}
 
 Shorthand for marking a suite as `only`. This is the same as
 [`suite([name], { only: true }[, fn])`][suite options].
@@ -2202,8 +2208,8 @@ changes:
   to this function is a [`TestContext`][] object. If the test uses callbacks,
   the callback function is passed as the second argument. **Default:** A no-op
   function.
-* Returns: {Promise} Fulfilled with `undefined` once
-  the test completes, or immediately if the test runs within a suite.
+* Returns: {Promise\<undefined>} Fulfills once the test completes, or
+  immediately if the test runs within a suite.
 
 The `test()` function is the value imported from the `test` module. Each
 invocation of this function results in reporting the test to the {TestsStream}.
@@ -2239,20 +2245,28 @@ thus prevent the scheduled cancellation.
 
 ## `test.skip([name][, options][, fn])`
 
+* Returns: {Promise\<undefined>}
+
 Shorthand for skipping a test,
 same as [`test([name], { skip: true }[, fn])`][it options].
 
 ## `test.todo([name][, options][, fn])`
+
+* Returns: {Promise\<undefined>}
 
 Shorthand for marking a test as `TODO`,
 same as [`test([name], { todo: true }[, fn])`][it options].
 
 ## `test.only([name][, options][, fn])`
 
+* Returns: {Promise\<undefined>}
+
 Shorthand for marking a test as `only`,
 same as [`test([name], { only: true }[, fn])`][it options].
 
 ## `describe([name][, options][, fn])`
+
+* Returns: {Promise\<undefined>}
 
 Alias for [`suite()`][].
 
@@ -2260,10 +2274,14 @@ The `describe()` function is imported from the `node:test` module.
 
 ## `describe.skip([name][, options][, fn])`
 
+* Returns: {Promise\<undefined>}
+
 Shorthand for skipping a suite. This is the same as
 [`describe([name], { skip: true }[, fn])`][describe options].
 
 ## `describe.todo([name][, options][, fn])`
+
+* Returns: {Promise\<undefined>}
 
 Shorthand for marking a suite as `TODO`. This is the same as
 [`describe([name], { todo: true }[, fn])`][describe options].
@@ -2275,6 +2293,8 @@ added:
   - v19.8.0
   - v18.15.0
 -->
+
+* Returns: {Promise\<undefined>}
 
 Shorthand for marking a suite as `only`. This is the same as
 [`describe([name], { only: true }[, fn])`][describe options].
@@ -2293,16 +2313,22 @@ changes:
     description: Calling `it()` is now equivalent to calling `test()`.
 -->
 
+* Returns: {Promise\<undefined>}
+
 Alias for [`test()`][].
 
 The `it()` function is imported from the `node:test` module.
 
 ## `it.skip([name][, options][, fn])`
 
+* Returns: {Promise\<undefined>}
+
 Shorthand for skipping a test,
 same as [`it([name], { skip: true }[, fn])`][it options].
 
 ## `it.todo([name][, options][, fn])`
+
+* Returns: {Promise\<undefined>}
 
 Shorthand for marking a test as `TODO`,
 same as [`it([name], { todo: true }[, fn])`][it options].
@@ -2314,6 +2340,8 @@ added:
   - v19.8.0
   - v18.15.0
 -->
+
+* Returns: {Promise\<undefined>}
 
 Shorthand for marking a test as `only`,
 same as [`it([name], { only: true }[, fn])`][it options].
@@ -2336,6 +2364,7 @@ added:
   * `timeout` {number} A number of milliseconds the hook will fail after.
     If unspecified, subtests inherit this value from their parent.
     **Default:** `Infinity`.
+* Returns: {undefined}
 
 This function creates a hook that runs before executing a suite.
 
@@ -2366,6 +2395,7 @@ added:
   * `timeout` {number} A number of milliseconds the hook will fail after.
     If unspecified, subtests inherit this value from their parent.
     **Default:** `Infinity`.
+* Returns: {undefined}
 
 This function creates a hook that runs after executing a suite.
 
@@ -2399,6 +2429,7 @@ added:
   * `timeout` {number} A number of milliseconds the hook will fail after.
     If unspecified, subtests inherit this value from their parent.
     **Default:** `Infinity`.
+* Returns: {undefined}
 
 This function creates a hook that runs before each test in the current suite.
 
@@ -2429,6 +2460,7 @@ added:
   * `timeout` {number} A number of milliseconds the hook will fail after.
     If unspecified, subtests inherit this value from their parent.
     **Default:** `Infinity`.
+* Returns: {undefined}
 
 This function creates a hook that runs after each test in the current suite.
 The `afterEach()` hook is run even if the test fails.
@@ -2450,6 +2482,8 @@ added:
   - v22.14.0
 -->
 
+* Type: {Object}
+
 An object whose methods are used to configure available assertions on the
 `TestContext` objects in the current process. The methods from `node:assert`
 and snapshot testing functions are available by default.
@@ -2466,6 +2500,10 @@ added:
   - v22.14.0
 -->
 
+* `name` {string}
+* `fn` {Function}
+* Returns: {undefined}
+
 Defines a new assertion function with the provided name and function. If an
 assertion already exists with the same name, it is overwritten.
 
@@ -2474,6 +2512,8 @@ assertion already exists with the same name, it is overwritten.
 <!-- YAML
 added: v22.3.0
 -->
+
+* Type: {Object}
 
 An object whose methods are used to configure default snapshot settings in the
 current process. It is possible to apply the same configuration to all files by
@@ -2488,6 +2528,7 @@ added: v22.3.0
 
 * `serializers` {Array} An array of synchronous functions used as the default
   serializers for snapshot tests.
+* Returns: {undefined}
 
 This function is used to customize the default serialization mechanism used by
 the test runner. By default, the test runner performs serialization by calling
@@ -2501,10 +2542,12 @@ more robust serialization mechanism is required, this function should be used.
 added: v22.3.0
 -->
 
-* `fn` {Function} A function used to compute the location of the snapshot file.
+* `fn` {(testFile: string|undefined) => string} A function used to compute the
+  location of the snapshot file.
   The function receives the path of the test file as its only argument. If the
   test is not associated with a file (for example in the REPL), the input is
   undefined. `fn()` must return a string specifying the location of the snapshot file.
+* Returns: {undefined}
 
 This function is used to customize the location of the snapshot file used for
 snapshot testing. By default, the snapshot filename is the same as the entry
@@ -2569,6 +2612,7 @@ added:
 
 * `implementation` {Function|AsyncFunction} The function to be used as the
   mock's new implementation.
+* Returns: {undefined}
 
 This function is used to change the behavior of an existing mock.
 
@@ -2611,6 +2655,7 @@ added:
 * `onCall` {integer} The invocation number that will use `implementation`. If
   the specified invocation has already occurred then an exception is thrown.
   **Default:** The number of the next invocation.
+* Returns: {undefined}
 
 This function is used to change the behavior of an existing mock for a single
 invocation. Once invocation `onCall` has occurred, the mock will revert to
@@ -2653,6 +2698,7 @@ added:
 -->
 
 * `reason` {any} The value the returned promise rejects with.
+* Returns: {undefined}
 
 Changes the mock's implementation to a function that returns a promise rejected
 with `reason`. This is shorthand for
@@ -2676,6 +2722,7 @@ added:
 -->
 
 * `value` {any} The value the returned promise resolves with.
+* Returns: {undefined}
 
 Changes the mock's implementation to a function that returns a promise resolved
 with `value`. This is shorthand for
@@ -2699,6 +2746,7 @@ added:
 -->
 
 * `value` {any} The value returned by the mock.
+* Returns: {undefined}
 
 Changes the mock's implementation to a function that returns `value`. This is
 shorthand for `ctx.mockImplementation(() => value)`.
@@ -2722,6 +2770,7 @@ added:
 -->
 
 * `value` {any} The value thrown by the mock.
+* Returns: {undefined}
 
 Changes the mock's implementation to a function that throws `value`. This is
 shorthand for `ctx.mockImplementation(() => { throw value; })`.
@@ -2743,6 +2792,8 @@ added:
   - v18.13.0
 -->
 
+* Returns: {undefined}
+
 Resets the call history of the mock function.
 
 ### `ctx.restore()`
@@ -2752,6 +2803,8 @@ added:
   - v19.1.0
   - v18.13.0
 -->
+
+* Returns: {undefined}
 
 Resets the implementation of the mock function to its original behavior. The
 mock can still be used after calling this function.
@@ -2776,6 +2829,8 @@ added:
   - v22.3.0
   - v20.18.0
 -->
+
+* Returns: {undefined}
 
 Resets the implementation of the mock module.
 
@@ -2813,6 +2868,7 @@ This function is more efficient than checking `ctx.accesses.length` because
 ### `ctx.mockImplementation(value)`
 
 * `value` {any} The new value to be set as the mocked property value.
+* Returns: {undefined}
 
 This function is used to change the value returned by the mocked property getter.
 
@@ -2823,6 +2879,7 @@ This function is used to change the value returned by the mocked property getter
 * `onAccess` {integer} The invocation number that will use `value`. If
   the specified invocation has already occurred then an exception is thrown.
   **Default:** The number of the next invocation.
+* Returns: {undefined}
 
 This function is used to change the behavior of an existing mock for a single
 invocation. Once invocation `onAccess` has occurred, the mock will revert to
@@ -2855,9 +2912,13 @@ lead to unexpected behavior if you intend the "once" value to only be used for a
 
 ### `ctx.resetAccesses()`
 
+* Returns: {undefined}
+
 Resets the access history of the mocked property.
 
 ### `ctx.restore()`
+
+* Returns: {undefined}
 
 Resets the implementation of the mock property to its original behavior. The
 mock can still be used after calling this function.
@@ -2935,6 +2996,12 @@ added:
   - v19.3.0
   - v18.13.0
 -->
+
+* `object` {Object} The object whose accessor is being mocked.
+* `methodName` {string|symbol} The name of the accessor.
+* `implementation` {Function} An optional replacement for the accessor.
+* `options` {Object} Options passed to [`MockTracker.method`][].
+* Returns: {Proxy}
 
 This function is syntax sugar for [`MockTracker.method`][] with `options.getter`
 set to `true`.
@@ -3133,6 +3200,8 @@ added:
   - v18.13.0
 -->
 
+* Returns: {undefined}
+
 This function restores the default behavior of all mocks that were previously
 created by this `MockTracker` and disassociates the mocks from the
 `MockTracker` instance. Once disassociated, the mocks can still be used, but the
@@ -3151,6 +3220,8 @@ added:
   - v18.13.0
 -->
 
+* Returns: {undefined}
+
 This function restores the default behavior of all mocks that were previously
 created by this `MockTracker`. Unlike `mock.reset()`, `mock.restoreAll()` does
 not disassociate the mocks from the `MockTracker` instance.
@@ -3163,8 +3234,26 @@ added:
   - v18.13.0
 -->
 
+* `object` {Object} The object whose accessor is being mocked.
+* `methodName` {string|symbol} The name of the accessor.
+* `implementation` {Function} An optional replacement for the accessor.
+* `options` {Object} Options passed to [`MockTracker.method`][].
+* Returns: {Proxy}
+
 This function is syntax sugar for [`MockTracker.method`][] with `options.setter`
 set to `true`.
+
+### `mock.timers`
+
+<!-- YAML
+added:
+  - v20.4.0
+  - v18.19.0
+-->
+
+* Type: {MockTimers}
+
+The [`MockTimers`][] instance for this tracker.
 
 ## Class: `MockTimers`
 
@@ -3183,9 +3272,6 @@ control the behavior of timers, such as `setInterval` and `setTimeout`,
 without actually waiting for the specified time intervals.
 
 MockTimers is also able to mock the `Date` object.
-
-The [`MockTracker`][] provides a top-level `timers` export
-which is a `MockTimers` instance.
 
 ### `timers.enable([enableOptions])`
 
@@ -3215,6 +3301,7 @@ Enables timer mocking for the specified timers.
   * `now` {number | Date} An optional number or Date object representing the
     initial time (in milliseconds) to use as the value
     for `Date.now()`. **Default:** `0`.
+* Returns: {undefined}
 
 **Note:** When you enable mocking for a specific timer, its associated
 clear function will also be implicitly mocked.
@@ -3280,6 +3367,8 @@ added:
   - v18.19.0
 -->
 
+* Returns: {undefined}
+
 This function restores the default behavior of all mocks that were previously
 created by this  `MockTimers` instance and disassociates the mocks
 from the  `MockTracker` instance.
@@ -3299,6 +3388,8 @@ mock.timers.reset();
 
 ### `timers[Symbol.dispose]()`
 
+* Returns: {undefined}
+
 Calls `timers.reset()`.
 
 ### `timers.tick([milliseconds])`
@@ -3313,6 +3404,7 @@ Advances time for all mocked timers.
 
 * `milliseconds` {number} The amount of time, in milliseconds,
   to advance the timers. **Default:** `1`.
+* Returns: {undefined}
 
 **Note:** This diverges from how `setTimeout` in Node.js behaves and accepts
 only positive numbers. In Node.js, `setTimeout` with negative numbers is
@@ -3626,6 +3718,8 @@ added:
   - v18.19.0
 -->
 
+* Returns: {undefined}
+
 Triggers all pending mocked timers immediately. If the `Date` object is also
 mocked, it will also advance the `Date` object to the furthest timer's time.
 
@@ -3690,6 +3784,9 @@ added:
   - v21.2.0
   - v20.11.0
 -->
+
+* `milliseconds` {number}
+* Returns: {undefined}
 
 Sets the current Unix timestamp that will be used as reference for any mocked
 `Date` objects.
@@ -4654,6 +4751,7 @@ added:
   * `timeout` {number} A number of milliseconds the hook will fail after.
     If unspecified, subtests inherit this value from their parent.
     **Default:** `Infinity`.
+* Returns: {undefined}
 
 This function registers a hook that runs before any subtests of the current
 test.
@@ -4676,6 +4774,7 @@ added:
   * `timeout` {number} A number of milliseconds the hook will fail after.
     If unspecified, subtests inherit this value from their parent.
     **Default:** `Infinity`.
+* Returns: {undefined}
 
 This function registers a hook that runs before each subtest of the current
 test.
@@ -4710,6 +4809,7 @@ added:
   * `timeout` {number} A number of milliseconds the hook will fail after.
     If unspecified, subtests inherit this value from their parent.
     **Default:** `Infinity`.
+* Returns: {undefined}
 
 This function registers a hook that runs after the current test finishes.
 
@@ -4738,6 +4838,7 @@ added:
   * `timeout` {number} A number of milliseconds the hook will fail after.
     If unspecified, subtests inherit this value from their parent.
     **Default:** `Infinity`.
+* Returns: {undefined}
 
 This function registers a hook that runs after each subtest of the current
 test.
@@ -4762,6 +4863,8 @@ added:
   - v20.15.0
 -->
 
+* Type: {Object}
+
 An object containing assertion methods bound to `context`. The top-level
 functions from the `node:assert` module are exposed here for the purpose of
 creating test plans.
@@ -4784,6 +4887,7 @@ added:
 * `fn` {Function} A mock function created by the test runner's mocking API.
 * `times` {integer} The expected number of calls.
 * `message` {string} Optional error message.
+* Returns: {undefined}
 
 Asserts that the mock function `fn` has been called exactly `times` times.
 
@@ -4806,6 +4910,7 @@ added:
 
 * `fn` {Function} A mock function created by the test runner's mocking API.
 * `message` {string} Optional error message.
+* Returns: {undefined}
 
 Asserts that the mock function `fn` has been called at least once.
 
@@ -4838,6 +4943,7 @@ added:
     to the next serializer. Once all serializers have run, the resulting value
     is coerced to a string. **Default:** If no serializers are provided, the
     test runner's default serializers are used.
+* Returns: {undefined}
 
 This function serializes `value` and writes it to the file specified by `path`.
 
@@ -4866,6 +4972,7 @@ added:
 
 * `fn` {Function} A mock function created by the test runner's mocking API.
 * `...args` {any} The expected arguments.
+* Returns: {undefined}
 
 Asserts that the most recent call to the mock function `fn` received arguments
 deeply and strictly equal to `args`, using the same comparison as
@@ -4891,6 +4998,7 @@ added:
 * `fn` {Function} A mock function created by the test runner's mocking API.
 * `n` {integer} The 1-based index of the call to check.
 * `...args` {any} The expected arguments.
+* Returns: {undefined}
 
 Asserts that the `n`th call to the mock function `fn` received arguments
 deeply and strictly equal to `args`, using the same comparison as
@@ -4924,6 +5032,7 @@ added: v22.3.0
     to the next serializer. Once all serializers have run, the resulting value
     is coerced to a string. **Default:** If no serializers are provided, the
     test runner's default serializers are used.
+* Returns: {undefined}
 
 This function implements assertions for snapshot testing.
 
@@ -4948,6 +5057,7 @@ added:
 -->
 
 * `message` {string} Message to be reported.
+* Returns: {undefined}
 
 This function is used to write diagnostics to the output. Any diagnostic
 information is included at the end of the test's results. This function does
@@ -4971,6 +5081,7 @@ added:
 * `data` {any} Optional structured payload attached to the message. The test
   runner passes it through untouched. When tests run with process isolation,
   this value must be compatible with the [HTML structured clone algorithm][].
+* Returns: {undefined}
 
 This function is used to write a log message to the output. Unlike
 [`context.diagnostic`][], the resulting [`'test:log'`][] event is emitted
@@ -4992,6 +5103,8 @@ added:
   - v20.16.0
 -->
 
+* Type: {string|undefined}
+
 The absolute path of the test file that created the current test. If a test file
 imports additional modules that generate tests, the imported tests will return
 the path of the root test file.
@@ -5004,7 +5117,22 @@ added:
   - v20.16.0
 -->
 
+* Type: {string}
+
 The name of the test and each of its ancestors, separated by `>`.
+
+### `context.mock`
+
+<!-- YAML
+added:
+  - v19.1.0
+  - v18.13.0
+-->
+
+* Type: {MockTracker}
+
+The [`MockTracker`][] for this test. The test runner restores its mocks
+when the test finishes.
 
 ### `context.name`
 
@@ -5013,6 +5141,8 @@ added:
   - v18.8.0
   - v16.18.0
 -->
+
+* Type: {string}
 
 The name of the test.
 
@@ -5135,6 +5265,7 @@ changes:
       before timing out while waiting for expected assertions and subtests to be matched.
       If the timeout is reached, the test will fail.
       **Default:** `false`.
+* Returns: {undefined}
 
 This function is used to set the number of assertions and subtests that are expected to run
 within the test. If the number of assertions and subtests that run does not match the
@@ -5202,6 +5333,7 @@ added:
 -->
 
 * `shouldRunOnlyTests` {boolean} Whether or not to run `only` tests.
+* Returns: {undefined}
 
 If `shouldRunOnlyTests` is truthy, the test context will only run tests that
 have the `only` option set. Otherwise, all tests are run. If Node.js was not
@@ -5246,6 +5378,7 @@ added:
 -->
 
 * `message` {string} Optional skip message.
+* Returns: {undefined}
 
 This function causes the test's output to indicate the test as skipped. If
 `message` is provided, it is included in the output. Calling `skip()` does
@@ -5268,6 +5401,7 @@ added:
 -->
 
 * `message` {string} Optional `TODO` message.
+* Returns: {undefined}
 
 This function adds a `TODO` directive to the test's output. If `message` is
 provided, it is included in the output. Calling `todo()` does not terminate
@@ -5349,7 +5483,7 @@ changes:
   to this function is a [`TestContext`][] object. If the test uses callbacks,
   the callback function is passed as the second argument. **Default:** A no-op
   function.
-* Returns: {Promise} Fulfilled with `undefined` once the test completes.
+* Returns: {Promise\<undefined>} Fulfills once the test completes.
 
 This function is used to create subtests under the current test. This function
 behaves in the same fashion as the top level [`test()`][] function.
@@ -5384,7 +5518,7 @@ added:
     invocation of `condition` before trying again. **Default:** `50`.
   * `timeout` {number} The poll timeout in milliseconds. If `condition` has not
     succeeded by the time this elapses, an error occurs. **Default:** `1000`.
-* Returns: {Promise} Fulfilled with the value returned by `condition`.
+* Returns: {Promise\<any>} Fulfills with the value returned by `condition`.
 
 This method polls a `condition` function until that function either returns
 successfully or the operation times out.
@@ -5407,6 +5541,8 @@ exposed as part of the API.
 added: v22.6.0
 -->
 
+* Type: {string|undefined}
+
 The absolute path of the test file that created the current suite. If a test
 file imports additional modules that generate suites, the imported suites will
 return the path of the root test file.
@@ -5419,6 +5555,8 @@ added:
   - v20.16.0
 -->
 
+* Type: {string}
+
 The name of the suite and each of its ancestors, separated by `>`.
 
 ### `context.name`
@@ -5428,6 +5566,8 @@ added:
   - v18.8.0
   - v16.18.0
 -->
+
+* Type: {string}
 
 The name of the suite.
 
@@ -5504,6 +5644,7 @@ added:
 -->
 
 * `message` {string} A diagnostic message to output.
+* Returns: {undefined}
 
 Output a diagnostic message. This is typically used for logging information
 about the current suite or its tests.
@@ -5525,6 +5666,7 @@ added:
 * `message` {string} Message to be reported.
 * `data` {any} Optional structured payload attached to the message. The test
   runner passes it through untouched.
+* Returns: {undefined}
 
 Write a log message to the output. The resulting [`'test:log'`][] event is
 emitted immediately, in the order that the tests execute.

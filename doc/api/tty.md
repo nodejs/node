@@ -44,11 +44,29 @@ Represents the readable side of a TTY. In normal circumstances
 [`process.stdin`][] will be the only `tty.ReadStream` instance in a Node.js
 process and there should be no reason to create additional instances.
 
+### `new tty.ReadStream(fd[, options])`
+
+<!-- YAML
+added: v0.5.8
+changes:
+  - version: v0.9.4
+    description: The `options` argument is supported.
+-->
+
+* `fd` {number} A file descriptor associated with a TTY.
+* `options` {Object} Options passed to parent `net.Socket`,
+  see `options` of [`net.Socket` constructor][].
+* Returns: {tty.ReadStream}
+
+Creates a `ReadStream` for `fd` associated with a TTY.
+
 ### `readStream.isRaw`
 
 <!-- YAML
 added: v0.7.7
 -->
+
+* Type: {boolean}
 
 A `boolean` that is `true` if the TTY is currently configured to operate as a
 raw device.
@@ -62,6 +80,8 @@ operating in raw mode. Its value will change with subsequent calls to
 <!-- YAML
 added: v0.5.8
 -->
+
+* Type: {boolean}
 
 A `boolean` that is always `true` for `tty.ReadStream` instances.
 
@@ -130,22 +150,6 @@ Represents the writable side of a TTY. In normal circumstances,
 `tty.WriteStream` instances created for a Node.js process and there
 should be no reason to create additional instances.
 
-### `new tty.ReadStream(fd[, options])`
-
-<!-- YAML
-added: v0.5.8
-changes:
-  - version: v0.9.4
-    description: The `options` argument is supported.
--->
-
-* `fd` {number} A file descriptor associated with a TTY.
-* `options` {Object} Options passed to parent `net.Socket`,
-  see `options` of [`net.Socket` constructor][].
-* Returns: {tty.ReadStream}
-
-Creates a `ReadStream` for `fd` associated with a TTY.
-
 ### `new tty.WriteStream(fd)`
 
 <!-- YAML
@@ -188,7 +192,7 @@ changes:
   * `-1`: to the left from cursor
   * `1`: to the right from cursor
   * `0`: the entire line
-* `callback` {Function} Invoked once the operation completes.
+* `callback` {(err?: Error|null) => void} Invoked once the operation completes.
 * Returns: {boolean} `false` if the stream wishes for the calling code to wait
   for the `'drain'` event to be emitted before continuing to write additional
   data; otherwise `true`.
@@ -206,7 +210,7 @@ changes:
     description: The stream's write() callback and return value are exposed.
 -->
 
-* `callback` {Function} Invoked once the operation completes.
+* `callback` {(err?: Error|null) => void} Invoked once the operation completes.
 * Returns: {boolean} `false` if the stream wishes for the calling code to wait
   for the `'drain'` event to be emitted before continuing to write additional
   data; otherwise `true`.
@@ -219,6 +223,8 @@ cursor down.
 <!-- YAML
 added: v0.7.7
 -->
+
+* Type: {number}
 
 A `number` specifying the number of columns the TTY currently has. This property
 is updated whenever the `'resize'` event is emitted.
@@ -235,7 +241,7 @@ changes:
 
 * `x` {number}
 * `y` {number}
-* `callback` {Function} Invoked once the operation completes.
+* `callback` {(err?: Error|null) => void} Invoked once the operation completes.
 * Returns: {boolean} `false` if the stream wishes for the calling code to wait
   for the `'drain'` event to be emitted before continuing to write additional
   data; otherwise `true`.
@@ -284,7 +290,7 @@ Disabling color support is also possible by using the `NO_COLOR` and
 added: v0.7.7
 -->
 
-* Returns: {number\[]}
+* Returns: {\[integer, integer]}
 
 `writeStream.getWindowSize()` returns the size of the TTY
 corresponding to this `WriteStream`. The array is of the type
@@ -329,6 +335,8 @@ process.stdout.hasColors(2 ** 24, { TMUX: '1' });
 added: v0.5.8
 -->
 
+* Type: {boolean}
+
 A `boolean` that is always `true`.
 
 ### `writeStream.moveCursor(dx, dy[, callback])`
@@ -343,7 +351,7 @@ changes:
 
 * `dx` {number}
 * `dy` {number}
-* `callback` {Function} Invoked once the operation completes.
+* `callback` {(err?: Error|null) => void} Invoked once the operation completes.
 * Returns: {boolean} `false` if the stream wishes for the calling code to wait
   for the `'drain'` event to be emitted before continuing to write additional
   data; otherwise `true`.
@@ -356,6 +364,8 @@ current position.
 <!-- YAML
 added: v0.7.7
 -->
+
+* Type: {number}
 
 A `number` specifying the number of rows the TTY currently has. This property
 is updated whenever the `'resize'` event is emitted.

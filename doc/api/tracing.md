@@ -158,6 +158,8 @@ A comma-separated list of the trace event categories covered by this
 added: v10.0.0
 -->
 
+* Returns: {undefined}
+
 Disables this `Tracing` object.
 
 Only trace event categories _not_ covered by other enabled `Tracing` objects
@@ -200,6 +202,8 @@ console.log(getEnabledCategories());
 <!-- YAML
 added: v10.0.0
 -->
+
+* Returns: {undefined}
 
 Enables this `Tracing` object for the set of categories covered by the
 `Tracing` object.
@@ -315,7 +319,7 @@ async function collect() {
   await post('NodeTracing.start', { traceConfig });
   // do something
   setTimeout(() => {
-    post('NodeTracing.stop').then(() => {
+    post('NodeTracing.stop', {}).then(() => {
       session.disconnect();
       console.log(data);
     });
@@ -351,7 +355,7 @@ async function collect() {
   await post('NodeTracing.start', { traceConfig });
   // do something
   setTimeout(() => {
-    post('NodeTracing.stop').then(() => {
+    post('NodeTracing.stop', {}).then(() => {
       session.disconnect();
       console.log(data);
     });

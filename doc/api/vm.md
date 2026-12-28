@@ -690,7 +690,7 @@ in the ECMAScript specification.
     [`Error`][]. Existing handlers for the event that have been attached via
     `process.on('SIGINT')` are disabled during script execution, but continue to
     work after that. **Default:** `false`.
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Evaluate the module and its dependencies. Corresponds to the [Evaluate() concrete method][] field of
 [Cyclic Module Record][]s in the ECMAScript specification.
@@ -772,8 +772,8 @@ changes:
       unsupported attribute is present.
     * `assert` {Object} Alias for `extra.attributes`.
 
-  * Returns: {vm.Module|Promise}
-* Returns: {Promise}
+  * Returns: {vm.Module|Promise\<vm.Module>}
+* Returns: {Promise\<undefined>}
 
 Link module dependencies. This method must be called before evaluation, and
 can only be called once per module.
@@ -878,7 +878,7 @@ changes:
 -->
 
 * `code` {string} JavaScript Module code to parse
-* `options`
+* `options` {Object}
   * `identifier` {string} String used in stack traces.
     **Default:** `'vm:module(i)'` where `i` is a context-specific ascending
     index.
@@ -1252,7 +1252,7 @@ added:
 * `exportNames` {string\[]} Array of names that will be exported from the
   module.
 * `evaluateCallback` {Function} Called when the module is evaluated.
-* `options`
+* `options` {Object}
   * `identifier` {string} String used in stack traces.
     **Default:** `'vm:module(i)'` where `i` is a context-specific ascending
     index.
@@ -1282,6 +1282,7 @@ changes:
 
 * `name` {string} Name of the export to set.
 * `value` {any} The value to set the export to.
+* Returns: {undefined}
 
 This method sets the module export binding slots with the given value.
 
@@ -1418,6 +1419,8 @@ added:
 -->
 
 > Stability: 1.1 - Active development
+
+* Type: {symbol}
 
 A constant that can be used as the `importModuleDynamically` option to
 `vm.Script` and `vm.compileFunction()` so that Node.js uses the default
@@ -1585,9 +1588,22 @@ current V8 isolate, or the main context.
     exits before the next GC). With eager execution, the GC will be started
     right away to measure the memory.
     **Default:** `'default'`
-* Returns: {Promise} If the memory is successfully measured, the promise will
-  resolve with an object containing information about the memory usage.
-  Otherwise it will be rejected with an `ERR_CONTEXT_NOT_INITIALIZED` error.
+* Returns: {Promise\<Object>}
+  * `total` {Object}
+    * `jsMemoryEstimate` {number}
+    * `jsMemoryRange` {\[number, number]}
+  * `WebAssembly` {Object}
+    * `code` {number}
+    * `metadata` {number}
+  * `current` {Object|undefined} The current context in detailed mode.
+    * `jsMemoryEstimate` {number}
+    * `jsMemoryRange` {\[number, number]}
+  * `other` {Object\[]|undefined} Other contexts in detailed mode.
+    * `jsMemoryEstimate` {number}
+    * `jsMemoryRange` {\[number, number]}
+
+The promise rejects with `ERR_CONTEXT_NOT_INITIALIZED` if the context is not
+initialized.
 
 The format of the object that the returned Promise may resolve with is
 specific to the V8 engine and may change from one version of V8 to the next.
@@ -1709,6 +1725,7 @@ changes:
     experimental modules API. We do not recommend using it in a production
     environment. For detailed information, see
     [Support of dynamic `import()` in compilation APIs][].
+* Returns: {any}
 
 The `vm.runInContext()` method compiles `code`, runs it within the context of
 the `contextifiedObject`, then returns the result. Running code does not have
@@ -2099,6 +2116,8 @@ the outer context with fewer quirks, specify `vm.constants.DONT_CONTEXTIFY` as t
 `contextObject` argument.
 
 ### `vm.constants.DONT_CONTEXTIFY`
+
+* Type: {symbol}
 
 This constant, when used as the `contextObject` argument in vm APIs, instructs Node.js to create
 a context without wrapping its global object with another object in a Node.js-specific manner.

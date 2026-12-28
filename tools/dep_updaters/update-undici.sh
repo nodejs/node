@@ -78,6 +78,7 @@ mv "$DEPS_DIR/undici"/undici-* "$DEPS_DIR/undici/src"
   "$NODE" "$NPM" ci --ignore-scripts
   "$NODE" "$NPM" run build:wasm > lib/llhttp/wasm_build_env.txt
   "$NODE" "$NPM" run build:node
+  "$NODE" "$ROOT/tools/dep_updaters/update-undici-types.mjs"
   "$NODE" "$NPM" prune --production
 )
 
@@ -97,4 +98,4 @@ cp "$DEPS_DIR/undici/src/LICENSE" "$DEPS_DIR/undici/LICENSE"
 # Update the version number on maintaining-dependencies.md
 # and print the new version as the last line of the script as we need
 # to add it to $GITHUB_ENV variable
-finalize_version_update "undici" "$NEW_VERSION" "src/undici_version.h"
+finalize_version_update "undici" "$NEW_VERSION" "src/undici_version.h typings/undici.d.ts"

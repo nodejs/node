@@ -439,6 +439,8 @@ class PerProcessOptions : public Options {
 
   DEFINE_BOOL_FIELD(print_bash_completion) = false;
   DEFINE_BOOL_FIELD(print_help) = false;
+  DEFINE_BOOL_FIELD(print_types) = false;
+  DEFINE_BOOL_FIELD(init_types) = false;
   DEFINE_BOOL_FIELD(print_v8_help) = false;
   DEFINE_BOOL_FIELD(print_version) = false;
 

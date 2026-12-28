@@ -39,6 +39,75 @@ There are two ways to enable runtime TypeScript support in Node.js:
 2. For lightweight support, you can use the built-in support for
    [type stripping][].
 
+## Built-in TypeScript declarations
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Node.js embeds API descriptions in the executable. In a new project, run
+the following command to make its declarations available to TypeScript
+and editors that read `tsconfig.json`:
+
+```bash
+node --init-types
+```
+
+The command writes `types/node/index.d.ts` and `types/node/package.json`.
+The local package metadata lets TypeScript resolve
+`/// <reference types="node" />` in third-party declarations. The command
+works offline and does not install packages. Run it again after upgrading
+Node.js. The command checks for local edits before updating the declarations.
+
+The generated `tsconfig.json` requires TypeScript 5.8 or newer.
+It targets `esnext`, uses
+`nodenext` module resolution, and enables `allowJs` for JavaScript editor
+support. It enables `skipLibCheck` to skip type checking declaration files
+while checking application code. It sets `erasableSyntaxOnly`,
+`rewriteRelativeImportExtensions`, `verbatimModuleSyntax`, and `noEmit`
+for type stripping. The project uses
+the ECMAScript library and Node.js globals. Run `tsc` separately to check
+types. Node.js does not run a type checker when executing a program.
+
+For ECMAScript imports, use an `.mts` file or set `"type": "module"` in
+the nearest `package.json` for `.ts` files. With `verbatimModuleSyntax`,
+TypeScript reports an error for these imports in files it treats as CommonJS.
+The generated `types` list selects Node.js globals. Add entries for any
+other global types the project uses, such as those of a test framework.
+
+For an existing project, keep a single source of Node.js declarations.
+Loading these declarations together with `@types/node` can cause duplicate
+definitions. Editors and compilers need a declaration file or an integration
+that calls [`module.getBuiltinTypes()`][]. They do not inspect the binary
+automatically.
+
+If the project already has a `tsconfig.json`, `--init-types` preserves it.
+Ensure it includes the generated file. For named type references, put
+`./types` first in `compilerOptions.typeRoots`, followed by other type roots
+such as `./node_modules/@types`. Include `node` in `compilerOptions.types` when
+using an explicit list. To preview a new version before replacing an existing
+file, run `node --print-types` with the target executable and the same flags
+that enable any experimental modules in the application.
+
+Node.js combines signatures from the public API documentation with
+supplementary type declarations and information about the running executable.
+Coverage of overloads, callbacks, and web APIs is partial. Some types are
+represented by `unknown` when the documentation does not specify a precise type.
+
+For `node:cluster`, use `import cluster from 'node:cluster'` in ES modules or
+`const cluster = require('node:cluster')` in CommonJS to access inherited methods
+such as `cluster.on()`. TypeScript's `import cluster = require('node:cluster')`
+only exposes the module's exports in these declarations.
+
+Some built-in modules, including `node:stream` and `node:module`, export a
+constructor through CommonJS. Their declarations use TypeScript's `export =`
+syntax to support `import Stream = require('node:stream')`. To re-export their
+members, name them explicitly, for example
+`export { Readable, Writable } from 'node:stream'`. TypeScript rejects
+`export *` for modules declared with `export =`.
+
 ## Full TypeScript support
 
 To use TypeScript with full support for all TypeScript features, including
@@ -243,6 +312,7 @@ with `#`.
 [`--experimental-strip-private-modules`]: cli.md#--experimental-strip-private-modules
 [`--no-strip-types`]: cli.md#--no-strip-types
 [`ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`]: errors.md#err_unsupported_typescript_syntax
+[`module.getBuiltinTypes()`]: module.md#modulegetbuiltintypes
 [`tsconfig` "paths"]: https://www.typescriptlang.org/tsconfig/#paths
 [`tsx`]: https://tsx.hirok.io/
 [`verbatimModuleSyntax`]: https://www.typescriptlang.org/tsconfig/#verbatimModuleSyntax

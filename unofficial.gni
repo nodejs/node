@@ -171,6 +171,7 @@ template("node_gn_build") {
       "$node_v8_path",
     ]
     deps = [
+      ":generate_builtin_api",
       ":run_node_js2c",
       "deps/brotli",
       "deps/cares",
@@ -351,6 +352,13 @@ template("node_gn_build") {
       "src",
       get_label_info(node_simdutf_path, "dir"),
     ]
+  }
+
+  action("generate_builtin_api") {
+    script = "tools/generate_builtin_api.py"
+    inputs = exec_script(script, [ "--inputs" ], "list lines")
+    outputs = [ "$target_gen_dir/node_builtin_api.h" ]
+    args = rebase_path(outputs, root_build_dir)
   }
 
   action("run_node_js2c") {

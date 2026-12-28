@@ -12,10 +12,13 @@ on:
       - deps/ngtcp2/**
       - deps/nghttp3/**
       - deps/openssl/**
+      - doc/api/quic.md
+      - doc/type-map.json
       - src/quic/**
       - src/node_bob*
       - lib/quic.js
       - lib/http3.js
+      - lib/internal/modules/builtin_types.js
       - lib/internal/quic/**
       - lib/stream/iter.js
       - lib/internal/streams/iter/**
@@ -23,7 +26,12 @@ on:
       - test/common/quic*
       - test/common/quic/**
       - test/parallel/*quic*
+      - test/parallel/test-module-builtin-types*.js
       - test/parallel/test-stream-iter-*
+      - tools/generate_builtin_api.py
+      - typings/overloads.json
+      - typings/public.d.ts
+      - typings/undici.d.ts
     types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:

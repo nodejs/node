@@ -87,19 +87,26 @@ changes:
 * `streams` {Stream\[]|Iterable\[]|AsyncIterable\[]|Function\[]|
   ReadableStream\[]|WritableStream\[]|TransformStream\[]}
 * `source` {Stream|Iterable|AsyncIterable|Function|ReadableStream}
-  * Returns: {Promise|AsyncIterable}
+  * `options` {Object}
+    * `signal` {AbortSignal}
+  * Returns: {Iterable\<any>|AsyncIterable\<any>}
 * `...transforms` {Stream|Function|TransformStream}
   * `source` {AsyncIterable}
-  * Returns: {Promise|AsyncIterable}
+  * `options` {Object}
+    * `signal` {AbortSignal}
+  * Returns: {AsyncIterable\<any>}
 * `destination` {Stream|Function|WritableStream}
   * `source` {AsyncIterable}
-  * Returns: {Promise|AsyncIterable}
+  * `options` {Object}
+    * `signal` {AbortSignal}
+  * Returns: {Promise\<any>|AsyncIterable\<any>}
 * `options` {Object} Pipeline options
   * `signal` {AbortSignal}
   * `end` {boolean} End the destination stream when the source stream ends.
     Transform streams are always ended, even if this value is `false`.
     **Default:** `true`.
-* Returns: {Promise} Fulfills when the pipeline is complete.
+* Returns: {Promise\<any>} Fulfills when the pipeline completes, with the result
+  of the destination function if it returns a promise.
 
 ```cjs
 const { pipeline } = require('node:stream/promises');
@@ -279,7 +286,7 @@ changes:
   * `signal` {AbortSignal|undefined}
   * `cleanup` {boolean|undefined} If `true`, removes the listeners registered by
     this function before the promise is fulfilled. **Default:** `false`.
-* Returns: {Promise} Fulfills when the stream is no
+* Returns: {Promise\<undefined>} Fulfills when the stream is no
   longer readable or writable.
 
 ```cjs
@@ -660,6 +667,8 @@ reader.unpipe(writer);
 added: v0.11.2
 -->
 
+* Returns: {undefined}
+
 The `writable.cork()` method forces all written data to be buffered in memory.
 The buffered data will be flushed when either the [`stream.uncork()`][] or
 [`stream.end()`][stream-end] methods are called.
@@ -791,7 +800,7 @@ changes:
   {TypedArray} or {DataView}. For object mode streams, `chunk` may be any
   JavaScript value other than `null`.
 * `encoding` {string} The encoding if `chunk` is a string
-* `callback` {Function} Callback for when the stream is finished.
+* `callback` {(err?: Error|null) => void} Callback for when the stream is finished.
 * Returns: {this}
 
 Calling the `writable.end()` method signals that no more data will be written
@@ -832,6 +841,8 @@ The `writable.setDefaultEncoding()` method sets the default `encoding` for a
 <!-- YAML
 added: v0.11.2
 -->
+
+* Returns: {undefined}
 
 The `writable.uncork()` method flushes all data buffered since
 [`stream.cork()`][] was called.
@@ -997,6 +1008,8 @@ changes:
    description: No longer experimental.
 -->
 
+* Returns: {Promise\<undefined>}
+
 Calls [`writable.destroy()`][writable-destroy] with an `AbortError` and returns
 a promise that fulfills when the stream is finished.
 
@@ -1024,7 +1037,7 @@ changes:
   {TypedArray} or {DataView}. For object mode streams, `chunk` may be any
   JavaScript value other than `null`.
 * `encoding` {string|null} The encoding, if `chunk` is a string. **Default:** `'utf8'`
-* `callback` {Function} Callback for when this chunk of data is flushed.
+* `callback` {(err?: Error|null) => void} Callback for when this chunk of data is flushed.
 * Returns: {boolean} `false` if the stream wishes for the calling code to
   wait for the `'drain'` event to be emitted before continuing to write
   additional data; otherwise `true`.
@@ -1884,6 +1897,7 @@ changes:
   For object mode streams, `chunk` may be any JavaScript value.
 * `encoding` {string} Encoding of string chunks. Must be a valid
   `Buffer` encoding, such as `'utf8'` or `'ascii'`.
+* Returns: {boolean}
 
 Passing `chunk` as `null` signals the end of the stream (EOF) and behaves the
 same as `readable.push(null)`, after which no more data can be written. The EOF
@@ -1990,7 +2004,7 @@ changes:
     description: Symbol.asyncIterator support is no longer experimental.
 -->
 
-* Returns: {AsyncIterator} to fully consume the stream.
+* Returns: {AsyncIterator\<any>} to fully consume the stream.
 
 ```js
 const fs = require('node:fs');
@@ -2024,8 +2038,7 @@ added:
 
 > Stability: 1 - Experimental
 
-* Returns: {AsyncIterable} An `AsyncIterable<Uint8Array[]>` that yields
-  batched chunks from the stream.
+* Returns: {AsyncIterable\<Uint8Array\[]>}
 
 When the `--experimental-stream-iter` flag is enabled, `Readable` streams
 implement the [`Stream.toAsyncStreamable`][] protocol, enabling efficient
@@ -2082,6 +2095,8 @@ changes:
    pr-url: https://github.com/nodejs/node/pull/58467
    description: No longer experimental.
 -->
+
+* Returns: {Promise\<undefined>}
 
 Calls [`readable.destroy()`][readable-destroy] with an `AbortError` and returns
 a promise that fulfills when the stream is finished.
@@ -2148,7 +2163,7 @@ changes:
   * `destroyOnReturn` {boolean} When set to `false`, calling `return` on the
     async iterator, or exiting a `for await...of` iteration using a `break`,
     `return`, or `throw` will not destroy the stream. **Default:** `true`.
-* Returns: {AsyncIterator} to consume the stream.
+* Returns: {AsyncIterator\<any>} to consume the stream.
 
 The iterator created by this method gives users the option to cancel the
 destruction of the stream if the `for await...of` loop is exited by `return`,
@@ -2324,7 +2339,7 @@ added:
     on the stream at once. **Default:** `1`.
   * `signal` {AbortSignal} allows destroying the stream if the signal is
     aborted.
-* Returns: {Promise} a promise for when the stream has finished.
+* Returns: {Promise\<undefined>} a promise for when the stream has finished.
 
 This method allows iterating a stream. For each chunk in the stream the
 `fn` function will be called. If the `fn` function returns a promise - that
@@ -2378,7 +2393,7 @@ added:
 * `options` {Object}
   * `signal` {AbortSignal} allows cancelling the toArray operation if the
     signal is aborted.
-* Returns: {Promise} a promise containing an array with the contents of the
+* Returns: {Promise\<any\[]>} a promise containing an array with the contents of the
   stream.
 
 This method allows easily obtaining the contents of a stream.
@@ -2427,7 +2442,7 @@ added:
     on the stream at once. **Default:** `1`.
   * `signal` {AbortSignal} allows destroying the stream if the signal is
     aborted.
-* Returns: {Promise} a promise evaluating to `true` if `fn` returned a truthy
+* Returns: {Promise\<boolean>} a promise evaluating to `true` if `fn` returned a truthy
   value for at least one of the chunks.
 
 This method is similar to `Array.prototype.some` and calls `fn` on each chunk
@@ -2478,7 +2493,7 @@ added:
     on the stream at once. **Default:** `1`.
   * `signal` {AbortSignal} allows destroying the stream if the signal is
     aborted.
-* Returns: {Promise} a promise evaluating to the first chunk for which `fn`
+* Returns: {Promise\<any>} a promise evaluating to the first chunk for which `fn`
   evaluated with a truthy value, or `undefined` if no element was found.
 
 This method is similar to `Array.prototype.find` and calls `fn` on each chunk
@@ -2530,7 +2545,7 @@ added:
     on the stream at once. **Default:** `1`.
   * `signal` {AbortSignal} allows destroying the stream if the signal is
     aborted.
-* Returns: {Promise} a promise evaluating to `true` if `fn` returned a truthy
+* Returns: {Promise\<boolean>} a promise evaluating to `true` if `fn` returned a truthy
   value for all of the chunks.
 
 This method is similar to `Array.prototype.every` and calls `fn` on each chunk
@@ -2682,7 +2697,7 @@ added:
 * `options` {Object}
   * `signal` {AbortSignal} allows destroying the stream if the signal is
     aborted.
-* Returns: {Promise} a promise for the final value of the reduction.
+* Returns: {Promise\<any>} a promise for the final value of the reduction.
 
 This method calls `fn` on each chunk of the stream in order, passing it the
 result from the calculation on the previous element. It returns a promise for
@@ -2818,7 +2833,7 @@ added:
 
 * `options` {Object} A value to pass to both [`Duplex`][] constructors,
   to set options such as buffering.
-* Returns: {Array} of two [`Duplex`][] instances.
+* Returns: {\[Duplex, Duplex]}
 
 The utility function `duplexPair` returns an Array with two items,
 each being a `Duplex` stream connected to the other side:
@@ -2876,9 +2891,9 @@ changes:
     underlying stream will _not_ be aborted if the signal is aborted. The
     callback will get called with an `AbortError`. All registered
     listeners added by this function will also be removed.
-* `callback` {Function} A callback function that takes an optional error
+* `callback` {(err?: Error|null) => void} A callback function that takes an optional error
   argument.
-* Returns: {Function} A cleanup function which removes all registered
+* Returns: {() => void} A cleanup function which removes all registered
   listeners.
 
 A function to get notified when a stream is no longer readable, writable
@@ -2952,16 +2967,22 @@ changes:
 * `streams` {Stream\[]|Iterable\[]|AsyncIterable\[]|Function\[]|
   ReadableStream\[]|WritableStream\[]|TransformStream\[]}
 * `source` {Stream|Iterable|AsyncIterable|Function|ReadableStream}
-  * Returns: {Iterable|AsyncIterable}
+  * `options` {Object}
+    * `signal` {AbortSignal}
+  * Returns: {Iterable\<any>|AsyncIterable\<any>}
 * `...transforms` {Stream|Function|TransformStream}
   * `source` {AsyncIterable}
-  * Returns: {AsyncIterable}
+  * `options` {Object}
+    * `signal` {AbortSignal}
+  * Returns: {AsyncIterable\<any>}
 * `destination` {Stream|Function|WritableStream}
   * `source` {AsyncIterable}
-  * Returns: {AsyncIterable|Promise}
+  * `options` {Object}
+    * `signal` {AbortSignal}
+  * Returns: {AsyncIterable\<any>|Promise\<any>}
 * `callback` {Function} Called when the pipeline is fully done.
   * `err` {Error}
-  * `val` Resolved value of `Promise` returned by `destination`.
+  * `val` {any} Resolved value of `Promise` returned by `destination`.
 * Returns: {Stream}
 
 A module method to pipe between streams and generators forwarding errors and
@@ -3048,8 +3069,7 @@ changes:
     description: Added support for webstreams.
 -->
 
-* `streams` {Stream\[]|Iterable\[]|AsyncIterable\[]|Function\[]|
-  ReadableStream\[]|WritableStream\[]|TransformStream\[]|Duplex\[]|Function}
+* `...streams` {Stream|Iterable|AsyncIterable|Function|ReadableStream|WritableStream|TransformStream|Duplex}
 * Returns: {stream.Duplex}
 
 Combines two or more streams into a `Duplex` stream that writes to the
@@ -3200,7 +3220,7 @@ added:
   - v10.17.0
 -->
 
-* `iterable` {Iterable} Object implementing the `Symbol.asyncIterator` or
+* `iterable` {Iterable|AsyncIterable} Object implementing the `Symbol.asyncIterator` or
   `Symbol.iterator` iterable protocol. Emits an 'error' event if a null
   value is passed.
 * `options` {Object} Options provided to `new stream.Readable([options])`.
@@ -3236,8 +3256,8 @@ it might result in unhandled rejection.
 const { Readable } = require('node:stream');
 
 Readable.from([
-  new Promise((resolve) => setTimeout(resolve('1'), 1500)),
-  new Promise((_, reject) => setTimeout(reject(new Error('2')), 1000)), // Unhandled rejection
+  new Promise((resolve) => setTimeout(resolve, 1500, '1')),
+  new Promise((_, reject) => setTimeout(reject, 1000, new Error('2'))), // Unhandled rejection
 ]);
 ```
 
@@ -3274,7 +3294,7 @@ changes:
 -->
 
 * `stream` {stream.Readable|ReadableStream}
-* Returns: `boolean`
+* Returns: {boolean}
 
 Returns whether the stream has been read from or cancelled.
 
@@ -3365,6 +3385,7 @@ changes:
 * `src` {Stream|Blob|ArrayBuffer|string|Iterable|AsyncIterable|
   AsyncGeneratorFunction|AsyncFunction|Promise|Object|
   ReadableStream|WritableStream}
+* Returns: {stream.Duplex}
 
 A utility method for creating duplex streams.
 
@@ -3386,7 +3407,6 @@ A utility method for creating duplex streams.
 * `Promise` converts into readable `Duplex`. Value `null` is ignored.
 * `ReadableStream` converts into readable `Duplex`.
 * `WritableStream` converts into writable `Duplex`.
-* Returns: {stream.Duplex}
 
 If an `Iterable` object containing promises is passed as an argument,
 it might result in unhandled rejection.
@@ -3395,8 +3415,8 @@ it might result in unhandled rejection.
 const { Duplex } = require('node:stream');
 
 Duplex.from([
-  new Promise((resolve) => setTimeout(resolve('1'), 1500)),
-  new Promise((_, reject) => setTimeout(reject(new Error('2')), 1000)), // Unhandled rejection
+  new Promise((resolve) => setTimeout(resolve, 1500, '1')),
+  new Promise((_, reject) => setTimeout(reject, 1000, new Error('2'))), // Unhandled rejection
 ]);
 ```
 
@@ -3578,6 +3598,7 @@ changes:
 * `signal` {AbortSignal} A signal representing possible cancellation
 * `stream` {Stream|ReadableStream|WritableStream} A stream to attach a signal
   to.
+* Returns: {Stream|ReadableStream|WritableStream}
 
 Attaches an AbortSignal to a readable or writable stream. This lets code
 control stream destruction using an `AbortController`.
@@ -3686,6 +3707,7 @@ added:
 
 * `objectMode` {boolean}
 * `value` {integer} highWaterMark value
+* Returns: {undefined}
 
 Sets the default highWaterMark used by streams.
 
@@ -3905,8 +3927,9 @@ controller.abort();
 added: v15.0.0
 -->
 
-* `callback` {Function} Call this function (optionally with an error
+* `callback` {(err?: Error|null) => void} Call this function (optionally with an error
   argument) when the stream has finished initializing.
+* Returns: {undefined}
 
 The `_construct()` method MUST NOT be called directly. It may be implemented
 by child classes, and if so, will be called by the internal `Writable`
@@ -3967,8 +3990,9 @@ changes:
 * `encoding` {string} If the chunk is a string, then `encoding` is the
   character encoding of that string. If chunk is a `Buffer`, or if the
   stream is operating in object mode, `encoding` may be ignored.
-* `callback` {Function} Call this function (optionally with an error
+* `callback` {(err?: Error|null) => void} Call this function (optionally with an error
   argument) when processing is complete for the supplied chunk.
+* Returns: {undefined}
 
 All `Writable` stream implementations must provide a
 [`writable._write()`][stream-_write] and/or
@@ -4015,8 +4039,9 @@ user programs.
     the `decodeStrings` option set to `false` and a string was passed to `write()`.
   * `encoding` {string} The character encoding of the `chunk`. If `chunk` is
     a `Buffer`, the `encoding` will be `'buffer'`.
-* `callback` {Function} A callback function (optionally with an error
+* `callback` {(err?: Error|null) => void} A callback function (optionally with an error
   argument) to be invoked when processing is complete for the supplied chunks.
+* Returns: {undefined}
 
 This function MUST NOT be called by application code directly. It should be
 implemented by child classes, and called by the internal `Writable` class
@@ -4038,8 +4063,9 @@ added: v8.0.0
 -->
 
 * `err` {Error} A possible error.
-* `callback` {Function} A callback function that takes an optional error
+* `callback` {(err?: Error|null) => void} A callback function that takes an optional error
   argument.
+* Returns: {undefined}
 
 The `_destroy()` method is called by [`writable.destroy()`][writable-destroy].
 It can be overridden by child classes but it **must not** be called directly.
@@ -4050,8 +4076,9 @@ It can be overridden by child classes but it **must not** be called directly.
 added: v8.0.0
 -->
 
-* `callback` {Function} Call this function (optionally with an error
+* `callback` {(err?: Error|null) => void} Call this function (optionally with an error
   argument) when finished writing any remaining data.
+* Returns: {undefined}
 
 The `_final()` method **must not** be called directly. It may be implemented
 by child classes, and if so, will be called by the internal `Writable`
@@ -4245,8 +4272,9 @@ controller.abort();
 added: v15.0.0
 -->
 
-* `callback` {Function} Call this function (optionally with an error
+* `callback` {(err?: Error|null) => void} Call this function (optionally with an error
   argument) when the stream has finished initializing.
+* Returns: {undefined}
 
 The `_construct()` method MUST NOT be called directly. It may be implemented
 by child classes, and if so, will be called by the internal `Readable`
@@ -4304,6 +4332,7 @@ added: v0.9.4
 -->
 
 * `size` {number} Number of bytes to read asynchronously
+* Returns: {undefined}
 
 This function MUST NOT be called by application code directly. It should be
 implemented by child classes, and called by the internal `Readable` class
@@ -4343,8 +4372,9 @@ added: v8.0.0
 -->
 
 * `err` {Error} A possible error.
-* `callback` {Function} A callback function that takes an optional error
+* `callback` {(err?: Error|null) => void} A callback function that takes an optional error
   argument.
+* Returns: {undefined}
 
 The `_destroy()` method is called by [`readable.destroy()`][readable-destroy].
 It can be overridden by child classes but it **must not** be called directly.
@@ -4498,7 +4528,7 @@ Custom `Duplex` streams _must_ call the `new stream.Duplex([options])`
 constructor and implement _both_ the [`readable._read()`][] and
 `writable._write()` methods.
 
-#### `new stream.Duplex(options)`
+#### `new stream.Duplex([options])`
 
 <!-- YAML
 changes:
@@ -4776,8 +4806,9 @@ of an error, `'finish'` should not be emitted.
 
 #### `transform._flush(callback)`
 
-* `callback` {Function} A callback function (optionally with an error
+* `callback` {(err?: Error|null, data?: any) => void} A callback function (optionally with an error
   argument and data) to be called when remaining data has been flushed.
+* Returns: {undefined}
 
 This function MUST NOT be called by application code directly. It should be
 implemented by child classes, and called by the internal `Readable` class
@@ -4812,9 +4843,10 @@ user programs.
 * `encoding` {string} If the chunk is a string, then this is the
   encoding type. If chunk is a buffer, then this is the special
   value `'buffer'`. Ignore it in that case.
-* `callback` {Function} A callback function (optionally with an error
+* `callback` {(err?: Error|null, data?: any) => void} A callback function (optionally with an error
   argument and data) to be called after the supplied `chunk` has been
   processed.
+* Returns: {undefined}
 
 This function MUST NOT be called by application code directly. It should be
 implemented by child classes, and called by the internal `Readable` class
@@ -4859,10 +4891,16 @@ called, either synchronously or asynchronously.
 
 #### Class: `stream.PassThrough`
 
+* Extends: {stream.Transform}
+
 The `stream.PassThrough` class is a trivial implementation of a [`Transform`][]
 stream that simply passes the input bytes across to the output. Its purpose is
 primarily for examples and testing, but there are some use cases where
 `stream.PassThrough` is useful as a building block for novel sorts of streams.
+
+##### `new stream.PassThrough([options])`
+
+* `options` {Object} Options provided to `new stream.Transform([options])`.
 
 ## Additional notes
 

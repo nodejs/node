@@ -238,14 +238,15 @@ It will be called first on the client:
 * `hint` {string} optional message sent from the server to help the client
   decide which identity to use during negotiation.
   Always `null` if TLS 1.3 is used.
-* Returns: {Object} in the form
-  `{ psk: <Buffer|TypedArray|DataView>, identity: <string> }` or `null`.
+* Returns: {Object|null}
+  * `psk` {Buffer|TypedArray|DataView}
+  * `identity` {string}
 
 Then on the server:
 
 * `socket` {tls.TLSSocket} the server socket instance, equivalent to `this`.
 * `identity` {string} identity parameter sent from the client.
-* Returns: {Buffer|TypedArray|DataView} the PSK (or `null`).
+* Returns: {Buffer|TypedArray|DataView|null} The PSK or `null`.
 
 A return value of `null` stops the negotiation process and sends an
 `unknown_psk_identity` alert message to the other party.
@@ -868,6 +869,7 @@ added: v0.5.3
   properties from the [`tls.createSecureContext()`][] `options` arguments
   (e.g. `key`, `cert`, `ca`, etc), or a TLS context object created with
   [`tls.createSecureContext()`][] itself.
+* Returns: {undefined}
 
 The `server.addContext()` method adds a secure context that will be used if
 the client request's SNI name matches the supplied `hostname` (or wildcard).
@@ -890,11 +892,15 @@ used.
 added: v0.6.0
 -->
 
-* Returns: {Object}
+* Returns: {Object|string|null}
+  * `address` {string} The IP address.
+  * `family` {string} The address family, `'IPv4'` or `'IPv6'`.
+  * `port` {integer} The port number.
 
 Returns the bound address, the address family name, and port of the
-server as reported by the operating system. See [`net.Server.address()`][] for
-more information.
+server as reported by the operating system. Returns the path for a pipe or
+Unix domain socket, or `null` before the server starts listening or after it
+closes. See [`net.Server.address()`][].
 
 ### `server.close([callback])`
 
@@ -902,7 +908,7 @@ more information.
 added: v0.3.2
 -->
 
-* `callback` {Function} A listener callback that will be registered to listen
+* `callback` {(err?: Error) => void} A listener callback that will be registered to listen
   for the server instance's `'close'` event.
 * Returns: {tls.Server}
 
@@ -925,6 +931,8 @@ See [Session Resumption][] for more information.
 
 ### `server.listen()`
 
+* Returns: {tls.Server}
+
 Starts the server listening for encrypted connections.
 This method is identical to [`server.listen()`][] from [`net.Server`][].
 
@@ -937,6 +945,7 @@ added: v11.0.0
 * `options` {Object} An object containing any of the possible properties from
   the [`tls.createSecureContext()`][] `options` arguments (e.g. `key`, `cert`,
   `ca`, etc).
+* Returns: {undefined}
 
 The `server.setSecureContext()` method replaces the secure context of an
 existing server. Existing connections to the server are not interrupted.
@@ -949,6 +958,7 @@ added: v3.0.0
 
 * `keys` {Buffer|TypedArray|DataView} A 48-byte buffer containing the session
   ticket keys.
+* Returns: {undefined}
 
 Sets the session ticket keys.
 
@@ -998,25 +1008,25 @@ changes:
   instance of [`net.Socket`][] (for generic `Duplex` stream support
   on the client side, [`tls.connect()`][] must be used).
 * `options` {Object}
-  * `enableTrace`: See [`tls.createServer()`][]
-  * `isServer`: The SSL/TLS protocol is asymmetrical, TLSSockets must know if
+  * `enableTrace` {boolean} See [`tls.createServer()`][]
+  * `isServer` {boolean} The SSL/TLS protocol is asymmetrical, TLSSockets must know if
     they are to behave as a server or a client. If `true` the TLS socket will be
     instantiated as a server. **Default:** `false`.
   * `server` {net.Server} A [`net.Server`][] instance.
-  * `requestCert`: Whether to authenticate the remote peer by requesting a
+  * `requestCert` {boolean} Whether to authenticate the remote peer by requesting a
     certificate. Clients always request a server certificate. Servers
     (`isServer` is true) may set `requestCert` to true to request a client
     certificate.
-  * `rejectUnauthorized`: See [`tls.createServer()`][]
-  * `ALPNProtocols`: See [`tls.createServer()`][]
-  * `SNICallback`: See [`tls.createServer()`][]
-  * `ALPNCallback`: See [`tls.createServer()`][]
-  * `allowRenegotiation`: See [`tls.createServer()`][]
+  * `rejectUnauthorized` {boolean} See [`tls.createServer()`][]
+  * `ALPNProtocols` {string\[]|Buffer|TypedArray|DataView} See [`tls.createServer()`][]
+  * `SNICallback` {Function} See [`tls.createServer()`][]
+  * `ALPNCallback` {Function} See [`tls.createServer()`][]
+  * `allowRenegotiation` {boolean} See [`tls.createServer()`][]
   * `session` {Buffer} A `Buffer` instance containing a TLS session.
   * `requestOCSP` {boolean} If `true`, specifies that the OCSP status request
     extension will be added to the client hello and an `'OCSPResponse'` event
     will be emitted on the socket before establishing a secure communication
-  * `secureContext`: TLS context object created with
+  * `secureContext` {tls.SecureContext} TLS context object created with
     [`tls.createSecureContext()`][]. If a `secureContext` is _not_ provided, one
     will be created by passing the entire `options` object to
     `tls.createSecureContext()`.
@@ -1149,10 +1159,16 @@ changes:
 -->
 
 * Returns: {Object}
+  * `address` {string|undefined} The IP address or bound pipe path.
+  * `family` {string|undefined} The address family, `'IPv4'` or `'IPv6'`.
+  * `port` {integer|undefined} The port number.
 
 Returns the bound `address`, the address `family` name, and `port` of the
 underlying socket as reported by the operating system:
-`{ port: 12346, family: 'IPv4', address: '127.0.0.1' }`.
+`{ port: 12346, family: 'IPv4', address: '127.0.0.1' }`
+
+For a socket that adopted a bound pipe, only `address` is set. If no local
+address is available, the method returns an empty object.
 
 ### `tlsSocket.alpnProtocol`
 
@@ -1172,8 +1188,10 @@ name, or `false` if the peers did not negotiate an ALPN protocol.
 added: v0.11.4
 -->
 
-Returns the reason why the peer's certificate was not been verified. This
-property is set only when `tlsSocket.authorized === false`.
+* Type: {string|null}
+
+The error code or message explaining why the peer's certificate could not be
+verified, or `null` if there is no verification error.
 
 ### `tlsSocket.authorized`
 
@@ -1209,6 +1227,8 @@ deprecated: v27.0.0-alpha.0.2.0
 
 > Stability: 0 - Deprecated. See [DEP0213][].
 
+* Returns: {undefined}
+
 Disables TLS renegotiation for this `TLSSocket` instance. Once called, attempts
 to renegotiate will trigger an `'error'` event on the `TLSSocket`.
 
@@ -1221,6 +1241,8 @@ connection created with `allowRenegotiation: true`.
 <!-- YAML
 added: v12.2.0
 -->
+
+* Returns: {undefined|null} Returns `null` if the socket has been destroyed.
 
 When enabled, TLS packet trace information is written to `stderr`. This can be
 used to debug TLS connection problems.
@@ -1235,6 +1257,8 @@ without notice, and should not be relied on.
 <!-- YAML
 added: v0.11.4
 -->
+
+* Type: {boolean}
 
 Always returns `true`. This may be used to distinguish TLS sockets from regular
 `net.Socket` instances.
@@ -1284,7 +1308,7 @@ information.
 added: v11.2.0
 -->
 
-* Returns: {Object}
+* Returns: {Object|null}
 
 Returns an object representing the local certificate. The returned object has
 some properties corresponding to the fields of the certificate.
@@ -1311,13 +1335,14 @@ changes:
       (`'TLSv1/SSLv3'`).
 -->
 
-* Returns: {Object}
+* Returns: {Object|undefined|null}
   * `name` {string} OpenSSL name for the cipher suite.
   * `standardName` {string} IETF name for the cipher suite.
   * `version` {string} The minimum TLS protocol version supported by this cipher
     suite. For the actual negotiated protocol, see [`tls.TLSSocket.getProtocol()`][].
 
-Returns an object containing information on the negotiated cipher suite.
+Returns information on the negotiated cipher suite, `undefined` before a cipher
+has been negotiated, or `null` if the socket has been destroyed.
 
 For example, a TLSv1.2 protocol with AES256-SHA cipher:
 
@@ -1339,12 +1364,15 @@ for more information.
 added: v5.0.0
 -->
 
-* Returns: {Object}
+* Returns: {Object|null}
+  * `type` {string|undefined} The type of key agreement.
+  * `name` {string|undefined} The curve or group name.
+  * `size` {integer|undefined} The key size in bits.
 
 Returns an object describing ephemeral key agreement in [perfect forward
 secrecy][] on a client connection. It returns an empty object when the key
-agreement is not ephemeral. As this is only supported on a client socket;
-`null` is returned if called on a server socket. Use
+agreement is not ephemeral. Returns `null` on a server socket or if
+the socket has been destroyed. Use
 [`tlsSocket.getNegotiatedGroup()`][] to get the negotiated group on a server
 socket. The supported types are `'DH'`, `'ECDH'`, and `'TLSGroup'`. For `'DH'` and `'ECDH'`, the object describes peer
 temporary key parameters. For `'TLSGroup'`, the object identifies the negotiated
@@ -1364,9 +1392,10 @@ For example: `{ type: 'ECDH', name: 'prime256v1', size: 256 }`.
 added: v9.9.0
 -->
 
-* Returns: {Buffer|undefined} The latest `Finished` message that has been
+* Returns: {Buffer|undefined|null} The latest `Finished` message that has been
   sent to the socket as part of an SSL/TLS handshake, or `undefined` if
   no `Finished` message has been sent yet.
+  Returns `null` if the socket has been destroyed.
 
 As the `Finished` messages are message digests of the complete handshake
 (with a total of 192 bits for TLS 1.0 and more for SSL 3.0), they can
@@ -1382,8 +1411,8 @@ to implement the `tls-unique` channel binding from [RFC 5929][].
 added: v27.0.0-alpha.0.3.0
 -->
 
-* Returns: {string|undefined} The name of the TLS group used for key
-  agreement, or `undefined` if no group was negotiated.
+* Returns: {string|undefined|null} The TLS group name, `undefined` if no group
+  was negotiated, or `null` if the socket has been destroyed.
 
 Returns the TLS Supported Group negotiated for key agreement, for example
 `'X25519MLKEM768'`, `'x25519'`, or `'secp256r1'`. Unlike
@@ -1401,7 +1430,7 @@ added: v0.11.4
 
 * `detailed` {boolean} Include the full certificate chain if `true`, otherwise
   include just the peer's certificate.
-* Returns: {Object} A certificate object.
+* Returns: {Object|null} A certificate object.
 
 Returns an object representing the peer's certificate. If the peer does not
 provide a certificate, an empty object will be returned. If the socket has been
@@ -1526,9 +1555,10 @@ Example certificate:
 added: v9.9.0
 -->
 
-* Returns: {Buffer|undefined} The latest `Finished` message that is expected
+* Returns: {Buffer|undefined|null} The latest `Finished` message that is expected
   or has actually been received from the socket as part of an SSL/TLS handshake,
   or `undefined` if there is no `Finished` message so far.
+  Returns `null` if the socket has been destroyed.
 
 As the `Finished` messages are message digests of the complete handshake
 (with a total of 192 bits for TLS 1.0 and more for SSL 3.0), they can
@@ -1544,7 +1574,7 @@ to implement the `tls-unique` channel binding from [RFC 5929][].
 added: v15.9.0
 -->
 
-* Returns: {X509Certificate}
+* Returns: {X509Certificate|undefined}
 
 Returns the peer certificate as an {X509Certificate} object.
 
@@ -1580,10 +1610,12 @@ See the OpenSSL [`SSL_get_version`][] documentation for more information.
 added: v0.11.4
 -->
 
-* Type: {Buffer}
+* Returns: {Buffer|undefined|null}
 
-Returns the TLS session data or `undefined` if no session was
-negotiated. On the client, the data can be provided to the `session` option of
+Returns the TLS session data, `undefined` if no session was negotiated,
+or `null` if the socket has been destroyed.
+
+On the client, the data can be provided to the `session` option of
 [`tls.connect()`][] to resume the connection. On the server, it may be useful
 for debugging.
 
@@ -1598,8 +1630,8 @@ must use the [`'session'`][] event (it also works for TLSv1.2 and below).
 added: v12.11.0
 -->
 
-* Returns: {Array} List of signature algorithms shared between the server and
-  the client in the order of decreasing preference.
+* Returns: {string\[]|null} The shared signature algorithms in decreasing order
+  of preference, or `null` if the socket has been destroyed.
 
 See
 [SSL\_get\_shared\_sigalgs](https://www.openssl.org/docs/man3.0/man3/SSL_get_shared_sigalgs.html)
@@ -1611,10 +1643,11 @@ for more information.
 added: v0.11.4
 -->
 
-* Type: {Buffer}
+* Returns: {Buffer|undefined|null}
 
-For a client, returns the TLS session ticket if one is available, or
-`undefined`. For a server, always returns `undefined`.
+Returns `null` if the socket has been destroyed. Otherwise, returns the TLS
+session ticket on a client when available, or `undefined` on a server or
+when no ticket is available.
 
 It may be useful for debugging.
 
@@ -1626,7 +1659,7 @@ See [Session Resumption][] for more information.
 added: v15.9.0
 -->
 
-* Returns: {X509Certificate}
+* Returns: {X509Certificate|undefined}
 
 Returns the local certificate as an {X509Certificate} object.
 
@@ -1639,7 +1672,8 @@ If there is no local certificate, or the socket has been destroyed,
 added: v0.5.6
 -->
 
-* Returns: {boolean} `true` if the session was reused, `false` otherwise.
+* Returns: {boolean|null} Whether the session was reused, or `null` if the
+  socket has been destroyed.
 
 See [Session Resumption][] for more information.
 
@@ -1718,9 +1752,9 @@ changes:
     verified against the list of supplied CAs. An `'error'` event is emitted if
     verification fails; `err.code` contains the OpenSSL error code. **Default:**
     `true`.
-  * `requestCert`
+  * `requestCert` {boolean}
 
-* `callback` {Function} If `renegotiate()` returned `true`, callback is
+* `callback` {(err?: Error|null) => void} If `renegotiate()` returned `true`, callback is
   attached once to the [`'secure'`][] event. If `renegotiate()` returned `false`,
   `callback` will be called in the next tick with an error, unless the
   `tlsSocket` has been destroyed, in which case `callback` will not be called
@@ -1768,6 +1802,7 @@ added:
 * `context` {Object|tls.SecureContext} An object containing at least `key` and
   `cert` properties from the [`tls.createSecureContext()`][] `options`, or a
   TLS context object created with [`tls.createSecureContext()`][] itself.
+* Returns: {undefined}
 
 The `tlsSocket.setKeyCert()` method sets the private key and certificate to use
 for the socket. This is mainly useful if you wish to select a server certificate
@@ -1924,7 +1959,7 @@ changes:
 -->
 
 * `options` {Object}
-  * `enableTrace`: See [`tls.createServer()`][]
+  * `enableTrace` {boolean} See [`tls.createServer()`][]
   * `host` {string} Host the client should connect to. **Default:**
     `'localhost'`.
   * `port` {number} Port the client should connect to.
@@ -1960,12 +1995,12 @@ changes:
     name, and not an IP address. It can be used by a multi-homed server to
     choose the correct certificate to present to the client, see the
     `SNICallback` option to [`tls.createServer()`][].
-  * `checkServerIdentity(servername, cert)` {Function} A callback function
-    to be used (instead of the builtin `tls.checkServerIdentity()` function)
-    when checking the server's host name (or the provided `servername` when
-    explicitly set) against the certificate. This should return an {Error} if
-    verification fails. The method should return `undefined` if the `servername`
-    and `cert` are verified.
+  * `checkServerIdentity` {Function} Overrides `tls.checkServerIdentity()` when
+    checking the server's host name against the certificate.
+    * `servername` {string} The server's host name or the supplied `servername`.
+    * `cert` {Object} The server certificate.
+    * Returns: {Error|undefined} An error if verification fails, or `undefined`
+      if it succeeds.
   * `session` {Buffer} A `Buffer` instance, containing TLS session.
   * `requestOCSP` {boolean} If `true`, specifies that the OCSP status request
     extension will be added to the client hello and an `'OCSPResponse'` event
@@ -1982,7 +2017,7 @@ changes:
   * `timeout`: {number} If set and if a socket is created internally, will call
     [`socket.setTimeout(timeout)`][] after the socket is created, but before it
     starts the connection.
-  * `secureContext`: TLS context object created with
+  * `secureContext` {tls.SecureContext} TLS context object created with
     [`tls.createSecureContext()`][]. If a `secureContext` is _not_ provided, one
     will be created by passing the entire `options` object to
     `tls.createSecureContext()`.
@@ -1993,7 +2028,7 @@ changes:
   * ...: [`tls.createSecureContext()`][] options that are used if the
     `secureContext` option is missing, otherwise they are ignored.
   * ...: Any [`socket.connect()`][] option not already listed.
-* `callback` {Function}
+* `callback` {() => void}
 * Returns: {tls.TLSSocket}
 
 The `callback` function, if specified, will be added as a listener for the
@@ -2097,7 +2132,7 @@ added: v0.11.3
 
 * `path` {string} Default value for `options.path`.
 * `options` {Object} See [`tls.connect()`][].
-* `callback` {Function} See [`tls.connect()`][].
+* `callback` {() => void} See [`tls.connect()`][].
 * Returns: {tls.TLSSocket}
 
 Same as [`tls.connect()`][] except that `path` can be provided
@@ -2114,7 +2149,7 @@ added: v0.11.3
 * `port` {number} Default value for `options.port`.
 * `host` {string} Default value for `options.host`.
 * `options` {Object} See [`tls.connect()`][].
-* `callback` {Function} See [`tls.connect()`][].
+* `callback` {() => void} See [`tls.connect()`][].
 * Returns: {tls.TLSSocket}
 
 Same as [`tls.connect()`][] except that `port` and `host` can be provided
@@ -2325,6 +2360,7 @@ changes:
   * `sessionTimeout` {number} The number of seconds after which a TLS session
     created by the server will no longer be resumable. See
     [Session Resumption][] for more information. **Default:** `300`.
+* Returns: {tls.SecureContext}
 
 [`tls.createServer()`][] sets the default value of the `honorCipherOrder` option
 to `true`, other APIs that create secure contexts leave it unset.
@@ -2441,7 +2477,7 @@ changes:
   * `sessionTimeout` {number} The number of seconds after which a TLS session
     created by the server will no longer be resumable. See
     [Session Resumption][] for more information. **Default:** `300`.
-  * `SNICallback(servername, callback)` {Function} A function that will be
+  * `SNICallback` {Function} A function that will be
     called if the client supports SNI TLS extension. Two arguments will be
     passed when called: `servername` and `callback`, with `this` set to the
     `tls.TLSSocket` instance associated with the connection. `callback` is an
@@ -2453,6 +2489,9 @@ changes:
     default callback with high-level API will be used (see below).
     See [`server.addContext()`][] for how the returned context's CA trust store
     is used.
+    * `servername` {string}
+    * `callback` {(error?: Error|null, ctx?: tls.SecureContext) => void}
+    * Returns: {void} The return value is ignored.
   * `ticketKeys` {Buffer} 48-bytes of cryptographically strong pseudorandom
     data. See [Session Resumption][] for more information.
   * `pskCallback` {Function} For TLS-PSK negotiation, see [Pre-shared keys][].
@@ -2464,7 +2503,7 @@ changes:
     servers, the identity options (`pfx`, `key`/`cert`, or `pskCallback`)
     are usually required.
   * ...: Any [`net.createServer()`][] option can be provided.
-* `secureConnectionListener` {Function}
+* `secureConnectionListener` {(socket: tls.TLSSocket) => void}
 * Returns: {tls.Server}
 
 Creates a new [`tls.Server`][]. The `secureConnectionListener`, if provided, is
@@ -2555,6 +2594,7 @@ added:
 -->
 
 * `certs` {string\[]|ArrayBufferView\[]} An array of CA certificates in PEM format.
+* Returns: {undefined}
 
 Sets the default CA certificates used by Node.js TLS clients. If the provided
 certificates are parsed successfully, they will become the default CA
@@ -2721,6 +2761,8 @@ changes:
     pr-url: https://github.com/nodejs/node/pull/16853
     description: Default value changed to `'auto'`.
 -->
+
+* Type: {string}
 
 The default named curve or TLS group list to use for key agreement in TLS
 clients and servers. The default value is `'auto'`, or the value of the

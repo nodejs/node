@@ -699,12 +699,12 @@ if errorlevel 1 goto exit
 
 
 :install-doctools
-REM only install if building doc OR testing doctool OR building addons
+REM JS-only test jobs use preinstalled tools/doc dependencies when available.
 if not defined doc if not defined build_addons (
   echo.%test_args% | findstr doctool 1>nul
   if errorlevel 1 goto :skip-install-doctools
 )
-if exist "tools\doc\node_modules\unified\package.json" goto skip-install-doctools
+if exist "tools\doc\node_modules\unified\package.json" if exist "tools\doc\node_modules\typescript\package.json" goto skip-install-doctools
 SETLOCAL
 %npm_exe% --prefix tools\doc ci
 if errorlevel 1 goto exit

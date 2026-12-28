@@ -523,7 +523,7 @@ added:
   - v14.18.0
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<ArrayBuffer>}
 
 Returns a promise that fulfills with an {ArrayBuffer} containing a copy of
 the `Blob` data.
@@ -536,7 +536,7 @@ added:
   - v20.16.0
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<Uint8Array>}
 
 The `blob.bytes()` method returns the byte of the `Blob` object as a `Promise<Uint8Array>`.
 
@@ -554,6 +554,8 @@ added:
   - v15.7.0
   - v14.18.0
 -->
+
+* Type: {number}
 
 The total size of the `Blob` in bytes.
 
@@ -591,7 +593,7 @@ added:
   - v14.18.0
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<string>}
 
 Returns a promise that fulfills with the contents of the `Blob` decoded as a
 UTF-8 string.
@@ -718,7 +720,7 @@ changes:
 * `size` {integer} The desired length of the new `Buffer`.
 * `fill` {string|Buffer|Uint8Array|integer} A value to pre-fill the new `Buffer`
   with. **Default:** `0`.
-* `encoding` {string} If `fill` is a string, this is its encoding.
+* `encoding` {BufferEncoding} If `fill` is a string, this is its encoding.
   **Default:** `'utf8'`.
 * Returns: {Buffer}
 
@@ -979,7 +981,7 @@ changes:
 
 * `string` {string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer} A
   value to calculate the length of.
-* `encoding` {string} If `string` is a string, this is its encoding.
+* `encoding` {BufferEncoding} If `string` is a string, this is its encoding.
   **Default:** `'utf8'`.
 * Returns: {integer} The number of bytes contained within `string`.
 
@@ -1024,7 +1026,7 @@ added:
 -->
 
 * `input` {Buffer | ArrayBuffer | TypedArray} The bytes that would be decoded.
-* `encoding` {string} The character encoding `input` would be decoded with.
+* `encoding` {BufferEncoding} The character encoding `input` would be decoded with.
   **Default:** `'utf8'`.
 * Returns: {integer}
 
@@ -1478,7 +1480,7 @@ added: v5.10.0
 -->
 
 * `string` {string} A string to encode.
-* `encoding` {string} The encoding of `string`. **Default:** `'utf8'`.
+* `encoding` {BufferEncoding} The encoding of `string`. **Default:** `'utf8'`.
 * Returns: {Buffer}
 
 Creates a new `Buffer` containing `string`. The `encoding` parameter identifies
@@ -1947,7 +1949,7 @@ console.log(buf.toString());
 added: v1.1.0
 -->
 
-* Returns: {Iterator}
+* Returns: {Iterator<\[integer, integer]>}
 
 Creates and returns an [iterator][] of `[index, byte]` pairs from the contents
 of `buf`.
@@ -2064,9 +2066,9 @@ changes:
   **Default:** `0`.
 * `end` {integer} Where to stop filling `buf` (not inclusive). **Default:**
   [`buf.length`][].
-* `encoding` {string} The encoding for `value` if `value` is a string.
+* `encoding` {BufferEncoding} The encoding for `value` if `value` is a string.
   **Default:** `'utf8'`.
-* Returns: {Buffer} A reference to `buf`.
+* Returns: {this} A reference to `buf`.
 
 Fills `buf` with the specified `value`. If the `offset` and `end` are not given,
 the entire `buf` will be filled:
@@ -2181,7 +2183,7 @@ changes:
   offset is calculated from the end of `buf`. **Default:** `0`.
 * `end` {integer} Where to stop searching in `buf` (exclusive). **Default:**
   `buf.length`.
-* `encoding` {string} If `value` is a string, this is its encoding.
+* `encoding` {BufferEncoding} If `value` is a string, this is its encoding.
   **Default:** `'utf8'`.
 * Returns: {boolean} `true` if `value` was found in `buf`, `false` otherwise.
 
@@ -2255,7 +2257,7 @@ changes:
   offset is calculated from the end of `buf`. **Default:** `0`.
 * `end` {integer} Where to stop searching in `buf` (exclusive). **Default:**
   `buf.length`.
-* `encoding` {string} If `value` is a string, this is the encoding used to
+* `encoding` {BufferEncoding} If `value` is a string, this is the encoding used to
   determine the binary representation of the string that will be searched for in
   `buf`. **Default:** `'utf8'`.
 * Returns: {integer} The index of the first occurrence of `value` in `buf`, or
@@ -2376,7 +2378,7 @@ than `buf.length`, `byteOffset` will be returned. If `value` is empty and
 added: v1.1.0
 -->
 
-* Returns: {Iterator}
+* Returns: {Iterator\<integer>}
 
 Creates and returns an [iterator][] of `buf` keys (indexes).
 
@@ -2435,7 +2437,7 @@ changes:
   `buf.length - 1`.
 * `end` {integer} Where to stop searching in `buf` (exclusive). **Default:**
   `buf.length`.
-* `encoding` {string} If `value` is a string, this is the encoding used to
+* `encoding` {BufferEncoding} If `value` is a string, this is the encoding used to
   determine the binary representation of the string that will be searched for in
   `buf`. **Default:** `'utf8'`.
 * Returns: {integer} The index of the last occurrence of `value` in `buf`, or
@@ -2601,6 +2603,8 @@ deprecated: v8.0.0
 -->
 
 > Stability: 0 - Deprecated: Use [`buf.buffer`][] instead.
+
+* Type: {ArrayBuffer|SharedArrayBuffer}
 
 The `buf.parent` property is a deprecated alias for `buf.buffer`.
 
@@ -3804,7 +3808,7 @@ console.log(buf.toString());
 added: v5.10.0
 -->
 
-* Returns: {Buffer} A reference to `buf`.
+* Returns: {this} A reference to `buf`.
 
 Interprets `buf` as an array of unsigned 16-bit integers and swaps the
 byte order _in-place_. Throws [`ERR_INVALID_BUFFER_SIZE`][] if [`buf.length`][]
@@ -3871,7 +3875,7 @@ buf.swap16(); // Convert to big-endian UTF-16 text.
 added: v5.10.0
 -->
 
-* Returns: {Buffer} A reference to `buf`.
+* Returns: {this} A reference to `buf`.
 
 Interprets `buf` as an array of unsigned 32-bit integers and swaps the
 byte order _in-place_. Throws [`ERR_INVALID_BUFFER_SIZE`][] if [`buf.length`][]
@@ -3921,7 +3925,7 @@ buf2.swap32();
 added: v6.3.0
 -->
 
-* Returns: {Buffer} A reference to `buf`.
+* Returns: {this} A reference to `buf`.
 
 Interprets `buf` as an array of 64-bit numbers and swaps byte order _in-place_.
 Throws [`ERR_INVALID_BUFFER_SIZE`][] if [`buf.length`][] is not a multiple of 8.
@@ -3971,6 +3975,8 @@ added: v0.9.2
 -->
 
 * Returns: {Object}
+  * `type` {string} Always `'Buffer'`.
+  * `data` {integer\[]} The bytes in `buf`.
 
 Returns a JSON representation of `buf`. [`JSON.stringify()`][] implicitly calls
 this function when stringifying a `Buffer` instance.
@@ -4028,7 +4034,7 @@ changes:
     description: supports Uint8Array as `this` value.
 -->
 
-* `encoding` {string} The character encoding to use. **Default:** `'utf8'`.
+* `encoding` {BufferEncoding} The character encoding to use. **Default:** `'utf8'`.
 * `start` {integer} The byte offset to start decoding at. **Default:** `0`.
 * `end` {integer} The byte offset to stop decoding at (not inclusive).
   **Default:** [`buf.length`][].
@@ -4099,7 +4105,7 @@ console.log(buf2.toString(undefined, 0, 3));
 added: v1.1.0
 -->
 
-* Returns: {Iterator}
+* Returns: {Iterator\<integer>}
 
 Creates and returns an [iterator][] for `buf` values (bytes). This function is
 called automatically when a `Buffer` is used in a `for..of` statement.
@@ -4279,7 +4285,7 @@ changes:
   **Default:** `0`.
 * `length` {integer} Maximum number of bytes to write (written bytes will not
   exceed `buf.length - offset`). **Default:** `buf.length - offset`.
-* `encoding` {string} The character encoding of `string`. **Default:** `'utf8'`.
+* `encoding` {BufferEncoding} The character encoding of `string`. **Default:** `'utf8'`.
 * Returns: {integer} Number of bytes written.
 
 Writes `string` to `buf` at `offset` according to the character encoding in
@@ -5455,7 +5461,7 @@ changes:
 > Use [`Buffer.from(string[, encoding])`][`Buffer.from(string)`] instead.
 
 * `string` {string} String to encode.
-* `encoding` {string} The encoding of `string`. **Default:** `'utf8'`.
+* `encoding` {BufferEncoding} The encoding of `string`. **Default:** `'utf8'`.
 
 See [`Buffer.from(string[, encoding])`][`Buffer.from(string)`].
 

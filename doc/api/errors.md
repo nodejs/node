@@ -181,6 +181,7 @@ given by the property `Error.stackTraceLimit`, whichever is smaller.
 
 * `targetObject` {Object}
 * `constructorOpt` {Function}
+* Returns: {undefined}
 
 Creates a `.stack` property on `targetObject`, which when accessed returns
 a string representing the location in the code at which

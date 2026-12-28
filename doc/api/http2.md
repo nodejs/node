@@ -463,7 +463,8 @@ property.
 added: v9.4.0
 -->
 
-* `callback` {Function}
+* `callback` {() => void}
+* Returns: {undefined}
 
 Gracefully closes the `Http2Session`, allowing any existing streams to
 complete on their own and preventing new `Http2Stream` instances from being
@@ -507,6 +508,7 @@ added: v8.4.0
 * `code` {number} The HTTP/2 error code to send in the final `GOAWAY` frame.
   If unspecified, and `error` is not undefined, the default is `INTERNAL_ERROR`,
   otherwise defaults to `NO_ERROR`.
+* Returns: {undefined}
 
 Immediately terminates the `Http2Session` and the associated `net.Socket` or
 `tls.TLSSocket`.
@@ -552,6 +554,7 @@ added: v9.4.0
 * `lastStreamID` {number} The numeric ID of the last processed `Http2Stream`
 * `opaqueData` {Buffer|TypedArray|DataView} A `TypedArray` or `DataView`
   instance containing additional data to be carried within the `GOAWAY` frame.
+* Returns: {undefined}
 
 Transmits a `GOAWAY` frame to the connected peer _without_ shutting down the
 `Http2Session`.
@@ -607,7 +610,7 @@ changes:
 -->
 
 * `payload` {Buffer|TypedArray|DataView} Optional ping payload.
-* `callback` {Function}
+* `callback` {(err: Error|null, duration?: number, payload?: Buffer) => void}
 * Returns: {boolean}
 
 Sends a `PING` frame to the connected HTTP/2 peer. A `callback` function must
@@ -645,6 +648,8 @@ If the `payload` argument is not specified, the default payload will be the
 added: v9.4.0
 -->
 
+* Returns: {undefined}
+
 Calls [`ref()`][`net.Socket.prototype.ref()`] on this `Http2Session`
 instance's underlying [`net.Socket`][].
 
@@ -668,6 +673,7 @@ added:
 -->
 
 * `windowSize` {number}
+* Returns: {undefined}
 
 Sets the local endpoint's connection-level window size.
 The `windowSize` is the total window size to set, not
@@ -705,7 +711,7 @@ server.on('session', (session) => {
 
 For http2 clients the proper event is either `'connect'` or `'remoteSettings'`.
 
-#### `http2session.setTimeout(msecs, callback)`
+#### `http2session.setTimeout(msecs[, callback])`
 
 <!-- YAML
 added: v8.4.0
@@ -718,7 +724,8 @@ changes:
 -->
 
 * `msecs` {number}
-* `callback` {Function}
+* `callback` {() => void}
+* Returns: {this}
 
 Used to set a callback function that is called when there is no activity on
 the `Http2Session` after `msecs` milliseconds. The given `callback` is
@@ -800,6 +807,7 @@ changes:
   * `err` {Error|null}
   * `settings` {HTTP/2 Settings Object} The updated `settings` object.
   * `duration` {integer}
+* Returns: {undefined}
 
 Updates the current local settings for this `Http2Session` and sends a new
 `SETTINGS` frame to the connected HTTP/2 peer.
@@ -831,6 +839,8 @@ client.
 added: v9.4.0
 -->
 
+* Returns: {undefined}
+
 Calls [`unref()`][`net.Socket.prototype.unref()`] on this `Http2Session`
 instance's underlying [`net.Socket`][].
 
@@ -854,6 +864,7 @@ added: v9.4.0
   the origin (or an `Object` with an `origin` property) or the numeric
   identifier of an active `Http2Stream` as given by the `http2stream.id`
   property.
+* Returns: {undefined}
 
 Submits an `ALTSVC` frame (as defined by [RFC 7838][]) to the connected client.
 
@@ -933,6 +944,7 @@ added: v10.12.0
 
 * `origins` { string | URL | Object } One or more URL Strings passed as
   separate arguments.
+* Returns: {undefined}
 
 Submits an `ORIGIN` frame (as defined by [RFC 8336][]) to the connected client
 to advertise the set of origins for which the server is capable of providing
@@ -1080,7 +1092,7 @@ client.on('origin', (origins) => {
 
 The `'origin'` event is only emitted when using a secure TLS connection.
 
-#### `clienthttp2session.request(headers[, options])`
+#### `clienthttp2session.request([headers[, options]])`
 
 <!-- YAML
 added: v8.4.0
@@ -1425,7 +1437,7 @@ added:
 This property shows the number of characters currently buffered to be written.
 See [`net.Socket.bufferSize`][] for details.
 
-#### `http2stream.close(code[, callback])`
+#### `http2stream.close([code[, callback]])`
 
 <!-- YAML
 added: v8.4.0
@@ -1439,8 +1451,9 @@ changes:
 
 * `code` {number} Unsigned 32-bit integer identifying the error code.
   **Default:** `http2.constants.NGHTTP2_NO_ERROR` (`0x00`).
-* `callback` {Function} An optional function registered to listen for the
+* `callback` {() => void} An optional function registered to listen for the
   `'close'` event.
+* Returns: {undefined}
 
 Closes the `Http2Stream` instance by sending an `RST_STREAM` frame to the
 connected HTTP/2 peer.
@@ -1520,6 +1533,9 @@ changes:
 > Stability: 0 - Deprecated: support for priority signaling has been deprecated
 > in the [RFC 9113][] and is no longer supported in Node.js.
 
+* `options` {Object}
+* Returns: {undefined}
+
 Empty method, only there to maintain some backward compatibility.
 
 #### `http2stream.rstCode`
@@ -1572,12 +1588,12 @@ An object containing the outbound trailers sent for this `HttpStream`.
 added: v8.4.0
 -->
 
-* Type: {Http2Session}
+* Type: {Http2Session|undefined}
 
 A reference to the `Http2Session` instance that owns this `Http2Stream`. The
 value will be `undefined` after the `Http2Stream` instance is destroyed.
 
-#### `http2stream.setTimeout(msecs, callback)`
+#### `http2stream.setTimeout(msecs[, callback])`
 
 <!-- YAML
 added: v8.4.0
@@ -1590,7 +1606,8 @@ changes:
 -->
 
 * `msecs` {number}
-* `callback` {Function}
+* `callback` {() => void}
+* Returns: {this}
 
 ```mjs
 import { connect, constants } from 'node:http2';
@@ -1655,6 +1672,7 @@ added: v10.0.0
 -->
 
 * `headers` {HTTP/2 Headers Object}
+* Returns: {undefined}
 
 Sends a trailing `HEADERS` frame to the connected HTTP/2 peer. This method
 will cause the `Http2Stream` to be immediately closed and must only be
@@ -1832,6 +1850,7 @@ changes:
 * `callback` {Function} Optional, called once the `HEADERS` frame has been
   written to the socket, or with an error if it could not be written.
   * `err` {Error|null}
+* Returns: {undefined}
 
 Sends an additional informational `HEADERS` frame to the connected HTTP/2 peer.
 
@@ -1884,6 +1903,7 @@ changes:
   * `pushStream` {ServerHttp2Stream} The returned `pushStream` object.
   * `headers` {HTTP/2 Headers Object} Headers object the `pushStream` was
     initiated with.
+* Returns: {undefined}
 
 Initiates a push stream. The callback is invoked with the new `Http2Stream`
 instance created for the push stream passed as the second argument, or an
@@ -1947,6 +1967,7 @@ changes:
     include payload data.
   * `waitForTrailers` {boolean} When `true`, the `Http2Stream` will emit the
     `'wantTrailers'` event after the final `DATA` frame has been sent.
+* Returns: {undefined}
 
 ```mjs
 import { createServer } from 'node:http2';
@@ -2027,6 +2048,7 @@ changes:
     `'wantTrailers'` event after the final `DATA` frame has been sent.
   * `offset` {number} The offset position at which to begin reading.
   * `length` {number} The amount of data from the fd to send.
+* Returns: {undefined}
 
 Initiates a response whose data is read from the given file descriptor. No
 validation is performed on the given file descriptor. If an error occurs while
@@ -2172,6 +2194,7 @@ changes:
     `'wantTrailers'` event after the final `DATA` frame has been sent.
   * `offset` {number} The offset position at which to begin reading.
   * `length` {number} The amount of data from the fd to send.
+* Returns: {undefined}
 
 Sends a regular file as the response. The `path` must specify a regular file
 or an `'error'` event will be emitted on the `Http2Stream` object.
@@ -2422,7 +2445,7 @@ an `Http2Session` object associated with the `Http2Server`.
 added: v8.4.0
 -->
 
-* `stream` {Http2Stream} A reference to the stream
+* `stream` {ServerHttp2Stream} A reference to the stream
 * `headers` {HTTP/2 Headers Object} An object describing the headers
 * `flags` {number} The associated numeric flags
 * `rawHeaders` {HTTP/2 Raw Headers} An array containing the raw headers
@@ -2498,7 +2521,8 @@ a given number of milliseconds set using `http2server.setTimeout()`.
 added: v8.4.0
 -->
 
-* `callback` {Function}
+* `callback` {(err?: Error) => void}
+* Returns: {undefined}
 
 Stops the server from establishing new sessions and streams.
 
@@ -2516,10 +2540,12 @@ changes:
    description: No longer experimental.
 -->
 
+* Returns: {Promise\<undefined>}
+
 Calls [`server.close()`][] and returns a promise that fulfills when the
 server has closed.
 
-#### `server.setTimeout([msecs][, callback])`
+#### `server.setTimeout([msecs[, callback]])`
 
 <!-- YAML
 added: v8.4.0
@@ -2534,8 +2560,9 @@ changes:
     description: The default timeout changed from 120s to 0 (no timeout).
 -->
 
-* `msecs` {number} **Default:** 0 (no timeout)
-* `callback` {Function}
+* `msecs` {number} Inactivity timeout in milliseconds. Omitting `msecs` or
+  passing `0` disables the timeout.
+* `callback` {(session: ServerHttp2Session) => void}
 * Returns: {Http2Server}
 
 Used to set the timeout value for http2 server requests,
@@ -2576,6 +2603,7 @@ added:
 -->
 
 * `settings` {HTTP/2 Settings Object}
+* Returns: {undefined}
 
 Used to update the server with the provided settings.
 
@@ -2601,8 +2629,8 @@ exported directly by the `node:http2` module.
 added: v8.5.0
 -->
 
-* `request` {http2.Http2ServerRequest}
-* `response` {http2.Http2ServerResponse}
+* `request` {http2.Http2ServerRequest|http.IncomingMessage}
+* `response` {http2.Http2ServerResponse|http.ServerResponse}
 
 If a [`'request'`][] listener is registered or [`http2.createSecureServer()`][]
 is supplied a callback function, the `'checkContinue'` event is emitted each
@@ -2639,8 +2667,8 @@ into the HTTP server. In that case, any [`Duplex`][] stream can be passed.
 added: v8.4.0
 -->
 
-* `request` {http2.Http2ServerRequest}
-* `response` {http2.Http2ServerResponse}
+* `request` {http2.Http2ServerRequest|http.IncomingMessage}
+* `response` {http2.Http2ServerResponse|http.ServerResponse}
 
 Emitted each time there is a request. There may be multiple requests
 per session. See the [Compatibility API][].
@@ -2674,7 +2702,7 @@ an `Http2Session` object associated with the `Http2SecureServer`.
 added: v8.4.0
 -->
 
-* `stream` {Http2Stream} A reference to the stream
+* `stream` {ServerHttp2Stream} A reference to the stream
 * `headers` {HTTP/2 Headers Object} An object describing the headers
 * `flags` {number} The associated numeric flags
 * `rawHeaders` {HTTP/2 Raw Headers} An array containing the raw headers
@@ -2744,7 +2772,10 @@ changes:
     description: The default timeout changed from 120s to 0 (no timeout).
 -->
 
-The `'timeout'` event is emitted when there is no activity on the Server for
+* `session` {ServerHttp2Session|tls.TLSSocket} The HTTP/2 session or, for
+  an HTTP/1.1 connection, the TLS socket.
+
+The `'timeout'` event is emitted when there is no activity on the server for
 a given number of milliseconds set using `http2secureServer.setTimeout()`.
 **Default:** 0 (no timeout)
 
@@ -2783,7 +2814,8 @@ See the [Compatibility API][].
 added: v8.4.0
 -->
 
-* `callback` {Function}
+* `callback` {(err?: Error) => void}
+* Returns: {undefined}
 
 Stops the server from establishing new sessions and streams.
 
@@ -2791,7 +2823,7 @@ If `callback` is provided, it is not invoked until all active sessions have been
 closed, although the server has already stopped allowing new sessions. See
 [`tls.Server.close()`][] for more details.
 
-#### `server.setTimeout([msecs][, callback])`
+#### `server.setTimeout([msecs[, callback]])`
 
 <!-- YAML
 added: v8.4.0
@@ -2803,8 +2835,9 @@ changes:
                  `ERR_INVALID_CALLBACK`.
 -->
 
-* `msecs` {number} **Default:** `120000` (2 minutes)
-* `callback` {Function}
+* `msecs` {number} Inactivity timeout in milliseconds. Omitting `msecs` or
+  passing `0` disables the timeout.
+* `callback` {(session: ServerHttp2Session|tls.TLSSocket) => void}
 * Returns: {Http2SecureServer}
 
 Used to set the timeout value for http2 secure server requests,
@@ -2845,6 +2878,7 @@ added:
 -->
 
 * `settings` {HTTP/2 Settings Object}
+* Returns: {undefined}
 
 Used to update the server with the provided settings.
 
@@ -2928,7 +2962,7 @@ changes:
     for deflating header fields. **Default:** `4Kib`.
   * `maxSettings` {number} Sets the maximum number of settings entries per
     `SETTINGS` frame. The minimum value allowed is `1`. **Default:** `32`.
-  * `maxSessionMemory`{number} Sets the maximum memory that the `Http2Session`
+  * `maxSessionMemory` {number} Sets the maximum memory that the `Http2Session`
     is permitted to use. The value is expressed in terms of number of megabytes,
     e.g. `1` equal 1 megabyte. The minimum value allowed is `1`.
     This is a credit based limit, existing `Http2Stream`s may cause this
@@ -2992,9 +3026,11 @@ changes:
     window of 65535 has been used.
   * `settings` {HTTP/2 Settings Object} The initial settings to send to the
     remote peer upon connection.
-  * `streamResetBurst` {number} and `streamResetRate` {number} Sets the rate
-    limit for the incoming stream reset (RST\_STREAM frame). Both settings must
-    be set to have any effect, and default to 1000 and 33 respectively.
+  * `streamResetBurst` {number} The maximum burst of incoming `RST_STREAM`
+    frames. **Default:** `1000`.
+  * `streamResetRate` {number} The number of incoming `RST_STREAM` frames
+    allowed per second. Set both `streamResetBurst` and `streamResetRate`
+    to customize the limit. **Default:** `33`.
   * `remoteCustomSettings` {Array} The array of integer values determines the
     settings types, which are included in the `CustomSettings`-property of
     the received remoteSettings. Please see the `CustomSettings`-property of
@@ -3045,7 +3081,7 @@ changes:
     an error is thrown if multiple values are provided.
     **Default:** `true`.
   * `...options` {Object} Any [`net.createServer()`][] option can be provided.
-* `onRequestHandler` {Function} See [Compatibility API][]
+* `onRequestHandler` {(request: Http2ServerRequest, response: Http2ServerResponse) => void} See [Compatibility API][]
 * Returns: {Http2Server}
 
 Returns a `net.Server` instance that creates and manages `Http2Session`
@@ -3096,7 +3132,7 @@ server.on('stream', (stream, headers) => {
 server.listen(8000);
 ```
 
-### `http2.createSecureServer(options[, onRequestHandler])`
+### `http2.createSecureServer([options[, onRequestHandler]])`
 
 <!-- YAML
 added: v8.4.0
@@ -3166,7 +3202,7 @@ changes:
     for deflating header fields. **Default:** `4Kib`.
   * `maxSettings` {number} Sets the maximum number of settings entries per
     `SETTINGS` frame. The minimum value allowed is `1`. **Default:** `32`.
-  * `maxSessionMemory`{number} Sets the maximum memory that the `Http2Session`
+  * `maxSessionMemory` {number} Sets the maximum memory that the `Http2Session`
     is permitted to use. The value is expressed in terms of number of megabytes,
     e.g. `1` equal 1 megabyte. The minimum value allowed is `1`. This is a
     credit based limit, existing `Http2Stream`s may cause this
@@ -3228,9 +3264,11 @@ changes:
     **Default:** `33554432`.
   * `settings` {HTTP/2 Settings Object} The initial settings to send to the
     remote peer upon connection.
-  * `streamResetBurst` {number} and `streamResetRate` {number} Sets the rate
-    limit for the incoming stream reset (RST\_STREAM frame). Both settings must
-    be set to have any effect, and default to 1000 and 33 respectively.
+  * `streamResetBurst` {number} The maximum burst of incoming `RST_STREAM`
+    frames. **Default:** `1000`.
+  * `streamResetRate` {number} The number of incoming `RST_STREAM` frames
+    allowed per second. Set both `streamResetBurst` and `streamResetRate`
+    to customize the limit. **Default:** `33`.
   * `remoteCustomSettings` {Array} The array of integer values determines the
     settings types, which are included in the `customSettings`-property of the
     received remoteSettings. Please see the `customSettings`-property of the
@@ -3265,11 +3303,18 @@ changes:
       a server needs to wait for additional incoming data, after it has
       finished writing the last response, before a socket will be destroyed.
       **Default:** `5000`.
-* `onRequestHandler` {Function} See [Compatibility API][]
+* `onRequestHandler` {Function} A listener for the `'request'` event.
+  * `request` {Http2ServerRequest|http.IncomingMessage}
+  * `response` {Http2ServerResponse|http.ServerResponse}
 * Returns: {Http2SecureServer}
 
 Returns a `tls.Server` instance that creates and manages `Http2Session`
 instances.
+
+For HTTP/2 requests, `onRequestHandler` receives an {Http2ServerRequest} and
+an {Http2ServerResponse}. When `allowHTTP1` is `true` and a client uses
+HTTP/1.1, it receives an {http.IncomingMessage} and an {http.ServerResponse}.
+See the [Compatibility API][].
 
 ```mjs
 import { createSecureServer } from 'node:http2';
@@ -3364,7 +3409,7 @@ changes:
     for deflating header fields. **Default:** `4Kib`.
   * `maxSettings` {number} Sets the maximum number of settings entries per
     `SETTINGS` frame. The minimum value allowed is `1`. **Default:** `32`.
-  * `maxSessionMemory`{number} Sets the maximum memory that the `Http2Session`
+  * `maxSessionMemory` {number} Sets the maximum memory that the `Http2Session`
     is permitted to use. The value is expressed in terms of number of megabytes,
     e.g. `1` equal 1 megabyte. The minimum value allowed is `1`.
     This is a credit based limit, existing `Http2Stream`s may cause this
@@ -3449,8 +3494,8 @@ changes:
     and trailing whitespace validation for HTTP/2 header field names and values
     as per [RFC-9113](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.1).
     **Default:** `true`.
-* `listener` {Function} Will be registered as a one-time listener of the
-  [`'connect'`][] event.
+* `listener` {(session: ClientHttp2Session, socket: stream.Duplex) => void}
+  Will be registered as a one-time listener of the [`'connect'`][] event.
 * Returns: {ClientHttp2Session}
 
 Returns a `ClientHttp2Session` instance.
@@ -3478,6 +3523,8 @@ client.close();
 <!-- YAML
 added: v8.4.0
 -->
+
+* Type: {Object}
 
 #### Header name constants
 
@@ -3878,7 +3925,7 @@ properties.
   of header list that will be accepted. The minimum allowed value is 0. The
   maximum allowed value is 2<sup>32</sup>-1. **Default:** `65535`.
 * `maxHeaderSize` {number} Alias for `maxHeaderListSize`.
-* `enableConnectProtocol`{boolean} Specifies `true` if the "Extended Connect
+* `enableConnectProtocol` {boolean} Specifies `true` if the "Extended Connect
   Protocol" defined by [RFC 8441][] is to be enabled. This setting is only
   meaningful if sent by the server. Once the `enableConnectProtocol` setting
   has been enabled for a given `Http2Session`, it cannot be disabled.
@@ -4365,6 +4412,7 @@ added: v8.4.0
 -->
 
 * `error` {Error}
+* Returns: {this}
 
 Destroys the request. If the request has not been read to the end, this also
 calls `destroy()` on the [`Http2Stream`][] that received
@@ -4379,7 +4427,7 @@ It does nothing if the request was already destroyed.
 added: v8.4.0
 -->
 
-* Type: {Object}
+* Type: {HTTP/2 Headers Object}
 
 The request/response headers object.
 
@@ -4481,14 +4529,14 @@ added: v8.4.0
 The request scheme pseudo header field indicating the scheme
 portion of the target URL.
 
-#### `request.setTimeout(msecs, callback)`
+#### `request.setTimeout(msecs[, callback])`
 
 <!-- YAML
 added: v8.4.0
 -->
 
 * `msecs` {number}
-* `callback` {Function}
+* `callback` {() => void}
 * Returns: {http2.Http2ServerRequest}
 
 Sets the [`Http2Stream`][]'s timeout value to `msecs`. If a callback is
@@ -4580,9 +4628,9 @@ authentication details.
 added: v8.4.0
 -->
 
-* Type: {Http2Stream}
+* Type: {ServerHttp2Stream}
 
-The [`Http2Stream`][] object backing the request.
+The [`ServerHttp2Stream`][] object backing the request.
 
 #### `request.trailers`
 
@@ -4590,7 +4638,7 @@ The [`Http2Stream`][] object backing the request.
 added: v8.4.0
 -->
 
-* Type: {Object}
+* Type: {HTTP/2 Headers Object}
 
 The request/response trailers object. Only populated at the `'end'` event.
 
@@ -4705,6 +4753,7 @@ added: v8.4.0
 -->
 
 * `headers` {Object}
+* Returns: {undefined}
 
 This method adds HTTP trailing headers (a header but at the end of the
 message) to the response.
@@ -4725,6 +4774,7 @@ added:
 
 * `name` {string}
 * `value` {string|string\[]}
+* Returns: {undefined}
 
 Append a single header value to the header object.
 
@@ -4779,6 +4829,8 @@ added:
   - v12.16.0
 -->
 
+* Returns: {undefined}
+
 Calls `cork()` on the [`Http2Stream`][] backing the response.
 See [`writable.cork()`][].
 
@@ -4802,6 +4854,7 @@ changes:
   * `err` {Error}
   * `res` {http2.Http2ServerResponse} The newly-created `Http2ServerResponse`
     object
+* Returns: {undefined}
 
 Call [`http2stream.pushStream()`][] with the given headers, and wrap the
 given [`Http2Stream`][] on a newly created `Http2ServerResponse` as the callback
@@ -4815,6 +4868,7 @@ added: v8.4.0
 -->
 
 * `error` {Error}
+* Returns: {undefined}
 
 Calls `destroy()` on the [`Http2Stream`][] backing the response, passing
 `error` to it if provided.
@@ -4844,7 +4898,7 @@ changes:
 
 * `data` {string|Buffer|Uint8Array}
 * `encoding` {string}
-* `callback` {Function}
+* `callback` {(err?: Error|null) => void}
 * Returns: {this}
 
 This method signals to the server that all of the response headers and body
@@ -4878,6 +4932,8 @@ as `false`. After [`response.end()`][] executes, the value will be `true`.
 <!-- YAML
 added: v8.4.0
 -->
+
+* Returns: {undefined}
 
 Flushes the response headers. If they have not been sent yet, this calls
 [`response.writeHead()`][] with the current `response.statusCode`.
@@ -4925,7 +4981,7 @@ const headerNames = response.getHeaderNames();
 added: v8.4.0
 -->
 
-* Returns: {Object}
+* Returns: {Record\<string, string|number|string\[]>}
 
 Returns a shallow copy of the current outgoing headers. Since a shallow copy
 is used, array values may be mutated without additional calls to various
@@ -4979,6 +5035,7 @@ added: v8.4.0
 -->
 
 * `name` {string}
+* Returns: {undefined}
 
 Removes a header that has been queued for implicit sending.
 
@@ -5018,6 +5075,7 @@ added: v8.4.0
 
 * `name` {string}
 * `value` {string|string\[]}
+* Returns: {undefined}
 
 Sets a single header value for implicit headers. If this header already exists
 in the to-be-sent headers, its value will be replaced. Use an array of strings
@@ -5057,6 +5115,7 @@ added: v27.0.0-alpha.0.2.0
 -->
 
 * `headers` {Headers|Map}
+* Returns: {undefined}
 
 Sets multiple header values for implicit headers.
 `headers` must be an instance of [`Headers`][] or `Map`.
@@ -5096,8 +5155,8 @@ added: v8.4.0
 -->
 
 * `msecs` {number}
-* `callback` {Function}
-* Returns: {http2.Http2ServerResponse}
+* `callback` {() => void}
+* Returns: {undefined}
 
 Sets the [`Http2Stream`][]'s timeout value to `msecs`. If a callback is
 provided, then it is added as a listener on the `'timeout'` event on
@@ -5187,9 +5246,9 @@ an empty string.
 added: v8.4.0
 -->
 
-* Type: {Http2Stream}
+* Type: {ServerHttp2Stream}
 
-The [`Http2Stream`][] object backing the response.
+The [`ServerHttp2Stream`][] object backing the response.
 
 #### `response.uncork()`
 
@@ -5198,6 +5257,8 @@ added:
   - v13.2.0
   - v12.16.0
 -->
+
+* Returns: {undefined}
 
 Calls `uncork()` on the [`Http2Stream`][] backing the response.
 See [`writable.uncork()`][].
@@ -5302,7 +5363,7 @@ added: v8.4.0
 
 * `chunk` {string|Buffer|Uint8Array}
 * `encoding` {string}
-* `callback` {Function}
+* `callback` {(err?: Error|null) => void}
 * Returns: {boolean}
 
 If this method is called and [`response.writeHead()`][] has not been called,
@@ -5347,6 +5408,7 @@ changes:
   have been written to the socket, or with an error if they could not be
   written. It is not called if nothing is sent.
   * `err` {Error|null}
+* Returns: {boolean}
 
 Sends a status `100 Continue` to the client, indicating that the request body
 should be sent. See the [`'checkContinue'`][] event on `Http2Server` and
@@ -5367,6 +5429,7 @@ changes:
   have been written to the socket, or with an error if they could not be
   written. It is not called if nothing is sent.
   * `err` {Error|null}
+* Returns: {boolean}
 
 Sends a status `103 Early Hints` to the client with a Link header,
 indicating that the user agent can preload/preconnect the linked resources.
@@ -5411,6 +5474,7 @@ changes:
   have been written to the socket, or with an error if they could not be
   written. It is not called if nothing is sent.
   * `err` {Error|null}
+* Returns: {boolean}
 
 Sends an arbitrary HTTP 1xx informational response, equivalent in HTTP/2 to a
 `HEADERS` frame whose `:status` pseudo-header is a 1xx code. May be called
@@ -5500,6 +5564,7 @@ added: v27.0.0-alpha.0.2.0
   have been written to the socket, or with an error if they could not be
   written. It is not called if nothing is sent.
   * `err` {Error|null}
+* Returns: {boolean}
 
 Sends a status `102 Processing` to the client, indicating that the request
 has been received and is still being processed.

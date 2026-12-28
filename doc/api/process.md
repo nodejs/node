@@ -29,6 +29,8 @@ The `process` object is an instance of [`EventEmitter`][].
 added: v0.11.12
 -->
 
+* `code` {integer} The exit code.
+
 The `'beforeExit'` event is emitted when Node.js empties its event loop and has
 no additional work to schedule. Normally, the Node.js process will exit when
 there is no work scheduled, but a listener registered on the `'beforeExit'`
@@ -493,6 +495,8 @@ added: v6.0.0
   * `message` {string} A system-provided description of the warning.
   * `stack` {string} A stack trace to the location in the code where the warning
     was issued.
+  * `code` {string} The warning identifier, if provided.
+  * `detail` {string} Additional information about the warning, if provided.
 
 The `'warning'` event is emitted whenever Node.js emits a process warning.
 
@@ -632,7 +636,7 @@ added:
   - v14.18.0
 -->
 
-* `worker` {Worker} The {Worker} that was created.
+* `worker` {worker\_threads.Worker} The {Worker} that was created.
 
 The `'worker'` event is emitted after a new {Worker} thread has been created.
 
@@ -741,6 +745,8 @@ but Node.js offers some emulation with [`process.kill()`][], and
 added: v0.7.0
 -->
 
+* Returns: {never}
+
 The `process.abort()` method causes the Node.js process to exit immediately and
 generate a core file.
 
@@ -756,6 +762,7 @@ added:
 > Stability: 1 - Experimental
 
 * `fn` {Function}
+* Returns: {undefined}
 
 The `process.addUncaughtExceptionCaptureCallback()` function adds a callback
 that will be invoked when an uncaught exception occurs, receiving the exception
@@ -789,7 +796,7 @@ process.addUncaughtExceptionCaptureCallback((err) => {
 added: v10.10.0
 -->
 
-* Type: {Set}
+* Type: {Set\<string>}
 
 The `process.allowedNodeEnvironmentFlags` property is a special,
 read-only `Set` of flags allowable within the [`NODE_OPTIONS`][]
@@ -972,7 +979,7 @@ changes:
     description: The object no longer accidentally exposes native C++ bindings.
 -->
 
-* Type: {Object}
+* Type: {Object|undefined}
 
 If the Node.js process was spawned with an IPC channel (see the
 [Child Process][] documentation), the `process.channel`
@@ -984,6 +991,8 @@ property is `undefined`.
 <!-- YAML
 added: v7.1.0
 -->
+
+* Returns: {undefined}
 
 This method makes the IPC channel keep the event loop of the process
 running if `.unref()` has been called before.
@@ -997,6 +1006,8 @@ explicitly request a specific behavior.
 <!-- YAML
 added: v7.1.0
 -->
+
+* Returns: {undefined}
 
 This method makes the IPC channel not keep the event loop of the process
 running, and lets it finish even while the channel is open.
@@ -1012,6 +1023,7 @@ added: v0.1.17
 -->
 
 * `directory` {string}
+* Returns: {undefined}
 
 The `process.chdir()` method changes the current working directory of the
 Node.js process or throws an exception if doing so fails (for instance, if
@@ -1097,7 +1109,7 @@ An example of the possible output looks like:
 added: v0.7.2
 -->
 
-* Type: {boolean}
+* Type: {boolean|undefined}
 
 If the Node.js process is spawned with an IPC channel (see the [Child Process][]
 and [Cluster][] documentation), the `process.connected` property will return
@@ -1233,6 +1245,8 @@ process.debugPort = 5858;
 added: v0.7.2
 -->
 
+* Returns: {undefined}
+
 If the Node.js process is spawned with an IPC channel (see the [Child Process][]
 and [Cluster][] documentation), the `process.disconnect()` method will close the
 IPC channel to the parent process, allowing the child process to exit gracefully
@@ -1257,6 +1271,7 @@ changes:
 * `module` {Object}
 * `filename` {string}
 * `flags` {os.constants.dlopen} **Default:** `os.constants.dlopen.RTLD_LAZY`
+* Returns: {undefined}
 
 The `process.dlopen()` method allows dynamically loading shared objects. It is
 primarily used by `require()` to load C++ Addons, and should not be used
@@ -1312,6 +1327,7 @@ added: v8.0.0
     function used to limit the generated stack trace. **Default:**
     `process.emitWarning`.
   * `detail` {string} Additional text to include with the error.
+* Returns: {undefined}
 
 The `process.emitWarning()` method can be used to emit custom or application
 specific process warnings. These can be listened for by adding a handler to the
@@ -1384,6 +1400,7 @@ added: v6.0.0
 * `ctor` {Function} When `warning` is a `String`, `ctor` is an optional
   function used to limit the generated stack trace. **Default:**
   `process.emitWarning`.
+* Returns: {undefined}
 
 The `process.emitWarning()` method can be used to emit custom or application
 specific process warnings. These can be listened for by adding a handler to the
@@ -1759,6 +1776,7 @@ changes:
 * `env` {Object} Environment key-value pairs.
   No key or value can contain a null-byte (`\u0000`).
   **Default:** `process.env`.
+* Returns: {never}
 
 Replaces the current process with a new process.
 
@@ -1795,6 +1813,7 @@ changes:
 
 * `code` {integer|string|null|undefined} The exit code. For string type, only
   integer strings (e.g.,'1') are allowed. **Default:** `0`.
+* Returns: {never}
 
 The `process.exit()` method instructs Node.js to terminate the process
 synchronously with an exit status of `code`. If `code` is omitted, exit uses
@@ -2120,7 +2139,7 @@ changes:
   is finalized.
   * `ref` {Object | Function} The reference to the resource that is being tracked.
   * `event` {string} The event that triggered the finalization. Defaults to 'exit'.
-* Returns: {Function} A function that removes this registration when called.
+* Returns: {() => void} A function that removes this registration when called.
 
 This function registers a callback to be called when the process emits the `exit`
 event if the `ref` object was not garbage collected. If the object `ref` was garbage collected
@@ -2254,7 +2273,7 @@ changes:
   is finalized.
   * `ref` {Object | Function} The reference to the resource that is being tracked.
   * `event` {string} The event that triggered the finalization. Defaults to 'beforeExit'.
-* Returns: {Function} A function that removes this registration when called.
+* Returns: {() => void} A function that removes this registration when called.
 
 This function behaves exactly like the `register`, except that the callback will be called
 when the process emits the `beforeExit` event if `ref` object was not garbage collected.
@@ -2278,6 +2297,7 @@ changes:
 
 * `ref` {Object | Function} The reference
   to the resource that was registered previously.
+* Returns: {undefined}
 
 This function remove the register of the object from the finalization
 registry, so the callback will not be called anymore.
@@ -2443,6 +2463,8 @@ the built-in module corresponding to `id` even if users modify
 added: v2.0.0
 -->
 
+* Returns: {integer}
+
 The `process.getegid()` method returns the numerical effective group identity
 of the Node.js process. (See getegid(2).)
 
@@ -2469,7 +2491,7 @@ Android).
 added: v2.0.0
 -->
 
-* Returns: {Object}
+* Returns: {integer}
 
 The `process.geteuid()` method returns the numerical effective user identity of
 the process. (See geteuid(2).)
@@ -2497,7 +2519,7 @@ Android).
 added: v0.1.31
 -->
 
-* Returns: {Object}
+* Returns: {integer}
 
 The `process.getgid()` method returns the numerical group identity of the
 process. (See getgid(2).)
@@ -2594,8 +2616,9 @@ added: v0.7.6
 
 > Stability: 3 - Legacy. Use [`process.hrtime.bigint()`][] instead.
 
-* `time` {integer\[]} The result of a previous call to `process.hrtime()`
-* Returns: {integer\[]}
+* `time` {\[integer, integer]} The result of a previous call to
+  `process.hrtime()`.
+* Returns: {\[integer, integer]}
 
 This is the legacy version of [`process.hrtime.bigint()`][]
 before `bigint` was introduced in JavaScript.
@@ -2699,6 +2722,7 @@ added: v0.9.4
 
 * `user` {string|number} The user name or numeric identifier.
 * `extraGroup` {string|number} A group name or numeric identifier.
+* Returns: {undefined}
 
 The `process.initgroups()` method reads the `/etc/group` file and initializes
 the group access list, using all groups of which the user is a member. This is
@@ -2740,6 +2764,7 @@ added: v0.0.6
 * `pid` {number} A process ID
 * `signal` {string|number} The signal to send, either as a string or number.
   **Default:** `'SIGTERM'`.
+* Returns: {boolean}
 
 The `process.kill()` method sends the `signal` to the process identified by
 `pid`.
@@ -2787,7 +2812,7 @@ process.kill(process.pid, 'SIGHUP');
 When `SIGUSR1` is received by a Node.js process, Node.js will start the
 debugger. See [Signal Events][].
 
-## `process.loadEnvFile(path)`
+## `process.loadEnvFile([path])`
 
 <!-- YAML
 added:
@@ -2802,6 +2827,7 @@ changes:
 -->
 
 * `path` {string | URL | Buffer | undefined}. **Default:** `'./.env'`
+* Returns: {undefined}
 
 Loads the `.env` file into `process.env`. Usage of `NODE_OPTIONS`
 in the `.env` file will not have any effect on Node.js.
@@ -2974,7 +3000,8 @@ changes:
 > Stability: 3 - Legacy: Use [`queueMicrotask()`][] instead.
 
 * `callback` {Function}
-* `...args` {any} Additional arguments to pass when invoking the `callback`
+* `...args` {any} Additional arguments to pass when invoking the `callback`.
+* Returns: {undefined}
 
 `process.nextTick()` adds `callback` to the "next tick queue". This queue is
 fully drained after the current operation on the JavaScript stack runs to
@@ -3285,6 +3312,7 @@ changes:
 
 * `scope` {string}
 * `reference` {string|URL|Uint8Array}
+* Returns: {undefined}
 
 Drops the specified permission from the current process. This operation is
 **irreversible** — once a permission is dropped, it cannot be restored through
@@ -3443,6 +3471,7 @@ changes:
 -->
 
 * `maybeRefable` {any} An object that may be "refable".
+* Returns: {undefined}
 
 An object is "refable" if it implements the Node.js "Refable protocol".
 Specifically, this means that the object implements the `Symbol.for('nodejs.ref')`
@@ -3755,6 +3784,18 @@ added:
 
 If `true`, a diagnostic report is generated without the environment variables.
 
+### `process.report.excludeNetwork`
+
+<!-- YAML
+added:
+  - v22.0.0
+  - v20.13.0
+-->
+
+* Type: {boolean}
+
+If `true`, diagnostic reports omit `header.networkInterfaces`.
+
 ### `process.report.signal`
 
 <!-- YAML
@@ -3935,14 +3976,14 @@ console.log(resourceUsage());
 added: v0.5.9
 -->
 
-* `message` {Object}
+* `message` {Object|boolean|number|string|null}
 * `sendHandle` {net.Server|net.Socket}
 * `options` {Object} used to parameterize the sending of certain types of
   handles.`options` supports the following properties:
   * `keepOpen` {boolean} A value that can be used when passing instances of
     `net.Socket`. When `true`, the socket is kept open in the sending process.
     **Default:** `false`.
-* `callback` {Function}
+* `callback` {(error: Error|null) => void}
 * Returns: {boolean}
 
 If Node.js is spawned with an IPC channel, the `process.send()` method can be
@@ -3962,6 +4003,7 @@ added: v2.0.0
 -->
 
 * `id` {string|number} A group name or ID
+* Returns: {undefined}
 
 The `process.setegid()` method sets the effective group identity of the process.
 (See setegid(2).) The `id` can be passed as either a numeric ID or a group
@@ -4005,6 +4047,7 @@ added: v2.0.0
 -->
 
 * `id` {string|number} A user name or ID
+* Returns: {undefined}
 
 The `process.seteuid()` method sets the effective user identity of the process.
 (See seteuid(2).) The `id` can be passed as either a numeric ID or a username
@@ -4048,6 +4091,7 @@ added: v0.1.31
 -->
 
 * `id` {string|number} The group name or ID
+* Returns: {undefined}
 
 The `process.setgid()` method sets the group identity of the process. (See
 setgid(2).) The `id` can be passed as either a numeric ID or a group name
@@ -4091,6 +4135,7 @@ added: v0.9.4
 -->
 
 * `groups` {integer\[]}
+* Returns: {undefined}
 
 The `process.setgroups()` method sets the supplementary group IDs for the
 Node.js process. This is a privileged operation that requires the Node.js
@@ -4133,6 +4178,7 @@ added: v0.1.28
 -->
 
 * `id` {integer | string}
+* Returns: {undefined}
 
 The `process.setuid(id)` method sets the user identity of the process. (See
 setuid(2).) The `id` can be passed as either a numeric ID or a username string.
@@ -4180,6 +4226,7 @@ added:
 > Stability: 1 - Experimental: Use [`module.setSourceMapsSupport()`][] instead.
 
 * `val` {boolean}
+* Returns: {undefined}
 
 This function enables or disables the [Source Map][] support for
 stack traces.
@@ -4206,6 +4253,7 @@ changes:
 -->
 
 * `fn` {Function|null}
+* Returns: {undefined}
 
 The `process.setUncaughtExceptionCaptureCallback()` function sets a function
 that will be invoked when an uncaught exception occurs, which will receive the
@@ -4254,7 +4302,7 @@ a [Writable][] stream.
 
 ### `process.stderr.fd`
 
-* Type: {number}
+* Type: {number|undefined}
 
 This property refers to the value of underlying file descriptor of
 `process.stderr`. The value is fixed at `2`. In [`Worker`][] threads,
@@ -4281,7 +4329,7 @@ must call `process.stdin.resume()` to read from it. Note also that calling
 
 ### `process.stdin.fd`
 
-* Type: {number}
+* Type: {number|undefined}
 
 This property refers to the value of underlying file descriptor of
 `process.stdin`. The value is fixed at `0`. In [`Worker`][] threads,
@@ -4315,7 +4363,7 @@ stdin.pipe(stdout);
 
 ### `process.stdout.fd`
 
-* Type: {number}
+* Type: {number|undefined}
 
 This property refers to the value of underlying file descriptor of
 `process.stdout`. The value is fixed at `1`. In [`Worker`][] threads,
@@ -4500,6 +4548,8 @@ changes:
 > between threads, and is a potential security vulnerability. There is no safe,
 > cross-platform alternative API.
 
+* Returns: {integer}
+
 `process.umask()` returns the Node.js process's file mode creation mask. Child
 processes inherit the mask from the parent process.
 
@@ -4510,6 +4560,7 @@ added: v0.1.19
 -->
 
 * `mask` {string|integer}
+* Returns: {integer}
 
 `process.umask(mask)` sets the Node.js process's file mode creation mask. Child
 processes inherit the mask from the parent process. Returns the previous mask.
@@ -4551,6 +4602,7 @@ changes:
 -->
 
 * `maybeRefable` {any} An object that may be "unref'd".
+* Returns: {undefined}
 
 An object is "unrefable" if it implements the Node.js "Refable protocol".
 Specifically, this means that the object implements the `Symbol.for('nodejs.ref')`

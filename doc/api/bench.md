@@ -362,8 +362,15 @@ added: v26.9.0
     callbacks. Disabling this also prevents timer-based abort signals from
     firing between synchronous callbacks. Benchmark timeouts continue to be
     checked against a monotonic deadline. **Default:** `true`.
-* Returns: {Object} An isolated benchmark runner with bound `after`, `afterEach`,
-  `before`, `beforeEach`, `bench`, `describe`, `run`, and `suite` functions.
+* Returns: {Object} An isolated benchmark runner with the following bound functions:
+  * `after` {Function}
+  * `afterEach` {Function}
+  * `before` {Function}
+  * `beforeEach` {Function}
+  * `bench` {Function}
+  * `describe` {Function}
+  * `run` {Function}
+  * `suite` {Function}
 
 Creates an explicitly started benchmark runner. Declarations made through one
 runner do not interact with declarations made through another runner or through
@@ -410,9 +417,9 @@ added: v26.9.0
     measured samples. Must be a 32-bit unsigned integer. **Default:** `10`.
 * `fn` {Function|AsyncFunction} The benchmark function. It receives a
   {BenchContext}.
-* Returns: {Promise} Fulfilled with the benchmark result after a top-level
-  benchmark finishes, or with `undefined` immediately when declared in a
-  suite.
+* Returns: {Promise\<Object|undefined>} Fulfills with the result when the
+  top-level benchmark finishes. Inside a suite, it fulfills immediately with
+  `undefined`.
 
 Warmup invocations use the same callback and timing contract as measured
 samples, but their samples are discarded. An exception, rejection, timeout,
@@ -453,6 +460,8 @@ the samples.
 added: v26.9.0
 -->
 
+* Returns: {Promise\<Object|undefined>}
+
 Shorthand for `bench(name, { ...options, skip: true }, fn)`.
 
 ### `bench.only([name][, options], fn)`
@@ -460,6 +469,8 @@ Shorthand for `bench(name, { ...options, skip: true }, fn)`.
 <!-- YAML
 added: v26.9.0
 -->
+
+* Returns: {Promise\<Object|undefined>}
 
 Shorthand for `bench(name, { ...options, only: true }, fn)`.
 
@@ -483,8 +494,8 @@ added: v26.9.0
     **Default:** `[]`.
 * `fn` {Function|AsyncFunction} A function that declares nested suites,
   benchmarks, and hooks.
-* Returns: {Promise} Fulfilled when a top-level suite finishes, or with
-  `undefined` immediately when declared in another suite.
+* Returns: {Promise\<undefined>} Fulfills when the top-level suite finishes, or
+  immediately inside another suite.
 
 Suite functions run while declarations are collected. Promise-returning suite
 functions are awaited before benchmark execution begins.
@@ -494,6 +505,8 @@ functions are awaited before benchmark execution begins.
 <!-- YAML
 added: v26.9.0
 -->
+
+* Returns: {Promise\<undefined>}
 
 Alias for `suite()`.
 
@@ -559,6 +572,7 @@ added: v26.9.0
 -->
 
 * `fn` {Function|AsyncFunction} The hook function.
+* Returns: {undefined}
 
 Registers a hook that runs once before the benchmarks in the current suite.
 
@@ -569,6 +583,7 @@ added: v26.9.0
 -->
 
 * `fn` {Function|AsyncFunction} The hook function.
+* Returns: {undefined}
 
 Registers a hook that runs once after the benchmarks in the current suite.
 
@@ -580,6 +595,7 @@ added: v26.9.0
 
 * `fn` {Function|AsyncFunction} The hook function. It receives an object with
   the benchmark's `name`, `params`, and `signal`.
+* Returns: {undefined}
 
 Registers a hook that runs once before each complete logical benchmark in the
 current suite. It does not run before every sample. Per-sample setup belongs in
@@ -593,6 +609,7 @@ added: v26.9.0
 
 * `fn` {Function|AsyncFunction} The hook function. It receives an object with
   the benchmark's `name`, `params`, and `signal`.
+* Returns: {undefined}
 
 Registers a hook that runs once after each complete logical benchmark in the
 current suite. It does not run after every sample. Per-sample cleanup belongs
@@ -759,6 +776,8 @@ finishes.
 added: v26.9.0
 -->
 
+* Returns: {undefined}
+
 Starts the measured region using `process.hrtime.bigint()`. Calling `start()`
 more than once is an error.
 
@@ -774,8 +793,11 @@ added: v26.9.0
   * `detail` {any} Additional structured-cloneable sample data. With CLI process
     isolation, it must also be supported by advanced child process
     serialization.
-* Returns: {Object} The sample's `operations`, `duration_ns`, computed `rate`,
-  and optional cloned `detail`.
+* Returns: {Object}
+  * `operations` {number} The number of completed operations.
+  * `duration_ns` {bigint} The duration in nanoseconds.
+  * `rate` {number} The number of operations per second.
+  * `detail` {any} A clone of the optional sample data, if provided.
 
 Ends the measured region. The end timestamp is captured before `operations` is
 validated. Calling `end()` before `start()`, calling it more than once, or
@@ -797,8 +819,11 @@ added: v26.9.0
   * `detail` {any} Additional structured-cloneable sample data. With CLI process
     isolation, it must also be supported by advanced child process
     serialization.
-* Returns: {Object} The normalized sample, including its computed `rate` and
-  optional cloned `detail`.
+* Returns: {Object}
+  * `operations` {number} The number of completed operations.
+  * `duration_ns` {bigint} The duration in nanoseconds.
+  * `rate` {number} The number of operations per second.
+  * `detail` {any} A clone of the optional sample data, if provided.
 
 Records a measurement made by another clock or execution environment. This is
 useful when a higher-level tool measures work in a worker and needs to exclude
@@ -838,6 +863,8 @@ arguments or an uncloneable message or detail violate the sample contract.
 <!-- YAML
 added: v26.9.0
 -->
+
+* Returns: {undefined}
 
 Requests successful benchmark completion after the current measured sample.
 The callback must still call either `start()` and `end()`, or `record()`.

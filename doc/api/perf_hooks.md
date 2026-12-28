@@ -76,6 +76,7 @@ changes:
 -->
 
 * `name` {string}
+* Returns: {undefined}
 
 If `name` is not provided, removes all `PerformanceMark` objects from the
 Performance Timeline. If `name` is provided, removes only the named mark.
@@ -92,6 +93,7 @@ changes:
 -->
 
 * `name` {string}
+* Returns: {undefined}
 
 If `name` is not provided, removes all `PerformanceMeasure` objects from the
 Performance Timeline. If `name` is provided, removes only the named measure.
@@ -110,6 +112,7 @@ changes:
 -->
 
 * `name` {string}
+* Returns: {undefined}
 
 If `name` is not provided, removes all `PerformanceResourceTiming` objects from
 the Resource Timeline. If `name` is provided, removes only the named resource.
@@ -216,6 +219,7 @@ changes:
   * `detail` {any} Additional optional detail to include with the mark.
   * `startTime` {number} An optional timestamp to be used as the mark time.
     **Default**: `performance.now()`.
+* Returns: {PerformanceMark}
 
 Creates a new `PerformanceMark` entry in the Performance Timeline. A
 `PerformanceMark` is a subclass of `PerformanceEntry` whose
@@ -249,6 +253,7 @@ changes:
 * `bodyInfo` {Object} [Fetch Response Body Info][]
 * `responseStatus` {number} The response's status code
 * `deliveryType` {string} The delivery type.  **Default:** `''`.
+* Returns: {PerformanceResourceTiming}
 
 _This property is an extension by Node.js. It is not available in Web browsers._
 
@@ -292,6 +297,7 @@ changes:
     identifying a previously recorded mark.
 * `endMark` {string} Optional. Must be omitted if `startMarkOrOptions` is an
   {Object}.
+* Returns: {PerformanceMeasure}
 
 Creates a new `PerformanceMeasure` entry in the Performance Timeline. A
 `PerformanceMeasure` is a subclass of `PerformanceEntry` whose
@@ -356,6 +362,9 @@ changes:
                  the receiver.
 -->
 
+* `maxSize` {number}
+* Returns: {undefined}
+
 Sets the global performance resource timing buffer size to the specified number
 of "resource" type performance entry objects.
 
@@ -396,6 +405,7 @@ changes:
   * `histogram` {RecordableHistogram} A histogram object created using
     `perf_hooks.createHistogram()` that will record runtime durations in
     nanoseconds.
+* Returns: {Function}
 
 This is an alias of [`perf_hooks.timerify()`][].
 
@@ -411,6 +421,14 @@ changes:
     description: This method must be called with the `performance` object as
                  the receiver.
 -->
+
+* Returns: {Object}
+  * `nodeTiming` {PerformanceNodeTiming}
+  * `timeOrigin` {number}
+  * `eventLoopUtilization` {Object}
+    * `idle` {number}
+    * `active` {number}
+    * `utilization` {number}
 
 An object which is JSON representation of the `performance` object. It
 is similar to [`window.performance.toJSON`][] in browsers.
@@ -1311,8 +1329,37 @@ changes:
                  `PerformanceResourceTiming` object as the receiver.
 -->
 
-Returns a `object` that is the JSON representation of the
-`PerformanceResourceTiming` object
+* Returns: {Object}
+  * `name` {string}
+  * `entryType` {string}
+  * `startTime` {number}
+  * `duration` {number}
+  * `initiatorType` {string}
+  * `nextHopProtocol` {string|undefined}
+  * `workerStart` {number}
+  * `redirectStart` {number}
+  * `redirectEnd` {number}
+  * `fetchStart` {number}
+  * `domainLookupStart` {number|undefined}
+  * `domainLookupEnd` {number|undefined}
+  * `connectStart` {number|undefined}
+  * `connectEnd` {number|undefined}
+  * `secureConnectionStart` {number|undefined}
+  * `requestStart` {number}
+  * `finalResponseHeadersStart` {number}
+  * `firstInterimResponseStart` {number}
+  * `responseStart` {number}
+  * `responseEnd` {number}
+  * `transferSize` {number}
+  * `encodedBodySize` {number}
+  * `decodedBodySize` {number}
+  * `deliveryType` {string}
+  * `responseStatus` {number|undefined}
+  * `renderBlockingStatus` {string}
+  * `contentType` {string}
+  * `contentEncoding` {string}
+
+Returns the JSON representation of the `PerformanceResourceTiming` object.
 
 ## Class: `PerformanceObserver`
 
@@ -1398,6 +1445,8 @@ notified about new `PerformanceEntry` instances. The callback receives a
 added: v8.5.0
 -->
 
+* Returns: {undefined}
+
 Disconnects the `PerformanceObserver` instance from all notifications.
 
 ### `performanceObserver.observe(options)`
@@ -1425,6 +1474,7 @@ changes:
     list global `PerformanceEntry` buffered entries. If false, only
     `PerformanceEntry`s created after the time point are sent to the
     observer callback. **Default:** `false`.
+* Returns: {undefined}
 
 Subscribes the {PerformanceObserver} instance to notifications of new
 {PerformanceEntry} instances identified either by `options.entryTypes`
@@ -2037,6 +2087,7 @@ added:
   * `histogram` {RecordableHistogram} A histogram object created using
     `perf_hooks.createHistogram()` that will record runtime durations in
     nanoseconds.
+* Returns: {Function}
 
 _This property is an extension by Node.js. It is not available in Web browsers._
 
@@ -2449,7 +2500,7 @@ added:
 -->
 
 * `stepSize` {number} The width of each linear bucket.
-* Returns: {Map} A map of bucket boundary values to counts.
+* Returns: {Map\<number, number>} A map of bucket boundary values to counts.
 
 Returns the histogram data rebucketed into linearly-spaced intervals
 of `stepSize`. Useful for visualization and export.
@@ -2464,7 +2515,7 @@ added:
 
 * `firstBucket` {number} The value of the first bucket boundary.
 * `base` {number} The logarithmic base for bucket width growth. Must be > 1.
-* Returns: {Map} A map of bucket boundary values to counts.
+* Returns: {Map\<number, number>} A map of bucket boundary values to counts.
 
 Returns the histogram data rebucketed into logarithmically-spaced
 intervals, where each bucket's width is multiplied by `base`.
@@ -2647,7 +2698,7 @@ console.log(ci.upper);  // The upper bound (95% confidence)
 added: v11.10.0
 -->
 
-* Type: {Map}
+* Type: {Map\<number, number>}
 
 Returns a `Map` object detailing the accumulated percentile distribution.
 
@@ -2659,7 +2710,7 @@ added:
   - v16.14.0
 -->
 
-* Type: {Map}
+* Type: {Map\<number, bigint>}
 
 Returns a `Map` object detailing the accumulated percentile distribution.
 
@@ -2672,8 +2723,8 @@ added:
 -->
 
 * `percentiles` {number\[]} An array of percentile values in the range (0, 100].
-* Returns: {Map} A map of percentile values to their corresponding histogram
-  values.
+* Returns: {Map\<number, number>} A map of percentile values to their
+  corresponding histogram values.
 
 Returns the values at the specified percentiles, computed in a single
 efficient pass over the histogram data. More efficient than calling
@@ -2700,7 +2751,7 @@ added:
   * `cache` {boolean} When `true`, retains the expanded histogram snapshot for
     reuse by subsequent calls with `cache: true`. The snapshot is invalidated
     when the histogram is modified. **Default:** `false`.
-* Returns: {Promise} Fulfills with an {Object} containing:
+* Returns: {Promise\<Object>}
   * `probabilities` {Float64Array} The probability boundaries used by the
     estimate.
   * `quantiles` {Float64Array} The quantiles at the probability boundaries.
@@ -2762,6 +2813,8 @@ boundaries are equal has an infinite density.
 <!-- YAML
 added: v11.10.0
 -->
+
+* Returns: {undefined}
 
 Resets the collected histogram data and increments `histogram.resetCount`.
 
@@ -2900,6 +2953,8 @@ started, `false` if it was already started.
 added: v24.2.0
 -->
 
+* Returns: {undefined}
+
 Disables event loop delay sampling when the histogram is disposed.
 
 ```js
@@ -2934,6 +2989,7 @@ added:
 -->
 
 * `other` {RecordableHistogram}
+* Returns: {undefined}
 
 Adds the values from `other` to this histogram.
 
@@ -2951,6 +3007,7 @@ changes:
 
 * `val` {number|bigint} The amount to record in the histogram. Must be an
   integer greater than or equal to `0`.
+* Returns: {undefined}
 
 Values smaller than the histogram's `lowest` option, including `0`, might not
 be distinguishable from each other.
@@ -2962,6 +3019,8 @@ added:
   - v15.9.0
   - v14.18.0
 -->
+
+* Returns: {undefined}
 
 Calculates the amount of time (in nanoseconds) that has passed since the
 previous call to `recordDelta()` and records that amount in the histogram.
@@ -2981,6 +3040,7 @@ changes:
 * `val` {number|bigint} The value to record. Must be an integer greater than or
   equal to `0`.
 * `expectedInterval` {number|bigint} The expected recording interval.
+* Returns: {undefined}
 
 Records a value with coordinated omission correction. When a system stall
 prevents timely recording, this method backfills intermediate values at
@@ -2997,6 +3057,7 @@ added:
 -->
 
 * `other` {RecordableHistogram}
+* Returns: {undefined}
 
 Subtracts the values of `other` from this histogram. Both histograms should
 have compatible configurations. Bucket counts that would become negative
@@ -3028,6 +3089,7 @@ added:
 
 * `val` {number|bigint} The amount to record. Must be an integer greater than or
   equal to `0`.
+* Returns: {undefined}
 
 Records `val` in the current chunk. For a count-based window, every call that
 reaches the native histogram counts toward rotation, including values which
@@ -3040,6 +3102,8 @@ added:
   - v26.10.0
   - v24.22.0
 -->
+
+* Returns: {undefined}
 
 Invalidates all chunks in the current window. Allocated chunks are reset
 lazily when reused.

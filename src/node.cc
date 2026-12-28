@@ -383,6 +383,11 @@ MaybeLocal<Value> StartExecution(Environment* env,
     return StartExecution(env, "internal/main/print_help");
   }
 
+  if (per_process::cli_options->print_types ||
+      per_process::cli_options->init_types) {
+    return StartExecution(env, "internal/main/builtin_types");
+  }
+
   if (env->options()->prof_process) {
     return StartExecution(env, "internal/main/prof_process");
   }

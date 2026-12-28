@@ -1028,7 +1028,7 @@ An opaque, reusable bundle of credentials and TLS settings, created by
 
 ### `secureContext.isServer`
 
-* Returns: {boolean} `true` if the context was created for a server.
+* Type: {boolean} `true` if the context was created for a server.
 
 ## Class: `DTLSEndpoint`
 
@@ -1040,7 +1040,10 @@ Manages a UDP socket and multiplexes DTLS sessions.
 
 ### `endpoint.address`
 
-* Returns: {Object} `{ address, family, port }`
+* Type: {Object|undefined}
+  * `address` {string}
+  * `family` {string}
+  * `port` {number}
 
 The local address the endpoint is bound to.
 
@@ -1064,7 +1067,7 @@ to implement backpressure.
 
 ### `endpoint.close()`
 
-* Returns: {Promise} Resolves when the endpoint is fully closed.
+* Returns: {Promise\<undefined>} Resolves when the endpoint is fully closed.
 
 Gracefully closes the endpoint. All active sessions are closed with
 `close_notify` alerts before the UDP socket is released. A session whose
@@ -1074,6 +1077,7 @@ handshake had not completed rejects `session.opened` with
 ### `endpoint.destroy([error])`
 
 * `error` {Error}
+* Returns: {undefined}
 
 Immediately destroys the endpoint without sending `close_notify` alerts. Its
 sessions are destroyed too. When `error` is given, `endpoint.closed` rejects
@@ -1099,13 +1103,15 @@ changes:
                  `endpoint.onerror` marks it as handled.
 -->
 
-* {Promise} Resolves when the endpoint has fully closed, or rejects with the
+* Type: {Promise\<undefined>} Resolves when the endpoint has fully closed, or rejects with the
   error passed to [`endpoint.destroy()`][].
 
 Unless [`endpoint.onerror`][] is set, a rejection that nothing awaits or
 catches is an unhandled rejection. See [Session failures][].
 
 ### `endpoint[Symbol.asyncDispose]()`
+
+* Returns: {Promise\<undefined>}
 
 Equivalent to calling `endpoint.close()`.
 
@@ -1292,7 +1298,7 @@ application data may still be lost in transit.
 
 ### `session.close()`
 
-* Returns: {Promise} `session.closed`.
+* Returns: {Promise\<undefined>} `session.closed`.
 
 Initiates a graceful DTLS shutdown by sending a `close_notify` alert. On a
 session that has already failed or been destroyed this does nothing, and the
@@ -1300,6 +1306,9 @@ promise returned is `session.closed` as that left it: rejected, if the
 session failed.
 
 ### `session.destroy([error])`
+
+* `error` {Error}
+* Returns: {undefined}
 
 Immediately destroys the session without sending `close_notify`.
 
@@ -1332,7 +1341,8 @@ changes:
                  `session.onerror` marks it as handled.
 -->
 
-* {Promise} Resolves with `{ protocol }` when the DTLS handshake completes.
+* Type: {Promise\<Object>} Fulfills when the DTLS handshake completes.
+  * `protocol` {string} The negotiated DTLS protocol version.
 
 Rejects if the handshake fails, and also if the session is closed or
 destroyed before the handshake completes -- in that case with
@@ -1358,7 +1368,7 @@ changes:
                  handled.
 -->
 
-* {Promise} Settles when the session is fully closed. Resolves when the
+* Type: {Promise\<undefined>} Settles when the session is fully closed. Resolves when the
   session ends without an error: by [`session.close()`][], a `close_notify`
   from the peer, its endpoint closing, or [`session.destroy()`][] called
   without one. Rejects with the session's error when the session fails,
@@ -1374,20 +1384,26 @@ rejection that nothing awaits or catches is an unhandled rejection. See
 
 ### `session.remoteAddress`
 
-* Returns: {Object} `{ address, family, port }`
+* Type: {Object|undefined}
+  * `address` {string}
+  * `family` {string}
+  * `port` {number}
 
 ### `session.protocol`
 
-* Returns: {string} The negotiated DTLS protocol version
+* Type: {string|undefined} The negotiated DTLS protocol version
   (e.g., `'DTLSv1.2'`).
 
 ### `session.cipher`
 
-* Returns: {Object} `{ name, standardName, version }`
+* Type: {Object|undefined}
+  * `name` {string}
+  * `standardName` {string}
+  * `version` {string}
 
 ### `session.peerCertificate`
 
-* Returns: {string|undefined} The peer's certificate in PEM format, or
+* Type: {string|undefined} The peer's certificate in PEM format, or
   `undefined` if the peer sent none.
 
 This is the leaf certificate as PEM text and nothing else. For the issuer chain
@@ -1402,7 +1418,7 @@ parsing either.
 added: v26.10.0
 -->
 
-* Returns: {X509Certificate|undefined} The peer's certificate, or `undefined`
+* Type: {X509Certificate|undefined} The peer's certificate, or `undefined`
   if the peer sent none.
 
 An [`X509Certificate`][] for the peer's leaf certificate. The issuer chain is
@@ -1425,7 +1441,7 @@ available.
 added: v26.10.0
 -->
 
-* Returns: {Buffer|undefined} An opaque session for resuming this connection
+* Type: {Buffer|undefined} An opaque session for resuming this connection
   later, or `undefined` on a server session, before the handshake completes,
   or under DTLS 1.3 before the server's first ticket has arrived.
 
@@ -1442,7 +1458,7 @@ to, and it is the client that carries a session between connections.
 added: v26.10.0
 -->
 
-* Returns: {boolean} `true` if this connection resumed an earlier session
+* Type: {boolean} `true` if this connection resumed an earlier session
   rather than performing a full handshake.
 
 Like [`session.authorized`][], this reads `false` once the session is closed.
@@ -1453,7 +1469,7 @@ Like [`session.authorized`][], this reads `false` once the session is closed.
 added: v26.10.0
 -->
 
-* Returns: {boolean} `true` if the peer presented a certificate chain that
+* Type: {boolean} `true` if the peer presented a certificate chain that
   verified against the configured certificate authorities, and, for a client,
   matched the requested identity. `false` before the handshake completes.
 
@@ -1463,7 +1479,7 @@ added: v26.10.0
 added: v26.10.0
 -->
 
-* Returns: {string|undefined} The short X509 verification error code, for
+* Type: {string|undefined} The short X509 verification error code, for
   example `'CERT_HAS_EXPIRED'` or `'HOSTNAME_MISMATCH'`, or `undefined` if the
   peer's chain verified.
 
@@ -1494,7 +1510,7 @@ if (!session.authorized && session.authorizationError !== 'CERT_HAS_EXPIRED') {
 
 ### `session.alpnProtocol`
 
-* Returns: {string|undefined} The negotiated ALPN protocol, or `undefined` if
+* Type: {string|undefined} The negotiated ALPN protocol, or `undefined` if
   ALPN was not used.
 
 If a server has `alpn` configured and a client offers only protocols the
@@ -1505,7 +1521,7 @@ handshake completes with no protocol negotiated.
 
 ### `session.srtpProfile`
 
-* Returns: {string|undefined} The negotiated SRTP protection profile name.
+* Type: {string|undefined} The negotiated SRTP protection profile name.
 
 ### `session.stats`
 
@@ -1604,6 +1620,8 @@ the handshake, which by default is two. Set it before awaiting
 `session.opened`. Never called on a server session.
 
 ### `session[Symbol.asyncDispose]()`
+
+* Returns: {Promise\<undefined>}
 
 Equivalent to calling `session.close()`.
 
