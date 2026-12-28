@@ -680,6 +680,9 @@ test-ci-js: | clear-stalled ## Build and test JavaScript with building anything 
 # Related CI jobs: most CI tests, excluding node-test-commit-arm-fanned
 test-ci: LOGLEVEL := info ## Build and test everything (CI).
 test-ci: | clear-stalled bench-addons-build build-addons build-js-native-api-tests build-node-api-tests build-sqlite-tests build-ffi-tests doc-only $(TRACE_PROCESSOR_SHELL_PATH)
+	@if [ "$(shell $(node_use_openssl_and_icu))" = "true" ]; then \
+		'$(OUT_NODE)' -e "require.resolve('./tools/doc/node_modules/typescript')"; \
+	fi
 	out/Release/cctest --gtest_output=xml:out/junit/cctest.xml
 	$(PYTHON) tools/test.py $(PARALLEL_ARGS) -p tap --logfile test.tap \
 		--mode=$(BUILDTYPE_LOWER) --flaky-tests=$(FLAKY_TESTS) \
@@ -944,7 +947,8 @@ else ifeq ($(ARCHTYPE),riscv64)
 $(apidoc_outputs):
 	@echo "Skipping $@ (not currently supported by $(DESTCPU) machines)"
 else
-out/doc/.docbuildstamp: $(apidoc_sources) tools/doc/node_modules | out/doc/api
+out/doc/.docbuildstamp: $(apidoc_sources) tools/doc/node_modules tools/doc/web.doc-kit.config.mjs \
+	doc/type-map.json | out/doc/api
 	@if [ "$(shell $(node_use_openssl_and_icu))" != "true" ]; then \
 		echo "Skipping $@ (no crypto and/or no ICU)"; \
 	else \
@@ -1327,7 +1331,11 @@ $(TARBALL): $(TARBALL_DEPS)
 ifneq ($(SKIP_SHARED_DEPS), 1)
 	mkdir -p $(TARNAME)/doc/api
 	cp doc/node.1 $(TARNAME)/doc/node.1
-	cp -r out/doc/api/* $(TARNAME)/doc/api/
+	# Expand after doc-only runs. Keep the checked-out Markdown used for API metadata.
+	for file in out/doc/api/*; do \
+		case "$$file" in *.md) continue ;; esac; \
+		cp -R "$$file" $(TARNAME)/doc/api/ || exit 1; \
+	done
 endif
 	sed 's/fileset = fileset.intersection (fileset.gitTracked root)/fileset =/' tools/nix/v8.nix > $(TARNAME)/tools/nix/v8.nix
 	$(RM) -r $(TARNAME)/.editorconfig

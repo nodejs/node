@@ -1,0 +1,1166 @@
+{
+  "async_context.md": {
+    "AsyncLocalStorage.bind(fn)": [
+      {
+        "generic": "<Callback extends (...args: any[]) => unknown>",
+        "parameters": {
+          "fn": "Callback"
+        },
+        "returns": "Callback"
+      }
+    ],
+    "AsyncLocalStorage.snapshot()": [
+      {
+        "returns": "<Result, Args extends unknown[]>(callback: (...args: Args) => Result, ...args: Args) => Result"
+      }
+    ],
+    "asyncLocalStorage.getStore()": [
+      {
+        "returns": "Store | undefined"
+      }
+    ],
+    "asyncLocalStorage.enterWith(store)": [
+      {
+        "parameters": {
+          "store": "Store"
+        }
+      }
+    ],
+    "asyncLocalStorage.run(store, callback[, ...args])": [
+      {
+        "generic": "<Result, Args extends unknown[]>",
+        "parameters": {
+          "store": "Store",
+          "callback": "(...args: Args) => Result",
+          "args": "Args"
+        },
+        "returns": "Result"
+      }
+    ],
+    "asyncLocalStorage.exit(callback[, ...args])": [
+      {
+        "generic": "<Result, Args extends unknown[]>",
+        "parameters": {
+          "callback": "(...args: Args) => Result",
+          "args": "Args"
+        },
+        "returns": "Result"
+      }
+    ],
+    "asyncLocalStorage.withScope(store)": [
+      {
+        "parameters": {
+          "store": "Store"
+        }
+      }
+    ]
+  },
+  "buffer.md": {
+    "Buffer.alloc(size[, fill[, encoding]])": [
+      {
+        "returns": "Buffer<ArrayBuffer>"
+      }
+    ],
+    "Buffer.allocUnsafe(size[, alignment])": [
+      {
+        "returns": "Buffer<ArrayBuffer>"
+      }
+    ],
+    "Buffer.allocUnsafeSlow(size[, alignment])": [
+      {
+        "returns": "Buffer<ArrayBuffer>"
+      }
+    ],
+    "Buffer.concat(list[, totalLength])": [
+      {
+        "parameters": {
+          "list": "readonly Uint8Array[]"
+        },
+        "returns": "Buffer<ArrayBuffer>"
+      }
+    ],
+    "Buffer.copyBytesFrom(view[, offset[, length]])": [
+      {
+        "returns": "Buffer<ArrayBuffer>"
+      }
+    ],
+    "Buffer.from(array)": [
+      {
+        "parameters": {
+          "array": "ArrayLike<number>"
+        },
+        "returns": "Buffer<ArrayBuffer>"
+      }
+    ],
+    "Buffer.from(arrayBuffer[, byteOffset[, length]])": [
+      {
+        "generic": "<Backing extends ArrayBufferLike>",
+        "parameters": {
+          "arrayBuffer": "Backing"
+        },
+        "returns": "Buffer<Backing>"
+      }
+    ],
+    "Buffer.from(buffer)": [
+      {
+        "returns": "Buffer<ArrayBuffer>"
+      }
+    ],
+    "Buffer.from(object[, offsetOrEncoding[, length]])": [
+      {
+        "parameters": {
+          "object": "{ valueOf(): string | ArrayLike<number> } | { [Symbol.toPrimitive](hint: string): string }"
+        },
+        "returns": "Buffer<ArrayBuffer>"
+      }
+    ],
+    "Buffer.from(string[, encoding])": [
+      {
+        "returns": "Buffer<ArrayBuffer>"
+      }
+    ],
+    "Buffer.isBuffer(obj)": [
+      {
+        "parameters": {
+          "obj": "unknown"
+        },
+        "returns": "obj is Buffer"
+      }
+    ],
+    "Buffer.isEncoding(encoding)": [
+      {
+        "returns": "encoding is BufferEncoding"
+      }
+    ],
+    "buf.subarray([start[, end]])": [
+      {
+        "returns": "Buffer<Backing>"
+      }
+    ],
+    "buf.slice([start[, end]])": [
+      {
+        "returns": "Buffer<ArrayBuffer>"
+      }
+    ],
+    "buf.toJSON()": [
+      {
+        "returns": "{ type: 'Buffer'; data: number[] }"
+      }
+    ]
+  },
+  "crypto.md": {
+    "hash.digest([encoding])": [
+      {
+        "parameters": {
+          "encoding": "undefined"
+        },
+        "returns": "Buffer"
+      },
+      {
+        "parameters": {
+          "encoding": "BufferEncoding"
+        },
+        "required": [
+          "encoding"
+        ],
+        "returns": "string"
+      }
+    ],
+    "hmac.digest([encoding])": [
+      {
+        "parameters": {
+          "encoding": "undefined"
+        },
+        "returns": "Buffer"
+      },
+      {
+        "parameters": {
+          "encoding": "BufferEncoding"
+        },
+        "required": [
+          "encoding"
+        ],
+        "returns": "string"
+      }
+    ],
+    "keyObject.export([options])": [
+      {
+        "parameters": {
+          "options": "KeyExportOptions & { format: 'pem' }"
+        },
+        "required": [
+          "options"
+        ],
+        "returns": "string"
+      },
+      {
+        "parameters": {
+          "options": "KeyExportOptions & { format: 'jwk' }"
+        },
+        "required": [
+          "options"
+        ],
+        "returns": "JsonWebKey"
+      },
+      {
+        "parameters": {
+          "options": "KeyExportOptions & { format?: 'der' | 'raw-public' | 'raw-private' | 'raw-secret' | 'raw-seed' }"
+        },
+        "returns": "Buffer"
+      },
+      {}
+    ],
+    "crypto.hash(algorithm, data[, options])": [
+      {
+        "required": [
+          "options"
+        ],
+        "parameters": {
+          "options": "'buffer' | (HashOptions & { outputEncoding: 'buffer' })"
+        },
+        "returns": "Buffer"
+      },
+      {
+        "parameters": {
+          "options": "BufferEncoding | (HashOptions & { outputEncoding?: BufferEncoding })"
+        },
+        "returns": "string"
+      },
+      {
+        "parameters": {
+          "options": "string | HashOptions"
+        }
+      }
+    ],
+    "crypto.randomFill(buffer[, offset][, size], callback)": [
+      {
+        "generic": "<T extends ArrayBufferLike | ArrayBufferView>",
+        "parameters": {
+          "buffer": "T",
+          "callback": "(err: Error | null, buffer: T) => void"
+        }
+      }
+    ],
+    "crypto.randomFillSync(buffer[, offset][, size])": [
+      {
+        "generic": "<T extends ArrayBufferLike | ArrayBufferView>",
+        "parameters": {
+          "buffer": "T"
+        },
+        "returns": "T"
+      }
+    ],
+    "crypto.randomInt([min, ]max[, callback])": [
+      {
+        "parameters": {
+          "callback": "undefined"
+        },
+        "returns": "number"
+      },
+      {
+        "parameters": {
+          "callback": "(...args: [err: Error, n: undefined] | [err: undefined, n: number]) => void"
+        },
+        "required": [
+          "callback"
+        ],
+        "returns": "void"
+      },
+      {
+        "required": [
+          "callback"
+        ],
+        "returns": "void"
+      }
+    ]
+  },
+  "dgram.md": {
+    "socket.address()": [
+      {
+        "returns": "import('node:net').AddressInfo"
+      }
+    ],
+    "socket.remoteAddress()": [
+      {
+        "returns": "import('node:net').AddressInfo"
+      }
+    ]
+  },
+  "diagnostics_channel.md": {
+    "diagnostics_channel.tracingChannel(nameOrChannels)": [
+      {
+        "parameters": {
+          "nameOrChannels": "string | TracingChannelCollection"
+        },
+        "generic": "<Context = Record<string, any>>",
+        "returns": "TracingChannel<Context>"
+      }
+    ],
+    "diagnostics_channel.boundedChannel(nameOrChannels)": [
+      {
+        "parameters": {
+          "nameOrChannels": "string | Pick<TracingChannelCollection, 'start' | 'end'>"
+        }
+      }
+    ]
+  },
+  "dns.md": {
+    "dns.lookup(hostname[, options], callback)": [
+      {
+        "required": [
+          "options"
+        ],
+        "parameters": {
+          "options": "LookupOptions & { all: true }",
+          "callback": "(err: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void"
+        }
+      },
+      {
+        "parameters": {
+          "options": "number | (LookupOptions & { all?: false })",
+          "callback": "(err: NodeJS.ErrnoException | null, address: string, family: number) => void"
+        }
+      },
+      {
+        "required": [
+          "options"
+        ],
+        "parameters": {
+          "options": "number | LookupOptions",
+          "callback": "(err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void"
+        }
+      }
+    ],
+    "dnsPromises.resolve4(hostname[, options])": [
+      {
+        "parameters": {
+          "options": "{ ttl?: false }"
+        },
+        "returns": "Promise<string[]>"
+      },
+      {
+        "required": [
+          "options"
+        ],
+        "parameters": {
+          "options": "{ ttl: true }"
+        },
+        "returns": "Promise<import('node:dns').RecordWithTtl[]>"
+      },
+      {
+        "returns": "Promise<string[] | import('node:dns').RecordWithTtl[]>"
+      }
+    ],
+    "dnsPromises.resolve6(hostname[, options])": [
+      {
+        "parameters": {
+          "options": "{ ttl?: false }"
+        },
+        "returns": "Promise<string[]>"
+      },
+      {
+        "required": [
+          "options"
+        ],
+        "parameters": {
+          "options": "{ ttl: true }"
+        },
+        "returns": "Promise<import('node:dns').RecordWithTtl[]>"
+      },
+      {
+        "returns": "Promise<string[] | import('node:dns').RecordWithTtl[]>"
+      }
+    ],
+    "dns.resolve4(hostname[, options], callback)": [
+      {
+        "parameters": {
+          "options": "{ ttl?: false }",
+          "callback": "(err: NodeJS.ErrnoException | null, addresses: string[]) => void"
+        }
+      },
+      {
+        "required": [
+          "options"
+        ],
+        "parameters": {
+          "options": "{ ttl: true }",
+          "callback": "(err: NodeJS.ErrnoException | null, addresses: RecordWithTtl[]) => void"
+        }
+      },
+      {
+        "required": [
+          "options"
+        ],
+        "parameters": {
+          "options": "{ ttl?: boolean }",
+          "callback": "(err: NodeJS.ErrnoException | null, addresses: string[] | RecordWithTtl[]) => void"
+        }
+      }
+    ],
+    "dns.resolve6(hostname[, options], callback)": [
+      {
+        "parameters": {
+          "options": "{ ttl?: false }",
+          "callback": "(err: NodeJS.ErrnoException | null, addresses: string[]) => void"
+        }
+      },
+      {
+        "required": [
+          "options"
+        ],
+        "parameters": {
+          "options": "{ ttl: true }",
+          "callback": "(err: NodeJS.ErrnoException | null, addresses: RecordWithTtl[]) => void"
+        }
+      },
+      {
+        "required": [
+          "options"
+        ],
+        "parameters": {
+          "options": "{ ttl?: boolean }",
+          "callback": "(err: NodeJS.ErrnoException | null, addresses: string[] | RecordWithTtl[]) => void"
+        }
+      }
+    ],
+    "dns.resolveAny(hostname, callback)": [
+      {
+        "parameters": {
+          "callback": "(err: NodeJS.ErrnoException | null, records: AnyRecord[]) => void"
+        }
+      }
+    ],
+    "dnsPromises.resolveAny(hostname)": [
+      {
+        "returns": "Promise<import('node:dns').AnyRecord[]>"
+      }
+    ],
+    "dns.resolveCaa(hostname, callback)": [
+      {
+        "parameters": {
+          "callback": "(err: NodeJS.ErrnoException | null, records: CaaRecord[]) => void"
+        }
+      }
+    ],
+    "dnsPromises.resolveCaa(hostname)": [
+      {
+        "returns": "Promise<import('node:dns').CaaRecord[]>"
+      }
+    ],
+    "dns.resolveMx(hostname, callback)": [
+      {
+        "parameters": {
+          "callback": "(err: NodeJS.ErrnoException | null, records: MxRecord[]) => void"
+        }
+      }
+    ],
+    "dns.resolveNaptr(hostname, callback)": [
+      {
+        "parameters": {
+          "callback": "(err: NodeJS.ErrnoException | null, records: NaptrRecord[]) => void"
+        }
+      }
+    ],
+    "dns.resolveSoa(hostname, callback)": [
+      {
+        "parameters": {
+          "callback": "(err: NodeJS.ErrnoException | null, records: SoaRecord) => void"
+        }
+      }
+    ],
+    "dns.resolveSrv(hostname, callback)": [
+      {
+        "parameters": {
+          "callback": "(err: NodeJS.ErrnoException | null, records: SrvRecord[]) => void"
+        }
+      }
+    ],
+    "dns.resolveTlsa(hostname, callback)": [
+      {
+        "parameters": {
+          "callback": "(err: NodeJS.ErrnoException | null, records: TlsaRecord[]) => void"
+        }
+      }
+    ]
+  },
+  "events.md": {
+    "emitter.emit(eventName[, ...args])": [
+      {
+        "generic": "<Name extends keyof Events>",
+        "parameters": {
+          "eventName": "string | symbol extends keyof Events ? string | symbol : Name",
+          "args": "Events[Name]"
+        }
+      }
+    ],
+    "emitter.on(eventName, listener)": [
+      {
+        "generic": "<Name extends keyof Events>",
+        "parameters": {
+          "eventName": "string | symbol extends keyof Events ? string | symbol : Name",
+          "listener": "(...args: Events[Name]) => void"
+        }
+      }
+    ],
+    "emitter.once(eventName, listener)": [
+      {
+        "generic": "<Name extends keyof Events>",
+        "parameters": {
+          "eventName": "string | symbol extends keyof Events ? string | symbol : Name",
+          "listener": "(...args: Events[Name]) => void"
+        }
+      }
+    ],
+    "events.once(emitter, name[, options])": [
+      {
+        "parameters": {
+          "name": "'error'"
+        },
+        "returns": "Promise<[Error]>"
+      },
+      {}
+    ],
+    "events.on(emitter, eventName[, options])": [
+      {
+        "returns": "AsyncIterableIterator<unknown[]>"
+      }
+    ]
+  },
+  "globals.md": {
+    "structuredClone(value[, options])": [
+      {
+        "generic": "<Value>",
+        "parameters": {
+          "value": "Value"
+        },
+        "returns": "Value"
+      }
+    ]
+  },
+  "http2.md": {
+    "http2.createSecureServer([options[, onRequestHandler]])": [
+      {
+        "parameters": {
+          "options": "SecureServerOptions & { allowHTTP1?: false }",
+          "onRequestHandler": "(request: Http2ServerRequest, response: Http2ServerResponse) => void"
+        }
+      },
+      {
+        "parameters": {
+          "options": "SecureServerOptions"
+        }
+      }
+    ]
+  },
+  "inspector.md": {
+    "session.post(method[, params])": [
+      {
+        "parameters": {
+          "method": "'Profiler.stop'"
+        },
+        "returns": "Promise<{ profile: Profile }>"
+      },
+      {
+        "returns": "Promise<object>"
+      }
+    ]
+  },
+  "path.md": {
+    "path.format(pathObject)": [
+      {
+        "parameters": {
+          "pathObject": "Partial<ParsedPath>"
+        }
+      }
+    ],
+    "path.parse(path)": [
+      {
+        "returns": "ParsedPath"
+      }
+    ]
+  },
+  "perf_hooks.md": {
+    "performance.timerify(fn[, options])": [
+      {
+        "generic": "<Fn extends (...args: any[]) => any>",
+        "parameters": {
+          "fn": "Fn"
+        },
+        "returns": "Fn"
+      }
+    ],
+    "perf_hooks.timerify(fn[, options])": [
+      {
+        "generic": "<Fn extends (...args: any[]) => any>",
+        "parameters": {
+          "fn": "Fn"
+        },
+        "returns": "Fn"
+      }
+    ]
+  },
+  "process.md": {
+    "process.getBuiltinModule(id)": [
+      {
+        "generic": "<Name extends keyof BuiltinModules>",
+        "parameters": {
+          "id": "Name"
+        },
+        "returns": "BuiltinModules[Name]"
+      },
+      {
+        "returns": "unknown"
+      }
+    ],
+    "process.nextTick(callback[, ...args])": [
+      {
+        "parameters": {
+          "callback": "(value: void) => void",
+          "args": "[]"
+        }
+      },
+      {
+        "generic": "<Args extends unknown[]>",
+        "parameters": {
+          "callback": "(...args: Args) => void",
+          "args": "Args"
+        }
+      }
+    ]
+  },
+  "readline.md": {
+    "rl.write(data[, key])": [
+      {
+        "required": [
+          "key"
+        ]
+      },
+      {
+        "parameters": {
+          "data": "string"
+        }
+      }
+    ]
+  },
+  "repl.md": {
+    "replServer.defineCommand(keyword, cmd)": [
+      {
+        "parameters": {
+          "cmd": "REPLCommand | REPLCommand['action']"
+        }
+      }
+    ]
+  },
+  "sqlite.md": {
+    "sqlTagStore.all(stringElements[, ...boundParameters])": [
+      {
+        "parameters": {
+          "stringElements": "readonly string[]"
+        }
+      }
+    ],
+    "sqlTagStore.get(stringElements[, ...boundParameters])": [
+      {
+        "parameters": {
+          "stringElements": "readonly string[]"
+        }
+      }
+    ],
+    "sqlTagStore.iterate(stringElements[, ...boundParameters])": [
+      {
+        "parameters": {
+          "stringElements": "readonly string[]"
+        }
+      }
+    ],
+    "sqlTagStore.run(stringElements[, ...boundParameters])": [
+      {
+        "parameters": {
+          "stringElements": "readonly string[]"
+        }
+      }
+    ]
+  },
+  "stream.md": {
+    "writable.write(chunk[, encoding][, callback])": [
+      {
+        "parameters": {
+          "encoding": "string | null | ((err?: Error | null) => void)"
+        }
+      }
+    ],
+    "readable.pipe(destination[, options])": [
+      {
+        "generic": "<Destination extends NodeJS.WritableStream>",
+        "parameters": {
+          "destination": "Destination"
+        },
+        "returns": "Destination"
+      }
+    ],
+    "readable.setEncoding(encoding)": [
+      {
+        "parameters": {
+          "encoding": "BufferEncoding | undefined"
+        }
+      }
+    ],
+    "stream.addAbortSignal(signal, stream)": [
+      {
+        "generic": "<T extends NodeJS.Stream | ReadableStream | WritableStream>",
+        "parameters": {
+          "stream": "T"
+        },
+        "returns": "T"
+      }
+    ],
+    "writable._write(chunk, encoding, callback)": [
+      {
+        "parameters": {
+          "encoding": "string | null | undefined"
+        }
+      }
+    ]
+  },
+  "stream_iter.md": {
+    "writer[Symbol.asyncDispose]()": [
+      {},
+      {
+        "returns": "Promise<void>"
+      }
+    ],
+    "Broadcast.from(input[, options])": [
+      {
+        "parameters": {
+          "input": "AsyncIterable<unknown> | Iterable<unknown> | ArrayBuffer | ArrayBufferView"
+        },
+        "returns": "ReturnType<typeof broadcast>"
+      },
+      {
+        "parameters": {
+          "input": "{ [broadcastProtocol](options?: object): Broadcast }"
+        },
+        "returns": "Broadcast"
+      }
+    ]
+  },
+  "test.md": {
+    "mock.fn([original[, implementation]][, options])": [
+      {
+        "generic": "<Fn extends (...args: any[]) => unknown = (...args: any[]) => unknown>",
+        "parameters": {
+          "original": "Fn"
+        },
+        "returns": "Fn & { mock: MockFunctionContext<Fn> }"
+      }
+    ],
+    "mock.method(object, methodName[, implementation][, options])": [
+      {
+        "generic": "<Target extends object, Key extends keyof Target>",
+        "parameters": {
+          "object": "Target",
+          "methodName": "Key"
+        },
+        "returns": "Target[Key] & { mock: MockFunctionContext }"
+      }
+    ],
+    "mock.property(object, propertyName[, value])": [
+      {
+        "generic": "<Target extends object, Key extends keyof Target, Value = Target[Key]>",
+        "parameters": {
+          "object": "Target",
+          "propertyName": "Key",
+          "value": "Value"
+        },
+        "returns": "Omit<Target, Key | 'mock'> & Record<Key, Value> & { mock: MockPropertyContext }"
+      }
+    ],
+    "context.waitFor(condition[, options])": [
+      {
+        "generic": "<T>",
+        "parameters": {
+          "condition": "() => T"
+        },
+        "returns": "Promise<Awaited<T>>"
+      }
+    ]
+  },
+  "timers.md": {
+    "setImmediate(callback[, ...args])": [
+      {
+        "parameters": {
+          "callback": "(value: void) => void",
+          "args": "[]"
+        }
+      },
+      {
+        "generic": "<Args extends unknown[]>",
+        "parameters": {
+          "callback": "(...args: Args) => void",
+          "args": "Args"
+        }
+      }
+    ],
+    "setInterval(callback[, delay[, ...args]])": [
+      {
+        "parameters": {
+          "callback": "(value: void) => void",
+          "args": "[]"
+        }
+      },
+      {
+        "generic": "<Args extends unknown[]>",
+        "parameters": {
+          "callback": "(...args: Args) => void",
+          "args": "Args"
+        }
+      }
+    ],
+    "setTimeout(callback[, delay[, ...args]])": [
+      {
+        "parameters": {
+          "callback": "(value: void) => void",
+          "args": "[]"
+        }
+      },
+      {
+        "generic": "<Args extends unknown[]>",
+        "parameters": {
+          "callback": "(...args: Args) => void",
+          "args": "Args"
+        }
+      }
+    ],
+    "timersPromises.setTimeout([delay[, value[, options]]])": [
+      {
+        "generic": "<Value = void>",
+        "parameters": {
+          "value": "Value"
+        },
+        "returns": "Promise<Value>"
+      }
+    ],
+    "timersPromises.setImmediate([value[, options]])": [
+      {
+        "generic": "<Value = void>",
+        "parameters": {
+          "value": "Value"
+        },
+        "returns": "Promise<Value>"
+      }
+    ],
+    "timersPromises.setInterval([delay[, value[, options]]])": [
+      {
+        "generic": "<Value = void>",
+        "parameters": {
+          "value": "Value"
+        },
+        "returns": "AsyncIterableIterator<Value>"
+      }
+    ]
+  },
+  "tls.md": {
+    "tlsSocket.getPeerCertificate([detailed])": [
+      {
+        "parameters": {
+          "detailed": "true"
+        },
+        "required": [
+          "detailed"
+        ],
+        "returns": "DetailedPeerCertificate | EmptyPeerCertificate | null"
+      },
+      {
+        "returns": "PeerCertificate | EmptyPeerCertificate | null"
+      }
+    ]
+  },
+  "url.md": {
+    "URL.createObjectURL(blob)": [
+      {
+        "parameters": {
+          "blob": "globalThis.Blob"
+        }
+      },
+      {}
+    ],
+    "url.parse(urlString[, parseQueryString[, slashesDenoteHost]])": [
+      {
+        "parameters": {
+          "parseQueryString": "false | undefined"
+        },
+        "returns": "UrlWithStringQuery"
+      },
+      {
+        "generic": "<ParseQuery extends boolean | undefined>",
+        "parameters": {
+          "parseQueryString": "ParseQuery"
+        },
+        "required": [
+          "parseQueryString"
+        ],
+        "returns": "ParseQuery extends true ? UrlWithParsedQuery : UrlWithStringQuery"
+      }
+    ]
+  },
+  "util.md": {
+    "util.callbackify(original)": [
+      {
+        "generic": "<Args extends unknown[], Result>",
+        "parameters": {
+          "original": "(...args: Args) => PromiseLike<Result>"
+        },
+        "returns": "(...args: [...Args, callback: (err: (Error & { reason?: unknown }) | null, value: Result) => void]) => void"
+      }
+    ],
+    "util.debounce(fn, wait[, options])": [
+      {
+        "generic": "<Args extends unknown[], Result>",
+        "parameters": {
+          "fn": "(...args: Args) => Result"
+        },
+        "returns": "DebouncedFunction<Args, Awaited<Result>>"
+      }
+    ],
+    "util.debuglog(section[, callback])": [
+      {
+        "parameters": {
+          "callback": "(debug: DebugLogger) => void"
+        },
+        "returns": "DebugLogger"
+      }
+    ],
+    "util.deprecate(fn, msg[, code[, options]])": [
+      {
+        "generic": "<Fn extends Function>",
+        "parameters": {
+          "fn": "Fn"
+        },
+        "returns": "Fn"
+      }
+    ],
+    "util.inherits(constructor, superConstructor)": [
+      {
+        "parameters": {
+          "constructor": "Function",
+          "superConstructor": "Function"
+        }
+      }
+    ],
+    "new MIMEType(input)": [
+      {
+        "parameters": {
+          "input": "string | { toString(): string }"
+        }
+      }
+    ],
+    "util.promisify(original)": [
+      {
+        "generic": "<Fn extends (...args: any[]) => Promise<unknown>>",
+        "parameters": {
+          "original": "{ __promisify__: Fn }"
+        },
+        "returns": "Fn"
+      },
+      {
+        "generic": "<Args extends unknown[], Result>",
+        "parameters": {
+          "original": "(...args: [...Args, (error: Error | null, result: Result) => void]) => void"
+        },
+        "returns": "(...args: Args) => Promise<Result>"
+      }
+    ]
+  },
+  "vm.md": {
+    "vm.createContext([contextObject[, options]])": [
+      {
+        "generic": "<T extends object>",
+        "parameters": {
+          "contextObject": "T"
+        },
+        "required": [
+          "contextObject"
+        ],
+        "returns": "T"
+      },
+      {
+        "returns": "Context"
+      }
+    ]
+  },
+  "webcrypto.md": {
+    "subtle.generateKey(algorithm, extractable, keyUsages)": [
+      {
+        "parameters": {
+          "algorithm": "import('node:crypto').AesKeyGenParams & { name: 'AES-CBC' | 'AES-CTR' | 'AES-GCM' | 'AES-KW' | 'AES-OCB' }"
+        },
+        "returns": "Promise<CryptoKey>"
+      },
+      {
+        "parameters": {
+          "algorithm": "import('node:crypto').HmacKeyGenParams & { name: 'HMAC' }"
+        },
+        "returns": "Promise<CryptoKey>"
+      },
+      {
+        "parameters": {
+          "algorithm": "import('node:crypto').KmacKeyGenParams & { name: 'KMAC128' | 'KMAC256' }"
+        },
+        "returns": "Promise<CryptoKey>"
+      },
+      {
+        "parameters": {
+          "algorithm": "'ChaCha20-Poly1305' | { name: 'ChaCha20-Poly1305' }"
+        },
+        "returns": "Promise<CryptoKey>"
+      },
+      {
+        "parameters": {
+          "algorithm": "import('node:crypto').EcKeyGenParams & { name: 'ECDSA' | 'ECDH' }"
+        },
+        "returns": "Promise<import('node:crypto').CryptoKeyPair>"
+      },
+      {
+        "parameters": {
+          "algorithm": "import('node:crypto').RsaHashedKeyGenParams & { name: 'RSA-OAEP' | 'RSA-PSS' | 'RSASSA-PKCS1-v1_5' }"
+        },
+        "returns": "Promise<import('node:crypto').CryptoKeyPair>"
+      },
+      {
+        "generic": "<Name extends 'Ed25519' | 'Ed448' | 'X25519' | 'X448' | 'ML-DSA-44' | 'ML-DSA-65' | 'ML-DSA-87' | 'ML-KEM-512' | 'ML-KEM-768' | 'ML-KEM-1024' | 'MLKEM768-P256' | 'MLKEM768-X25519' | 'MLKEM1024-P384'>",
+        "parameters": {
+          "algorithm": "Name | { name: Name }"
+        },
+        "returns": "Promise<import('node:crypto').CryptoKeyPair>"
+      },
+      {}
+    ],
+    "SubtleCrypto.supports(operation, algorithm[, lengthOrAdditionalAlgorithm])": [
+      {
+        "generic": "<T extends string | import('node:crypto').Algorithm>",
+        "parameters": {
+          "algorithm": "T"
+        }
+      }
+    ]
+  },
+  "webstreams.md": {
+    "readableStream.getReader([options])": [
+      {
+        "parameters": {
+          "options": "{ mode?: undefined }"
+        },
+        "returns": "ReadableStreamDefaultReader<R>"
+      },
+      {
+        "parameters": {
+          "options": "{ mode: 'byob' }"
+        },
+        "required": [
+          "options"
+        ],
+        "returns": "ReadableStreamBYOBReader"
+      }
+    ],
+    "readableStream.pipeThrough(transform[, options])": [
+      {
+        "generic": "<T>",
+        "parameters": {
+          "transform": "{ readable: ReadableStream<T>; writable: WritableStream<R> }"
+        },
+        "returns": "ReadableStream<T>"
+      }
+    ],
+    "readableStream.tee()": [
+      {
+        "returns": "[ReadableStream<R>, ReadableStream<R>]"
+      }
+    ],
+    "readableStream.values([options])": [
+      {
+        "returns": "AsyncIterableIterator<R>"
+      }
+    ],
+    "readableStream[Symbol.asyncIterator]([options])": [
+      {
+        "returns": "AsyncIterableIterator<R>"
+      }
+    ],
+    "ReadableStream.from(iterable)": [
+      {
+        "generic": "<T>",
+        "parameters": {
+          "iterable": "Iterable<T> | AsyncIterable<T>"
+        },
+        "returns": "ReadableStream<Awaited<T>>"
+      }
+    ],
+    "new ReadableStreamDefaultReader(stream)": [
+      {
+        "parameters": {
+          "stream": "ReadableStream<R>"
+        }
+      }
+    ],
+    "readableStreamDefaultReader.read()": [
+      {
+        "returns": "Promise<IteratorResult<R, undefined>>"
+      }
+    ],
+    "readableStreamDefaultController.enqueue([chunk])": [
+      {
+        "parameters": {
+          "chunk": "R"
+        }
+      }
+    ],
+    "writableStream.getWriter()": [
+      {
+        "returns": "WritableStreamDefaultWriter<W>"
+      }
+    ],
+    "new WritableStreamDefaultWriter(stream)": [
+      {
+        "parameters": {
+          "stream": "WritableStream<W>"
+        }
+      }
+    ],
+    "writableStreamDefaultWriter.write([chunk])": [
+      {
+        "parameters": {
+          "chunk": "W"
+        }
+      }
+    ],
+    "transformStreamDefaultController.enqueue([chunk])": [
+      {
+        "parameters": {
+          "chunk": "O"
+        }
+      }
+    ]
+  },
+  "worker_threads.md": {
+    "locks.request(name[, options], callback)": [
+      {
+        "generic": "<T>",
+        "parameters": {
+          "options": "{ mode?: \"exclusive\" | \"shared\"; ifAvailable?: false; steal?: boolean; signal?: AbortSignal }",
+          "callback": "(lock: Lock) => T"
+        },
+        "returns": "Promise<Awaited<T>>"
+      },
+      {
+        "generic": "<T>",
+        "required": [
+          "options"
+        ],
+        "parameters": {
+          "callback": "(lock: Lock | null) => T"
+        },
+        "returns": "Promise<Awaited<T>>"
+      }
+    ]
+  }
+}

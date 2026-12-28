@@ -360,6 +360,21 @@ findPackageJSON('@foo/qux', __filename);
 // '/path/to/project/packages/qux/package.json'
 ```
 
+## `module.getBuiltinTypes()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+* Returns: {string}
+
+Returns the TypeScript declarations for this executable as a single ambient
+declaration file. The result is the same as the output of `node --print-types`.
+Tools can supply the string to a TypeScript language service as a virtual
+`.d.ts` file. Calling this function does not write any files.
+
 ## `module.isBuiltin(moduleName)`
 
 <!-- YAML

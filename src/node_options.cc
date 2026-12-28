@@ -120,6 +120,10 @@ bool ParseDurationMilliseconds(std::string_view value, uint64_t* result) {
 
 void PerProcessOptions::CheckOptions(std::vector<std::string>* errors,
                                      std::vector<std::string>* argv) {
+  if (print_types && init_types) {
+    errors->push_back("--print-types cannot be used with --init-types");
+  }
+
   if (process_timeout.empty()) {
     process_timeout_ms = 0;
   } else if (!ParseDurationMilliseconds(process_timeout, &process_timeout_ms)) {
@@ -1755,6 +1759,12 @@ PerProcessOptionsParser::PerProcessOptionsParser(
   AddOption(
       "--help", "print node command line options", BOOL_FIELD(print_help));
   AddAlias("-h", "--help");
+  AddOption("--print-types",
+            "print TypeScript declarations for built-in APIs",
+            BOOL_FIELD(print_types));
+  AddOption("--init-types",
+            "create local TypeScript declarations for built-in APIs",
+            BOOL_FIELD(init_types));
   AddOption("--version", "print Node.js version", BOOL_FIELD(print_version));
   AddAlias("-v", "--version");
   AddOption("--v8-options",

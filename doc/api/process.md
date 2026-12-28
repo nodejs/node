@@ -3784,6 +3784,18 @@ added:
 
 If `true`, a diagnostic report is generated without the environment variables.
 
+### `process.report.excludeNetwork`
+
+<!-- YAML
+added:
+  - v22.0.0
+  - v20.13.0
+-->
+
+* Type: {boolean}
+
+If `true`, diagnostic reports omit `header.networkInterfaces`.
+
 ### `process.report.signal`
 
 <!-- YAML

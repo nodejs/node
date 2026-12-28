@@ -1079,6 +1079,20 @@
       ],
       'actions': [
         {
+          'action_name': 'node_builtin_api',
+          'inputs': [
+            'tools/generate_builtin_api.py',
+            '<!@(<(python) tools/generate_builtin_api.py --inputs)',
+          ],
+          'outputs': [
+            '<(SHARED_INTERMEDIATE_DIR)/node_builtin_api.h',
+          ],
+          'action': [
+            '<(python)', 'tools/generate_builtin_api.py',
+            '<@(_outputs)',
+          ],
+        },
+        {
           'action_name': 'node_js2c',
           'process_outputs_as_sources': 1,
           'inputs': [

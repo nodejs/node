@@ -1,6 +1,7 @@
 #include "node_builtins.h"
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include "debug_utils-inl.h"
 #include "env-inl.h"
 #include "module_wrap.h"
@@ -12,6 +13,7 @@
 #include "simdutf.h"
 #include "util-inl.h"
 #include "v8-value.h"
+#include "zlib.h"
 
 namespace node {
 
@@ -48,6 +50,23 @@ using v8::Value;
 namespace builtins {
 
 namespace {
+#include "node_builtin_api.h"
+
+void GetBuiltinApi(const FunctionCallbackInfo<Value>& args) {
+  static_assert(kBuiltinApiSize <= std::numeric_limits<int>::max());
+  static_assert(sizeof(kBuiltinApi) <= std::numeric_limits<uLong>::max());
+  std::vector<unsigned char> data(kBuiltinApiSize);
+  uLongf length = static_cast<uLongf>(kBuiltinApiSize);
+  CHECK_EQ(uncompress(data.data(),
+                      &length,
+                      kBuiltinApi,
+                      static_cast<uLong>(sizeof(kBuiltinApi))),
+           Z_OK);
+  CHECK_EQ(length, data.size());
+  args.GetReturnValue().Set(OneByteString(
+      args.GetIsolate(), data.data(), static_cast<int>(length)));
+}
+
 std::atomic<bool> harvest_code_cache{true};
 }  // namespace
 
@@ -921,6 +940,7 @@ void BuiltinLoader::CreatePerIsolateProperties(IsolateData* isolate_data,
                                 None,
                                 SideEffectType::kHasNoSideEffect);
 
+  SetMethod(isolate, target, "getBuiltinApi", GetBuiltinApi);
   SetMethod(isolate, target, "getCacheUsage", BuiltinLoader::GetCacheUsage);
   SetMethod(isolate, target, "compileFunction", BuiltinLoader::CompileFunction);
   SetMethod(isolate, target, "hasCachedBuiltins", HasCachedBuiltins);
@@ -944,6 +964,7 @@ void BuiltinLoader::RegisterExternalReferences(
   registry->Register(ConfigStringGetter);
   registry->Register(BuiltinIdsGetter);
   registry->Register(GetBuiltinCategories);
+  registry->Register(GetBuiltinApi);
   registry->Register(GetCacheUsage);
   registry->Register(CompileFunction);
   registry->Register(HasCachedBuiltins);

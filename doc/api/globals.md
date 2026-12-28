@@ -681,7 +681,9 @@ const { openAsBlob } = require('node:fs');
 (async () => {
   const blob = await openAsBlob(__filename);
   const reader = new FileReader();
-  reader.onload = () => console.log(reader.result.length);
+  reader.onload = () => {
+    if (typeof reader.result === 'string') console.log(reader.result.length);
+  };
   reader.readAsText(blob);
 })();
 ```

@@ -2111,6 +2111,23 @@ Modules preloaded with `--require` will run before modules preloaded with `--imp
 Modules are preloaded into the main thread as well as any worker threads,
 forked processes, or clustered processes.
 
+### `--init-types`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Write the [built-in TypeScript declarations][] and a local `package.json`
+to `types/node/` in the current directory. Create a `tsconfig.json` that
+references them if one does not exist. The generated configuration requires
+TypeScript 5.8 or newer. Run the command again after changing
+Node.js versions or enabling an experimental module to refresh the declarations.
+The command preserves an existing `tsconfig.json` and refuses to overwrite
+edited declarations or a conflicting `types/node/package.json`.
+This command skips modules specified by `--require` and `--import`.
+
 ### `--input-type=type`
 
 <!-- YAML
@@ -2811,6 +2828,18 @@ changes:
 -->
 
 Identical to `-e` but prints the result.
+
+### `--print-types`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Print the [built-in TypeScript declarations][] for this executable and exit.
+This command skips modules specified by `--require` and `--import`.
+This option is mutually exclusive with `--init-types`.
 
 ### `--process-timeout-worker-stacks`
 
@@ -5209,6 +5238,7 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`v8.startupSnapshot` API]: v8.md#startup-snapshot-api
 [`vfs.mount()`]: vfs.md#vfsmount
 [benchmark runner]: bench.md#command-line-runner
+[built-in TypeScript declarations]: typescript.md#built-in-typescript-declarations
 [captured by the built-in snapshot of Node.js]: https://github.com/nodejs/node/blob/b19525a33cc84033af4addd0f80acd4dc33ce0cf/test/parallel/test-bootstrap-modules.js#L24
 [collecting code coverage from tests]: test.md#collecting-code-coverage
 [conditional exports]: packages.md#conditional-exports

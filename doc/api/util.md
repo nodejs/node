@@ -2366,9 +2366,10 @@ changes:
       times. If `true`, all values will be collected in an array. If
       `false`, values for the option are last-wins. **Default:** `false`.
     * `short` {string} A single character alias for the option.
-    * `default` {string | boolean | string\[] | boolean\[]} The value to assign to
-      the option if it does not appear in the arguments to be parsed. The value
-      must match the type specified by the `type` property. If `multiple` is
+    * `default` {string | boolean | string\[] | boolean\[] | undefined} The value
+      to assign to the option if it does not appear in the arguments to be
+      parsed. Setting `default` to `undefined` is equivalent to omitting it.
+      Otherwise, the value must match the `type` property. If `multiple` is
       `true`, it must be an array. No default value is applied when the option
       does appear in the arguments to be parsed, even if the provided value
       is falsy.

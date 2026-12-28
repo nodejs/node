@@ -1143,6 +1143,16 @@ Modules preloaded with \fB--require\fR will run before modules preloaded with \f
 Modules are preloaded into the main thread as well as any worker threads,
 forked processes, or clustered processes.
 .
+.It Fl -init-types
+Write the built-in TypeScript declarations and a local \fBpackage.json\fR
+to \fBtypes/node/\fR in the current directory. Create a \fBtsconfig.json\fR that
+references them if one does not exist. The generated configuration requires
+TypeScript 5.8 or newer. Run the command again after changing
+Node.js versions or enabling an experimental module to refresh the declarations.
+The command preserves an existing \fBtsconfig.json\fR and refuses to overwrite
+edited declarations or a conflicting \fBtypes/node/package.json\fR.
+This command skips modules specified by \fB--require\fR and \fB--import\fR.
+.
 .It Fl -input-type Ns = Ns Ar type
 This configures Node.js to interpret \fB--eval\fR or \fBSTDIN\fR input as CommonJS or
 as an ES module. Valid values are \fB"commonjs"\fR, \fB"module"\fR, \fB"module-typescript"\fR and \fB"commonjs-typescript"\fR.
@@ -1465,6 +1475,11 @@ See \fB--preserve-symlinks\fR for more information.
 .
 .It Fl p , Fl -print Ar "script"
 Identical to \fB-e\fR but prints the result.
+.
+.It Fl -print-types
+Print the built-in TypeScript declarations for this executable and exit.
+This command skips modules specified by \fB--require\fR and \fB--import\fR.
+This option is mutually exclusive with \fB--init-types\fR.
 .
 .It Fl -process-timeout-worker-stacks
 When \fB--process-timeout\fR expires, also prints what each \fBWorker\fR thread,
