@@ -782,7 +782,7 @@ def main():
     globals_source = source.partition('declare module ')[0]
     overrides = dict(re.findall(r"^declare module 'node:([^']+)' \{\n(.*?)^\}", source, re.M | re.S))
     names, classes = declarations(overrides, modules)
-    process = re.search(r'^  interface Process extends .*?^  \}', globals_source, re.M | re.S)
+    process = re.search(r'^  interface ProcessProperties \{.*?^  \}', globals_source, re.M | re.S)
     names['process'] = re.findall(r'^    (?:readonly )?(\w+)\??:', process[0], re.M)
     globals_source += buffer_encodings(next(page for page in pages if page.name == 'buffer.md'))
     globals_source += fetch_path.read_text(encoding='utf-8')

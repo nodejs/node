@@ -44,7 +44,9 @@ declare namespace NodeJS {
     readonly [component: string]: string | undefined;
   }
 
-  interface Process extends EventEmitter {
+  // Embedders can narrow inherited properties, such as the optional warning
+  // flags, when they augment NodeJS.Process.
+  interface ProcessProperties {
     env: ProcessEnv;
     mainModule?: Module;
     noDeprecation?: boolean;
@@ -54,6 +56,7 @@ declare namespace NodeJS {
     readonly versions: ProcessVersions;
     readonly release: ProcessRelease;
   }
+  interface Process extends EventEmitter, ProcessProperties {}
   interface ProcessRelease {
     readonly name: string;
     readonly lts?: string;
@@ -79,8 +82,9 @@ declare namespace NodeJS {
   type EventEmitter = import('node:events').EventEmitter;
   interface AsyncIterator<T, TReturn = undefined, TNext = unknown> extends AsyncIteratorObject<T, TReturn, TNext> {}
   type Stream = import('node:stream').Stream;
-  type ReadableStream = import('node:stream').Readable;
+  type Readable = import('node:stream').Readable;
   type Writable = import('node:stream').Writable;
+  interface ReadableStream extends Readable {}
   interface WritableStream extends EventEmitter {
     writable?: boolean;
     write(chunk: string | Uint8Array, callback?: (error?: Error | null) => void): boolean;
