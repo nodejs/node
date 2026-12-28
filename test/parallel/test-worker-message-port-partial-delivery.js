@@ -70,6 +70,26 @@ function post(port, from, to) {
   }));
 }
 
+// They are also delivered when the other side has finished closing before the
+// port resumes.
+{
+  const { port1, port2 } = new MessageChannel();
+  const received = [];
+  post(port1, 1, 3);
+  port2.once('message', common.mustCall((message) => {
+    received.push(message);
+    port1.on('close', common.mustCall(() => {
+      port2.on('message', common.mustCall((message) => {
+        received.push(message);
+      }, 2));
+    }));
+    port1.close();
+  }));
+  port2.on('close', common.mustCall(() => {
+    assert.deepStrictEqual(received, [1, 2, 3]);
+  }));
+}
+
 // Transferring the port to another thread takes the rest along.
 {
   const worker = new Worker(`
