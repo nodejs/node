@@ -342,7 +342,7 @@ ifeq ($(TRACE_PROCESSOR_SHELL_PATH),tools/perfetto/trace_processor_shell)
 ifneq ($(filter ppc64le s390x,$(ARCHTYPE)),)
 TRACE_PROCESSOR_SHELL_DEPS = tools/perfetto/trace_processor_shell.json
 else
-TRACE_PROCESSOR_SHELL_DEPS = deps/perfetto/VERSION
+TRACE_PROCESSOR_SHELL_DEPS = deps/perfetto/VERSION tools/perfetto/SHASUMS256.txt
 endif
 endif
 

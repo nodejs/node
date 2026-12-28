@@ -4,6 +4,7 @@
 # perfetto builds write through this tool.
 
 import ctypes
+import hashlib
 import io
 import json
 import os
@@ -18,6 +19,7 @@ version_file = os.path.join(script_dir, '..', '..', 'deps', 'perfetto', 'VERSION
 # Platforms perfetto publishes no release for, cross-compiled and pushed to the
 # nodejs Cachix cache by tools/dep_updaters/update-nixpkgs-pin.sh.
 cross_compile_info = os.path.join(script_dir, 'trace_processor_shell.json')
+shasums_file = os.path.join(script_dir, 'SHASUMS256.txt')
 is_windows = platform.system() == 'Windows'
 
 # Perfetto names its release archives <os>-<arch>, which does not match what
@@ -122,6 +124,18 @@ def download(url):
     return response.read()
 
 
+def expected_sha256(filename):
+  with open(shasums_file) as f:
+    for line in f:
+      line = line.strip()
+      if not line or line.startswith('#'):
+        continue
+      checksum, entry = line.split(None, 1)
+      if entry.lstrip('*') == filename:
+        return checksum.lower()
+  sys.exit(f'get_trace_processor: No expected SHA-256 found for {filename} in {shasums_file}')
+
+
 def download_from_cachix():
   name = f'{platform.system().lower()}-{platform.machine()}'
   with open(cross_compile_info) as f:
@@ -144,7 +158,8 @@ def main():
   # for, so a version bump re-downloads it.
   if (os.path.exists(trace_processor) and
       os.path.getmtime(trace_processor) > max(os.path.getmtime(version_file),
-                                              os.path.getmtime(cross_compile_info))):
+                                              os.path.getmtime(cross_compile_info),
+                                              os.path.getmtime(shasums_file))):
     return
 
   name = release_name()
@@ -153,8 +168,17 @@ def main():
   else:
     with open(version_file) as f:
       version = f.read().strip()
-    url = f'https://github.com/google/perfetto/releases/download/v{version}/{name}.zip'
-    archive = zipfile.ZipFile(io.BytesIO(download(url)))
+    zip_name = f'{name}.zip'
+    expected = expected_sha256(zip_name)
+    url = f'https://github.com/google/perfetto/releases/download/v{version}/{zip_name}'
+    zip_data = download(url)
+    actual = hashlib.sha256(zip_data).hexdigest()
+    if actual != expected:
+      sys.exit(
+          f'get_trace_processor: SHA-256 mismatch for {zip_name}: '
+          f'expected {expected}, got {actual}'
+      )
+    archive = zipfile.ZipFile(io.BytesIO(zip_data))
     print(f'get_trace_processor: Extracting {name}/{exe}')
     data = archive.read(f'{name}/{exe}')
 
