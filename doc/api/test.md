@@ -3825,7 +3825,8 @@ ordered events, emitted immediately as the tests execute.
 |                                | [`'test:log'`][]                                      |
 
 [`'test:log'`][] is deliberately execution ordered only: it is the live
-counterpart of [`'test:diagnostic'`][]'s buffered reporting.
+counterpart of [`'test:diagnostic'`][]'s buffered reporting. Messages logged by
+a suite that might be filtered out are delayed, see [`'test:log'`][].
 
 File scoped and global events are always emitted immediately, in execution
 order.
@@ -4322,6 +4323,12 @@ added:
 Emitted when [`context.log`][] is called. Unlike [`'test:diagnostic'`][],
 this event is emitted immediately, in the order that the tests execute,
 making it suitable for reporters that render test output unbuffered.
+
+A suite body runs before the test runner knows whether the suite is filtered
+out. While filtering, messages logged by suite bodies may therefore be held
+until all suite bodies have run. They are then emitted in the order that they
+were logged, omitting those of suites that are filtered out. If the run is
+interrupted first, all held messages are emitted.
 
 ### Event: `'test:pass'`
 
@@ -5527,7 +5534,8 @@ added:
   runner passes it through untouched.
 
 Write a log message to the output. The resulting [`'test:log'`][] event is
-emitted immediately, in the order that the tests execute.
+emitted in the order that the tests execute. It is emitted immediately, unless
+the suite might be filtered out, see [`'test:log'`][].
 
 ```js
 test.describe('my suite', (suite) => {
