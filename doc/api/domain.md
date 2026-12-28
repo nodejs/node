@@ -304,6 +304,7 @@ changes:
 -->
 
 * `emitter` {EventEmitter} emitter to be added to the domain
+* Returns: {undefined}
 
 Explicitly adds an emitter to the domain. If any event handlers called by
 the emitter throw an error, or if the emitter emits an `'error'` event, it
@@ -340,6 +341,8 @@ d.on('error', (er) => {
 
 ### `domain.enter()`
 
+* Returns: {undefined}
+
 The `enter()` method is plumbing used by the `run()`, `bind()`, and
 `intercept()` methods to set the active domain. It sets `domain.active` and
 `process.domain` to the domain, and implicitly pushes the domain onto the domain
@@ -352,6 +355,8 @@ itself. `enter()` and `exit()` can be called an arbitrary number of times on a
 single domain.
 
 ### `domain.exit()`
+
+* Returns: {undefined}
 
 The `exit()` method exits the current domain, popping it off the domain stack.
 Any time execution is going to switch to the context of a different chain of
@@ -404,6 +409,7 @@ d.on('error', (er) => {
 ### `domain.remove(emitter)`
 
 * `emitter` {EventEmitter} emitter to be removed from the domain
+* Returns: {undefined}
 
 The opposite of [`domain.add(emitter)`][]. Removes domain handling from the
 specified emitter.
@@ -412,6 +418,7 @@ specified emitter.
 
 * `fn` {Function}
 * `...args` {any}
+* Returns: {any}
 
 Run the supplied function in the context of the domain, implicitly
 binding all event emitters, timers, and low-level requests that are

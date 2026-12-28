@@ -110,6 +110,8 @@ session.on('Debugger.paused', ({ params }) => {
 added: v8.0.0
 -->
 
+* Returns: {undefined}
+
 Connects a session to the inspector back-end.
 
 #### `session.connectToMainThread()`
@@ -117,6 +119,8 @@ Connects a session to the inspector back-end.
 <!-- YAML
 added: v12.11.0
 -->
+
+* Returns: {undefined}
 
 Connects a session to the main thread inspector back-end. An exception will
 be thrown if this API was not called on a Worker thread, or if
@@ -127,6 +131,8 @@ be thrown if this API was not called on a Worker thread, or if
 <!-- YAML
 added: v8.0.0
 -->
+
+* Returns: {undefined}
 
 Immediately close the session. All pending message callbacks will be called
 with an error. [`session.connect()`][] will need to be called to be able to send
@@ -141,7 +147,7 @@ added: v19.0.0
 
 * `method` {string}
 * `params` {Object}
-* Returns: {Promise}
+* Returns: {Promise\<Object>}
 
 Posts a message to the inspector back-end.
 
@@ -290,6 +296,8 @@ session.on('Debugger.paused', ({ params }) => {
 added: v8.0.0
 -->
 
+* Returns: {undefined}
+
 Connects a session to the inspector back-end.
 
 #### `session.connectToMainThread()`
@@ -297,6 +305,8 @@ Connects a session to the inspector back-end.
 <!-- YAML
 added: v12.11.0
 -->
+
+* Returns: {undefined}
 
 Connects a session to the main thread inspector back-end. An exception will
 be thrown if this API was not called on a Worker thread, or if
@@ -307,6 +317,8 @@ be thrown if this API was not called on a Worker thread, or if
 <!-- YAML
 added: v8.0.0
 -->
+
+* Returns: {undefined}
 
 Immediately close the session. All pending message callbacks will be called
 with an error. [`session.connect()`][] will need to be called to be able to send
@@ -327,11 +339,12 @@ changes:
 
 * `method` {string}
 * `params` {Object}
-* `callback` {Function}
+* `callback` {(err: Error|null, result?: any) => void}
+* Returns: {undefined}
 
 Posts a message to the inspector back-end. `callback` will be notified when
-a response is received. `callback` is a function that accepts two optional
-arguments: error and message-specific result.
+a response is received. On success, `callback` receives `null` and the message-specific
+result. On failure, it receives only the error.
 
 ```js
 session.post('Runtime.evaluate', { expression: '2 + 2' },
@@ -417,6 +430,8 @@ changes:
     description: The API is exposed in the worker threads.
 -->
 
+* Returns: {undefined}
+
 Deactivates the inspector. If there are active connections, they are forcibly
 terminated. Blocks until the inspector server has fully stopped.
 
@@ -488,6 +503,8 @@ undefined
 added: v12.7.0
 -->
 
+* Returns: {undefined}
+
 Blocks until a client (existing or connected later) has sent
 `Runtime.runIfWaitingForDebugger` command.
 
@@ -525,6 +542,7 @@ added:
 -->
 
 * `params` {Object}
+* Returns: {undefined}
 
 This feature is only available with the `--experimental-network-inspection` flag enabled.
 
@@ -542,6 +560,7 @@ added:
 -->
 
 * `params` {Object}
+* Returns: {undefined}
 
 This feature is only available with the `--experimental-network-inspection` flag enabled.
 
@@ -556,6 +575,7 @@ added:
 -->
 
 * `params` {Object}
+* Returns: {undefined}
 
 This feature is only available with the `--experimental-network-inspection` flag enabled.
 
@@ -571,6 +591,7 @@ added:
 -->
 
 * `params` {Object}
+* Returns: {undefined}
 
 This feature is only available with the `--experimental-network-inspection` flag enabled.
 
@@ -586,6 +607,7 @@ added:
 -->
 
 * `params` {Object}
+* Returns: {undefined}
 
 This feature is only available with the `--experimental-network-inspection` flag enabled.
 
@@ -601,6 +623,7 @@ added:
 -->
 
 * `params` {Object}
+* Returns: {undefined}
 
 This feature is only available with the `--experimental-network-inspection` flag enabled.
 
@@ -615,6 +638,7 @@ added:
 -->
 
 * `params` {Object}
+* Returns: {undefined}
 
 This feature is only available with the `--experimental-network-inspection` flag enabled.
 
@@ -629,6 +653,7 @@ added:
 -->
 
 * `params` {Object}
+* Returns: {undefined}
 
 This feature is only available with the `--experimental-network-inspection` flag enabled.
 
@@ -643,13 +668,16 @@ added:
 -->
 
 * `params` {Object}
+* Returns: {undefined}
 
 This feature is only available with the `--experimental-network-inspection` flag enabled.
 
 Broadcasts the `Network.webSocketClosed` event to connected frontends.
 This event indicates that a WebSocket connection has been closed.
 
-### `inspector.NetworkResources.put`
+<a id="inspectornetworkresourcesput"></a>
+
+### `inspector.NetworkResources.put(url, data)`
 
 <!-- YAML
 added:
@@ -658,6 +686,10 @@ added:
 -->
 
 > Stability: 1.1 - Active Development
+
+* `url` {string} The URL of the requested resource.
+* `data` {string} The contents of the resource.
+* Returns: {undefined}
 
 This feature is only available with the `--experimental-inspector-network-resource` flag enabled.
 
@@ -687,7 +719,9 @@ setNetworkResources().then(() => {
 
 For more details, see the official CDP documentation: [Network.loadNetworkResource](https://chromedevtools.github.io/devtools-protocol/tot/Network/#method-loadNetworkResource)
 
-### `inspector.DOMStorage.domStorageItemAdded`
+<a id="inspectordomstoragedomstorageitemadded"></a>
+
+### `inspector.DOMStorage.domStorageItemAdded(params)`
 
 <!-- YAML
 added:
@@ -702,6 +736,7 @@ added:
     * `isLocalStorage` {boolean}
   * `key` {string}
   * `newValue` {string}
+* Returns: {undefined}
 
 This feature is only available with the
 `--experimental-storage-inspection` flag enabled.
@@ -709,7 +744,9 @@ This feature is only available with the
 Broadcasts the `DOMStorage.domStorageItemAdded` event to connected frontends.
 This event indicates that a new item has been added to the storage.
 
-### `inspector.DOMStorage.domStorageItemRemoved`
+<a id="inspectordomstoragedomstorageitemremoved"></a>
+
+### `inspector.DOMStorage.domStorageItemRemoved(params)`
 
 <!-- YAML
 added:
@@ -723,6 +760,7 @@ added:
     * `storageKey` {string}
     * `isLocalStorage` {boolean}
   * `key` {string}
+* Returns: {undefined}
 
 This feature is only available with the
 `--experimental-storage-inspection` flag enabled.
@@ -730,7 +768,9 @@ This feature is only available with the
 Broadcasts the `DOMStorage.domStorageItemRemoved` event to connected frontends.
 This event indicates that an item has been removed from the storage.
 
-### `inspector.DOMStorage.domStorageItemUpdated`
+<a id="inspectordomstoragedomstorageitemupdated"></a>
+
+### `inspector.DOMStorage.domStorageItemUpdated(params)`
 
 <!-- YAML
 added:
@@ -746,6 +786,7 @@ added:
   * `key` {string}
   * `oldValue` {string}
   * `newValue` {string}
+* Returns: {undefined}
 
 This feature is only available with the
 `--experimental-storage-inspection` flag enabled.
@@ -753,7 +794,9 @@ This feature is only available with the
 Broadcasts the `DOMStorage.domStorageItemUpdated` event to connected frontends.
 This event indicates that a storage item has been updated.
 
-### `inspector.DOMStorage.domStorageItemsCleared`
+<a id="inspectordomstoragedomstorageitemscleared"></a>
+
+### `inspector.DOMStorage.domStorageItemsCleared(params)`
 
 <!-- YAML
 added:
@@ -766,6 +809,7 @@ added:
     * `securityOrigin` {string}
     * `storageKey` {string}
     * `isLocalStorage` {boolean}
+* Returns: {undefined}
 
 This feature is only available with the
 `--experimental-storage-inspection` flag enabled.
@@ -774,7 +818,9 @@ Broadcasts the `DOMStorage.domStorageItemsCleared` event to connected
 frontends. This event indicates that all items have been cleared from the
 storage.
 
-### `inspector.DOMStorage.registerStorage`
+<a id="inspectordomstorageregisterstorage"></a>
+
+### `inspector.DOMStorage.registerStorage(params)`
 
 <!-- YAML
 added:
@@ -785,6 +831,7 @@ added:
 * `params` {Object}
   * `isLocalStorage` {boolean}
   * `storageMap` {Object}
+* Returns: {undefined}
 
 This feature is only available with the
 `--experimental-storage-inspection` flag enabled.

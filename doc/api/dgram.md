@@ -146,6 +146,7 @@ added: v0.6.9
 
 * `multicastAddress` {string}
 * `multicastInterface` {string}
+* Returns: {undefined}
 
 Tells the kernel to join a multicast group at the given `multicastAddress` and
 `multicastInterface` using the `IP_ADD_MEMBERSHIP` socket option. If the
@@ -201,6 +202,7 @@ added:
 * `sourceAddress` {string}
 * `groupAddress` {string}
 * `multicastInterface` {string}
+* Returns: {undefined}
 
 Tells the kernel to join a source-specific multicast channel at the given
 `sourceAddress` and `groupAddress`, using the `multicastInterface` with the
@@ -219,6 +221,9 @@ added: v0.1.99
 -->
 
 * Returns: {Object}
+  * `address` {string} The IP address.
+  * `family` {string} The address family, `'IPv4'` or `'IPv6'`.
+  * `port` {integer} The port number.
 
 Returns an object containing the address information for a socket.
 For UDP sockets, this object will contain `address`, `family`, and `port`
@@ -240,7 +245,7 @@ changes:
 
 * `port` {integer}
 * `address` {string}
-* `callback` {Function} with no parameters. Called when binding is complete.
+* `callback` {() => void} with no parameters. Called when binding is complete.
 * Returns: {dgram.Socket} The socket itself.
 
 For UDP sockets, causes the `dgram.Socket` to listen for datagram
@@ -319,7 +324,7 @@ added: v0.11.14
   * `address` {string}
   * `exclusive` {boolean}
   * `fd` {integer}
-* `callback` {Function}
+* `callback` {() => void}
 * Returns: {dgram.Socket} The socket itself.
 
 For UDP sockets, causes the `dgram.Socket` to listen for datagram
@@ -380,7 +385,10 @@ added:
     [`socket.bind()`][], no DNS resolution is performed, so a host name is not
     accepted. If omitted, the operating system binds to all addresses
     (`'0.0.0.0'` for `udp4` sockets, `'::'` for `udp6`).
-* Returns: {Object} The bound address as returned by [`socket.address()`][].
+* Returns: {Object}
+  * `address` {string} The IP address.
+  * `family` {string} The address family, `'IPv4'` or `'IPv6'`.
+  * `port` {integer} The port number.
 
 The synchronous counterpart of [`socket.bind()`][]. `bind(2)` is a local,
 non-blocking system call, so the bind is performed inline and the resolved
@@ -411,7 +419,7 @@ does not participate in [`cluster`][] handle sharing.
 added: v0.1.99
 -->
 
-* `callback` {Function} Called when the socket has been closed.
+* `callback` {() => void} Called when the socket has been closed.
 * Returns: {dgram.Socket} The socket itself.
 
 Close the underlying socket and stop listening for data on it. If a callback is
@@ -429,6 +437,8 @@ changes:
    description: No longer experimental.
 -->
 
+* Returns: {Promise\<undefined>}
+
 Calls [`socket.close()`][] and returns a promise that fulfills when the
 socket has closed.
 
@@ -440,7 +450,8 @@ added: v12.0.0
 
 * `port` {integer}
 * `address` {string}
-* `callback` {Function} Called when the connection is completed or on error.
+* `callback` {(err?: Error) => void} Called when the connection is completed or on error.
+* Returns: {undefined}
 
 Associates the `dgram.Socket` to a remote address and port. Every
 message sent by this handle is automatically sent to that destination. Also,
@@ -465,6 +476,7 @@ added:
   [`socket.connect()`][], no DNS resolution is performed, so a host name is not
   accepted. If omitted, `'127.0.0.1'` (for `udp4` sockets) or `'::1'` (for
   `udp6` sockets) is used.
+* Returns: {undefined}
 
 The synchronous counterpart of [`socket.connect()`][]. For a UDP socket
 `connect(2)` only records the default peer address and is a local, non-blocking
@@ -501,6 +513,8 @@ of connecting).
 added: v12.0.0
 -->
 
+* Returns: {undefined}
+
 A synchronous function that disassociates a connected `dgram.Socket` from
 its remote address. Trying to call `disconnect()` on an unbound or already
 disconnected socket will result in an [`ERR_SOCKET_DGRAM_NOT_CONNECTED`][]
@@ -514,6 +528,7 @@ added: v0.6.9
 
 * `multicastAddress` {string}
 * `multicastInterface` {string}
+* Returns: {undefined}
 
 Instructs the kernel to leave a multicast group at `multicastAddress` using the
 `IP_DROP_MEMBERSHIP` socket option. This method is automatically called by the
@@ -534,6 +549,7 @@ added:
 * `sourceAddress` {string}
 * `groupAddress` {string}
 * `multicastInterface` {string}
+* Returns: {undefined}
 
 Instructs the kernel to leave a source-specific multicast channel at the given
 `sourceAddress` and `groupAddress` using the `IP_DROP_SOURCE_MEMBERSHIP`
@@ -611,6 +627,9 @@ added: v12.0.0
 -->
 
 * Returns: {Object}
+  * `address` {string} The IP address.
+  * `family` {string} The address family, `'IPv4'` or `'IPv6'`.
+  * `port` {integer} The port number.
 
 Returns an object containing the `address`, `family`, and `port` of the remote
 endpoint. This method throws an [`ERR_SOCKET_DGRAM_NOT_CONNECTED`][] exception
@@ -654,7 +673,8 @@ changes:
 * `length` {integer} Number of bytes in the message.
 * `port` {integer} Destination port.
 * `address` {string} Destination host name or IP address.
-* `callback` {Function} Called when the message has been sent.
+* `callback` {(err: Error|null, bytes?: number) => void} Called when the message has been sent.
+* Returns: {undefined}
 
 Broadcasts a datagram on the socket.
 For connectionless sockets, the destination `port` and `address` must be
@@ -816,6 +836,7 @@ added: v0.6.9
 -->
 
 * `flag` {boolean}
+* Returns: {undefined}
 
 Sets or clears the `SO_BROADCAST` socket option. When set to `true`, UDP
 packets may be sent to a local interface's broadcast address.
@@ -829,6 +850,7 @@ added: v8.6.0
 -->
 
 * `multicastInterface` {string}
+* Returns: {undefined}
 
 _All references to scope in this section are referring to
 [IPv6 Zone Indexes][], which are defined by [RFC 4007][]. In string form, an IP
@@ -911,6 +933,7 @@ added: v0.3.8
 -->
 
 * `flag` {boolean}
+* Returns: {boolean}
 
 Sets or clears the `IP_MULTICAST_LOOP` socket option. When set to `true`,
 multicast packets will also be received on the local interface.
@@ -924,6 +947,7 @@ added: v0.3.8
 -->
 
 * `ttl` {integer}
+* Returns: {integer}
 
 Sets the `IP_MULTICAST_TTL` socket option. While TTL generally stands for
 "Time to Live", in this context it specifies the number of IP hops that a
@@ -942,6 +966,7 @@ added: v8.7.0
 -->
 
 * `size` {integer}
+* Returns: {undefined}
 
 Sets the `SO_RCVBUF` socket option. Sets the maximum socket receive buffer
 in bytes.
@@ -955,6 +980,7 @@ added: v8.7.0
 -->
 
 * `size` {integer}
+* Returns: {undefined}
 
 Sets the `SO_SNDBUF` socket option. Sets the maximum socket send buffer
 in bytes.
@@ -968,6 +994,7 @@ added: v0.1.101
 -->
 
 * `ttl` {integer}
+* Returns: {integer}
 
 Sets the `IP_TTL` socket option. While TTL generally stands for "Time to Live",
 in this context it specifies the number of IP hops that a packet is allowed to
@@ -1057,6 +1084,12 @@ changes:
   * `sendBlockList` {net.BlockList} `sendBlockList` can be used for disabling outbound
     access to specific IP addresses, IP ranges, or IP subnets.
 * `callback` {Function} Attached as a listener for `'message'` events. Optional.
+  * `msg` {Buffer}
+  * `rinfo` {Object}
+    * `address` {string}
+    * `family` {string}
+    * `port` {number}
+    * `size` {number}
 * Returns: {dgram.Socket}
 
 Creates a `dgram.Socket` object. Once the socket is created, calling
@@ -1089,6 +1122,12 @@ added: v0.1.99
 
 * `type` {string} Either `'udp4'` or `'udp6'`.
 * `callback` {Function} Attached as a listener to `'message'` events.
+  * `msg` {Buffer}
+  * `rinfo` {Object}
+    * `address` {string}
+    * `family` {string}
+    * `port` {number}
+    * `size` {number}
 * Returns: {dgram.Socket}
 
 Creates a `dgram.Socket` object of the specified `type`.

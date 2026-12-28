@@ -71,6 +71,7 @@ changes:
 
 * `reason` {any} An optional reason, retrievable on the `AbortSignal`'s
   `reason` property.
+* Returns: {undefined}
 
 Triggers the abort signal, causing the `abortController.signal` to emit
 the `'abort'` event.
@@ -127,6 +128,7 @@ added:
 
 * `delay` {number} The number of milliseconds to wait before triggering
   the AbortSignal.
+* Returns: {AbortSignal}
 
 Returns a new `AbortSignal` which will be aborted in `delay` milliseconds.
 
@@ -146,6 +148,7 @@ changes:
 
 * `signals` {Iterable} An iterable of {AbortSignal}s from which to compose a new
   {AbortSignal}.
+* Returns: {AbortSignal}
 
 Returns a new `AbortSignal` which will be aborted if any of the provided
 signals are aborted. Its [`abortSignal.reason`][] will be set to whichever
@@ -244,6 +247,8 @@ added:
   - v17.3.0
   - v16.17.0
 -->
+
+* Returns: {undefined}
 
 If `abortSignal.aborted` is `true`, throws `abortSignal.reason`.
 
@@ -432,6 +437,8 @@ changes:
     description: No longer behind `--experimental-global-webcrypto` CLI flag.
 -->
 
+* Type: {Crypto}
+
 A browser-compatible implementation of the [Web Crypto API][].
 
 ## Class: `CryptoKey`
@@ -500,9 +507,34 @@ A browser-compatible implementation of [`DecompressionStream`][].
 added: v17.0.0
 -->
 
+* Extends: {Error}
+
 The WHATWG {DOMException} class.
 
-## `ErrorEvent`
+### `new DOMException([message[, options]])`
+
+<!-- YAML
+added: v17.0.0
+-->
+
+* `message` {string} A description of the error.
+* `options` {string|Object} The exception name or an options object.
+  * `name` {string} The exception name.
+  * `cause` {any} The underlying cause of the error.
+
+### `domException.code`
+
+<!-- YAML
+added: v17.0.0
+-->
+
+* Type: {integer}
+
+The legacy numeric code for the exception name, or `0` if it has no code.
+
+<a id="errorevent"></a>
+
+## Class: `ErrorEvent`
 
 <!-- YAML
 added: v25.0.0
@@ -568,6 +600,8 @@ changes:
     pr-url: https://github.com/nodejs/node/pull/41811
     description: No longer behind `--experimental-fetch` CLI flag.
 -->
+
+* Type: {Function}
 
 A browser-compatible implementation of the [`fetch()`][] function.
 
@@ -770,6 +804,8 @@ changes:
 
 > Stability: 1.2 - Release candidate. Disable this API with [`--no-experimental-webstorage`][].
 
+* Type: {Storage}
+
 A browser-compatible implementation of [`localStorage`][]. Data is stored
 unencrypted in the file specified by the [`--localstorage-file`][] CLI flag.
 The maximum amount of data that can be stored is 10 MB.
@@ -828,6 +864,8 @@ changes:
     pr-url: https://github.com/nodejs/node/pull/68555
     description: This API is no longer experimental.
 -->
+
+* Type: {Navigator}
 
 A partial implementation of [`window.navigator`][].
 
@@ -894,6 +932,8 @@ added: v24.5.0
 -->
 
 > Stability: 1 - Experimental
+
+* Type: {LockManager}
 
 The `navigator.locks` read-only property returns a [`LockManager`][] instance that
 can be used to coordinate access to resources that may be shared across multiple
@@ -971,6 +1011,8 @@ console.log(`The user-agent is ${navigator.userAgent}`); // Prints "Node.js/21"
 <!-- YAML
 added: v16.0.0
 -->
+
+* Type: {Performance}
 
 The [`perf_hooks.performance`][] object.
 
@@ -1067,7 +1109,8 @@ console.log(event.loaded / event.total); // Prints: 0.5
 added: v11.0.0
 -->
 
-* `callback` {Function} Function to be queued.
+* `callback` {() => void} Function to be queued.
+* Returns: {undefined}
 
 The `queueMicrotask()` method queues a microtask to invoke `callback`. If
 `callback` throws an exception, the [`process` object][] `'uncaughtException'`
@@ -1105,7 +1148,40 @@ DataHandler.prototype.load = async function load(key) {
 added: v26.0.0
 -->
 
-The WHATWG {QuotaExceededError} class. Extends {DOMException}.
+* Extends: {DOMException}
+
+The WHATWG {QuotaExceededError} class.
+
+### `new QuotaExceededError([message[, options]])`
+
+<!-- YAML
+added: v26.0.0
+-->
+
+* `message` {string} A description of the error.
+* `options` {Object}
+  * `quota` {number} The available quota.
+  * `requested` {number} The amount requested.
+
+### `quotaExceededError.quota`
+
+<!-- YAML
+added: v26.0.0
+-->
+
+* Type: {number|null}
+
+The available quota, or `null` if omitted.
+
+### `quotaExceededError.requested`
+
+<!-- YAML
+added: v26.0.0
+-->
+
+* Type: {number|null}
+
+The amount requested, or `null` if omitted.
 
 ## Class: `ReadableByteStreamController`
 
@@ -1243,6 +1319,8 @@ changes:
 
 > Stability: 1.2 - Release candidate. Disable this API with [`--no-experimental-webstorage`][].
 
+* Type: {Storage}
+
 A browser-compatible implementation of [`sessionStorage`][]. Data is stored in
 memory, with a storage quota of 10 MB. `sessionStorage` data persists only within
 the currently running process, and is not shared between workers.
@@ -1281,11 +1359,77 @@ added: v22.4.0
 
 A browser-compatible implementation of {Storage}.
 
+### `storage.length`
+
+<!-- YAML
+added: v22.4.0
+-->
+
+* Type: {integer}
+
+The number of stored keys.
+
+### `storage.key(index)`
+
+<!-- YAML
+added: v22.4.0
+-->
+
+* `index` {integer} The zero-based index of the key.
+* Returns: {string|null} The key at `index` or `null` if the index is out of range.
+
+### `storage.getItem(key)`
+
+<!-- YAML
+added: v22.4.0
+-->
+
+* `key` {string}
+* Returns: {string|null} The stored value or `null` if the key is absent.
+
+### `storage.setItem(key, value)`
+
+<!-- YAML
+added: v22.4.0
+-->
+
+* `key` {string}
+* `value` {string}
+* Returns: {undefined}
+
+Stores `value` under `key`, replacing any previous value.
+
+### `storage.removeItem(key)`
+
+<!-- YAML
+added: v22.4.0
+-->
+
+* `key` {string}
+* Returns: {undefined}
+
+Removes the entry for `key` if present.
+
+### `storage.clear()`
+
+<!-- YAML
+added: v22.4.0
+-->
+
+* Returns: {undefined}
+
+Removes all entries.
+
 ## `structuredClone(value[, options])`
 
 <!-- YAML
 added: v17.0.0
 -->
+
+* `value` {any} The value to clone.
+* `options` {Object}
+  * `transfer` {Object\[]} Transferable objects to transfer to the clone.
+* Returns: {any} A deep copy of `value`.
 
 The WHATWG [`structuredClone`][] method.
 
@@ -1617,6 +1761,8 @@ changes:
 > Stability: 1 - Experimental. Disable this API with the
 > [`--no-experimental-web-worker`][] CLI flag.
 
+* Extends: {EventTarget}
+
 A mostly browser-compatible implementation of Web Workers of the [HTML Standard][],
 implemented on top of [`node:worker_threads`][]. Threads created with it
 are given the {DedicatedWorkerGlobalScope} API (`self`,
@@ -1644,6 +1790,39 @@ worker.postMessage('Hello');
 
 Because their lifetime and sharing model depend on origins and
 browsing contexts, Node.js does not currently implement `SharedWorker`.
+
+### `new Worker(scriptURL[, options])`
+
+<!-- YAML
+added: v26.9.0
+-->
+
+* `scriptURL` {string|URL} The worker's entry point.
+* `options` {Object}
+  * `name` {string} The worker's name.
+  * `type` {string} Either `'classic'` or `'module'`. **Default:** `'classic'`.
+  * `credentials` {string} The credentials mode for module workers.
+
+### `worker.postMessage(message[, transferOrOptions])`
+
+<!-- YAML
+added: v26.9.0
+-->
+
+* `message` {any} The value to send to the worker.
+* `transferOrOptions` {Object\[]|Object} A transfer list or an options object.
+  * `transfer` {Object\[]} Objects to transfer with the message.
+* Returns: {undefined}
+
+### `worker.terminate()`
+
+<!-- YAML
+added: v26.9.0
+-->
+
+* Returns: {undefined}
+
+Stops the worker and closes its message port.
 
 ### Loading worker scripts
 

@@ -67,6 +67,14 @@ a command-line flag. Experimental features may also emit a [warning][].
 
 <DocumentationIndex />
 
+## Return types
+
+The `Returns:` line lists the possible results of a call. A function that
+returns `undefined` can complete without producing a value. A return type of
+`never` means the function never returns to its caller, for example because
+it always throws or exits the process. In a callback signature, `void` means
+that the caller ignores the callback's return value.
+
 ## JSON output
 
 Every `.html` document has a corresponding `.json` document. This is for IDEs

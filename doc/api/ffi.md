@@ -228,6 +228,9 @@ changes:
   from the current process image.
 * `definitions` {Object} Symbol definitions to resolve immediately.
 * Returns: {Object}
+  * `lib` {DynamicLibrary} The loaded library handle.
+  * `functions` {Record\<string, Function>} Callable wrappers for the requested symbols.
+  * `[Symbol.dispose]` {() => void} Closes the library.
 
 Loads a dynamic library and resolves the requested function definitions.
 
@@ -242,11 +245,6 @@ load directly.
 
 When `definitions` is omitted, `functions` is returned as an empty object until
 symbols are resolved explicitly.
-
-The returned object contains:
-
-* `lib` {DynamicLibrary} The loaded library handle.
-* `functions` {Object} Callable wrappers for the requested symbols.
 
 The returned object also implements the explicit resource management protocol,
 so it can be used with the [`using`][] declaration. Disposing the returned
@@ -292,6 +290,7 @@ added: v26.1.0
 -->
 
 * `handle` {DynamicLibrary}
+* Returns: {undefined}
 
 Closes a dynamic library.
 
@@ -365,6 +364,8 @@ An object containing previously resolved symbol addresses as `bigint` values.
 
 ### `library.close()`
 
+* Returns: {undefined}
+
 Closes the library handle.
 
 `DynamicLibrary` implements the explicit resource management protocol, so a
@@ -407,6 +408,8 @@ The callback must return before the library can be closed.
 <!-- YAML
 added: v26.1.0
 -->
+
+* Returns: {undefined}
 
 Calls `library.close()`. This allows `DynamicLibrary` instances to be used with
 the [`using`][] declaration for automatic cleanup when the enclosing scope
@@ -501,7 +504,7 @@ library remains open.
 ### `library.getFunctions([definitions])`
 
 * `definitions` {Object}
-* Returns: {Object}
+* Returns: {Record\<string, Function>}
 
 When `definitions` is provided, resolves each named symbol and returns an
 object containing callable wrappers.
@@ -518,7 +521,7 @@ Resolves a symbol and returns its native address as a `bigint`.
 
 ### `library.getSymbols()`
 
-* Returns: {Object}
+* Returns: {Record\<string, bigint>}
 
 Returns an object containing all previously resolved symbol addresses.
 
@@ -575,6 +578,7 @@ crash the process.
 ### `library.unregisterCallback(pointer)`
 
 * `pointer` {bigint}
+* Returns: {undefined}
 
 Releases a callback previously created with `library.registerCallback()`.
 
@@ -590,6 +594,7 @@ memory.
 ### `library.refCallback(pointer)`
 
 * `pointer` {bigint}
+* Returns: {undefined}
 
 Keeps the callback strongly referenced by JavaScript.
 
@@ -600,6 +605,7 @@ a collected function cannot be referenced again.
 ### `library.unrefCallback(pointer)`
 
 * `pointer` {bigint}
+* Returns: {undefined}
 
 Allows the callback to become weakly referenced by JavaScript.
 
@@ -779,37 +785,9 @@ function.
 
 ## Primitive memory access helpers
 
-The following helpers read and write primitive values at a native pointer,
-optionally with a byte offset:
-
-* `ffi.getInt8(pointer[, offset])`
-* `ffi.getUint8(pointer[, offset])`
-* `ffi.getInt16(pointer[, offset])`
-* `ffi.getUint16(pointer[, offset])`
-* `ffi.getInt32(pointer[, offset])`
-* `ffi.getUint32(pointer[, offset])`
-* `ffi.getInt64(pointer[, offset])`
-* `ffi.getUint64(pointer[, offset])`
-* `ffi.getFloat32(pointer[, offset])`
-* `ffi.getFloat64(pointer[, offset])`
-* `ffi.setInt8(pointer, offset, value)`
-* `ffi.setUint8(pointer, offset, value)`
-* `ffi.setInt16(pointer, offset, value)`
-* `ffi.setUint16(pointer, offset, value)`
-* `ffi.setInt32(pointer, offset, value)`
-* `ffi.setUint32(pointer, offset, value)`
-* `ffi.setInt64(pointer, offset, value)`
-* `ffi.setUint64(pointer, offset, value)`
-* `ffi.setFloat32(pointer, offset, value)`
-* `ffi.setFloat64(pointer, offset, value)`
-
 These helpers perform direct memory reads and writes. `pointer` must be a
 `bigint` referring to valid readable or writable native memory. `offset`, when
 provided, is interpreted as a byte offset from `pointer`.
-
-The getter helpers return JavaScript `number` values for 8-, 16-, and 32-bit
-integer types and for floating-point types. They return `bigint` values for
-64-bit integer types.
 
 The setter helpers require an explicit byte offset and validate the supplied
 JavaScript value against the target native type before writing it into memory.
@@ -830,6 +808,136 @@ Like the other raw memory helpers in this module, these APIs do not track
 ownership, bounds, or lifetime. Passing an invalid pointer, using the wrong
 offset, or writing through a stale pointer can corrupt memory or crash the
 process.
+
+### `ffi.getInt8(pointer[, offset])`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`. **Default:** `0`.
+* Returns: {number}
+
+### `ffi.getUint8(pointer[, offset])`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`. **Default:** `0`.
+* Returns: {number}
+
+### `ffi.getInt16(pointer[, offset])`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`. **Default:** `0`.
+* Returns: {number}
+
+### `ffi.getUint16(pointer[, offset])`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`. **Default:** `0`.
+* Returns: {number}
+
+### `ffi.getInt32(pointer[, offset])`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`. **Default:** `0`.
+* Returns: {number}
+
+### `ffi.getUint32(pointer[, offset])`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`. **Default:** `0`.
+* Returns: {number}
+
+### `ffi.getFloat32(pointer[, offset])`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`. **Default:** `0`.
+* Returns: {number}
+
+### `ffi.getFloat64(pointer[, offset])`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`. **Default:** `0`.
+* Returns: {number}
+
+### `ffi.getInt64(pointer[, offset])`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`. **Default:** `0`.
+* Returns: {bigint}
+
+### `ffi.getUint64(pointer[, offset])`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`. **Default:** `0`.
+* Returns: {bigint}
+
+### `ffi.setInt8(pointer, offset, value)`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`.
+* `value` {number}
+* Returns: {undefined}
+
+### `ffi.setUint8(pointer, offset, value)`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`.
+* `value` {number}
+* Returns: {undefined}
+
+### `ffi.setInt16(pointer, offset, value)`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`.
+* `value` {number}
+* Returns: {undefined}
+
+### `ffi.setUint16(pointer, offset, value)`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`.
+* `value` {number}
+* Returns: {undefined}
+
+### `ffi.setInt32(pointer, offset, value)`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`.
+* `value` {number}
+* Returns: {undefined}
+
+### `ffi.setUint32(pointer, offset, value)`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`.
+* `value` {number}
+* Returns: {undefined}
+
+### `ffi.setFloat32(pointer, offset, value)`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`.
+* `value` {number}
+* Returns: {undefined}
+
+### `ffi.setFloat64(pointer, offset, value)`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`.
+* `value` {number}
+* Returns: {undefined}
+
+### `ffi.setInt64(pointer, offset, value)`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`.
+* `value` {bigint|number}
+* Returns: {undefined}
+
+### `ffi.setUint64(pointer, offset, value)`
+
+* `pointer` {bigint}
+* `offset` {integer} A byte offset from `pointer`.
+* `value` {bigint|number}
+* Returns: {undefined}
 
 ## `ffi.toString(pointer)`
 
@@ -921,6 +1029,7 @@ added: v26.1.0
 * `pointer` {bigint}
 * `length` {number}
 * `encoding` {string} **Default:** `'utf8'`.
+* Returns: {undefined}
 
 Copies a JavaScript string into native memory and appends a trailing NUL
 terminator.
@@ -943,6 +1052,7 @@ added: v26.1.0
 * `buffer` {Buffer}
 * `pointer` {bigint}
 * `length` {number}
+* Returns: {undefined}
 
 Copies bytes from a `Buffer` into native memory.
 
@@ -962,6 +1072,7 @@ added: v26.1.0
 * `arrayBuffer` {ArrayBuffer}
 * `pointer` {bigint}
 * `length` {number}
+* Returns: {undefined}
 
 Copies bytes from an `ArrayBuffer` into native memory.
 
@@ -979,6 +1090,7 @@ added: v26.1.0
 * `arrayBufferView` {ArrayBufferView}
 * `pointer` {bigint}
 * `length` {number}
+* Returns: {undefined}
 
 Copies bytes from an `ArrayBufferView` into native memory.
 

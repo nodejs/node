@@ -1486,6 +1486,7 @@ added: v0.5.0
 
 * `privateKey` {string|ArrayBuffer|Buffer|TypedArray|DataView}
 * `encoding` {string} The [encoding][] of the `privateKey` string.
+* Returns: {DiffieHellman}
 
 Sets the Diffie-Hellman private key. If the `encoding` argument is provided,
 `privateKey` is expected
@@ -1504,6 +1505,7 @@ added: v0.5.0
 
 * `publicKey` {string|ArrayBuffer|Buffer|TypedArray|DataView}
 * `encoding` {string} The [encoding][] of the `publicKey` string.
+* Returns: {DiffieHellman}
 
 Sets the Diffie-Hellman public key. If the `encoding` argument is provided,
 `publicKey` is expected
@@ -1515,6 +1517,8 @@ to be a [`Buffer`][], `TypedArray`, or `DataView`.
 <!-- YAML
 added: v0.11.12
 -->
+
+* Type: {integer}
 
 A bit field containing any warnings and/or errors resulting from a check
 performed during initialization of the `DiffieHellman` object.
@@ -1789,6 +1793,7 @@ added: v0.11.14
 
 * `privateKey` {string|ArrayBuffer|Buffer|TypedArray|DataView}
 * `encoding` {string} The [encoding][] of the `privateKey` string.
+* Returns: {ECDH}
 
 Sets the EC Diffie-Hellman private key.
 If `encoding` is provided, `privateKey` is expected
@@ -2009,6 +2014,7 @@ changes:
 
 * `data` {string|Buffer|TypedArray|DataView}
 * `inputEncoding` {string} The [encoding][] of the `data` string.
+* Returns: {Hash}
 
 Updates the hash content with the given `data`, the encoding of which
 is given in `inputEncoding`.
@@ -2174,6 +2180,7 @@ changes:
 
 * `data` {string|Buffer|TypedArray|DataView}
 * `inputEncoding` {string} The [encoding][] of the `data` string.
+* Returns: {Hmac}
 
 Updates the `Hmac` content with the given `data`, the encoding of which
 is given in `inputEncoding`.
@@ -2709,6 +2716,11 @@ changes:
 <!--lint disable maximum-line-length remark-lint-->
 
 * `privateKey` {Object|string|ArrayBuffer|Buffer|TypedArray|DataView|KeyObject|URL}
+  * `key` {string|ArrayBuffer|Buffer|TypedArray|DataView|KeyObject|Object|URL} Required.
+  * `format` {string}
+  * `type` {string}
+  * `passphrase` {string|ArrayBuffer|SharedArrayBuffer|Buffer|TypedArray|DataView}
+  * `encoding` {string}
   * `dsaEncoding` {string}
   * `padding` {integer}
   * `saltLength` {integer}
@@ -2763,6 +2775,7 @@ changes:
 
 * `data` {string|Buffer|TypedArray|DataView}
 * `inputEncoding` {string} The [encoding][] of the `data` string.
+* Returns: {Sign}
 
 Updates the `Sign` content with the given `data`, the encoding of which
 is given in `inputEncoding`.
@@ -2805,6 +2818,7 @@ changes:
 
 * `data` {string|Buffer|TypedArray|DataView}
 * `inputEncoding` {string} The [encoding][] of the `data` string.
+* Returns: {Verify}
 
 Updates the `Verify` content with the given `data`, the encoding of which
 is given in `inputEncoding`.
@@ -2844,6 +2858,10 @@ changes:
 <!--lint disable maximum-line-length remark-lint-->
 
 * `key` {Object|string|ArrayBuffer|Buffer|TypedArray|DataView|KeyObject}
+  * `key` {string|ArrayBuffer|Buffer|TypedArray|DataView|KeyObject|Object} Required.
+  * `format` {string}
+  * `type` {string}
+  * `encoding` {string}
   * `dsaEncoding` {string}
   * `padding` {integer}
   * `saltLength` {integer}
@@ -3448,7 +3466,7 @@ Accessing this property throws `ERR_CRYPTO_INVALID_X509_CERTIFICATE` if the
 added: v15.6.0
 -->
 
-* Type: {string}
+* Returns: {string}
 
 There is no standard JSON encoding for X509 certificates. The
 `toJSON()` method returns a string containing the PEM encoded
@@ -3462,7 +3480,7 @@ Throws if the certificate cannot be encoded.
 added: v15.6.0
 -->
 
-* Type: {Object}
+* Returns: {Object}
 
 Returns information about this certificate using the legacy
 [certificate object][] encoding.
@@ -3482,7 +3500,7 @@ are returned as `'Bad time value'`.
 added: v15.6.0
 -->
 
-* Type: {string}
+* Returns: {string}
 
 Returns the PEM-encoded certificate.
 
@@ -3674,6 +3692,7 @@ added: v24.7.0
 * `callback` {Function}
   * `err` {Error}
   * `derivedKey` {Buffer}
+* Returns: {undefined}
 
 Provides an asynchronous [Argon2][] implementation. Argon2 is a password-based
 key derivation function that is designed to be expensive computationally and
@@ -3831,6 +3850,7 @@ changes:
   * `err` {Error} Set to an {Error} object if an error occurred during check.
   * `result` {boolean} `true` if the candidate is a prime with an error
     probability less than `0.25 ** options.checks`.
+* Returns: {undefined}
 
 Checks the primality of the `candidate`.
 
@@ -4685,7 +4705,7 @@ added: v24.7.0
 * `callback` {Function}
   * `err` {Error}
   * `sharedKey` {Buffer}
-* Returns: {Buffer} if the `callback` function is not provided.
+* Returns: {Buffer|undefined} Returns `undefined` when a `callback` is provided.
 
 <!--lint enable maximum-line-length remark-lint-->
 
@@ -4729,7 +4749,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `secret` {Buffer}
-* Returns: {Buffer} if the `callback` function is not provided.
+* Returns: {Buffer|undefined} Returns `undefined` when a `callback` is provided.
 
 Computes the Diffie-Hellman shared secret based on a `privateKey` and a `publicKey`.
 Both keys must represent the same asymmetric key type and must support either the DH or
@@ -4755,7 +4775,7 @@ added: v24.7.0
   * `result` {Object}
     * `sharedKey` {Buffer}
     * `ciphertext` {Buffer}
-* Returns: {Object} if the `callback` function is not provided.
+* Returns: {Object|undefined} Returns `undefined` when a `callback` is provided.
   * `sharedKey` {Buffer}
   * `ciphertext` {Buffer}
 
@@ -4802,6 +4822,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `key` {KeyObject}
+* Returns: {undefined}
 
 Asynchronously generates a new random secret key of the given `length`. The
 `type` will determine which validations will be performed on the `length`.
@@ -4831,7 +4852,7 @@ generateKey('hmac', { length: 512 }, (err, key) => {
 The size of a generated HMAC key should not exceed the block size of the
 underlying hash function. See [`crypto.createHmac()`][] for more information.
 
-### `crypto.generateKeyPair(type, options, callback)`
+### `crypto.generateKeyPair(type[, options], callback)`
 
 <!-- YAML
 added: v10.12.0
@@ -4888,7 +4909,7 @@ changes:
   * `prime` {Buffer} The prime parameter (DH).
   * `primeLength` {number} Prime length in bits (DH).
   * `generator` {number} Custom generator (DH). **Default:** `2`.
-  * `groupName` {string} Diffie-Hellman group name (DH). See
+  * `group` {string} Diffie-Hellman group name (DH). See
     [`crypto.getDiffieHellman()`][].
   * `paramEncoding` {string} Must be `'named'` or `'explicit'` (EC).
     **Default:** `'named'`.
@@ -4898,6 +4919,7 @@ changes:
   * `err` {Error}
   * `publicKey` {string | Buffer | KeyObject}
   * `privateKey` {string | Buffer | KeyObject}
+* Returns: {undefined}
 
 Generates a new asymmetric key pair of the given `type`. See the
 supported [asymmetric key types][].
@@ -4963,7 +4985,7 @@ On completion, `callback` will be called with `err` set to `undefined` and
 If this method is invoked as its [`util.promisify()`][]ed version, it returns
 a `Promise` for an `Object` with `publicKey` and `privateKey` properties.
 
-### `crypto.generateKeyPairSync(type, options)`
+### `crypto.generateKeyPairSync(type[, options])`
 
 <!-- YAML
 added: v10.12.0
@@ -5015,7 +5037,7 @@ changes:
   * `prime` {Buffer} The prime parameter (DH).
   * `primeLength` {number} Prime length in bits (DH).
   * `generator` {number} Custom generator (DH). **Default:** `2`.
-  * `groupName` {string} Diffie-Hellman group name (DH). See
+  * `group` {string} Diffie-Hellman group name (DH). See
     [`crypto.getDiffieHellman()`][].
   * `paramEncoding` {string} Must be `'named'` or `'explicit'` (EC).
     **Default:** `'named'`.
@@ -5152,6 +5174,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `prime` {ArrayBuffer|bigint}
+* Returns: {undefined}
 
 Generates a pseudorandom prime of `size` bits.
 
@@ -5276,6 +5299,7 @@ added: v27.0.0-alpha.0.1.0
 * `callback` {Function}
   * `err` {Error}
   * `certificate` {X509Certificate}
+* Returns: {undefined}
 
 Generates and signs an X.509 v3 certificate. Validation errors are thrown
 synchronously, and mutable input data is copied before asynchronous work.
@@ -5847,6 +5871,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `derivedKey` {ArrayBuffer}
+* Returns: {undefined}
 
 HKDF is a simple key derivation function defined in RFC 5869. The given `ikm`,
 `salt` and `info` are used with the `digest` to derive a key of `keylen` bytes.
@@ -6017,6 +6042,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `derivedKey` {Buffer}
+* Returns: {undefined}
 
 Provides an asynchronous Password-Based Key Derivation Function 2 (PBKDF2)
 implementation. A selected HMAC digest algorithm specified by `digest` is
@@ -6396,7 +6422,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `buf` {Buffer}
-* Returns: {Buffer} if the `callback` function is not provided.
+* Returns: {Buffer|undefined} Returns `undefined` when a `callback` is provided.
 
 Generates cryptographically strong pseudorandom data. The `size` argument
 is a number indicating the number of bytes to generate.
@@ -6488,21 +6514,19 @@ changes:
     description: The `buffer` argument may be any `TypedArray` or `DataView`.
 -->
 
-* `buffer` {ArrayBuffer|Buffer|TypedArray|DataView} Must be supplied. The
-  size of the provided `buffer` must not be larger than `2**31 - 1`.
+* `buffer` {ArrayBuffer|SharedArrayBuffer|Buffer|TypedArray|DataView} The size
+  of the provided `buffer` must not be larger than `2**31 - 1`.
 * `offset` {number} The start position, in elements for a `TypedArray` and in
   bytes for an `ArrayBuffer` or `DataView`. **Default:** `0`
 * `size` {number} The amount to fill, in the same units as `offset`.
   **Default:** `buffer.length - offset` for a `TypedArray`, or
   `buffer.byteLength - offset` for an `ArrayBuffer` or `DataView`. The `size`
   must not be larger than `2**31 - 1`.
-* `callback` {Function} `function(err, buf) {}`.
+* `callback` {(err: Error|null, buf?: ArrayBuffer|SharedArrayBuffer|Buffer|TypedArray|DataView) => void}
+* Returns: {undefined}
 
-This function is similar to [`crypto.randomBytes()`][] but requires the first
-argument to be a [`Buffer`][] that will be filled. It also
-requires that a callback is passed in.
-
-If the `callback` function is not provided, an error will be thrown.
+Fills `buffer` with random bytes and calls `callback(null, buffer)` on
+success or `callback(err)` on failure. The `callback` argument is required.
 
 ```mjs
 import { Buffer } from 'node:buffer';
@@ -6628,16 +6652,16 @@ changes:
     description: The `buffer` argument may be any `TypedArray` or `DataView`.
 -->
 
-* `buffer` {ArrayBuffer|Buffer|TypedArray|DataView} Must be supplied. The
-  size of the provided `buffer` must not be larger than `2**31 - 1`.
+* `buffer` {ArrayBuffer|SharedArrayBuffer|Buffer|TypedArray|DataView} The size
+  of the provided `buffer` must not be larger than `2**31 - 1`.
 * `offset` {number} The start position, in elements for a `TypedArray` and in
   bytes for an `ArrayBuffer` or `DataView`. **Default:** `0`
 * `size` {number} The amount to fill, in the same units as `offset`.
   **Default:** `buffer.length - offset` for a `TypedArray`, or
   `buffer.byteLength - offset` for an `ArrayBuffer` or `DataView`. The `size`
   must not be larger than `2**31 - 1`.
-* Returns: {ArrayBuffer|Buffer|TypedArray|DataView} The object passed as
-  `buffer` argument.
+* Returns: {ArrayBuffer|SharedArrayBuffer|Buffer|TypedArray|DataView} The
+  object passed as the `buffer` argument.
 
 Synchronous version of [`crypto.randomFill()`][].
 
@@ -6722,7 +6746,9 @@ changes:
 
 * `min` {integer} Start of random range (inclusive). **Default:** `0`.
 * `max` {integer} End of random range (exclusive).
-* `callback` {Function} `function(err, n) {}`.
+* `callback` {(err: Error|undefined, n?: number) => void} Called with
+  `(undefined, n)` on success or with only the error on failure.
+* Returns: {integer|undefined}
 
 Return a random integer `n` such that `min <= n < max`.  This
 implementation avoids [modulo bias][].
@@ -6880,6 +6906,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `derivedKey` {Buffer}
+* Returns: {undefined}
 
 Provides an asynchronous [scrypt][] implementation. Scrypt is a password-based
 key derivation function that is designed to be expensive computationally and
@@ -7028,6 +7055,7 @@ added: v10.0.0
 -->
 
 * `bool` {boolean} `true` to enable FIPS mode, `false` to disable it.
+* Returns: {undefined}
 
 Changes [FIPS mode][]. This only adds or removes `fips=yes` in the default
 property query. It does not install, load, initialize, or validate a FIPS
@@ -7098,7 +7126,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `signature` {Buffer}
-* Returns: {Buffer} if the `callback` function is not provided.
+* Returns: {Buffer|undefined} Returns `undefined` when a `callback` is provided.
 
 <!--lint enable maximum-line-length remark-lint-->
 
@@ -7243,9 +7271,8 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `result` {boolean}
-* Returns: {boolean} `true` or `false` depending on the validity of the
-  signature for the data and public key if the `callback` function is not
-  provided.
+* Returns: {boolean|undefined} The validity of the signature, or `undefined`
+  when a `callback` is provided.
 
 <!--lint enable maximum-line-length remark-lint-->
 
@@ -7301,7 +7328,9 @@ If the `callback` function is provided this function uses libuv's threadpool.
 added: v15.0.0
 -->
 
-Type: {Crypto} An implementation of the Web Crypto API standard.
+* Type: {Crypto}
+
+An implementation of the Web Crypto API standard.
 
 See the [Web Crypto API documentation][] for details.
 

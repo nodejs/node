@@ -513,7 +513,7 @@ the write. Use [`ondrain()`][] to wait for capacity rather than polling.
 * `options` {Object}
   * `signal` {AbortSignal} Cancel just this operation. The signal cancels only
     the pending `end()` call; it does not fail the writer itself.
-* Returns: {Promise} Fulfills with the total number of bytes written.
+* Returns: {Promise\<integer>} Fulfills with the total number of bytes written.
 
 Signals that no more data will be written. Writes already waiting for buffer
 space remain ordered before the end of the stream, while later writes fail. If
@@ -544,6 +544,7 @@ if (result < 0) {
 #### `writer.fail([reason])`
 
 * `reason` {any}
+* Returns: {undefined}
 
 Put the writer into a terminal error state. If the writer is already closed
 or errored, this is a no-op. Unlike `write()` and `end()`, `fail()` is
@@ -629,9 +630,11 @@ run().catch(console.error);
 
 #### `writer[Symbol.asyncDispose]()`
 
+* Returns: {Promise\<integer|undefined>}
+
 If the writer is open, calls `writer.fail()`. If the writer is closing after
-`end()` or `endSync()`, waits for buffered data to drain. If the writer is
-already closed or errored, resolves immediately.
+`end()` or `endSync()`, returns the pending promise, which fulfills with the
+number of bytes written. Otherwise, the promise fulfills with `undefined`.
 
 #### `writer.write(chunk[, options])`
 
@@ -639,7 +642,7 @@ already closed or errored, resolves immediately.
 * `options` {Object}
   * `signal` {AbortSignal} Cancel just this write operation. The signal cancels
     only the pending `write()` call; it does not fail the writer itself.
-* Returns: {Promise} Fulfills with `undefined` when buffer space is available.
+* Returns: {Promise\<undefined>} Fulfills when buffer space is available.
 
 Write a chunk.
 
@@ -658,7 +661,7 @@ Synchronous write. Does not block; returns `false` if backpressure is active.
 * `options` {Object}
   * `signal` {AbortSignal} Cancel just this write operation. The signal cancels
     only the pending `writev()` call; it does not fail the writer itself.
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Write multiple chunks as a single batch.
 
@@ -715,7 +718,7 @@ added:
 
 * `input` {string|ArrayBuffer|ArrayBufferView|Iterable|AsyncIterable|Object}
   Must not be `null` or `undefined`.
-* Returns: {AsyncIterable} whose chunks fulfill with {Uint8Array\[]}.
+* Returns: {AsyncIterable\<Uint8Array\[]>}
 
 Create an async byte stream from the given input. Strings are UTF-8 encoded.
 `ArrayBuffer` and `ArrayBufferView` values are wrapped as `Uint8Array`, or
@@ -782,7 +785,7 @@ added:
 
 * `input` {string|ArrayBuffer|ArrayBufferView|Iterable|Object}
   Must not be `null` or `undefined`.
-* Returns: {Iterable} whose chunks return {Uint8Array\[]}
+* Returns: {Iterable\<Uint8Array\[]>}
 
 Synchronous version of [`from()`][]. Returns a sync iterable. Cannot accept
 async iterables or promises. Objects implementing
@@ -827,7 +830,7 @@ added:
     the source ends. **Default:** `false`.
   * `preventFail` {boolean} If `true`, do not call `writer.fail()` on
     error. **Default:** `false`.
-* Returns: {Promise} Fulfills with the total number of bytes written.
+* Returns: {Promise\<integer>} Fulfills with the total number of bytes written.
 
 Pipe a source through transforms into a writer. If the writer has a
 `writev(chunks)` method, entire batches are passed in a single call (enabling
@@ -947,7 +950,7 @@ added:
 * `...transforms` {Function|Object} Zero or more transforms to apply.
 * `options` {Object}
   * `signal` {AbortSignal} Abort the pipeline.
-* Returns: {AsyncIterable} whose chunks fulfill with {Uint8Array\[]}
+* Returns: {AsyncIterable\<Uint8Array\[]>}
 
 Create a lazy async pipeline. Source conversion and streamable protocol
 dispatch occur when `pull()` is called, but data is not read from `source`
@@ -1050,7 +1053,7 @@ added:
 
 * `source` {Iterable} The sync data source.
 * `...transforms` {Function|Object} Zero or more sync transforms.
-* Returns: {Iterable} whose chunks return {Uint8Array\[]}
+* Returns: {Iterable\<Uint8Array\[]>}
 
 Synchronous version of [`pull()`][]. Source conversion and streamable protocol
 dispatch occur when `pullSync()` is called. All transforms must be synchronous.
@@ -1077,8 +1080,8 @@ added:
     buffered data drains after `writer.end()`; aborting during that time fails
     the writer and rejects the pending `end()` promise.
 * Returns: {Object}
-  * `writer` {Writable} The writer side.
-  * `readable` {AsyncIterable} whose chunks fulfill with {Uint8Array\[]}
+  * `writer` {Writer} The writer side.
+  * `readable` {AsyncIterable\<Uint8Array\[]>}
 
 Create a push stream with backpressure. The writer pushes data in; the
 readable side is consumed as an async iterable.
@@ -1169,23 +1172,12 @@ added:
     shared options.
     * `budget` {number}
     * `backpressure` {string}
-* Returns: {Array} A pair `[channelA, channelB]` of duplex channels.
+* Returns: {\[DuplexChannel, DuplexChannel]} A pair `[channelA, channelB]` of
+  duplex channels.
 
 Create a pair of connected duplex channels for bidirectional communication,
 similar to `socketpair()`. Data written to one channel's writer appears in
 the other channel's readable.
-
-Each channel has:
-
-* `writer` — a \[Writer interface]\[] object for sending data to the peer.
-* `readable` — an {AsyncIterable} for reading data from the peer.
-* `close()` — close this end of the channel gracefully (idempotent). The
-  returned promise fulfills once the peer has read everything written to
-  `writer`, and rejects if `writer` is errored.
-* `abort([reason])` — close this end of the channel at once with an error,
-  without waiting for the peer. See [`channel.abort()`][].
-* `[Symbol.asyncDispose]()` — async dispose support for `await using`. Calls
-  `close()`.
 
 ```mjs
 import { duplex, text } from 'node:stream/iter';
@@ -1231,6 +1223,27 @@ async function run() {
 run().catch(console.error);
 ```
 
+### Interface: `DuplexChannel`
+
+Each channel returned by `duplex()` has two read-only properties:
+
+* `writer` {Writer} Sends data to the peer.
+* `readable` {AsyncIterable\<Uint8Array\[]>} Receives data from the peer.
+
+#### `channel.close()`
+
+* Returns: {Promise\<undefined>}
+
+Closes this end of the channel gracefully. The promise fulfills once the
+peer has read everything written to `writer` and rejects if `writer` is
+errored. To stop without waiting for the peer, use [`channel.abort()`][].
+
+#### `channel[Symbol.asyncDispose]()`
+
+* Returns: {Promise\<undefined>}
+
+Calls `channel.close()` when the channel is used with `await using`.
+
 #### `channel.abort([reason])`
 
 <!-- YAML
@@ -1238,7 +1251,7 @@ added: REPLACEME
 -->
 
 * `reason` {any} **Default:** a new `AbortError` {DOMException}.
-* Returns: {Promise} Fulfills with `undefined`.
+* Returns: {Promise\<undefined>}
 
 Close this end of the duplex channel at once with an error. `abort()` fails
 this end's `writer` with `reason`, and stops this end's `readable`: it yields
@@ -1312,7 +1325,7 @@ added:
   * `signal` {AbortSignal}
   * `limit` {number} Maximum number of bytes to consume. If the total bytes
     collected exceeds limit, an `ERR_OUT_OF_RANGE` error is thrown
-* Returns: {Promise} Fulfills with an array of `Uint8Array` objects.
+* Returns: {Promise\<Uint8Array\[]>}
 
 Collect all chunks as an array of `Uint8Array` values (without concatenating).
 
@@ -1329,7 +1342,7 @@ added:
   * `signal` {AbortSignal}
   * `limit` {number} Maximum number of bytes to consume. If the total bytes
     collected exceeds limit, an `ERR_OUT_OF_RANGE` error is thrown
-* Returns: {Promise} Fulfills with an `ArrayBuffer` object.
+* Returns: {Promise\<ArrayBuffer>}
 
 Collect all bytes into an `ArrayBuffer`.
 
@@ -1378,7 +1391,7 @@ added:
   * `signal` {AbortSignal}
   * `limit` {number} Maximum number of bytes to consume. If the total bytes
     collected exceeds limit, an `ERR_OUT_OF_RANGE` error is thrown
-* Returns: {Promise} Fulfills with an `Uint8Array` object.
+* Returns: {Promise\<Uint8Array>}
 
 Collect all bytes from a stream into a single `Uint8Array`.
 
@@ -1427,7 +1440,7 @@ added: v26.12.0
   * `signal` {AbortSignal}
   * `limit` {number} Maximum number of bytes to consume. If the total bytes
     read exceeds limit, an `ERR_OUT_OF_RANGE` error is thrown
-* Returns: {Promise} Fulfills with `undefined`.
+* Returns: {Promise\<undefined>}
 
 Read a source to completion, discarding every chunk. Unlike the other
 consumers, `dump()` retains nothing. Memory tops-out at a single batch no
@@ -1505,7 +1518,7 @@ added:
   * `signal` {AbortSignal}
   * `limit` {number} Maximum number of bytes to consume. If the total bytes
     collected exceeds limit, an `ERR_OUT_OF_RANGE` error is thrown
-* Returns: {Promise} Fulfills with a `string`.
+* Returns: {Promise\<string>}
 
 Collect all bytes and decode as text.
 
@@ -1554,7 +1567,7 @@ added:
 
 * `drainable` {Object|Function} An object (or function) implementing the
   drainable protocol.
-* Returns: {Promise|null}
+* Returns: {Promise\<boolean>|null}
 
 Wait for a drainable writer to regain physical buffer capacity. Returns `null`
 if the object does not implement the drainable protocol, or a promise that
@@ -1619,7 +1632,7 @@ added:
 * `...sources` {AsyncIterable|Iterable} whose chunks must be {Uint8Array\[]}
 * `options` {Object}
   * `signal` {AbortSignal}
-* Returns: {AsyncIterable} whose chunks fulfill with {Uint8Array\[]}
+* Returns: {AsyncIterable\<Uint8Array\[]>}
 
 Merge multiple async iterables by yielding batches in temporal order
 (whichever source produces data first). All sources are consumed
@@ -1745,8 +1758,8 @@ added:
     `'drop-newest'`. **Default:** `'strict'`.
   * `signal` {AbortSignal}
 * Returns: {Object}
-  * `writer` {Writable}
-  * `broadcast` {BroadcastChannel}
+  * `writer` {Writer}
+  * `broadcast` {Broadcast}
 
 Create a push-model multi-consumer broadcast channel. A single writer pushes
 data to multiple consumers. Each consumer has an independent cursor into a
@@ -1818,6 +1831,7 @@ run().catch(console.error);
 #### `broadcast.cancel([reason])`
 
 * `reason` {any}
+* Returns: {undefined}
 
 Cancel the broadcast. If `reason` is provided and is not `undefined`, all
 consumers reject with that exact reason. A consumer with transforms is then
@@ -1865,7 +1879,7 @@ The number of active consumers.
 * `...transforms` {Function|Object}
 * `options` {Object}
   * `signal` {AbortSignal}
-* Returns: {AsyncIterable} whose chunks fulfill with {Uint8Array\[]}
+* Returns: {AsyncIterable\<Uint8Array\[]>}
 
 Create a new consumer. Optional transforms are applied to this consumer's view
 of the data.
@@ -1886,6 +1900,8 @@ waits detaches the consumer at once, and the `throw()` then rejects with
 `error`.
 
 #### `broadcast[Symbol.dispose]()`
+
+* Returns: {undefined}
 
 Alias for `broadcast.cancel()`.
 
@@ -1913,7 +1929,7 @@ added: REPLACEME
 
 * `input` {AsyncIterable|Iterable|BroadcastChannel|string|ArrayBuffer|ArrayBufferView|Object}
 * `options` {Object} Same as `broadcast()`.
-* Returns: {BroadcastChannel}
+* Returns: {Broadcast}
 
 Create a {BroadcastChannel} fed from `input`, and return it. Unlike
 [`Broadcast.from()`][], no writer is returned: the data comes from `input`.
@@ -2056,6 +2072,7 @@ Create a {Share} from an existing source.
 #### `share.cancel([reason])`
 
 * `reason` {any}
+* Returns: {undefined}
 
 Cancel the share. If `reason` is provided and is not `undefined`, all consumers
 reject with that exact reason; a consumer with transforms is stopped as for
@@ -2082,7 +2099,7 @@ The number of active consumers.
 * `...transforms` {Function|Object}
 * `options` {Object}
   * `signal` {AbortSignal}
-* Returns: {AsyncIterable} whose chunks fulfill with {Uint8Array\[]}
+* Returns: {AsyncIterable\<Uint8Array\[]>}
 
 Create a new consumer of the shared source.
 
@@ -2106,19 +2123,21 @@ waits detaches the consumer at once, and the `throw()` then rejects with
 
 #### `share[Symbol.dispose]()`
 
+* Returns: {undefined}
+
 Alias for `share.cancel()`.
 
 ### Interface: `Shareable`
 
 #### `sharable[Symbol.for('Stream.shareProtocol')]`
 
-* {Function} that returns a {Share}.
+* Type: {() => Share}
 
 ### Interface: `SyncShareable`
 
 #### `sharable[Symbol.for('Stream.shareSyncProtocol')]`
 
-* {Function} that returns a {SyncShare}.
+* Type: {() => SyncShare}
 
 ### `shareSync(source[, options])`
 
@@ -2165,6 +2184,7 @@ added:
 #### `share.cancel([reason])`
 
 * `reason` {any}
+* Returns: {undefined}
 
 Cancel the share. If `reason` is provided and is not `undefined`, all consumers
 throw that exact reason. If it is omitted or `undefined`, consumers complete
@@ -2188,7 +2208,7 @@ The number of active consumers.
 #### `share.pull([...transforms])`
 
 * `...transforms` {Function|Object}
-* Returns: {Iterable} whose chunks return {Uint8Array\[]}
+* Returns: {Iterable\<Uint8Array\[]>}
 
 Create a new consumer of the shared source.
 
@@ -2197,6 +2217,8 @@ Calling `return()` on the consumer's iterator detaches the consumer. Calling
 return `{ done: true, value: undefined }`.
 
 #### `share[Symbol.dispose]()`
+
+* Returns: {undefined}
 
 Alias for `share.cancel()`.
 
@@ -2229,7 +2251,7 @@ added:
 * `readable` {stream.Readable|Object} A classic Readable stream or a compatible
   object with `read()`, `pipe()`, `destroy()`, `on()`, and `removeListener()`
   methods.
-* Returns: {AsyncIterable} whose chunks fulfill with {Uint8Array\[]}
+* Returns: {AsyncIterable\<Uint8Array\[]>}
 
 Converts a classic Readable stream (or duck-typed equivalent) into a
 stream/iter async iterable source that can be passed to [`from()`][],
@@ -2294,7 +2316,7 @@ added:
       for use with [`pipeTo()`][].
     * `'drop-newest'` -- writes are silently discarded when the buffer is full.
     * `'drop-oldest'` -- **not supported**. Throws `ERR_INVALID_ARG_VALUE`.
-* Returns: {Object} A stream/iter Writer adapter.
+* Returns: {Writer}
 
 Creates a stream/iter Writer adapter from a classic Writable stream (or
 duck-typed equivalent). The adapter can be passed to [`pipeTo()`][] as a
@@ -2498,6 +2520,7 @@ streaming protocol without importing from `node:stream/iter` directly.
 
 ### `Stream.broadcastProtocol`
 
+* Type: {symbol}
 * Value: `Symbol.for('Stream.broadcastProtocol')`
 
 The value must be a function. When called by `Broadcast.from()`, it receives
@@ -2587,6 +2610,7 @@ text(consumer).then(console.log); // 'hello'
 
 ### `Stream.drainableProtocol`
 
+* Type: {symbol}
 * Value: `Symbol.for('Stream.drainableProtocol')`
 
 Implement to make a writer compatible with `ondrain()`. The method should
@@ -2660,6 +2684,7 @@ console.log(ready); // Promise { true } -- no backpressure
 
 ### `Stream.shareProtocol`
 
+* Type: {symbol}
 * Value: `Symbol.for('Stream.shareProtocol')`
 
 The value must be a function. When called by `Share.from()`, it receives the
@@ -2725,6 +2750,7 @@ text(consumer).then(console.log); // 'hello'
 
 ### `Stream.shareSyncProtocol`
 
+* Type: {symbol}
 * Value: `Symbol.for('Stream.shareSyncProtocol')`
 
 The value must be a function. When called by `SyncShare.fromSync()`, it receives
@@ -2792,6 +2818,7 @@ console.log(textSync(consumer)); // 'hello'
 
 ### `Stream.toAsyncStreamable`
 
+* Type: {symbol}
 * Value: `Symbol.for('Stream.toAsyncStreamable')`
 
 The value must be a function that converts the object into a streamable value.
@@ -2839,6 +2866,7 @@ text(stream).then(console.log); // 'hello world'
 
 ### `Stream.toStreamable`
 
+* Type: {symbol}
 * Value: `Symbol.for('Stream.toStreamable')`
 
 The value must be a function that synchronously converts the object into a

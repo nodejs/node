@@ -54,6 +54,8 @@ list like the following:
 added: v0.3.4
 -->
 
+* Extends: {EventEmitter}
+
 An `Agent` is responsible for managing connection persistence
 and reuse for HTTP clients. It maintains a queue of pending requests
 for a given host and port, reusing a single socket connection for each
@@ -312,6 +314,7 @@ added: v8.1.0
 
 * `socket` {stream.Duplex}
 * `request` {http.ClientRequest}
+* Returns: {undefined}
 
 Called when `socket` is attached to `request` after being persisted because of
 the keep-alive options. Default behavior is to:
@@ -330,6 +333,8 @@ The `socket` argument can be an instance of {net.Socket}, a subclass of
 <!-- YAML
 added: v0.11.4
 -->
+
+* Returns: {undefined}
 
 Destroy any sockets that are currently in use by the agent.
 
@@ -879,6 +884,8 @@ deprecated:
 
 > Stability: 0 - Deprecated: Use [`request.destroy()`][] instead.
 
+* Returns: {undefined}
+
 Marks the request as aborting. Calling this will cause remaining data
 in the response to be dropped and the socket to be destroyed.
 
@@ -923,6 +930,8 @@ added:
  - v12.16.0
 -->
 
+* Returns: {undefined}
+
 See [`writable.cork()`][].
 
 ### `request.end([data[, encoding]][, callback])`
@@ -940,7 +949,7 @@ changes:
 
 * `data` {string|Buffer|Uint8Array}
 * `encoding` {string}
-* `callback` {Function}
+* `callback` {(err?: Error|null) => void}
 * Returns: {this}
 
 Finishes sending the request. If any parts of the body are
@@ -1011,6 +1020,8 @@ request was initiated via [`http.get()`][].
 added: v1.6.0
 -->
 
+* Returns: {undefined}
+
 Flushes the request headers.
 
 For efficiency reasons, Node.js normally buffers the request headers until
@@ -1028,7 +1039,7 @@ added: v1.6.0
 -->
 
 * `name` {string}
-* Returns: {any}
+* Returns: {string|number|string\[]|undefined}
 
 Reads out a header on the request. The name is case-insensitive.
 The type of the return value depends on the arguments provided to
@@ -1071,7 +1082,7 @@ const headerNames = request.getHeaderNames();
 added: v7.7.0
 -->
 
-* Returns: {Object}
+* Returns: {Record\<string, string|number|string\[]>}
 
 Returns a shallow copy of the current outgoing headers. Since a shallow copy
 is used, array values may be mutated without additional calls to various
@@ -1180,6 +1191,7 @@ added: v1.6.0
 -->
 
 * `name` {string}
+* Returns: {undefined}
 
 Removes a header that's already defined into headers object.
 
@@ -1295,6 +1307,7 @@ added: v1.6.0
 
 * `name` {string}
 * `value` {any}
+* Returns: {this}
 
 Sets a single header value for headers object. If this header already exists in
 the to-be-sent headers, its value will be replaced. Use an array of strings
@@ -1331,6 +1344,7 @@ added: v0.5.9
 -->
 
 * `noDelay` {boolean}
+* Returns: {undefined}
 
 Once a socket is assigned to this request and is connected
 [`socket.setNoDelay()`][] will be called.
@@ -1343,6 +1357,7 @@ added: v0.5.9
 
 * `enable` {boolean}
 * `initialDelay` {number}
+* Returns: {undefined}
 
 Once a socket is assigned to this request and is connected
 [`socket.setKeepAlive()`][] will be called.
@@ -1358,7 +1373,7 @@ changes:
 -->
 
 * `timeout` {number} Milliseconds before a request times out.
-* `callback` {Function} Optional function to be called when a timeout occurs.
+* `callback` {() => void} Optional function to be called when a timeout occurs.
   Same as binding to the `'timeout'` event.
 * Returns: {http.ClientRequest}
 
@@ -1419,6 +1434,8 @@ added:
  - v12.16.0
 -->
 
+* Returns: {undefined}
+
 See [`writable.uncork()`][].
 
 ### `request.writableEnded`
@@ -1456,7 +1473,7 @@ changes:
 
 * `chunk` {string|Buffer|Uint8Array}
 * `encoding` {string}
-* `callback` {Function}
+* `callback` {(err?: Error|null) => void}
 * Returns: {boolean}
 
 Sends a chunk of the body. This method can be called multiple times. If no
@@ -1783,7 +1800,8 @@ changes:
   * `timeout` {integer} The number of milliseconds to wait for the remaining
     connections to end before destroying them. Must be greater than `0`.
     **Default:** no timeout.
-* `callback` {Function}
+* `callback` {(err?: Error) => void}
+* Returns: {http.Server}
 
 Stops the server from accepting new connections and closes all connections
 connected to this server which are not sending a request or waiting for
@@ -1829,6 +1847,8 @@ setTimeout(() => {
 added: v18.2.0
 -->
 
+* Returns: {undefined}
+
 Closes all established HTTP(S) connections connected to this server, including
 active connections connected to this server which are sending a request or
 waiting for a response. This does _not_ destroy sockets upgraded to a different
@@ -1865,6 +1885,8 @@ setTimeout(() => {
 <!-- YAML
 added: v18.2.0
 -->
+
+* Returns: {undefined}
 
 Closes all connections connected to this server which are not sending a request
 or waiting for a response.
@@ -1928,6 +1950,8 @@ reverse proxy in front.
 
 ### `server.listen()`
 
+* Returns: {http.Server}
+
 Starts the HTTP server listening for connections.
 This method is identical to [`server.listen()`][] from [`net.Server`][].
 
@@ -1983,7 +2007,7 @@ changes:
 -->
 
 * `msecs` {number} **Default:** 0 (no timeout)
-* `callback` {Function}
+* `callback` {(socket: net.Socket) => void}
 * Returns: {http.Server}
 
 Sets the timeout value for sockets, and emits a `'timeout'` event on
@@ -2093,6 +2117,8 @@ changes:
    description: No longer experimental.
 -->
 
+* Returns: {Promise\<undefined>}
+
 Calls [`server.close()`][] and returns a promise that fulfills when the
 server has closed.
 
@@ -2192,6 +2218,7 @@ added: v0.3.0
 -->
 
 * `headers` {Object}
+* Returns: {undefined}
 
 This method adds HTTP trailing headers (a header but at the end of the
 message) to the response.
@@ -2235,6 +2262,8 @@ added:
  - v12.16.0
 -->
 
+* Returns: {undefined}
+
 See [`writable.cork()`][].
 
 ### `response.end([data[, encoding]][, callback])`
@@ -2252,7 +2281,7 @@ changes:
 
 * `data` {string|Buffer|Uint8Array}
 * `encoding` {string}
-* `callback` {Function}
+* `callback` {(err?: Error|null) => void}
 * Returns: {this}
 
 This method signals to the server that all of the response headers and body
@@ -2286,6 +2315,8 @@ has been called.
 <!-- YAML
 added: v1.6.0
 -->
+
+* Returns: {undefined}
 
 Flushes the response headers. See also: [`request.flushHeaders()`][].
 
@@ -2339,7 +2370,7 @@ const headerNames = response.getHeaderNames();
 added: v7.7.0
 -->
 
-* Returns: {Object}
+* Returns: {Record\<string, string|number|string\[]>}
 
 Returns a shallow copy of the current outgoing headers. Since a shallow copy
 is used, array values may be mutated without additional calls to various
@@ -2393,6 +2424,7 @@ added: v0.4.0
 -->
 
 * `name` {string}
+* Returns: {undefined}
 
 Removes a header that's queued for implicit sending.
 
@@ -2485,7 +2517,7 @@ added: v0.9.12
 -->
 
 * `msecs` {number}
-* `callback` {Function}
+* `callback` {() => void}
 * Returns: {http.ServerResponse}
 
 Sets the Socket's timeout value to `msecs`. If a callback is
@@ -2594,6 +2626,8 @@ added:
  - v12.16.0
 -->
 
+* Returns: {undefined}
+
 See [`writable.uncork()`][].
 
 ### `response.writableEnded`
@@ -2631,7 +2665,7 @@ changes:
 
 * `chunk` {string|Buffer|Uint8Array}
 * `encoding` {string} **Default:** `'utf8'`
-* `callback` {Function}
+* `callback` {(err?: Error|null) => void}
 * Returns: {boolean}
 
 If this method is called and [`response.writeHead()`][] has not been called,
@@ -2669,8 +2703,9 @@ buffer. Returns `false` if all or part of the data was queued in user memory.
 added: v0.3.0
 -->
 
-* `callback` {Function} Optional, called once the message has been written
+* `callback` {(err?: Error|null) => void} Optional, called once the message has been written
   to the socket.
+* Returns: {undefined}
 
 Sends an HTTP/1.1 100 Continue message to the client, indicating that
 the request body should be sent. See the [`'checkContinue'`][] event on
@@ -2687,7 +2722,8 @@ changes:
 -->
 
 * `hints` {Object}
-* `callback` {Function}
+* `callback` {(err?: Error|null) => void}
+* Returns: {undefined}
 
 Sends an HTTP/1.1 103 Early Hints message to the client with a Link header,
 indicating that the user agent can preload/preconnect the linked resources.
@@ -2816,8 +2852,9 @@ added:
 * `headers` {Object|Array} An optional set of headers to send with the
   informational response. Accepts the same shapes as
   [`response.writeHead()`][].
-* `callback` {Function} Optional, called once the message has been written
+* `callback` {(err?: Error|null) => void} Optional, called once the message has been written
   to the socket.
+* Returns: {boolean}
 
 Sends an arbitrary HTTP/1.1 1xx informational response to the client. This
 is a generic equivalent of [`response.writeContinue()`][],
@@ -2839,8 +2876,9 @@ response.writeInformation(110, { 'X-Progress': '50%' });
 added: v10.0.0
 -->
 
-* `callback` {Function} Optional, called once the message has been written
+* `callback` {(err?: Error|null) => void} Optional, called once the message has been written
   to the socket.
+* Returns: {undefined}
 
 Sends an HTTP/1.1 102 Processing message to the client, indicating that
 the request has been received and is still being processed. This is
@@ -2953,6 +2991,8 @@ deprecated: v16.0.0
  -->
 
 > Stability: 0 - Deprecated. Use [`message.socket`][].
+
+* Type: {stream.Duplex|null}
 
 Alias for [`message.socket`][].
 
@@ -3130,7 +3170,7 @@ added: v0.5.9
 -->
 
 * `msecs` {number}
-* `callback` {Function}
+* `callback` {() => void}
 * Returns: {http.IncomingMessage}
 
 Calls `message.socket.setTimeout(msecs, callback)`.
@@ -3357,6 +3397,7 @@ added: v0.3.0
 -->
 
 * `headers` {Object}
+* Returns: {undefined}
 
 Adds HTTP trailers (headers but at the end of the message) to the message.
 
@@ -3412,6 +3453,8 @@ deprecated:
 
 > Stability: 0 - Deprecated: Use [`outgoingMessage.socket`][] instead.
 
+* Type: {stream.Duplex|null}
+
 Alias of [`outgoingMessage.socket`][].
 
 ### `outgoingMessage.cork()`
@@ -3421,6 +3464,8 @@ added:
   - v13.2.0
   - v12.16.0
 -->
+
+* Returns: {undefined}
 
 See [`writable.cork()`][].
 
@@ -3436,7 +3481,7 @@ added: v0.3.0
 Destroys the message. Once a socket is associated with the message
 and is connected, that socket will be destroyed as well.
 
-### `outgoingMessage.end(chunk[, encoding][, callback])`
+### `outgoingMessage.end([chunk[, encoding]][, callback])`
 
 <!-- YAML
 added: v0.1.90
@@ -3450,7 +3495,7 @@ changes:
 
 * `chunk` {string|Buffer|Uint8Array}
 * `encoding` {string} Optional, **Default**: `utf8`
-* `callback` {Function} Optional
+* `callback` {(err?: Error|null) => void} Optional
 * Returns: {this}
 
 Finishes the outgoing message. If any parts of the body are unsent, it will
@@ -3469,6 +3514,8 @@ If `callback` is provided, it will be called when the message is finished
 <!-- YAML
 added: v1.6.0
 -->
+
+* Returns: {undefined}
 
 Flushes the message headers.
 
@@ -3510,7 +3557,7 @@ All names are lowercase.
 added: v7.7.0
 -->
 
-* Returns: {Object}
+* Returns: {Record\<string, string|number|string\[]>}
 
 Returns a shallow copy of the current outgoing headers. Since a shallow
 copy is used, array values may be mutated without additional calls to
@@ -3563,6 +3610,8 @@ Read-only. `true` if the headers were sent, otherwise `false`.
 added: v9.0.0
 -->
 
+* Returns: {undefined}
+
 Overrides the `stream.pipe()` method inherited from the legacy `Stream` class
 which is the parent class of `http.OutgoingMessage`.
 
@@ -3576,6 +3625,7 @@ added: v0.4.0
 -->
 
 * `name` {string} Header name
+* Returns: {undefined}
 
 Removes a header that is queued for implicit sending.
 
@@ -3646,7 +3696,7 @@ added: v0.9.12
 -->
 
 * `msecs` {number}
-* `callback` {Function} Optional function to be called when a timeout
+* `callback` {() => void} Optional function to be called when a timeout
   occurs. Same as binding to the `timeout` event.
 * Returns: {this}
 
@@ -3673,6 +3723,8 @@ added:
   - v13.2.0
   - v12.16.0
 -->
+
+* Returns: {undefined}
 
 See [`writable.uncork()`][]
 
@@ -3768,7 +3820,7 @@ changes:
 
 * `chunk` {string|Buffer|Uint8Array}
 * `encoding` {string} **Default**: `utf8`
-* `callback` {Function}
+* `callback` {(err?: Error|null) => void}
 * Returns: {boolean}
 
 Sends a chunk of the body. This method can be called multiple times.
@@ -3799,7 +3851,7 @@ A list of the HTTP methods that are supported by the parser.
 added: v0.1.22
 -->
 
-* Type: {Object}
+* Type: {Record\<number, string|undefined>}
 
 A collection of all the standard HTTP response status codes, and the
 short description of each. For example, `http.STATUS_CODES[404] === 'Not
@@ -3865,10 +3917,10 @@ changes:
 -->
 
 * `options` {Object}
-  * `connectionsCheckingInterval`: Sets the interval value in milliseconds to
+  * `connectionsCheckingInterval` {number} Sets the interval value in milliseconds to
     check for request and headers timeout in incomplete requests.
     **Default:** `30000`.
-  * `headersTimeout`: Sets the timeout value in milliseconds for receiving
+  * `headersTimeout` {number} Sets the timeout value in milliseconds for receiving
     the complete HTTP headers from the client.
     See [`server.headersTimeout`][] for more information.
     **Default:** `60000`.
@@ -3908,12 +3960,12 @@ changes:
   * `keepAliveInitialDelay` {number} If set to a positive number, it sets the
     initial delay before the first keepalive probe is sent on an idle socket.
     **Default:** `0`.
-  * `keepAliveTimeout`: The number of milliseconds of inactivity a server
+  * `keepAliveTimeout` {number} The number of milliseconds of inactivity a server
     needs to wait for additional incoming data, after it has finished writing
     the last response, before a socket will be destroyed.
     See [`server.keepAliveTimeout`][] for more information.
     **Default:** `65000`.
-  * `keepAliveTimeoutBuffer`: An additional buffer time in milliseconds added
+  * `keepAliveTimeoutBuffer` {number} An additional buffer time in milliseconds added
     to `keepAliveTimeout` to extend the internal socket timeout.
     See [`server.keepAliveTimeoutBuffer`][] for more information.
     **Default:** `1000`.
@@ -3924,7 +3976,7 @@ changes:
   * `noDelay` {boolean} If set to `true`, it disables the use of Nagle's
     algorithm immediately after a new incoming connection is received.
     **Default:** `true`.
-  * `requestTimeout`: Sets the timeout value in milliseconds for receiving
+  * `requestTimeout` {number} Sets the timeout value in milliseconds for receiving
     the entire request from the client.
     See [`server.requestTimeout`][] for more information.
     **Default:** `300000`.
@@ -3936,13 +3988,13 @@ changes:
   * `ServerResponse` {http.ServerResponse} Specifies the `ServerResponse` class
     to be used. Useful for extending the original `ServerResponse`. **Default:**
     `ServerResponse`.
-  * `shouldUpgradeCallback(request)` {Function} A callback which receives an
-    incoming request and returns a boolean, to control which upgrade attempts
-    should be accepted. Accepted upgrades will fire an `'upgrade'` event (or
+  * `shouldUpgradeCallback` {Function} Controls which upgrade attempts to
+    accept. Accepted upgrades will fire an `'upgrade'` event (or
     their sockets will be destroyed, if no listener is registered) while
     rejected upgrades will fire a `'request'` event like any non-upgrade
-    request. This options defaults to
-    `() => server.listenerCount('upgrade') > 0`.
+    request. **Default:** `() => server.listenerCount('upgrade') > 0`.
+    * `request` {http.IncomingMessage}
+    * Returns: {boolean} Whether to accept the upgrade.
   * `uniqueHeaders` {Array} A list of response headers that should be sent only
     once. If the header's value is an array, the items will be joined
     using `; `.
@@ -3956,6 +4008,8 @@ changes:
     **Default:** `false`.
 
 * `requestListener` {Function}
+  * `request` {http.IncomingMessage}
+  * `response` {http.ServerResponse}
 
 * Returns: {http.Server}
 
@@ -4046,6 +4100,7 @@ changes:
 * `options` {Object} Accepts the same `options` as
   [`http.request()`][], with the method set to GET by default.
 * `callback` {Function}
+  * `response` {http.IncomingMessage}
 * Returns: {http.ClientRequest}
 
 Since most requests are GET requests without bodies, Node.js provides this
@@ -4275,6 +4330,7 @@ changes:
     only once. If the header's value is an array, the items will be joined
     using `; `.
 * `callback` {Function}
+  * `response` {http.IncomingMessage}
 * Returns: {http.ClientRequest}
 
 `options` in [`socket.connect()`][] are also supported.
@@ -4626,6 +4682,7 @@ changes:
 
 * `name` {string}
 * `label` {string} Label for error message. **Default:** `'Header name'`.
+* Returns: {undefined}
 
 Performs the low-level validations on the provided `name` that are done when
 `res.setHeader(name, value)` is called.
@@ -4670,6 +4727,7 @@ added: v14.3.0
 
 * `name` {string}
 * `value` {any}
+* Returns: {undefined}
 
 Performs the low-level validations on the provided `value` that are done when
 `res.setHeader(name, value)` is called.
@@ -4733,6 +4791,7 @@ added:
 -->
 
 * `max` {number} **Default:** `1000`.
+* Returns: {undefined}
 
 Set the maximum number of idle HTTP parsers.
 
@@ -4747,8 +4806,9 @@ added:
 * `proxyEnv` {Object} An object containing proxy configuration. This accepts the
   same options as the `proxyEnv` option accepted by [`Agent`][]. **Default:**
   `process.env`.
-* Returns: {Function} A function that restores the original agent and dispatcher
-  settings to the state before this `http.setGlobalProxyFromEnv()` is invoked.
+* Returns: {() => void} A function that restores the original agent and
+  dispatcher settings to the state before this `http.setGlobalProxyFromEnv()` is
+  invoked.
 
 Dynamically resets the global configurations to enable built-in proxy support for
 `fetch()` and `http.request()`/`https.request()` at runtime, as an alternative
@@ -4774,6 +4834,7 @@ added: v26.12.0
 * `output` {Buffer|TypedArray|DataView} Where to write the masked data.
 * `offset` {integer} Byte offset in `output` at which to start writing.
 * `length` {integer} Number of bytes of `source` to mask.
+* Returns: {undefined}
 
 XORs the first `length` bytes of `source` with `mask`, repeated, and writes the
 result to `output` starting at `offset`: byte `i` of `source` is XORed with
@@ -4839,6 +4900,7 @@ added: v26.12.0
 
 * `buffer` {Buffer|TypedArray|DataView} The data to unmask, in place.
 * `mask` {Buffer|TypedArray|DataView} The 4-byte masking key.
+* Returns: {undefined}
 
 XORs every byte of `buffer` with `mask`, repeated, in place: byte `i` is XORed
 with byte `i % 4` of `mask`. This is equivalent to

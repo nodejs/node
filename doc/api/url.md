@@ -138,10 +138,10 @@ changes:
     description: ICU requirement is removed.
 -->
 
-* `input` {string} The absolute or relative input URL to parse. If `input`
+* `input` {string|URL} The absolute or relative input URL to parse. If `input`
   is relative, then `base` is required. If `input` is absolute, the `base`
   is ignored. If `input` is not a string, it is [converted to a string][] first.
-* `base` {string} The base URL to resolve against if the `input` is not
+* `base` {string|URL} The base URL to resolve against if the `input` is not
   absolute. If `base` is not a string, it is [converted to a string][] first.
 
 Creates a new `URL` object by parsing the `input` relative to the `base`. If
@@ -678,6 +678,7 @@ changes:
 
 * `id` {string} A `'blob:nodedata:...` URL string returned by a prior call to
   `URL.createObjectURL()`.
+* Returns: {undefined}
 
 Removes the stored {Blob} identified by the given ID. Attempting to revoke a
 ID that isn't registered will silently fail.
@@ -690,10 +691,10 @@ added:
   - v18.17.0
 -->
 
-* `input` {string} The absolute or relative input URL to parse. If `input`
+* `input` {string|URL} The absolute or relative input URL to parse. If `input`
   is relative, then `base` is required. If `input` is absolute, the `base`
   is ignored. If `input` is not a string, it is [converted to a string][] first.
-* `base` {string} The base URL to resolve against if the `input` is not
+* `base` {string|URL} The base URL to resolve against if the `input` is not
   absolute. If `base` is not a string, it is [converted to a string][] first.
 * Returns: {boolean}
 
@@ -711,10 +712,10 @@ const isNotValid = URL.canParse('/foo'); // false
 added: v22.1.0
 -->
 
-* `input` {string} The absolute or relative input URL to parse. If `input`
+* `input` {string|URL} The absolute or relative input URL to parse. If `input`
   is relative, then `base` is required. If `input` is absolute, the `base`
   is ignored. If `input` is not a string, it is [converted to a string][] first.
-* `base` {string} The base URL to resolve against if the `input` is not
+* `base` {string|URL} The base URL to resolve against if the `input` is not
   absolute. If `base` is not a string, it is [converted to a string][] first.
 * Returns: {URL|null}
 
@@ -794,10 +795,20 @@ case-insensitive matching if set to true.
 
 The constructor can throw a `TypeError` to indicate parsing failure.
 
-#### `urlPattern.exec(input[, baseURL])`
+#### `urlPattern.exec([input[, baseURL]])`
 
 * `input` {string | Object} A URL or URL parts
 * `baseURL` {string | undefined} A base URL string
+* Returns: {Object|null}
+  * `inputs` {Array\<string|Object>} The arguments passed to `exec()`.
+  * `protocol` {URLPatternComponentResult}
+  * `username` {URLPatternComponentResult}
+  * `password` {URLPatternComponentResult}
+  * `hostname` {URLPatternComponentResult}
+  * `port` {URLPatternComponentResult}
+  * `pathname` {URLPatternComponentResult}
+  * `search` {URLPatternComponentResult}
+  * `hash` {URLPatternComponentResult}
 
 Input can be a string or an object providing the individual URL parts. The
 object members can be any of `protocol`, `username`, `password`, `hostname`,
@@ -805,9 +816,7 @@ object members can be any of `protocol`, `username`, `password`, `hostname`,
 
 If `baseURL` is not specified, it will default to `undefined`.
 
-Returns an object with an `inputs` key containing the array of arguments
-passed into the function and keys of the URL components which contains the
-matched input and matched groups.
+Returns the match for each URL component, or `null` if the URL does not match.
 
 ```js
 const myPattern = new URLPattern('https://nodejs.org/docs/latest/api/*.html');
@@ -826,11 +835,11 @@ console.log(myPattern.exec('https://nodejs.org/docs/latest/api/dns.html'));
 // }
 ```
 
-#### `urlPattern.test(input[, baseURL])`
+#### `urlPattern.test([input[, baseURL]])`
 
 * `input` {string | Object} A URL or URL parts
 * `baseURL` {string | undefined} A base URL string
-* Returns {boolean}
+* Returns: {boolean}
 
 Input can be a string or an object providing the individual URL parts. The
 object members can be any of `protocol`, `username`, `password`, `hostname`,
@@ -845,6 +854,13 @@ const myPattern = new URLPattern('https://nodejs.org/docs/latest/api/*.html');
 console.log(myPattern.test('https://nodejs.org/docs/latest/api/dns.html'));
 // Prints: true
 ```
+
+### Type: `URLPatternComponentResult`
+
+* Type: {Object}
+  * `input` {string} The input for this URL component.
+  * `groups` {Record\<string, string|undefined>} Captures indexed by group name
+    or number. Unmatched optional groups have the value `undefined`.
 
 ### Class: `URLPatternList`
 
@@ -931,6 +947,16 @@ or if it is empty.
 * `baseURL` {string} A base URL string used to resolve `input` when it is a
   relative URL string.
 * Returns: {Object|null}
+  * `inputs` {Array\<string|Object>} The arguments passed to `exec()`.
+  * `protocol` {URLPatternComponentResult}
+  * `username` {URLPatternComponentResult}
+  * `password` {URLPatternComponentResult}
+  * `hostname` {URLPatternComponentResult}
+  * `port` {URLPatternComponentResult}
+  * `pathname` {URLPatternComponentResult}
+  * `search` {URLPatternComponentResult}
+  * `hash` {URLPatternComponentResult}
+  * `pattern` {URLPattern} The first matching pattern.
 
 Matches `input` against the patterns in list order. Returns `null` if no pattern
 matches, which includes the case where `input` or `baseURL` is not a valid URL.
@@ -1184,6 +1210,7 @@ new URLSearchParams([
 
 * `name` {string}
 * `value` {string}
+* Returns: {undefined}
 
 Append a new name-value pair to the query string.
 
@@ -1200,6 +1227,7 @@ changes:
 
 * `name` {string}
 * `value` {string}
+* Returns: {undefined}
 
 If `value` is provided, removes all name-value pairs
 where name is `name` and value is `value`..
@@ -1208,7 +1236,7 @@ If `value` is not provided, removes all name-value pairs whose name is `name`.
 
 #### `urlSearchParams.entries()`
 
-* Returns: {Iterator}
+* Returns: {Iterator<\[string, string]>}
 
 Returns an ES6 `Iterator` over each of the name-value pairs in the query.
 Each item of the iterator is a JavaScript `Array`. The first item of the `Array`
@@ -1228,7 +1256,11 @@ changes:
 -->
 
 * `fn` {Function} Invoked for each name-value pair in the query
+  * `value` {string} The parameter value.
+  * `name` {string} The parameter name.
+  * `params` {URLSearchParams} The object being iterated.
 * `thisArg` {Object} To be used as `this` value for when `fn` is called
+* Returns: {undefined}
 
 Iterates over each name-value pair in the query and invokes the given function.
 
@@ -1285,7 +1317,7 @@ pair whose name is `name`.
 
 #### `urlSearchParams.keys()`
 
-* Returns: {Iterator}
+* Returns: {Iterator\<string>}
 
 Returns an ES6 `Iterator` over the names of each name-value pair.
 
@@ -1303,6 +1335,7 @@ for (const name of params.keys()) {
 
 * `name` {string}
 * `value` {string}
+* Returns: {undefined}
 
 Sets the value in the `URLSearchParams` object associated with `name` to
 `value`. If there are any pre-existing name-value pairs whose names are `name`,
@@ -1331,6 +1364,8 @@ added:
  - v18.16.0
 -->
 
+* Type: {integer}
+
 The total number of parameter entries.
 
 #### `urlSearchParams.sort()`
@@ -1340,6 +1375,8 @@ added:
   - v7.7.0
   - v6.13.0
 -->
+
+* Returns: {undefined}
 
 Sort all existing name-value pairs in-place by their names. Sorting is done
 with a [stable sorting algorithm][], so relative order between name-value pairs
@@ -1363,13 +1400,13 @@ percent-encoded where necessary.
 
 #### `urlSearchParams.values()`
 
-* Returns: {Iterator}
+* Returns: {Iterator\<string>}
 
 Returns an ES6 `Iterator` over the values of each name-value pair.
 
 #### `urlSearchParams[Symbol.iterator]()`
 
-* Returns: {Iterator}
+* Returns: {Iterator<\[string, string]>}
 
 Returns an ES6 `Iterator` over each of the name-value pairs in the query string.
 Each item of the iterator is a JavaScript `Array`. The first item of the `Array`
@@ -1804,6 +1841,8 @@ created and returned by the `url.parse()` function.
 
 #### `urlObject.auth`
 
+* Type: {string|null}
+
 The `auth` property is the username and password portion of the URL, also
 referred to as _userinfo_. This string subset follows the `protocol` and
 double slashes (if present) and precedes the `host` component, delimited by `@`.
@@ -1814,12 +1853,16 @@ For example: `'user:pass'`.
 
 #### `urlObject.hash`
 
+* Type: {string|null}
+
 The `hash` property is the fragment identifier portion of the URL including the
 leading `#` character.
 
 For example: `'#hash'`.
 
 #### `urlObject.host`
+
+* Type: {string|null}
 
 The `host` property is the full lower-cased host portion of the URL, including
 the `port` if specified.
@@ -1828,6 +1871,8 @@ For example: `'sub.example.com:8080'`.
 
 #### `urlObject.hostname`
 
+* Type: {string|null}
+
 The `hostname` property is the lower-cased host name portion of the `host`
 component _without_ the `port` included.
 
@@ -1835,12 +1880,16 @@ For example: `'sub.example.com'`.
 
 #### `urlObject.href`
 
+* Type: {string|null}
+
 The `href` property is the full URL string that was parsed with both the
 `protocol` and `host` components converted to lower-case.
 
 For example: `'http://user:pass@sub.example.com:8080/p/a/t/h?query=string#hash'`.
 
 #### `urlObject.path`
+
+* Type: {string|null}
 
 The `path` property is a concatenation of the `pathname` and `search`
 components.
@@ -1850,6 +1899,8 @@ For example: `'/p/a/t/h?query=string'`.
 No decoding of the `path` is performed.
 
 #### `urlObject.pathname`
+
+* Type: {string|null}
 
 The `pathname` property consists of the entire path section of the URL. This
 is everything following the `host` (including the `port`) and before the start
@@ -1862,17 +1913,23 @@ No decoding of the path string is performed.
 
 #### `urlObject.port`
 
+* Type: {string|null}
+
 The `port` property is the numeric port portion of the `host` component.
 
 For example: `'8080'`.
 
 #### `urlObject.protocol`
 
+* Type: {string|null}
+
 The `protocol` property identifies the URL's lower-cased protocol scheme.
 
 For example: `'http:'`.
 
 #### `urlObject.query`
+
+* Type: {string|Object|null}
 
 The `query` property is either the query string without the leading ASCII
 question mark (`?`), or an object returned by the [`querystring`][] module's
@@ -1886,6 +1943,8 @@ returned as an object, both keys and values are decoded.
 
 #### `urlObject.search`
 
+* Type: {string|null}
+
 The `search` property consists of the entire "query string" portion of the
 URL, including the leading ASCII question mark (`?`) character.
 
@@ -1894,6 +1953,8 @@ For example: `'?query=string'`.
 No decoding of the query string is performed.
 
 #### `urlObject.slashes`
+
+* Type: {boolean|null}
 
 The `slashes` property is a `boolean` with a value of `true` if two ASCII
 forward-slash characters (`/`) are required following the colon in the
@@ -2101,6 +2162,7 @@ changes:
   For instance, given `//foo/bar`, the result would be
   `{host: 'foo', pathname: '/bar'}` rather than `{pathname: '//foo/bar'}`.
   **Default:** `false`.
+* Returns: {Url}
 
 The `url.parse()` method takes a URL string, parses it, and returns a URL
 object.
@@ -2175,6 +2237,7 @@ changes:
 
 * `from` {string} The base URL to use if `to` is a relative URL.
 * `to` {string} The target URL to resolve.
+* Returns: {string}
 
 The `url.resolve()` method resolves a target URL relative to a base URL in a
 manner similar to that of a web browser resolving an anchor tag.

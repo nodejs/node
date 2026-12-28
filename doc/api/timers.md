@@ -75,6 +75,8 @@ changes:
    description: No longer experimental.
 -->
 
+* Returns: {undefined}
+
 Cancels the immediate. This is similar to calling `clearImmediate()`.
 
 ## Class: `Timeout`
@@ -182,6 +184,8 @@ changes:
    pr-url: https://github.com/nodejs/node/pull/58467
    description: No longer experimental.
 -->
+
+* Returns: {undefined}
 
 Cancels the timeout.
 
@@ -370,8 +374,9 @@ ac.abort();
 added: v0.9.1
 -->
 
-* `immediate` {Immediate} An `Immediate` object as returned by
-  [`setImmediate()`][].
+* `immediate` {Immediate|null|undefined} An `Immediate` object as returned by
+  [`setImmediate()`][]. Passing `null` or `undefined` has no effect.
+* Returns: {undefined}
 
 Cancels an `Immediate` object created by [`setImmediate()`][].
 
@@ -381,8 +386,10 @@ Cancels an `Immediate` object created by [`setImmediate()`][].
 added: v0.0.1
 -->
 
-* `timeout` {Timeout|string|number} A `Timeout` object as returned by [`setInterval()`][]
-  or the [primitive][] of the `Timeout` object as a string or a number.
+* `timeout` {Timeout|string|number|null|undefined} A `Timeout` object as returned
+  by [`setInterval()`][] or its [primitive][] as a string or a number.
+  Passing `null` or `undefined` has no effect.
+* Returns: {undefined}
 
 Cancels a `Timeout` object created by [`setInterval()`][].
 
@@ -392,8 +399,10 @@ Cancels a `Timeout` object created by [`setInterval()`][].
 added: v0.0.1
 -->
 
-* `timeout` {Timeout|string|number} A `Timeout` object as returned by [`setTimeout()`][]
-  or the [primitive][] of the `Timeout` object as a string or a number.
+* `timeout` {Timeout|string|number|null|undefined} A `Timeout` object as returned
+  by [`setTimeout()`][] or its [primitive][] as a string or a number.
+  Passing `null` or `undefined` has no effect.
+* Returns: {undefined}
 
 Cancels a `Timeout` object created by [`setTimeout()`][].
 
@@ -442,6 +451,7 @@ added: v15.0.0
     **Default:** `true`.
   * `signal` {AbortSignal} An optional `AbortSignal` that can be used to
     cancel the scheduled `Timeout`.
+* Returns: {Promise\<any>} Fulfills with `value`.
 
 ```mjs
 import {
@@ -476,6 +486,7 @@ added: v15.0.0
     **Default:** `true`.
   * `signal` {AbortSignal} An optional `AbortSignal` that can be used to
     cancel the scheduled `Immediate`.
+* Returns: {Promise\<any>} Fulfills with `value`.
 
 ```mjs
 import {
@@ -503,10 +514,6 @@ setImmediate('result').then((res) => {
 added: v15.9.0
 -->
 
-Returns an async iterator that generates values in an interval of `delay` ms.
-If `ref` is `true`, you need to call `next()` of async iterator explicitly
-or implicitly to keep the event loop alive.
-
 * `delay` {number} The number of milliseconds to wait between iterations.
   **Default:** `1`.
 * `value` {any} A value with which the iterator returns.
@@ -517,6 +524,10 @@ or implicitly to keep the event loop alive.
     **Default:** `true`.
   * `signal` {AbortSignal} An optional `AbortSignal` that can be used to
     cancel the scheduled `Timeout` between operations.
+* Returns: {AsyncIterator\<any>} Yields `value` every `delay` milliseconds.
+
+If `ref` is `true`, call the iterator's `next()` method explicitly or
+implicitly to keep the event loop alive.
 
 ```mjs
 import {
@@ -568,7 +579,7 @@ added:
     **Default:** `true`.
   * `signal` {AbortSignal} An optional `AbortSignal` that can be used to
     cancel waiting.
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 An experimental API defined by the [Scheduling APIs][] draft specification
 being developed as a standard Web Platform API.
@@ -592,7 +603,7 @@ added:
 
 > Stability: 1 - Experimental
 
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 An experimental API defined by the [Scheduling APIs][] draft specification
 being developed as a standard Web Platform API.
