@@ -815,6 +815,10 @@ These advanced options are available for controlling decompression:
 <!-- YAML
 added: v0.11.1
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68667
+    description: The `maxOutputLength` option is now enforced on streaming
+                 instances.
   - version:
      - v26.5.0
      - v24.19.0
@@ -853,11 +857,15 @@ ignored by the decompression classes.
 * `dictionary` {Buffer|TypedArray|DataView|ArrayBuffer} (deflate/inflate only,
   empty dictionary by default)
 * `info` {boolean} (If `true`, returns an object with `buffer` and `engine`.)
-* `maxOutputLength` {integer} Limits output size when using
-  [convenience methods][]. On streaming instances created via
-  `zlib.create*Decompress()`, this option bounds per-chunk internal buffer
-  growth rather than cumulative stream output. **Default:**
-  [`buffer.kMaxLength`][]
+* `maxOutputLength` {integer} Limits output size (decompressed bytes when
+  decompressing, compressed bytes when compressing) when using
+  [convenience methods][] or streaming instances. When specified on a
+  streaming instance, cumulative output is tracked over the lifetime of the
+  stream (including across `.reset()` calls); if a chunk would cause total
+  output to exceed this limit, that chunk is discarded and the stream is
+  immediately destroyed with [`ERR_BUFFER_TOO_LARGE`][]. **Default:**
+  [`buffer.kMaxLength`][] for convenience methods; unlimited for streaming
+  instances.
 * `rejectGarbageAfterEnd` {boolean} If `true`, decompression fails when
   trailing input is detected after the end of the compressed stream. This
   includes unreadable bytes and, when decompressing gzip, additional gzip
@@ -871,6 +879,10 @@ information.
 <!-- YAML
 added: v11.7.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68667
+    description: The `maxOutputLength` option is now enforced on streaming
+                 instances.
   - version:
      - v26.5.0
      - v24.19.0
@@ -891,11 +903,15 @@ Each Brotli-based class takes an `options` object. All options are optional.
 * `finishFlush` {integer} **Default:** `zlib.constants.BROTLI_OPERATION_FINISH`
 * `chunkSize` {integer} **Default:** `16 * 1024`
 * `params` {Object} Key-value object containing indexed [Brotli parameters][].
-* `maxOutputLength` {integer} Limits output size when using
-  [convenience methods][]. On streaming instances created via
-  `zlib.create*Decompress()`, this option bounds per-chunk internal buffer
-  growth rather than cumulative stream output. **Default:**
-  [`buffer.kMaxLength`][]
+* `maxOutputLength` {integer} Limits output size (decompressed bytes when
+  decompressing, compressed bytes when compressing) when using
+  [convenience methods][] or streaming instances. When specified on a
+  streaming instance, cumulative output is tracked over the lifetime of the
+  stream (including across `.reset()` calls); if a chunk would cause total
+  output to exceed this limit, that chunk is discarded and the stream is
+  immediately destroyed with [`ERR_BUFFER_TOO_LARGE`][]. **Default:**
+  [`buffer.kMaxLength`][] for convenience methods; unlimited for streaming
+  instances.
 * `info` {boolean} If `true`, returns an object with `buffer` and `engine`. **Default:** `false`
 * `rejectGarbageAfterEnd` {boolean} If `true`, decompression fails when
   input remains after the first complete compressed stream. **Default:** `false`
@@ -2291,6 +2307,10 @@ added:
   - v23.8.0
   - v22.15.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68667
+    description: The `maxOutputLength` option is now enforced on streaming
+                 instances.
   - version:
      - v26.7.0
      - v24.20.0
@@ -2315,11 +2335,15 @@ Each Zstd-based class takes an `options` object. All options are optional.
 * `pledgedSrcSize` {number} Expected total size of the uncompressed input. It
   must be a non-negative safe integer and must match the input size when
   compression finishes. Only applicable to Zstd compressors.
-* `maxOutputLength` {integer} Limits output size when using
-  [convenience methods][]. On streaming instances created via
-  `zlib.create*Decompress()`, this option bounds per-chunk internal buffer
-  growth rather than cumulative stream output. **Default:**
-  [`buffer.kMaxLength`][]
+* `maxOutputLength` {integer} Limits output size (decompressed bytes when
+  decompressing, compressed bytes when compressing) when using
+  [convenience methods][] or streaming instances. When specified on a
+  streaming instance, cumulative output is tracked over the lifetime of the
+  stream (including across `.reset()` calls); if a chunk would cause total
+  output to exceed this limit, that chunk is discarded and the stream is
+  immediately destroyed with [`ERR_BUFFER_TOO_LARGE`][]. **Default:**
+  [`buffer.kMaxLength`][] for convenience methods; unlimited for streaming
+  instances.
 * `info` {boolean} If `true`, returns an object with `buffer` and `engine`. **Default:** `false`
 * `dictionary` {Buffer|TypedArray|DataView|ArrayBuffer} Optional dictionary used
   to improve compression efficiency when compressing or decompressing data that
@@ -2905,75 +2929,6 @@ with `callback(error, result)`.
 
 Every method has a `*Sync` counterpart, which accept the same arguments, but
 without a callback.
-
-Unlike [convenience methods][], streaming decompressors (`zlib.createGunzip()`,
-`zlib.createBrotliDecompress()`, `zlib.createZstdDecompress()`, and related
-classes) do not enforce a cumulative output limit via `maxOutputLength`. To cap
-total decoded bytes across a stream, count chunk lengths inside a
-[`pipeline()`][] [`stream.Transform`][] stage:
-
-```mjs
-import { Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
-import { createGunzip } from 'node:zlib';
-
-function createDecodedByteLimit(maxTotalBytes) {
-  let total = 0;
-  return new Transform({
-    transform(chunk, _encoding, callback) {
-      total += chunk.length;
-      if (total > maxTotalBytes) {
-        const err = new RangeError(
-          `Decoded output exceeded ${maxTotalBytes} bytes`,
-        );
-        callback(err);
-        return;
-      }
-      callback(null, chunk);
-    },
-  });
-}
-
-await pipeline(
-  source,
-  createGunzip(),
-  createDecodedByteLimit(64 * 1024),
-  destination,
-);
-```
-
-```cjs
-const { Transform } = require('node:stream');
-const { pipeline } = require('node:stream/promises');
-const { createGunzip } = require('node:zlib');
-
-function createDecodedByteLimit(maxTotalBytes) {
-  let total = 0;
-  return new Transform({
-    transform(chunk, _encoding, callback) {
-      total += chunk.length;
-      if (total > maxTotalBytes) {
-        const err = new RangeError(
-          `Decoded output exceeded ${maxTotalBytes} bytes`,
-        );
-        callback(err);
-        return;
-      }
-      callback(null, chunk);
-    },
-  });
-}
-
-pipeline(
-  source,
-  createGunzip(),
-  createDecodedByteLimit(64 * 1024),
-  destination,
-).catch((err) => {
-  console.error('An error occurred:', err);
-  process.exitCode = 1;
-});
-```
 
 ### `zlib.brotliCompress(buffer[, options], callback)`
 
@@ -3638,6 +3593,7 @@ Create a Zstandard decompression transform.
 [`Content-Encoding`]: https://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.11
 [`DeflateRaw`]: #class-zlibdeflateraw
 [`Deflate`]: #class-zlibdeflate
+[`ERR_BUFFER_TOO_LARGE`]: errors.md#err_buffer_too_large
 [`ERR_INVALID_STATE`]: errors.md#err_invalid_state
 [`ERR_ZIP_ARCHIVE_TOO_LARGE`]: errors.md#err_zip_archive_too_large
 [`ERR_ZIP_ENTRY_CORRUPT`]: errors.md#err_zip_entry_corrupt
