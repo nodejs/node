@@ -2876,6 +2876,19 @@ added:
 
 Opening a QUIC stream failed.
 
+<a id="ERR_QUIC_STATELESS_RESET"></a>
+
+### `ERR_QUIC_STATELESS_RESET`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1 - Experimental
+
+The peer sent a stateless reset because it no longer had state for the QUIC
+connection.
+
 <a id="ERR_QUIC_STREAM_ABORTED"></a>
 
 ### `ERR_QUIC_STREAM_ABORTED`

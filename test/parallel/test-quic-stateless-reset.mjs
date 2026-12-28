@@ -48,7 +48,7 @@ const encoder = new TextEncoder();
   const clientSession = await connect(serverEndpoint.address, {
     reuseEndpoint: false,
     verifyPeer: 'manual',
-    onerror: expectsError({ code: 'ERR_QUIC_TRANSPORT_ERROR' }),
+    onerror: expectsError({ code: 'ERR_QUIC_STATELESS_RESET' }),
   });
   await clientSession.opened;
 
@@ -71,9 +71,7 @@ const encoder = new TextEncoder();
   });
 
   // The client session should be closed by the stateless reset.
-  await assert.rejects(clientSession.closed, {
-    code: 'ERR_QUIC_TRANSPORT_ERROR',
-  });
+  await assert.rejects(clientSession.closed, { code: 'ERR_QUIC_STATELESS_RESET' });
 
   assert.ok(serverEndpoint.stats.statelessResetCount > 0n,
             'Server should have sent a stateless reset');
@@ -174,7 +172,7 @@ const encoder = new TextEncoder();
   const client1 = await connect(serverEndpoint.address, {
     endpoint: clientEndpoint,
     verifyPeer: 'manual',
-    onerror: expectsError({ code: 'ERR_QUIC_TRANSPORT_ERROR' }),
+    onerror: expectsError({ code: 'ERR_QUIC_STATELESS_RESET' }),
   });
   await client1.opened;
 
@@ -189,7 +187,7 @@ const encoder = new TextEncoder();
   const s1b = client1.createBidirectionalStream({
     body: encoder.encode('after destroy 1'),
   });
-  await assert.rejects(client1.closed, { code: 'ERR_QUIC_TRANSPORT_ERROR' });
+  await assert.rejects(client1.closed, { code: 'ERR_QUIC_STATELESS_RESET' });
 
   assert.strictEqual(serverEndpoint.stats.statelessResetCount, 1n); // First reset should have been sent
 
@@ -263,7 +261,7 @@ const encoder = new TextEncoder();
   const client1 = await connect(serverEndpoint.address, {
     endpoint: clientEndpoint,
     verifyPeer: 'manual',
-    onerror: expectsError({ code: 'ERR_QUIC_TRANSPORT_ERROR' }),
+    onerror: expectsError({ code: 'ERR_QUIC_STATELESS_RESET' }),
   });
   await client1.opened;
   client1.createBidirectionalStream({
@@ -274,7 +272,7 @@ const encoder = new TextEncoder();
   const s1b = client1.createBidirectionalStream({
     body: encoder.encode('after destroy 1'),
   });
-  await assert.rejects(client1.closed, { code: 'ERR_QUIC_TRANSPORT_ERROR' });
+  await assert.rejects(client1.closed, { code: 'ERR_QUIC_STATELESS_RESET' });
   assert.strictEqual(serverEndpoint.stats.statelessResetCount, 1n);
   const firstResetTime = performance.now();
 
