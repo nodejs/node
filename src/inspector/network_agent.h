@@ -59,7 +59,8 @@ class NetworkAgent : public protocol::Network::Backend {
 
   protocol::DispatchResponse getRequestPostData(
       const protocol::String& in_requestId,
-      protocol::String* out_postData) override;
+      protocol::String* out_postData,
+      bool* out_base64Encoded) override;
 
   protocol::DispatchResponse getResponseBody(
       const protocol::String& in_requestId,

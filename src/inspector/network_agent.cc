@@ -296,7 +296,9 @@ protocol::DispatchResponse NetworkAgent::disable() {
 }
 
 protocol::DispatchResponse NetworkAgent::getRequestPostData(
-    const protocol::String& in_requestId, protocol::String* out_postData) {
+    const protocol::String& in_requestId,
+    protocol::String* out_postData,
+    bool* out_base64Encoded) {
   auto request_entry = requests_.cfind(in_requestId);
   if (request_entry == requests_.end()) {
     // Request not found, ignore it.
@@ -308,18 +310,22 @@ protocol::DispatchResponse NetworkAgent::getRequestPostData(
     return protocol::DispatchResponse::InvalidParams(
         "Request data is not finished yet");
   }
-  if (request_entry->second.request_charset == Charset::kBinary) {
-    // The protocol does not support binary request bodies yet.
-    return protocol::DispatchResponse::ServerError(
-        "Unable to serialize binary request body");
-  }
-  // If the response is UTF-8, we return it as a concatenated string.
-  CHECK_EQ(request_entry->second.request_charset, Charset::kUTF8);
 
-  // Concat response bodies.
+  // Concat request bodies.
   protocol::Binary buf =
       protocol::Binary::concat(request_entry->second.request_data_blobs());
-  *out_postData = protocol::StringUtil::fromUTF8(buf.data(), buf.size());
+  if (request_entry->second.request_charset == Charset::kBinary) {
+    // If the request is binary, we return base64 encoded data.
+    *out_postData = buf.toBase64();
+    *out_base64Encoded = true;
+  } else if (request_entry->second.request_charset == Charset::kUTF8) {
+    // If the request is UTF-8, we return it as a concatenated string.
+    *out_postData = protocol::StringUtil::fromUTF8(buf.data(), buf.size());
+    *out_base64Encoded = false;
+  } else {
+    UNREACHABLE("Request charset not implemented");
+  }
+
   return protocol::DispatchResponse::Success();
 }
 
