@@ -80,10 +80,9 @@ force-pushes to the pull request, reopening it, or marking it as ready for
 review. Bot comments, label changes, and updates to the base branch do not.
 Removing the `stale` label by hand also restarts the 90 days.
 
-The `never-stale` label exempts both issues and pull requests from this
-automation. The `confirmed-bug` label also exempts issues. Reserve
-`never-stale` for items that need a permanent exemption. Otherwise, leave an
-update when an item remains relevant or close it when it does not.
+Use `never-stale` to permanently exempt an issue or pull request from this
+automation. Otherwise, leave an update when an item remains relevant or
+close it when it does not.
 
 ### Author ready pull requests
 
