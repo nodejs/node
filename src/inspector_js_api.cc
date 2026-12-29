@@ -83,8 +83,11 @@ class JSBindingsConnection : public BaseObject {
 
   JSBindingsConnection(Environment* env,
                        Local<Object> wrap,
-                       Local<Function> callback)
-      : BaseObject(env, wrap), callback_(env->isolate(), callback) {
+                       Local<Function> callback,
+                       bool async_delivery)
+      : BaseObject(env, wrap),
+        callback_(env->isolate(), callback),
+        async_delivery_(async_delivery) {
     Agent* inspector = env->inspector_agent();
     session_ = ConnectionType::Connect(
         inspector, std::make_unique<JSBindingsSessionDelegate>(env, this));
@@ -101,7 +104,10 @@ class JSBindingsConnection : public BaseObject {
   }
 
   void SendMessageToFrontend(const v8_inspector::StringView& message) {
-    if (in_gc_ || delivering_ || !pending_messages_.empty()) {
+    // With async_delivery_, V8 is never on the stack when the JavaScript
+    // callback runs, so a listener can't free inspector state V8 still uses.
+    if (async_delivery_ || in_gc_ || delivering_ ||
+        !pending_messages_.empty()) {
       pending_messages_.emplace_back(
           message.is8Bit()
               ? std::u16string(message.characters8(),
@@ -130,9 +136,11 @@ class JSBindingsConnection : public BaseObject {
     if (flush_scheduled_ || delivering_) return;
     flush_scheduled_ = true;
     BaseObjectPtr<JSBindingsConnection> strong_ref{this};
+    // Deferred responses keep the process alive, as synchronous ones would
+    // have been delivered before the event loop could exit.
     env()->SetImmediate(
         [strong_ref](Environment*) { strong_ref->FlushPendingMessages(); },
-        CallbackFlags::kUnrefed);
+        async_delivery_ ? CallbackFlags::kRefed : CallbackFlags::kUnrefed);
   }
 
   void FlushPendingMessages() {
@@ -187,13 +195,16 @@ class JSBindingsConnection : public BaseObject {
     Environment* env = Environment::GetCurrent(info);
     CHECK(info[0]->IsFunction());
     Local<Function> callback = info[0].As<Function>();
-    new JSBindingsConnection(env, info.This(), callback);
+    new JSBindingsConnection(env, info.This(), callback, info[1]->IsTrue());
   }
 
   // See https://github.com/nodejs/node/pull/46942
   void Disconnect() {
     BaseObjectPtr<JSBindingsConnection> strong_ref{this};
     session_.reset();
+    // Messages that were deferred are not delivered after disconnect(), as
+    // they would not have been produced after it either.
+    if (async_delivery_) pending_messages_.clear();
     Detach();
   }
 
@@ -234,6 +245,7 @@ class JSBindingsConnection : public BaseObject {
   bool in_gc_ = false;
   bool delivering_ = false;
   bool flush_scheduled_ = false;
+  const bool async_delivery_;
 };
 
 static bool InspectorEnabled(Environment* env) {

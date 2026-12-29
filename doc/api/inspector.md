@@ -44,11 +44,23 @@ added: v19.0.0
 The `inspector.Session` is used for dispatching messages to the V8 inspector
 back-end and receiving message responses and notifications.
 
-#### `new inspector.Session()`
+#### `new inspector.Session([options])`
 
 <!-- YAML
 added: v8.0.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68703
+    description: Added the `asyncDelivery` option.
 -->
+
+* `options` {Object}
+  * `asyncDelivery` {boolean} When `true`, a same-thread session receives
+    responses and notifications after the inspector back-end returns, instead
+    of synchronously from inside it, so listeners can't re-enter the back-end
+    while it is running. It has no effect on a remote inspector session. See
+    [Asynchronous delivery][].
+    **Default:** `false`.
 
 Create a new instance of the `inspector.Session` class. The inspector session
 needs to be connected through [`session.connect()`][] before the messages
@@ -145,6 +157,15 @@ added: v19.0.0
 
 Posts a message to the inspector back-end.
 
+On a same-thread session created with `asyncDelivery: true`, posting a method
+of a domain that has to be used from a remote inspector session returns a
+promise rejected with [`ERR_INSPECTOR_REMOTE_SESSION_REQUIRED`][]. See
+[Asynchronous delivery][].
+
+> **Note** Although `session.post()` returns a promise, without
+> `asyncDelivery: true` the session still receives each message synchronously
+> from inside the inspector back-end, and event listeners run there.
+
 ```mjs
 import { Session } from 'node:inspector/promises';
 try {
@@ -224,11 +245,23 @@ fs.closeSync(fd);
 The `inspector.Session` is used for dispatching messages to the V8 inspector
 back-end and receiving message responses and notifications.
 
-#### `new inspector.Session()`
+#### `new inspector.Session([options])`
 
 <!-- YAML
 added: v8.0.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68703
+    description: Added the `asyncDelivery` option.
 -->
+
+* `options` {Object}
+  * `asyncDelivery` {boolean} When `true`, a same-thread session receives
+    responses and notifications after the inspector back-end returns, instead
+    of synchronously from inside it, so listeners can't re-enter the back-end
+    while it is running. It has no effect on a remote inspector session. See
+    [Asynchronous delivery][].
+    **Default:** `false`.
 
 Create a new instance of the `inspector.Session` class. The inspector session
 needs to be connected through [`session.connect()`][] before the messages
@@ -333,6 +366,11 @@ Posts a message to the inspector back-end. `callback` will be notified when
 a response is received. `callback` is a function that accepts two optional
 arguments: error and message-specific result.
 
+On a same-thread session created with `asyncDelivery: true`, posting a method
+of a domain that has to be used from a remote inspector session throws
+[`ERR_INSPECTOR_REMOTE_SESSION_REQUIRED`][] synchronously, and `callback` is
+not called. See [Asynchronous delivery][].
+
 ```js
 session.post('Runtime.evaluate', { expression: '2 + 2' },
              (error, { result }) => console.log(result));
@@ -347,9 +385,11 @@ by V8. Chrome DevTools Protocol domain provides an interface for interacting
 with one of the runtime agents used to inspect the application state and listen
 to the run-time events.
 
-You can not set `reportProgress` to `true` when sending a
+On a same-thread session, setting `reportProgress` to `true` when sending a
 `HeapProfiler.takeHeapSnapshot` or `HeapProfiler.stopTrackingHeapObjects`
-command to V8.
+command to V8 requires `asyncDelivery: true`. Without it, the progress
+notifications call into JavaScript while V8 is taking the snapshot. See
+[Asynchronous delivery][].
 
 #### Example usage
 
@@ -789,6 +829,67 @@ added:
 This feature is only available with the
 `--experimental-storage-inspection` flag enabled.
 
+## Asynchronous delivery
+
+A same-thread session, connected with [`session.connect()`][], inspects the
+thread it runs on. By default, it receives responses and notifications
+synchronously, from inside the inspector back-end. A listener that calls
+[`session.disconnect()`][] or posts a command at that point re-enters the
+back-end while it is still running, and can free state that the back-end is
+still using, such as by disabling a domain.
+
+A same-thread session created with `asyncDelivery: true` avoids this
+re-entrance. It receives messages after the back-end returns, on a later turn
+of the event loop. `session.post()` returns before its callback is called.
+Messages still pending when [`session.disconnect()`][] is called are not
+delivered. Notifications that report the progress of a command, such as
+`'HeapProfiler.reportHeapSnapshotProgress'` from
+`HeapProfiler.takeHeapSnapshot` with `reportProgress: true`, are received
+after the command has finished.
+
+A remote inspector session runs on a different thread or process than the one
+it inspects, such as a session connected with
+[`session.connectToMainThread()`][] in a worker thread, or a [Debugger][]
+client connected over WebSocket. It always receives messages asynchronously,
+so `asyncDelivery` has no effect on it.
+
+The following protocol domains have to be used from a remote inspector session:
+
+* [`Debugger` domain][]: once it is enabled, V8 can pause, and the event loop of
+  a paused thread does not run. A same-thread session would only receive
+  `'Debugger.paused'` after execution resumed and the paused call frames were
+  released.
+* `NodeRuntime` domain: `'NodeRuntime.waitingForDebugger'` is sent while
+  [`inspector.waitForDebugger()`][] blocks the thread, and the event loop of a
+  blocked thread does not run. A same-thread session would only receive it
+  after the wait ended.
+
+On a same-thread session created with `asyncDelivery: true`, posting any method
+of these domains throws [`ERR_INSPECTOR_REMOTE_SESSION_REQUIRED`][]. To handle
+`'Debugger.paused'` and other events that need the inspected thread to be
+paused, use a remote inspector session. The worker thread below keeps running
+while the main thread is paused.
+
+```js
+// main.js
+const { Worker } = require('node:worker_threads');
+new Worker('./inspector-client.js');
+```
+
+```js
+// inspector-client.js
+const { Session } = require('node:inspector');
+// A remote inspector session already receives messages asynchronously, so it
+// doesn't need `asyncDelivery`.
+const session = new Session();
+session.connectToMainThread();
+session.on('Debugger.paused', ({ params }) => {
+  console.log(params.reason);
+  session.post('Debugger.resume');
+});
+session.post('Debugger.enable');
+```
+
 ## Support of breakpoints
 
 The Chrome DevTools Protocol [`Debugger` domain][] allows an
@@ -802,6 +903,7 @@ main thread by [`session.connectToMainThread()`][] and set breakpoints in a
 worker thread, or connect with a [Debugger][] program over WebSocket
 connection.
 
+[Asynchronous delivery]: #asynchronous-delivery
 [CPU Profiler]: https://chromedevtools.github.io/devtools-protocol/v8/Profiler
 [Chrome DevTools Protocol Viewer]: https://chromedevtools.github.io/devtools-protocol/v8/
 [Debugger]: debugger.md
@@ -810,8 +912,11 @@ connection.
 [`--process-timeout`]: cli.md#--process-timeoutduration
 [`Debugger` domain]: https://chromedevtools.github.io/devtools-protocol/v8/Debugger
 [`ERR_INSPECTOR_NOT_AVAILABLE`]: errors.md#err_inspector_not_available
+[`ERR_INSPECTOR_REMOTE_SESSION_REQUIRED`]: errors.md#err_inspector_remote_session_required
 [`inspector.close()`]: #inspectorclose
+[`inspector.waitForDebugger()`]: #inspectorwaitfordebugger
 [`session.connect()`]: #sessionconnect
 [`session.connectToMainThread()`]: #sessionconnecttomainthread
+[`session.disconnect()`]: #sessiondisconnect
 [security warning]: cli.md#warning-binding-inspector-to-a-public-ipport-combination-is-insecure
 [support of breakpoints]: #support-of-breakpoints

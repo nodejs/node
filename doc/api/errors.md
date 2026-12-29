@@ -2091,6 +2091,17 @@ inspector before it was connected.
 An API was called on the main thread that can only be used from
 the worker thread.
 
+<a id="ERR_INSPECTOR_REMOTE_SESSION_REQUIRED"></a>
+
+### `ERR_INSPECTOR_REMOTE_SESSION_REQUIRED`
+
+A method of an inspector protocol domain that has to be used from a remote
+inspector session, such as the `Debugger` domain, was posted on a same-thread
+`inspector.Session` created with `asyncDelivery: true`. Use the domain from a
+remote inspector session, such as one connected with
+`session.connectToMainThread()` in a worker thread, or a client connected over
+WebSocket. See [Asynchronous inspector delivery][].
+
 <a id="ERR_INTERNAL_ASSERTION"></a>
 
 ### `ERR_INTERNAL_ASSERTION`
@@ -4888,6 +4899,7 @@ The public key in the certificate SubjectPublicKeyInfo could not be read.
 An error occurred trying to allocate memory. This should never happen.
 
 [ABORT_ERR]: #abort_err
+[Asynchronous inspector delivery]: inspector.md#asynchronous-delivery
 [DTLS AEAD usage limits]: dtls.md#aead-usage-limits
 [ES Module]: esm.md
 [ICU]: intl.md#internationalization-support
