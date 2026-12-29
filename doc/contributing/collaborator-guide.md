@@ -1138,7 +1138,7 @@ need to be attached anymore, as only important bugfixes will be included.
 [@nodejs/zlib]: https://github.com/orgs/nodejs/teams/zlib
 [Deprecation]: https://en.wikipedia.org/wiki/Deprecation
 [SECURITY.md]: https://github.com/nodejs/node/blob/HEAD/SECURITY.md
-[Stability Index]: ../api/documentation.md#stability-index
+[Stability Index]: ../api/index.md#stability-index
 [TSC]: https://github.com/nodejs/TSC
 [`--pending-deprecation`]: ../api/cli.md#--pending-deprecation
 [`--throw-deprecation`]: ../api/cli.md#--throw-deprecation
