@@ -2005,7 +2005,7 @@ server.on('stream', (stream) => {
 <!-- YAML
 added: v8.4.0
 changes:
-  - version: 68686
+  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68686
     description: Respond to `HEAD` requests with headers only instead of
                  throwing an error.
@@ -2158,7 +2158,7 @@ server.on('stream', (stream) => {
 <!-- YAML
 added: v8.4.0
 changes:
-  - version: 68686
+  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68686
     description: Respond to `HEAD` requests with headers only instead of
                  throwing an error.
