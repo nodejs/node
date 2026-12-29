@@ -106,7 +106,9 @@ function isPrivilegedPort(port) {
 }
 
 // Binding a privileged port without privilege throws EACCES synchronously.
-if (!common.isWindows && process.getuid() !== 0 && isPrivilegedPort(1)) {
+// IBM i does not restrict binding privileged ports to uid 0.
+if (!common.isWindows && !common.isIBMi &&
+    process.getuid() !== 0 && isPrivilegedPort(1)) {
   assert.throws(() => new net.BoundSocket({ host: '127.0.0.1', port: 1 }), {
     code: 'EACCES',
     syscall: 'bind',
