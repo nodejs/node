@@ -99,7 +99,8 @@ class TLSWrap : public AsyncWrap,
     return flags_.resumption_disabled;
   }
   bool BindSessionsToServerName(std::string_view servername);
-  bool PinServerName(std::string_view servername);
+  bool PinServerName(std::string_view servername,
+                     std::string_view alpn_offer);
   inline bool is_server() const { return kind_ == Kind::kServer; }
   inline bool is_client() const { return kind_ == Kind::kClient; }
   inline bool is_awaiting_new_session() const {
@@ -329,6 +330,9 @@ class TLSWrap : public AsyncWrap,
   X509_STORE* verify_store_ = nullptr;
 #endif
   std::string servername_;
+  // ALPN protocols offered by the first ClientHello, in wire format. Only kept
+  // when an ALPN callback is enabled.
+  std::string alpn_offer_;
 
   // BIO buffers hold encrypted data.
   BIO* enc_in_ = nullptr;   // StreamListener fills this for SSL_read().
