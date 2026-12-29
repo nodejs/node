@@ -34,6 +34,7 @@
         withSSL
         withPerfetto
         withTemporal
+        withYAML
         ;
     }
   ),

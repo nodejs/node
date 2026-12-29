@@ -653,6 +653,7 @@ DEP_CATALOG = [
     'purl_base': 'pkg:github/jasnell/igname',
     'scope': 'optional',
     'use_flag': 'node_use_yaml',
+    'shared_flag': 'node_shared_igname',
     'version_fn': lambda root: version_from_c_macros(
       root / 'deps/igname/include/igname/igname.hpp',
       'IGNAME_VERSION_MAJOR', 'IGNAME_VERSION_MINOR', 'IGNAME_VERSION_PATCH'),

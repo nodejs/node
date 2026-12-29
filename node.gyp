@@ -23,6 +23,7 @@
     'node_shared_hdr_histogram%': 'false',
     'node_shared_highway%': 'false',
     'node_shared_http_parser%': 'false',
+    'node_shared_igname%': 'false',
     'node_shared_libuv%': 'false',
     'node_shared_lief%': 'false',
     'node_shared_merve%': 'false',
@@ -966,8 +967,12 @@
           'sources': [
             '<@(node_yaml_sources)',
           ],
-          'dependencies': [
-            'deps/igname/igname.gyp:igname',
+          'conditions': [
+            [ 'node_shared_igname=="false"', {
+              'dependencies': [
+                'deps/igname/igname.gyp:igname',
+              ],
+            }],
           ],
         }],
         [ 'v8_use_perfetto==1', {

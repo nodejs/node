@@ -22,6 +22,7 @@ on:
       - deps/histogram/**
       - deps/icu-small/**
       - deps/icu-tmp/**
+      - deps/igname/**
       - deps/libffi/**
       - deps/llhttp/**
       - deps/merve/**
@@ -82,6 +83,7 @@ on:
       - deps/histogram/**
       - deps/icu-small/**
       - deps/icu-tmp/**
+      - deps/igname/**
       - deps/libffi/**
       - deps/llhttp/**
       - deps/merve/**
