@@ -100,6 +100,8 @@ struct DelayedTask {
   uv_timer_t timer;
   double timeout;
   std::shared_ptr<PerIsolatePlatformData> platform_data;
+  // Position in PerIsolatePlatformData::scheduled_delayed_tasks_.
+  size_t scheduled_index = 0;
 };
 
 enum class PlatformDebugLogLevel {

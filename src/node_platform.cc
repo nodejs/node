@@ -604,13 +604,17 @@ void PerIsolatePlatformData::RunForegroundTask(std::unique_ptr<Task> task) {
 }
 
 void PerIsolatePlatformData::DeleteFromScheduledTasks(DelayedTask* task) {
-  auto it =
-      std::ranges::find_if(scheduled_delayed_tasks_,
-                           [task](const DelayedTaskPointer& delayed) -> bool {
-                             return delayed.get() == task;
-                           });
-  CHECK_NE(it, scheduled_delayed_tasks_.end());
-  scheduled_delayed_tasks_.erase(it);
+  // The last task takes the place of the removed one, so that removing a task
+  // does not depend on how many are scheduled.
+  size_t index = task->scheduled_index;
+  CHECK_LT(index, scheduled_delayed_tasks_.size());
+  DelayedTaskPointer& slot = scheduled_delayed_tasks_[index];
+  CHECK_EQ(slot.get(), task);
+  if (index != scheduled_delayed_tasks_.size() - 1) {
+    slot = std::move(scheduled_delayed_tasks_.back());
+    slot->scheduled_index = index;
+  }
+  scheduled_delayed_tasks_.pop_back();
 }
 
 void PerIsolatePlatformData::RunForegroundTask(uv_timer_t* handle) {
@@ -671,6 +675,7 @@ bool PerIsolatePlatformData::FlushForegroundTasksInternal() {
     uv_unref(reinterpret_cast<uv_handle_t*>(&delayed->timer));
     uv_handle_count_++;
 
+    delayed->scheduled_index = scheduled_delayed_tasks_.size();
     scheduled_delayed_tasks_.emplace_back(
         delayed.release(), [](DelayedTask* delayed) {
           uv_close(reinterpret_cast<uv_handle_t*>(&delayed->timer),
