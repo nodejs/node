@@ -5716,7 +5716,7 @@ An alias for [`buffer.constants.MAX_STRING_LENGTH`][].
 ### `buffer.rapidHash(input[, seed])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `input` {string | Buffer | ArrayBuffer | TypedArray} The data to hash.
@@ -5777,7 +5777,7 @@ a prior call to `URL.createObjectURL()`.
 ### `buffer.sipHash13(input, key)`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `input` {string | Buffer | ArrayBuffer | TypedArray} The data to hash.
@@ -5822,7 +5822,7 @@ console.log(sipHash13('hello', key));
 ### `buffer.sipHash24(input, key)`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `input` {string | Buffer | ArrayBuffer | TypedArray} The data to hash.
