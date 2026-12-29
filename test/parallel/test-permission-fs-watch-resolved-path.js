@@ -10,7 +10,7 @@ if (!common.hasCrypto)
   common.skip('no crypto');
 
 if (common.isIBMi)
-  common.skip('IBMi does not support `fs.watch()`');
+  common.skip('IBM i does not support `fs.watch()`');
 
 const assert = require('assert');
 const fs = require('fs');
