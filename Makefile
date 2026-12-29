@@ -944,6 +944,9 @@ else ifeq ($(ARCHTYPE),riscv64)
 $(apidoc_outputs):
 	@echo "Skipping $@ (not currently supported by $(DESTCPU) machines)"
 else
+# Keep documentation.html as a backward-compatible alias of index.html.
+# Remove this once references to the old documentation.html URL have
+# been migrated, since the documentation is now consolidated in index.html.
 out/doc/.docbuildstamp: $(apidoc_sources) tools/doc/node_modules | out/doc/api
 	@if [ "$(shell $(node_use_openssl_and_icu))" != "true" ]; then \
 		echo "Skipping $@ (no crypto and/or no ICU)"; \
@@ -957,14 +960,9 @@ out/doc/.docbuildstamp: $(apidoc_sources) tools/doc/node_modules | out/doc/api
 			-v $(VERSION) \
 			$(if $(JOBS),-p $(JOBS)) \
 		) && \
-		# Keep documentation.html as a backward-compatible alias of index.html.
-		# Remove this once references to the old documentation.html URL have
-		# been migrated, since the documentation is now consolidated in index.html.
-		cp out/doc/api/index.html out/doc/api/documentation.html \
-	; fi
+		cp out/doc/api/index.html out/doc/api/documentation.html; \
+	fi
 	@touch $@
-
-$(apidoc_outputs): out/doc/.docbuildstamp
 endif
 
 out/doc/apilinks.json: $(wildcard lib/*.js) tools/doc/node_modules | out/doc
