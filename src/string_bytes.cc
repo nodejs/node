@@ -565,17 +565,173 @@ Maybe<size_t> StringBytes::Size(Isolate* isolate,
     }                                                                          \
   } while (0)
 
+namespace {
+
+inline bool IsAsciiShort(const char* buf, size_t len) {
+  size_t i = 0;
+  uint64_t acc = 0;
+  for (; i + 8 <= len; i += 8) {
+    uint64_t v;
+    memcpy(&v, buf + i, 8);
+    acc |= v;
+  }
+  if ((acc & UINT64_C(0x8080808080808080)) != 0) return false;
+  uint8_t tail = 0;
+  for (; i < len; i++) {
+    tail |= static_cast<uint8_t>(buf[i]);
+  }
+  return (tail & 0x80) == 0;
+}
+
+template <bool kFatal>
+MaybeLocal<Value> EncodeUtf8(Isolate* isolate, const char* buf, size_t buflen) {
+  CHECK_BUFLEN_IN_RANGE(buflen);
+  if (!buflen) return String::Empty(isolate);
+  buflen = keep_buflen_in_range(buflen);
+
+  // ASCII fast path. For short inputs, an inline SWAR scan avoids simdutf's
+  // virtual dispatch overhead.
+  if (buflen <= 128) {
+    if (IsAsciiShort(buf, buflen)) {
+      return String::NewFromOneByte(isolate,
+                                    reinterpret_cast<const uint8_t*>(buf),
+                                    v8::NewStringType::kNormal,
+                                    static_cast<int>(buflen));
+    }
+  } else if (!simdutf::validate_ascii_with_errors(buf, buflen).error) {
+    return ExternOneByteString::NewFromCopy(isolate, buf, buflen);
+  }
+
+  // Latin1-fits fast path: one-byte V8 string, half the heap of UTF-16.
+  // Capped at 1 MiB (above that the prescan cost erases the win).
+  constexpr size_t kLatin1Max = 1u << 20;
+  if (buflen >= 256 && buflen <= kLatin1Max) {
+    // Skip the allocation when any byte >= 0xC4 (UTF-8 lead for a
+    // codepoint > U+FF). Inner loop has no early exit so clang/gcc
+    // vectorizes it.
+    constexpr size_t kChunk = 64;
+    bool maybe_latin1 = true;
+    size_t i = 0;
+    for (; i + kChunk <= buflen; i += kChunk) {
+      uint8_t acc = 0;
+      for (size_t j = 0; j < kChunk; j++) {
+        acc |= static_cast<uint8_t>(buf[i + j]) >= 0xC4 ? 1 : 0;
+      }
+      if (acc) {
+        maybe_latin1 = false;
+        break;
+      }
+    }
+    if (maybe_latin1) {
+      for (; i < buflen; i++) {
+        if (static_cast<uint8_t>(buf[i]) >= 0xC4) {
+          maybe_latin1 = false;
+          break;
+        }
+      }
+    }
+    if (maybe_latin1) {
+      MaybeStackBuffer<char, 4096> latin1;
+      latin1.AllocateSufficientStorage(buflen);
+      simdutf::result l1 = simdutf::convert_utf8_to_latin1_with_errors(
+          buf, buflen, latin1.out());
+      if (l1.error == simdutf::error_code::SUCCESS) {
+        return ExternOneByteString::NewFromCopy(
+            isolate, latin1.out(), l1.count);
+      }
+      if constexpr (kFatal) {
+        // Every byte is < 0xC4, so no valid UTF-8 codepoint can exceed U+00FF;
+        // any error here is guaranteed to be invalid UTF-8.
+        node::THROW_ERR_ENCODING_INVALID_ENCODED_DATA(
+            isolate, "The encoded data was not valid for encoding utf-8");
+        return MaybeLocal<Value>();
+      }
+    }
+  }
+
+  if (buflen >= 32) {
+    // Single-pass UTF-16: over-allocate (1 char16_t per byte), then
+    // copy into V8 string (or shrink only when large enough for external
+    // string). Above 1 MiB the exact-size 3-pass below is cheaper.
+    constexpr size_t kSinglePassMax = 1u << 20;
+    if (buflen <= kSinglePassMax) {
+      MaybeStackBuffer<uint16_t, 2048> u16;
+      u16.AllocateSufficientStorage(buflen);
+      simdutf::result r = simdutf::convert_utf8_to_utf16_with_errors(
+          buf, buflen, reinterpret_cast<char16_t*>(u16.out()));
+      if (r.error == simdutf::error_code::SUCCESS) {
+        if (r.count > static_cast<size_t>(v8::String::kMaxLength)) {
+          isolate->ThrowException(ERR_STRING_TOO_LONG(isolate));
+          return MaybeLocal<Value>();
+        }
+        if (r.count < EXTERN_APEX) {
+          return String::NewFromTwoByte(isolate,
+                                        u16.out(),
+                                        v8::NewStringType::kNormal,
+                                        static_cast<int>(r.count));
+        }
+        uint16_t* data = u16.out();
+        u16.Release();
+        uint16_t* shrunk =
+            static_cast<uint16_t*>(realloc(data, r.count * sizeof(uint16_t)));
+        if (shrunk == nullptr) shrunk = data;
+        return ExternTwoByteString::New(isolate, shrunk, r.count);
+      }
+      if constexpr (kFatal) {
+        node::THROW_ERR_ENCODING_INVALID_ENCODED_DATA(
+            isolate, "The encoded data was not valid for encoding utf-8");
+        return MaybeLocal<Value>();
+      }
+    } else if (simdutf::validate_utf8(buf, buflen)) {
+      size_t u16size = simdutf::utf16_length_from_utf8(buf, buflen);
+      if (u16size > static_cast<size_t>(v8::String::kMaxLength)) {
+        isolate->ThrowException(ERR_STRING_TOO_LONG(isolate));
+        return MaybeLocal<Value>();
+      }
+      return EncodeTwoByteString(
+          isolate, u16size, [buf, buflen, u16size](uint16_t* dst) {
+            size_t written = simdutf::convert_valid_utf8_to_utf16(
+                buf, buflen, reinterpret_cast<char16_t*>(dst));
+            CHECK_EQ(written, u16size);
+          });
+    } else if constexpr (kFatal) {
+      node::THROW_ERR_ENCODING_INVALID_ENCODED_DATA(
+          isolate, "The encoded data was not valid for encoding utf-8");
+      return MaybeLocal<Value>();
+    }
+  } else if constexpr (kFatal) {
+    if (simdutf::validate_utf8_with_errors(buf, buflen).error !=
+        simdutf::error_code::SUCCESS) {
+      node::THROW_ERR_ENCODING_INVALID_ENCODED_DATA(
+          isolate, "The encoded data was not valid for encoding utf-8");
+      return MaybeLocal<Value>();
+    }
+  }
+
+  MaybeLocal<String> val =
+      String::NewFromUtf8(isolate, buf, v8::NewStringType::kNormal, buflen);
+  Local<String> str;
+  if (!val.ToLocal(&str)) {
+    isolate->ThrowException(node::ERR_STRING_TOO_LONG(isolate));
+  }
+  return str;
+}
+
+}  // namespace
+
 MaybeLocal<Value> StringBytes::Encode(Isolate* isolate,
                                       const char* buf,
                                       size_t buflen,
                                       enum encoding encoding) {
+  if (encoding == UTF8) {
+    return EncodeUtf8<false>(isolate, buf, buflen);
+  }
+
   CHECK_BUFLEN_IN_RANGE(buflen);
 
   if (!buflen && encoding != BUFFER) {
     return String::Empty(isolate);
   }
-
-  MaybeLocal<String> val;
 
   switch (encoding) {
     case BUFFER:
@@ -599,107 +755,6 @@ MaybeLocal<Value> StringBytes::Encode(Isolate* isolate,
       } else {
         return ExternOneByteString::NewFromCopy(isolate, buf, buflen);
       }
-
-    case UTF8: {
-      buflen = keep_buflen_in_range(buflen);
-
-      // ASCII fast path
-      // TODO(chalker): remove when String::NewFromUtf8 is fast enough itself
-      // This is cheap compared to the benefits though
-      if (!simdutf::validate_ascii_with_errors(buf, buflen).error) {
-        return ExternOneByteString::NewFromCopy(isolate, buf, buflen);
-      }
-
-      // Latin1-fits fast path: one-byte V8 string, half the heap of UTF-16.
-      // Capped at 1 MiB (above that the prescan cost erases the win).
-      constexpr size_t kLatin1Max = 1u << 20;
-      if (buflen >= 256 && buflen <= kLatin1Max) {
-        // Skip the allocation when any byte >= 0xC4 (UTF-8 lead for a
-        // codepoint > U+FF). Inner loop has no early exit so clang
-        // vectorizes it.
-        constexpr size_t kChunk = 64;
-        bool maybe_latin1 = true;
-        size_t i = 0;
-        for (; i + kChunk <= buflen; i += kChunk) {
-          uint8_t acc = 0;
-          for (size_t j = 0; j < kChunk; j++) {
-            acc |= static_cast<uint8_t>(buf[i + j]) >= 0xC4 ? 1 : 0;
-          }
-          if (acc) {
-            maybe_latin1 = false;
-            break;
-          }
-        }
-        if (maybe_latin1) {
-          for (; i < buflen; i++) {
-            if (static_cast<uint8_t>(buf[i]) >= 0xC4) {
-              maybe_latin1 = false;
-              break;
-            }
-          }
-        }
-        if (maybe_latin1) {
-          MaybeStackBuffer<char, 4096> latin1;
-          latin1.AllocateSufficientStorage(buflen);
-          simdutf::result l1 = simdutf::convert_utf8_to_latin1_with_errors(
-              buf, buflen, latin1.out());
-          if (l1.error == simdutf::error_code::SUCCESS) {
-            return ExternOneByteString::NewFromCopy(
-                isolate, latin1.out(), l1.count);
-          }
-        }
-      }
-
-      if (buflen >= 32) {
-        // Single-pass UTF-16: over-allocate (1 char16_t per byte), then
-        // shrink. Above 1 MiB the exact-size 3-pass below is cheaper.
-        constexpr size_t kSinglePassMax = 1u << 20;
-        if (buflen <= kSinglePassMax) {
-          MaybeStackBuffer<uint16_t, 256> u16;
-          u16.AllocateSufficientStorage(buflen);
-          simdutf::result r = simdutf::convert_utf8_to_utf16_with_errors(
-              buf, buflen, reinterpret_cast<char16_t*>(u16.out()));
-          if (r.error == simdutf::error_code::SUCCESS) {
-            if (r.count > static_cast<size_t>(v8::String::kMaxLength)) {
-              isolate->ThrowException(ERR_STRING_TOO_LONG(isolate));
-              return MaybeLocal<Value>();
-            }
-            if (u16.IsAllocated()) {
-              uint16_t* data = u16.out();
-              u16.Release();
-              uint16_t* shrunk = static_cast<uint16_t*>(
-                  realloc(data, r.count * sizeof(uint16_t)));
-              if (shrunk == nullptr) shrunk = data;
-              return ExternTwoByteString::New(isolate, shrunk, r.count);
-            }
-            return String::NewFromTwoByte(isolate,
-                                          u16.out(),
-                                          v8::NewStringType::kNormal,
-                                          static_cast<int>(r.count));
-          }
-        } else if (simdutf::validate_utf8(buf, buflen)) {
-          size_t u16size = simdutf::utf16_length_from_utf8(buf, buflen);
-          if (u16size > static_cast<size_t>(v8::String::kMaxLength)) {
-            isolate->ThrowException(ERR_STRING_TOO_LONG(isolate));
-            return MaybeLocal<Value>();
-          }
-          return EncodeTwoByteString(
-              isolate, u16size, [buf, buflen, u16size](uint16_t* dst) {
-                size_t written = simdutf::convert_valid_utf8_to_utf16(
-                    buf, buflen, reinterpret_cast<char16_t*>(dst));
-                CHECK_EQ(written, u16size);
-              });
-        }
-      }
-
-      val =
-          String::NewFromUtf8(isolate, buf, v8::NewStringType::kNormal, buflen);
-      Local<String> str;
-      if (!val.ToLocal(&str)) {
-        isolate->ThrowException(node::ERR_STRING_TOO_LONG(isolate));
-      }
-      return str;
-    }
 
     case LATIN1:
       buflen = keep_buflen_in_range(buflen);
@@ -764,38 +819,10 @@ MaybeLocal<Value> StringBytes::Encode(Isolate* isolate,
   }
 }
 
-MaybeLocal<Value> StringBytes::EncodeValidUtf8(Isolate* isolate,
+MaybeLocal<Value> StringBytes::EncodeFatalUtf8(Isolate* isolate,
                                                const char* buf,
                                                size_t buflen) {
-  CHECK_BUFLEN_IN_RANGE(buflen);
-  if (!buflen) return String::Empty(isolate);
-  buflen = keep_buflen_in_range(buflen);
-
-  // ASCII fast path
-  if (!simdutf::validate_ascii_with_errors(buf, buflen).error) {
-    return ExternOneByteString::NewFromCopy(isolate, buf, buflen);
-  }
-
-  if (buflen >= 32) {
-    size_t u16size = simdutf::utf16_length_from_utf8(buf, buflen);
-    if (u16size > static_cast<size_t>(v8::String::kMaxLength)) {
-      isolate->ThrowException(ERR_STRING_TOO_LONG(isolate));
-      return MaybeLocal<Value>();
-    }
-    return EncodeTwoByteString(
-        isolate, u16size, [buf, buflen, u16size](uint16_t* dst) {
-          size_t written = simdutf::convert_valid_utf8_to_utf16(
-              buf, buflen, reinterpret_cast<char16_t*>(dst));
-          CHECK_EQ(written, u16size);
-        });
-  }
-
-  Local<String> str;
-  if (!String::NewFromUtf8(isolate, buf, v8::NewStringType::kNormal, buflen)
-           .ToLocal(&str)) {
-    isolate->ThrowException(node::ERR_STRING_TOO_LONG(isolate));
-  }
-  return str;
+  return EncodeUtf8<true>(isolate, buf, buflen);
 }
 
 MaybeLocal<Value> StringBytes::Encode(Isolate* isolate,

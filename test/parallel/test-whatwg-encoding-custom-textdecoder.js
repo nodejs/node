@@ -203,7 +203,63 @@ if (common.hasIntl) {
 
 {
   const buffer = new ArrayBuffer(1);
+  const view = new Uint8Array(buffer);
   new MessageChannel().port1.postMessage(buffer, [buffer]); // buffer is detached
   const decoder = new TextDecoder();
   assert.strictEqual(decoder.decode(buffer), '');
+  assert.strictEqual(decoder.decode(view), '');
+}
+
+// Test TextDecoder with on-heap Uint8Arrays (<= 64 bytes), BOM-only inputs,
+// and streaming BOM preservation after a split multi-byte sequence.
+{
+  const decoder = new TextDecoder();
+  assert.strictEqual(decoder.decode(new Uint8Array(0)), '');
+  assert.strictEqual(decoder.decode(new Uint8Array([0xef, 0xbb, 0xbf])), '');
+  assert.strictEqual(
+    decoder.decode(new Uint8Array([0x68, 0x65, 0x6c, 0x6c, 0x6f])),
+    'hello',
+  );
+  const onHeap64 = new Uint8Array(64);
+  onHeap64.fill(0x61);
+  assert.strictEqual(decoder.decode(onHeap64), 'a'.repeat(64));
+
+  // Streaming: a BOM immediately after a split multi-byte sequence is not at
+  // the start of the stream and must be preserved as U+FEFF.
+  const streamDec = new TextDecoder();
+  assert.strictEqual(
+    streamDec.decode(new Uint8Array([0xe2, 0x82]), { stream: true }),
+    '',
+  );
+  assert.strictEqual(
+    streamDec.decode(new Uint8Array([0xac, 0xef, 0xbb, 0xbf, 0x61])),
+    '€\ufeffa',
+  );
+}
+
+// Test fatal UTF-8 decoding on invalid inputs across short, Latin1-range,
+// and multi-byte stack/heap buffer sizes.
+{
+  const fatalDec = new TextDecoder('utf-8', { fatal: true });
+  const expectedError = {
+    code: 'ERR_ENCODING_INVALID_ENCODED_DATA',
+    name: 'TypeError',
+  };
+
+  // All bytes < 0xC4 (triggers Latin1 prescan) with invalid UTF-8 sequence.
+  const invalidLatin1 = new Uint8Array(512).fill(0x61);
+  invalidLatin1[300] = 0xc2;
+  invalidLatin1[301] = 0x20;
+  assert.throws(() => fatalDec.decode(invalidLatin1), expectedError);
+
+  // Non-Latin1 invalid UTF-8 across short, single-pass stack, and heap sizes.
+  for (const size of [16, 64, 512, 8192]) {
+    const invalidUtf8 = new Uint8Array(size).fill(0x61);
+    invalidUtf8[0] = 0xe2;
+    invalidUtf8[1] = 0x82;
+    invalidUtf8[2] = 0xac;
+    invalidUtf8[size - 2] = 0xed;
+    invalidUtf8[size - 1] = 0xa0;
+    assert.throws(() => fatalDec.decode(invalidUtf8), expectedError);
+  }
 }
