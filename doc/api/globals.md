@@ -622,7 +622,7 @@ See {File}.
 ## Class: `FileReader`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 > Stability: 1.1 - Active development. Enable this API with the
@@ -674,7 +674,7 @@ reader.readAsText(new Blob(['hello']));
 ## Class: `FileReaderSync`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 > Stability: 1.1 - Active development. Enable this API with the
@@ -810,7 +810,7 @@ This variable may appear to be global but is not. See [`module`][].
 <!-- YAML
 added: v21.0.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68555
     description: This API is no longer experimental.
 -->
@@ -824,7 +824,7 @@ Disable this API with the [`--no-global-navigator`][] CLI flag.
 <!-- YAML
 added: v21.0.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68555
     description: This API is no longer experimental.
 -->
@@ -1037,7 +1037,7 @@ The process object. See the [`process` object][] section.
 ## Class: `ProgressEvent`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 > Stability: 1.1 - Active development. Enable this API with the

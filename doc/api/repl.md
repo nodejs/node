@@ -265,7 +265,7 @@ direction from the current position on.
 ### Pasting input
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 When the REPL reads from and writes to a terminal, it enables the terminal's
@@ -693,7 +693,7 @@ npx codemod@latest @nodejs/repl-builtin-modules
 <!-- YAML
 added: v0.1.91
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/66289
     description: The `defineDefaultCommands` option has been added.
   - version:

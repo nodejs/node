@@ -4029,7 +4029,7 @@ The corresponding declaration ordered events are `'test:pass'` and `'test:fail'`
 ### Event: `'test:config'`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 > Stability: 1 - Experimental
@@ -5538,7 +5538,7 @@ test.describe('my suite', (suite) => {
 ### `context.before([fn][, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 * `fn` {Function|AsyncFunction} The hook function. The first argument
@@ -5558,7 +5558,7 @@ like [`before()`][] called inside the suite function.
 ### `context.beforeEach([fn][, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 * `fn` {Function|AsyncFunction} The hook function. The first argument
@@ -5590,7 +5590,7 @@ test.describe('my suite', (suite) => {
 ### `context.after([fn][, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 * `fn` {Function|AsyncFunction} The hook function. The first argument
@@ -5610,7 +5610,7 @@ like [`after()`][] called inside the suite function.
 ### `context.afterEach([fn][, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 * `fn` {Function|AsyncFunction} The hook function. The first argument
@@ -5630,7 +5630,7 @@ like [`afterEach()`][] called inside the suite function.
 ### `context.test([name][, options][, fn])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 * `name` {string} The name of the test, which is displayed when reporting test

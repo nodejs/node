@@ -657,7 +657,7 @@ added:
  - v25.8.0
  - v24.15.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68378
     description: Added the `ctes` limit.
 -->

@@ -8,6 +8,7 @@
 </tr>
 <tr>
 <td>
+<a href="#27.0.0-alpha.0.6.0">27.0.0-alpha.0.6.0</a><br/>
 <a href="#27.0.0-alpha.0.5.0">27.0.0-alpha.0.5.0</a><br/>
 <a href="#27.0.0-alpha.0.4.0">27.0.0-alpha.0.4.0</a><br/>
 <a href="#27.0.0-alpha.0.3.0">27.0.0-alpha.0.3.0</a><br/>
@@ -47,6 +48,88 @@
   * [0.10.x](CHANGELOG_V010.md)
   * [io.js](CHANGELOG_IOJS.md)
   * [Archive](CHANGELOG_ARCHIVE.md)
+
+<a id="27.0.0-alpha.0.6.0"></a>
+
+## 2026-12-30, Version 27.0.0-alpha.0.6.0 (Alpha), @aduh95
+
+### Notable Changes
+
+* \[[`2b9bf689a1`](https://github.com/nodejs/node/commit/2b9bf689a1)] - **(SEMVER-MINOR)** **buffer**: add rapidHash and sipHash variants (James M Snell) [#68538](https://github.com/nodejs/node/pull/68538)
+* \[[`32820282aa`](https://github.com/nodejs/node/commit/32820282aa)] - **(SEMVER-MINOR)** **doc**: mark `URLPattern` stable (James M Snell) [#68555](https://github.com/nodejs/node/pull/68555)
+* \[[`acd8569dad`](https://github.com/nodejs/node/commit/acd8569dad)] - **(SEMVER-MINOR)** **lib**: add File API support (Aviv Keller) [#67277](https://github.com/nodejs/node/pull/67277)
+* \[[`31285252fe`](https://github.com/nodejs/node/commit/31285252fe)] - **(SEMVER-MINOR)** **lib**: graduate global `navigator` to stable (James M Snell) [#68555](https://github.com/nodejs/node/pull/68555)
+* \[[`6f83107d0e`](https://github.com/nodejs/node/commit/6f83107d0e)] - **(SEMVER-MINOR)** **sqlite**: add `SQLITE_LIMIT_CTES` to limits config (René) [#68378](https://github.com/nodejs/node/pull/68378)
+
+### Commits
+
+* \[[`88c697465d`](https://github.com/nodejs/node/commit/88c697465d)] - **assert**: fix loose deepEqual array comparison against null (Yaroslav Chuhai) [#68423](https://github.com/nodejs/node/pull/68423)
+* \[[`6dbedc89cf`](https://github.com/nodejs/node/commit/6dbedc89cf)] - **assert**: avoid excess float array comparisons (Alejandro Huy Trà) [#67357](https://github.com/nodejs/node/pull/67357)
+* \[[`e71e7e7180`](https://github.com/nodejs/node/commit/e71e7e7180)] - **assert,util**: fix partialDeepStrictEqual on sparse arrays (Harshit Singh) [#68526](https://github.com/nodejs/node/pull/68526)
+* \[[`48e5a68a77`](https://github.com/nodejs/node/commit/48e5a68a77)] - **assert,util**: fix two-element Set comparisons (Daeyeon Jeong) [#68443](https://github.com/nodejs/node/pull/68443)
+* \[[`537cd5a857`](https://github.com/nodejs/node/commit/537cd5a857)] - **async\_hooks**: avoid AsyncResource for snapshots without hooks (Robert Nagy) [#68552](https://github.com/nodejs/node/pull/68552)
+* \[[`2b9bf689a1`](https://github.com/nodejs/node/commit/2b9bf689a1)] - **(SEMVER-MINOR)** **buffer**: add rapidHash and sipHash variants (James M Snell) [#68538](https://github.com/nodejs/node/pull/68538)
+* \[[`856c4886b9`](https://github.com/nodejs/node/commit/856c4886b9)] - **build**: enable 64-bit deflate optimizations on x64 (Daniel Lockyer) [#68535](https://github.com/nodejs/node/pull/68535)
+* \[[`d4a4688ce1`](https://github.com/nodejs/node/commit/d4a4688ce1)] - **child\_process**: copy index keys of host objects in advanced IPC (Yohannes Desta) [#67868](https://github.com/nodejs/node/pull/67868)
+* \[[`d712722b9a`](https://github.com/nodejs/node/commit/d712722b9a)] - **cli**: quote and escape config file node options (Bernie Lorente) [#68493](https://github.com/nodejs/node/pull/68493)
+* \[[`84af05cd09`](https://github.com/nodejs/node/commit/84af05cd09)] - **crypto**: limit setAAD plaintextLength to the int32 range (Ilyas Shabi) [#68375](https://github.com/nodejs/node/pull/68375)
+* \[[`24868c10b2`](https://github.com/nodejs/node/commit/24868c10b2)] - **deps**: libuv: cherry-pick 2cadaa40167050baf7c6905ac897e6fb57afb2c6 (Russ Cox) [#68591](https://github.com/nodejs/node/pull/68591)
+* \[[`9539c3e8fc`](https://github.com/nodejs/node/commit/9539c3e8fc)] - **deps**: update nghttp2 to 1.72.0 (Node.js GitHub Bot) [#68626](https://github.com/nodejs/node/pull/68626)
+* \[[`4d3f8d25cb`](https://github.com/nodejs/node/commit/4d3f8d25cb)] - **deps**: update simdjson to 5.6.0 (Node.js GitHub Bot) [#68625](https://github.com/nodejs/node/pull/68625)
+* \[[`b79f3156b4`](https://github.com/nodejs/node/commit/b79f3156b4)] - **deps**: update perfetto to 60.0 (Node.js GitHub Bot) [#68429](https://github.com/nodejs/node/pull/68429)
+* \[[`b1cbb08805`](https://github.com/nodejs/node/commit/b1cbb08805)] - **deps**: backport \<functional> include fix from LIEF (Yuya Inoue) [#68642](https://github.com/nodejs/node/pull/68642)
+* \[[`123925a3a8`](https://github.com/nodejs/node/commit/123925a3a8)] - **dgram**: fix receiveBlockList under Turkish locale (Paolo Insogna) [#68469](https://github.com/nodejs/node/pull/68469)
+* \[[`f0bacb9a83`](https://github.com/nodejs/node/commit/f0bacb9a83)] - **(SEMVER-MINOR)** **doc**: fixup pr metadata in changes (James M Snell) [#68555](https://github.com/nodejs/node/pull/68555)
+* \[[`ed21b54a60`](https://github.com/nodejs/node/commit/ed21b54a60)] - **(SEMVER-MINOR)** **doc**: remove incorrect stability label (James M Snell) [#68555](https://github.com/nodejs/node/pull/68555)
+* \[[`32820282aa`](https://github.com/nodejs/node/commit/32820282aa)] - **(SEMVER-MINOR)** **doc**: mark URLPattern stable (James M Snell) [#68555](https://github.com/nodejs/node/pull/68555)
+* \[[`3cdfba98cd`](https://github.com/nodejs/node/commit/3cdfba98cd)] - **doc**: fix example output in buf.write() (Vansh Arora) [#68547](https://github.com/nodejs/node/pull/68547)
+* \[[`6e146d0c05`](https://github.com/nodejs/node/commit/6e146d0c05)] - **doc**: clarify Agent identity check precedence (Paolo Insogna) [#68351](https://github.com/nodejs/node/pull/68351)
+* \[[`4776448dc1`](https://github.com/nodejs/node/commit/4776448dc1)] - **doc**: document SNI context trust stores (Paolo Insogna) [#68350](https://github.com/nodejs/node/pull/68350)
+* \[[`2c76c51d1c`](https://github.com/nodejs/node/commit/2c76c51d1c)] - **doc**: fix CLI links for FIPS and test tag filtering (Margulan Baizhakyp) [#68484](https://github.com/nodejs/node/pull/68484)
+* \[[`1206b39170`](https://github.com/nodejs/node/commit/1206b39170)] - **doc**: sync collaborator guide with missing view (Brian Muenzenmeyer) [#68487](https://github.com/nodejs/node/pull/68487)
+* \[[`e39760831b`](https://github.com/nodejs/node/commit/e39760831b)] - **events**: keep event in dispatching state across all listeners (Yaroslav Chuhai) [#67765](https://github.com/nodejs/node/pull/67765)
+* \[[`72286fba36`](https://github.com/nodejs/node/commit/72286fba36)] - **http**: avoid mutable push on private arrays (Roberto Bianchi) [#67885](https://github.com/nodejs/node/pull/67885)
+* \[[`614184a53d`](https://github.com/nodejs/node/commit/614184a53d)] - **http2**: avoid destroying sessions on stream-level protocol errors (Yuya Inoue) [#68644](https://github.com/nodejs/node/pull/68644)
+* \[[`d2d33dac5a`](https://github.com/nodejs/node/commit/d2d33dac5a)] - **http2**: avoid mutating user arrays in sentHeaders (Roberto Bianchi) [#68127](https://github.com/nodejs/node/pull/68127)
+* \[[`a4ca2c7688`](https://github.com/nodejs/node/commit/a4ca2c7688)] - **http2**: clear stream timeout on destroy (Simon Siefke) [#68563](https://github.com/nodejs/node/pull/68563)
+* \[[`7329eaa706`](https://github.com/nodejs/node/commit/7329eaa706)] - **inspector**: add base64Encoded to getRequestPostData (bugyaluwang) [#68445](https://github.com/nodejs/node/pull/68445)
+* \[[`bbc55b3448`](https://github.com/nodejs/node/commit/bbc55b3448)] - **inspector**: avoid mutable push in http2 writev (Roberto Bianchi) [#67891](https://github.com/nodejs/node/pull/67891)
+* \[[`acd8569dad`](https://github.com/nodejs/node/commit/acd8569dad)] - **(SEMVER-MINOR)** **lib**: add File API support (Aviv Keller) [#67277](https://github.com/nodejs/node/pull/67277)
+* \[[`31285252fe`](https://github.com/nodejs/node/commit/31285252fe)] - **(SEMVER-MINOR)** **lib**: graduate global navigator to stable (James M Snell) [#68555](https://github.com/nodejs/node/pull/68555)
+* \[[`e9cee9459a`](https://github.com/nodejs/node/commit/e9cee9459a)] - **meta**: make PR stale detection more resilient (Ethan Arrowood) [#68559](https://github.com/nodejs/node/pull/68559)
+* \[[`c670796208`](https://github.com/nodejs/node/commit/c670796208)] - **module**: preserve lazy package.json getters and avoid redundant URL work (Gürgün Dayıoğlu) [#68403](https://github.com/nodejs/node/pull/68403)
+* \[[`54ce4df97b`](https://github.com/nodejs/node/commit/54ce4df97b)] - **net**: ask the PSK callback once, after address validation (James M Snell) [#68344](https://github.com/nodejs/node/pull/68344)
+* \[[`83e64cc54e`](https://github.com/nodejs/node/commit/83e64cc54e)] - **net**: let DTLS 1.3 pre-shared keys name their hash (James M Snell) [#68344](https://github.com/nodejs/node/pull/68344)
+* \[[`447fd72849`](https://github.com/nodejs/node/commit/447fd72849)] - **permission**: match UNC paths on Windows (RogerS) [#68112](https://github.com/nodejs/node/pull/68112)
+* \[[`5132b426ce`](https://github.com/nodejs/node/commit/5132b426ce)] - **repl**: support suppressing default commands (Aviv Keller) [#66289](https://github.com/nodejs/node/pull/66289)
+* \[[`6f83107d0e`](https://github.com/nodejs/node/commit/6f83107d0e)] - **(SEMVER-MINOR)** **sqlite**: add SQLITE\_LIMIT\_CTES to limits config (René) [#68378](https://github.com/nodejs/node/pull/68378)
+* \[[`07a4cf9a8e`](https://github.com/nodejs/node/commit/07a4cf9a8e)] - **src**: remove delayed platform tasks in constant time (Robert Nagy) [#68620](https://github.com/nodejs/node/pull/68620)
+* \[[`67c460e279`](https://github.com/nodejs/node/commit/67c460e279)] - **src**: fix Perfetto reader teardown before final read (Chengzhong Wu) [#68488](https://github.com/nodejs/node/pull/68488)
+* \[[`a2700471c5`](https://github.com/nodejs/node/commit/a2700471c5)] - **stream**: clarify why eos avoids AsyncResource.bind (YT) [#68418](https://github.com/nodejs/node/pull/68418)
+* \[[`7a4524ba3a`](https://github.com/nodejs/node/commit/7a4524ba3a)] - **stream**: handle null signal in addAbortSignal (lightning4747) [#68525](https://github.com/nodejs/node/pull/68525)
+* \[[`08ec81b05e`](https://github.com/nodejs/node/commit/08ec81b05e)] - **stream**: avoid mutable push in consumers and operators (Roberto Bianchi) [#67884](https://github.com/nodejs/node/pull/67884)
+* \[[`166e1915e6`](https://github.com/nodejs/node/commit/166e1915e6)] - **test**: update WPT for urlpattern to f60adfc8b4 (Node.js GitHub Bot) [#68622](https://github.com/nodejs/node/pull/68622)
+* \[[`acd0e4332e`](https://github.com/nodejs/node/commit/acd0e4332e)] - **test**: fix typos in comment (Rich Trott) [#68543](https://github.com/nodejs/node/pull/68543)
+* \[[`e7e2003361`](https://github.com/nodejs/node/commit/e7e2003361)] - **test**: fix generate\_sbom tooltest failure (René) [#68531](https://github.com/nodejs/node/pull/68531)
+* \[[`3d1d2b6ac1`](https://github.com/nodejs/node/commit/3d1d2b6ac1)] - **test**: update tick processor's function label (Tamir Duberstein) [#68534](https://github.com/nodejs/node/pull/68534)
+* \[[`3f1a888dcd`](https://github.com/nodejs/node/commit/3f1a888dcd)] - **test**: deflake test-dns-resolver-max-timeout (Yagiz Nizipli) [#68532](https://github.com/nodejs/node/pull/68532)
+* \[[`b411717770`](https://github.com/nodejs/node/commit/b411717770)] - **test**: deflake https agent options test (Matteo Collina) [#68530](https://github.com/nodejs/node/pull/68530)
+* \[[`b1e6dad85e`](https://github.com/nodejs/node/commit/b1e6dad85e)] - **test**: deflake test-dns-channel-timeout (Yagiz Nizipli) [#68529](https://github.com/nodejs/node/pull/68529)
+* \[[`ce7f634b89`](https://github.com/nodejs/node/commit/ce7f634b89)] - **(SEMVER-MINOR)** **test**: fix deadlock in pseudo-tty for large inputs (Max Fisher) [#68295](https://github.com/nodejs/node/pull/68295)
+* \[[`7b47ba7387`](https://github.com/nodejs/node/commit/7b47ba7387)] - **test\_runner**: add hooks and test() to SuiteContext (Matteo Collina) [#68510](https://github.com/nodejs/node/pull/68510)
+* \[[`8ade9555d3`](https://github.com/nodejs/node/commit/8ade9555d3)] - **test\_runner**: parse coverage source maps only once (Roberto Bianchi) [#68282](https://github.com/nodejs/node/pull/68282)
+* \[[`05dd827136`](https://github.com/nodejs/node/commit/05dd827136)] - **test\_runner**: add test:config event (Chemi Atlow) [#68588](https://github.com/nodejs/node/pull/68588)
+* \[[`67ed4190ef`](https://github.com/nodejs/node/commit/67ed4190ef)] - **test\_runner**: fix restore of symbol-keyed method mocks (ZO) [#68508](https://github.com/nodejs/node/pull/68508)
+* \[[`ef07c4c9ec`](https://github.com/nodejs/node/commit/ef07c4c9ec)] - **tls**: avoid mutable push in checkServerIdentity (Roberto Bianchi) [#67899](https://github.com/nodejs/node/pull/67899)
+* \[[`49ced08c58`](https://github.com/nodejs/node/commit/49ced08c58)] - **tools**: bump minimatch from 11.0.9 to 11.0.22 in /tools/eslint (dependabot\[bot]) [#68536](https://github.com/nodejs/node/pull/68536)
+* \[[`2152ee5d4f`](https://github.com/nodejs/node/commit/2152ee5d4f)] - **tools**: copyedit `update-undici.sh` (Antoine du Hamel) [#68616](https://github.com/nodejs/node/pull/68616)
+* \[[`67c834e54a`](https://github.com/nodejs/node/commit/67c834e54a)] - **tools**: validate Perfetto tools shasum before downloading (Antoine du Hamel) [#68618](https://github.com/nodejs/node/pull/68618)
+* \[[`3d2af0f5c3`](https://github.com/nodejs/node/commit/3d2af0f5c3)] - **tools**: cross-compile Perfetto tools for Jenkins CI (Antoine du Hamel) [#65794](https://github.com/nodejs/node/pull/65794)
+* \[[`9bca9bcc6b`](https://github.com/nodejs/node/commit/9bca9bcc6b)] - **tools**: copyedit `dep_updaters` scripts (Antoine du Hamel) [#68463](https://github.com/nodejs/node/pull/68463)
+* \[[`8b697a7508`](https://github.com/nodejs/node/commit/8b697a7508)] - **tools**: remove unused install-clang action (Yuya Inoue) [#68504](https://github.com/nodejs/node/pull/68504)
+* \[[`b922f87dcc`](https://github.com/nodejs/node/commit/b922f87dcc)] - **vfs**: prevent RealFSProvider sandbox escape via symlinks (Philipp Dunkel) [#67971](https://github.com/nodejs/node/pull/67971)
+* \[[`8757dd2b71`](https://github.com/nodejs/node/commit/8757dd2b71)] - **win,build**: fix for Perfetto 60.0 (StefanStojanovic) [#68429](https://github.com/nodejs/node/pull/68429)
+* \[[`397ad46707`](https://github.com/nodejs/node/commit/397ad46707)] - **zlib**: speed up sync calls with maxOutputLength (Robert Nagy) [#68550](https://github.com/nodejs/node/pull/68550)
 
 <a id="27.0.0-alpha.0.5.0"></a>
 

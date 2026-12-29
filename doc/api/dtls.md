@@ -192,7 +192,7 @@ console.log('DTLS server listening on', endpoint.address);
 <!-- YAML
 added: v26.9.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68344
     description: A pre-shared key may name the hash it is bound to under
                  DTLS 1.3.
@@ -291,7 +291,7 @@ session.onmessage = (data) => {
 <!-- YAML
 added: v26.10.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68344
     description: A pre-shared key may name the hash it is bound to under
                  DTLS 1.3.
