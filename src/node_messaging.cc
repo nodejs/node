@@ -812,8 +812,7 @@ MaybeLocal<Value> MessagePort::ReceiveMessage(
   Debug(this, "MessagePort has message");
 
   bool wants_message =
-      receiving_messages_ ||
-      mode == MessageProcessingMode::kForceReadMessages;
+      receiving_messages_ || mode == MessageProcessingMode::kForceReadMessages;
   // We have nothing to do if:
   // - There are no pending messages
   // - We are not intending to receive messages, and the message we would
