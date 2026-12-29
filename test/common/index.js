@@ -319,7 +319,7 @@ function platformTimeout(ms) {
   if (isDebug)
     ms = multipliers.two * ms;
 
-  if (exports.isAIX || exports.isIBMi)
+  if (process.platform === 'aix' || process.platform === 'os400')
     return multipliers.two * ms; // Default localhost speed is slower on AIX
 
   if (isPi())
