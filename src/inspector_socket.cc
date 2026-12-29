@@ -526,6 +526,10 @@ class HttpHandler : public ProtocolHandler {
   }
 
   void CancelHandshake() override {
+    // The completion callback of this write deletes *this, so it must be
+    // scheduled at most once.
+    if (cancelled_) return;
+    cancelled_ = true;
     const char HANDSHAKE_FAILED_RESPONSE[] =
         "HTTP/1.0 400 Bad Request\r\n"
         "Content-Type: text/html; charset=UTF-8\r\n\r\n"
@@ -541,6 +545,10 @@ class HttpHandler : public ProtocolHandler {
   }
 
   void OnData(std::vector<char>* data) override {
+    if (cancelled_) {
+      data->clear();
+      return;
+    }
     llhttp_errno_t err;
     err = llhttp_execute(&parser_, data->data(), data->size());
 
@@ -551,6 +559,7 @@ class HttpHandler : public ProtocolHandler {
     data->clear();
     if (err != HPE_OK) {
       CancelHandshake();
+      return;
     }
     // Event handling may delete *this
     std::vector<HttpEvent> events;
@@ -561,6 +570,7 @@ class HttpHandler : public ProtocolHandler {
         return;
       } else if (!event.upgrade) {
         delegate()->OnHttpGet(event.host, event.path);
+        if (cancelled_) return;
       } else if (event.ws_key.empty()) {
         CancelHandshake();
         return;
@@ -650,6 +660,7 @@ class HttpHandler : public ProtocolHandler {
   }
 
   bool parsing_value_;
+  bool cancelled_ = false;
   llhttp_t parser_;
   llhttp_settings_t parser_settings;
   std::vector<HttpEvent> events_;
