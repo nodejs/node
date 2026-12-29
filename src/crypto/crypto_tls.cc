@@ -136,6 +136,16 @@ ClientHelloResult EarlyClientHelloCallback(const ClientHelloContext& hello) {
     return ClientHelloResult::kFail;
   }
 
+  // RFC 6066 requires an ASCII host name; internationalized names are sent
+  // as A-labels. Other bytes have no single agreed interpretation.
+  for (unsigned char c : *servername) {
+    if (c > 0x7f) {
+      Debug(w, "ClientHello asked for a non-ASCII server name");
+      hello.set_alert(SSL_AD_ILLEGAL_PARAMETER);
+      return ClientHelloResult::kFail;
+    }
+  }
+
   if (!w->PinServerName(*servername)) {
     hello.set_alert(SSL_AD_ILLEGAL_PARAMETER);
     return ClientHelloResult::kFail;

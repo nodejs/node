@@ -186,12 +186,24 @@ key exchange on the client.
 
 <!-- type=misc -->
 
+<!-- YAML
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    description: Servers reject SNI host names with non-ASCII characters.
+-->
+
 ALPN (Application-Layer Protocol Negotiation Extension) and
 SNI (Server Name Indication) are TLS handshake extensions:
 
 * ALPN: Allows the use of one TLS server for multiple protocols (HTTP, HTTP/2)
 * SNI: Allows the use of one TLS server for multiple hostnames with different
   certificates.
+
+The SNI host name must be ASCII, so internationalized domain names have to be
+sent in their ASCII (A-label) form. Every TLS server rejects a connection whose
+SNI host name contains non-ASCII characters, whether or not
+[`server.addContext()`][] or an `SNICallback` is used.
 
 ### Pre-shared keys
 
