@@ -60,7 +60,7 @@ cp.exec('where bash', common.mustCall((error, stdout) => {
   }
   const lines = stdout.trim().split(/[\r\n]+/g);
 
-  cp.exec('wsl.exe -l -q', (err, out) => {
+  cp.exec('wsl.exe -l -q', common.mustCall((err, out) => {
     const hasWSLDistro = !err && out.trim().length > 0;
 
     for (let i = 0; i < lines.length; ++i) {
@@ -77,5 +77,5 @@ cp.exec('where bash', common.mustCall((error, stdout) => {
       // Skip symlink tests for WSL bash always
       if (!isWSLBash) testCopy(`bash_${i}.exe`, bashPath);
     }
-  });
+  }));
 }));
