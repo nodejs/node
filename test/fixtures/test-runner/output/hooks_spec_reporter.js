@@ -9,3 +9,16 @@ const child = spawn(process.execPath,
 
 child.stdout.pipe(process.stdout);
 child.stderr.pipe(process.stderr);
+
+child.on('error', (err) => {
+  throw err;
+});
+
+child.on('exit', (code, signal) => {
+  if (signal) {
+    process.kill(process.pid, signal);
+    return;
+  }
+
+  process.exitCode = code ?? 1;
+});
