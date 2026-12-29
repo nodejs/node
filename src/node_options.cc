@@ -2565,6 +2565,29 @@ void ParseNodeOptionsEnvVarBinding(const FunctionCallbackInfo<Value>& args) {
   }
 }
 
+// Returns the index of the first argument in an argv-like array (whose first
+// entry is the program name) that is not a Node.js command line option.
+void GetNodeOptionsEndBinding(const FunctionCallbackInfo<Value>& args) {
+  Isolate* isolate = args.GetIsolate();
+  Local<Context> context = isolate->GetCurrentContext();
+  CHECK(args[0]->IsArray());
+  Local<v8::Array> array = args[0].As<v8::Array>();
+
+  StringVector argv;
+  argv.reserve(array->Length());
+  for (uint32_t i = 0; i < array->Length(); i++) {
+    Local<Value> value;
+    if (!array->Get(context, i).ToLocal(&value)) return;
+    Utf8Value arg(isolate, value);
+    argv.emplace_back(*arg, arg.length());
+  }
+  if (argv.empty()) {
+    args.GetReturnValue().Set(0);
+    return;
+  }
+  args.GetReturnValue().Set(static_cast<uint32_t>(GetNodeOptionsEnd(argv)));
+}
+
 void Initialize(Local<Object> target,
                 Local<Value> unused,
                 Local<Context> context,
@@ -2587,6 +2610,8 @@ void Initialize(Local<Object> target,
                         GetNamespaceOptionsInputType);
   SetMethodNoSideEffect(
       context, target, "parseNodeOptionsEnvVar", ParseNodeOptionsEnvVarBinding);
+  SetMethodNoSideEffect(
+      context, target, "getNodeOptionsEnd", GetNodeOptionsEndBinding);
   Local<Object> env_settings = Object::New(isolate);
   NODE_DEFINE_CONSTANT(env_settings, kAllowedInEnvvar);
   NODE_DEFINE_CONSTANT(env_settings, kDisallowedInEnvvar);
@@ -2616,6 +2641,7 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(GetEnvOptionsInputType);
   registry->Register(GetNamespaceOptionsInputType);
   registry->Register(ParseNodeOptionsEnvVarBinding);
+  registry->Register(GetNodeOptionsEndBinding);
 }
 }  // namespace options_parser
 
