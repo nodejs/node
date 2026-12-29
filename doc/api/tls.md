@@ -189,7 +189,7 @@ key exchange on the client.
 <!-- YAML
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68693
     description: Servers reject SNI host names with non-ASCII characters.
 -->
 
