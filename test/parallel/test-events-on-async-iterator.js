@@ -401,6 +401,69 @@ async function abortListenerRemovedAfterComplete() {
   }
 }
 
+async function watermarkDataContract() {
+  const kWatermarkData = Symbol.for('nodejs.watermarkData');
+  const ee = new EventEmitter();
+  let pausedCount = 0;
+  let resumedCount = 0;
+  ee.pause = () => { pausedCount++; };
+  ee.resume = () => { resumedCount++; };
+
+  const it1 = on(ee, 'foo', { highWaterMark: 2, lowWaterMark: 1 });
+  const it2 = on(ee, 'foo', { highWaterMark: 4, lowWaterMark: 2 });
+  const wd1 = it1[kWatermarkData];
+  const wd2 = it2[kWatermarkData];
+
+  const proto = Object.getPrototypeOf(wd1);
+  assert.strictEqual(proto, Object.getPrototypeOf(wd2));
+  assert.deepStrictEqual(Reflect.ownKeys(wd1), []);
+  for (const key of ['size', 'low', 'high', 'isPaused']) {
+    const desc = Object.getOwnPropertyDescriptor(proto, key);
+    assert.strictEqual(typeof desc.get, 'function');
+    assert.strictEqual(desc.set, undefined);
+  }
+
+  assert.strictEqual(wd1.low, 1);
+  assert.strictEqual(wd1.high, 2);
+  assert.strictEqual(wd1.size, 0);
+  assert.strictEqual(wd1.isPaused, false);
+  assert.strictEqual(wd2.low, 2);
+  assert.strictEqual(wd2.high, 4);
+  assert.strictEqual(wd2.size, 0);
+  assert.strictEqual(wd2.isPaused, false);
+
+  ee.emit('foo', 1);
+  ee.emit('foo', 2);
+  assert.strictEqual(wd1.size, 2);
+  assert.strictEqual(wd1.isPaused, false);
+
+  ee.emit('foo', 3);
+  assert.strictEqual(wd1.size, 3);
+  assert.strictEqual(wd1.isPaused, true);
+  assert.strictEqual(pausedCount, 1);
+  assert.strictEqual(wd2.size, 3);
+  assert.strictEqual(wd2.isPaused, false);
+
+  await it1.next();
+  assert.strictEqual(wd1.size, 2);
+  assert.strictEqual(wd1.isPaused, true);
+  assert.strictEqual(resumedCount, 0);
+
+  await it1.next();
+  assert.strictEqual(wd1.size, 1);
+  assert.strictEqual(wd1.isPaused, true);
+  assert.strictEqual(resumedCount, 0);
+
+  await it1.next();
+  assert.strictEqual(wd1.size, 0);
+  assert.strictEqual(wd1.isPaused, false);
+  assert.strictEqual(resumedCount, 1);
+  assert.strictEqual(wd2.size, 3);
+
+  await it1.return();
+  await it2.return();
+}
+
 async function run() {
   const funcs = [
     basic,
@@ -421,6 +484,7 @@ async function run() {
     eventTargetAbortableOnAfter2,
     abortableOnAfterDone,
     abortListenerRemovedAfterComplete,
+    watermarkDataContract,
   ];
 
   for (const fn of funcs) {
