@@ -25,7 +25,9 @@ if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { ca
 const { tag_name, assets } = await res.json();
 const { browser_download_url, digest } = assets.find(({ name }) => name.endsWith('.tar.gz'));
 assert.match(digest, /^sha256:/);
-console.log(tag_name.replace(/^v/, ''));
+const version = tag_name.replace(/^v/, '');
+assert.match(version, /^\d+\.\d+\.\d+$/, 'Unexpected libffi version');
+console.log(version);
 console.log(browser_download_url);
 console.log(digest.slice('sha256:'.length));
 EOF
@@ -60,16 +62,27 @@ log_and_verify_sha256sum "libffi" "$LIBFFI_TARBALL" "$TARBALL_SHA256  $LIBFFI_TA
 tar -C "$WORKSPACE" -xzf "$LIBFFI_TARBALL" --wildcards --no-wildcards-match-slash --exclude='*/testsuite/*' --exclude='*/doc/*'
 LIBFFI_STAGING=$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -type d -print -quit)
 
-NEW_VERSION_NUMBER=$(NEW_VERSION="$NEW_VERSION" "$NODE" <<'EOF'
-const [major, minor, patch] = process.env.NEW_VERSION.split('.');
-console.log(String(Number(major)) + String(Number(minor)).padStart(2, '0') + String(Number(patch)).padStart(2, '0'));
-EOF
-)
-
 echo "Generating new generate-headers.py"
-sed -e "s/^LIBFFI_VERSION = '.*'/LIBFFI_VERSION = '$NEW_VERSION'/" \
-    -e "s/^LIBFFI_VERSION_NUMBER = '.*'/LIBFFI_VERSION_NUMBER = '$NEW_VERSION_NUMBER'/" \
-    "$DEPS_DIR/libffi/generate-headers.py" > "$LIBFFI_STAGING/generate-headers.py"
+NEW_VERSION="$NEW_VERSION" "$NODE" - "$DEPS_DIR/libffi/generate-headers.py" "$LIBFFI_STAGING/generate-headers.py" <<'EOF'
+const fs = require('node:fs');
+const [input, output] = process.argv.slice(2);
+const version = process.env.NEW_VERSION;
+const [major, minor, patch] = version.split('.');
+const versionNumber = String(Number(major)) + String(Number(minor)).padStart(2, '0') + String(Number(patch)).padStart(2, '0');
+const versionPattern = /^LIBFFI_VERSION = '.*'/m;
+const versionNumberPattern = /^LIBFFI_VERSION_NUMBER = '.*'/m;
+let content = fs.readFileSync(input, 'utf8');
+if (!versionPattern.test(content)) {
+  throw new Error('LIBFFI_VERSION not found in generate-headers.py');
+}
+if (!versionNumberPattern.test(content)) {
+  throw new Error('LIBFFI_VERSION_NUMBER not found in generate-headers.py');
+}
+content = content
+  .replace(versionPattern, () => `LIBFFI_VERSION = '${version}'`)
+  .replace(versionNumberPattern, () => `LIBFFI_VERSION_NUMBER = '${versionNumber}'`);
+fs.writeFileSync(output, content);
+EOF
 
 echo "Copying existing Node.js-specific files"
 cp "$DEPS_DIR/libffi/libffi.gyp" "$LIBFFI_STAGING"
