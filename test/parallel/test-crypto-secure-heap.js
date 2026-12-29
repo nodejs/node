@@ -19,7 +19,6 @@ if (common.hasV8Sandbox) {
 
 const {
   isBoringSSL,
-  hasFIPS,
 } = require('../common/crypto');
 
 if (isBoringSSL) {
@@ -32,6 +31,7 @@ const fixtures = require('../common/fixtures');
 const {
   secureHeapUsed,
   createDiffieHellman,
+  getDiffieHellman,
 } = require('crypto');
 
 if (process.argv[2] === 'child') {
@@ -45,8 +45,8 @@ if (process.argv[2] === 'child') {
   assert.strictEqual(a.used, 0);
 
   {
-    const size = hasFIPS(3) ? 2048 : 1024;
-    const dh1 = createDiffieHellman(size);
+    const group = getDiffieHellman('modp14');
+    const dh1 = createDiffieHellman(group.getPrime(), group.getGenerator());
     const p1 = dh1.getPrime('buffer');
     const dh2 = createDiffieHellman(p1, 'buffer');
     const key1 = dh1.generateKeys();

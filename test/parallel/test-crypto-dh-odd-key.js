@@ -29,22 +29,24 @@ const assert = require('assert');
 const crypto = require('crypto');
 const { hasFIPS, isBoringSSL } = require('../common/crypto');
 
-function test() {
+function test(group) {
   const odd = Buffer.alloc(39, 'A');
 
   const size = hasFIPS(3) ? 2048 : (isBoringSSL ? 32 : 1024);
-  const c = crypto.createDiffieHellman(size);
+  const c = group === undefined ?
+    crypto.createDiffieHellman(size) :
+    crypto.createDiffieHellman(group.getPrime(), group.getGenerator());
   c.setPrivateKey(odd);
   c.generateKeys();
 }
 
 if (hasFIPS(3)) {
-  test();
+  test(crypto.getDiffieHellman('modp14'));
   assert.throws(() => crypto.createDiffieHellman(1024), {
     code: 'ERR_INVALID_ARG_VALUE',
   });
 } else if (crypto.getFips() !== 1) {
-  test();
+  test(isBoringSSL ? undefined : crypto.getDiffieHellman('modp14'));
 } else {
   assert.throws(test, /key size too small/);
 }
