@@ -1632,12 +1632,16 @@ void Http2StreamListener::OnStreamRead(ssize_t nread, const uv_buf_t& buf) {
   }
 
   Local<ArrayBuffer> ab;
-  if (session->stream_buf_ab_.IsEmpty()) {
-    ab = ArrayBuffer::New(env->isolate(),
-                          std::move(session->stream_buf_allocation_));
-    session->stream_buf_ab_.Reset(env->isolate(), ab);
-  } else {
+  if (!session->stream_buf_ab_.IsEmpty()) {
     ab = PersistentToLocal::Strong(session->stream_buf_ab_);
+  }
+  // Keep a reference to the backing store in stream_buf_allocation_ until
+  // ConsumeHTTP2Data() is done, because JavaScript may detach the ArrayBuffer
+  // while nghttp2 is still reading from it. If that happens, wrap the same
+  // backing store in a new ArrayBuffer for the remaining chunks.
+  if (ab.IsEmpty() || ab->WasDetached()) {
+    ab = ArrayBuffer::New(env->isolate(), session->stream_buf_allocation_);
+    session->stream_buf_ab_.Reset(env->isolate(), ab);
   }
 
   // There is a single large array buffer for the entire data read from the
