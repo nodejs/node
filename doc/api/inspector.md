@@ -388,8 +388,9 @@ to the run-time events.
 On a same-thread session, setting `reportProgress` to `true` when sending a
 `HeapProfiler.takeHeapSnapshot` or `HeapProfiler.stopTrackingHeapObjects`
 command to V8 requires `asyncDelivery: true`. Without it, the progress
-notifications call into JavaScript while V8 is taking the snapshot. See
-[Asynchronous delivery][].
+notifications would call into JavaScript while V8 is taking the snapshot, so
+`session.post()` throws [`ERR_INSPECTOR_ASYNC_DELIVERY_REQUIRED`][] instead.
+See [Asynchronous delivery][].
 
 #### Example usage
 
@@ -911,6 +912,7 @@ connection.
 [`'Debugger.paused'`]: https://chromedevtools.github.io/devtools-protocol/v8/Debugger#event-paused
 [`--process-timeout`]: cli.md#--process-timeoutduration
 [`Debugger` domain]: https://chromedevtools.github.io/devtools-protocol/v8/Debugger
+[`ERR_INSPECTOR_ASYNC_DELIVERY_REQUIRED`]: errors.md#err_inspector_async_delivery_required
 [`ERR_INSPECTOR_NOT_AVAILABLE`]: errors.md#err_inspector_not_available
 [`ERR_INSPECTOR_REMOTE_SESSION_REQUIRED`]: errors.md#err_inspector_remote_session_required
 [`inspector.close()`]: #inspectorclose

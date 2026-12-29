@@ -2052,6 +2052,16 @@ before activating it on a different address.
 While using the `node:inspector` module, an attempt was made to connect when the
 inspector was already connected.
 
+<a id="ERR_INSPECTOR_ASYNC_DELIVERY_REQUIRED"></a>
+
+### `ERR_INSPECTOR_ASYNC_DELIVERY_REQUIRED`
+
+An operation that would re-enter the inspector back-end was attempted on a
+same-thread `inspector.Session` without `asyncDelivery: true`, such as posting
+`HeapProfiler.takeHeapSnapshot` with `reportProgress: true`. Create the session
+with `asyncDelivery: true`, or use a remote inspector session. See
+[Asynchronous inspector delivery][].
+
 <a id="ERR_INSPECTOR_CLOSED"></a>
 
 ### `ERR_INSPECTOR_CLOSED`
