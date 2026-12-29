@@ -70,7 +70,14 @@
             ['OS!="ios"', {
               'conditions': [
                 ['OS!="win" and clang==0', {
-                  'cflags': [ '-march=armv8-a+aes+crc' ],
+                  'conditions': [
+                    # 32-bit Arm GCC has no "+aes" extension for armv8-a.
+                    ['target_arch=="arm"', {
+                      'cflags': [ '-march=armv8-a+crc' ],
+                    }, {
+                      'cflags': [ '-march=armv8-a+aes+crc' ],
+                    }],
+                  ],
                 }],
                 ['OS=="android"', {
                   'defines': [ 'ARMV8_OS_ANDROID' ],
