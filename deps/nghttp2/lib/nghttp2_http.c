@@ -31,7 +31,6 @@
 #include "nghttp2_hd.h"
 #include "nghttp2_helper.h"
 #include "nghttp2_extpri.h"
-#include "sfparse.h"
 
 /*
  * memieq returns nonzero if the data pointed by |a| of length |n|
@@ -100,7 +99,8 @@ static int check_pseudo_header(nghttp2_stream *stream, const nghttp2_hd_nv *nv,
 static int expect_response_body(nghttp2_stream *stream) {
   return (stream->http_flags & NGHTTP2_HTTP_FLAG_METH_HEAD) == 0 &&
          stream->status_code / 100 != 1 && stream->status_code != 304 &&
-         stream->status_code != 204;
+         ((stream->http_flags & NGHTTP2_HTTP_FLAG_METH_CONNECT) ||
+          stream->status_code != 204);
 }
 
 /* For "http" or "https" URIs, OPTIONS request may have "*" in :path
@@ -185,19 +185,74 @@ static int check_header_value(const nghttp2_stream *stream,
   return nghttp2_check_header_value_rfc9113(value->base, value->len);
 }
 
+static int check_field_value(const nghttp2_stream *stream,
+                             nghttp2_rcbuf *value) {
+  if (value->flags & NGHTTP2_HPACK_VALUE_FLAG_VALIDATED) {
+    return (value->flags & NGHTTP2_HPACK_VALUE_FLAG_OK) != 0;
+  }
+
+  if (check_header_value(stream, value)) {
+    if (!nghttp2_rcbuf_is_static(value)) {
+      value->flags |=
+        NGHTTP2_HPACK_VALUE_FLAG_VALIDATED | NGHTTP2_HPACK_VALUE_FLAG_OK;
+    }
+
+    return 1;
+  }
+
+  if (!nghttp2_rcbuf_is_static(value)) {
+    value->flags |= NGHTTP2_HPACK_VALUE_FLAG_VALIDATED;
+  }
+
+  return 0;
+}
+
+#define check_specific_value_def(NAME, VALIDATOR)                              \
+  static int check_##NAME##_value(nghttp2_rcbuf *value) {                      \
+    if (value->flags & NGHTTP2_HPACK_VALUE_FLAG_SPECIFIC_VALIDATED) {          \
+      return (value->flags & NGHTTP2_HPACK_VALUE_FLAG_SPECIFIC_OK) != 0;       \
+    }                                                                          \
+                                                                               \
+    if (VALIDATOR(value->base, value->len)) {                                  \
+      if (!nghttp2_rcbuf_is_static(value)) {                                   \
+        value->flags |= NGHTTP2_HPACK_VALUE_FLAG_SPECIFIC_VALIDATED |          \
+                        NGHTTP2_HPACK_VALUE_FLAG_SPECIFIC_OK;                  \
+      }                                                                        \
+                                                                               \
+      return 1;                                                                \
+    }                                                                          \
+                                                                               \
+    if (!nghttp2_rcbuf_is_static(value)) {                                     \
+      value->flags |= NGHTTP2_HPACK_VALUE_FLAG_SPECIFIC_VALIDATED;             \
+    }                                                                          \
+                                                                               \
+    return 0;                                                                  \
+  }
+
+check_specific_value_def(authority, check_authority)
+check_specific_value_def(method, nghttp2_check_method)
+check_specific_value_def(path, nghttp2_check_path)
+check_specific_value_def(scheme, check_scheme)
+
+/* NGHTTP2_HTTP_MAX_PRIORITY_VALUELEN is the maximum length of
+   priority header field value that is parsed.  A longer value is
+   treated as a value that cannot be parsed.  This is the same limit
+   we impose against PRIORITY_UPDATE frame. */
+#define NGHTTP2_HTTP_MAX_PRIORITY_VALUELEN 28
+
 static int http_request_on_header(nghttp2_stream *stream, nghttp2_hd_nv *nv,
                                   int trailer, int connect_protocol) {
   nghttp2_extpri extpri;
 
   switch (nv->token) {
   case NGHTTP2_TOKEN__AUTHORITY:
-    if (!check_authority(nv->value->base, nv->value->len) ||
+    if (!check_authority_value(nv->value) ||
         !check_pseudo_header(stream, nv, NGHTTP2_HTTP_FLAG__AUTHORITY)) {
       return NGHTTP2_ERR_HTTP_HEADER;
     }
     break;
   case NGHTTP2_TOKEN__METHOD:
-    if (!nghttp2_check_method(nv->value->base, nv->value->len) ||
+    if (!check_method_value(nv->value) ||
         !check_pseudo_header(stream, nv, NGHTTP2_HTTP_FLAG__METHOD)) {
       return NGHTTP2_ERR_HTTP_HEADER;
     }
@@ -228,7 +283,7 @@ static int http_request_on_header(nghttp2_stream *stream, nghttp2_hd_nv *nv,
     }
     break;
   case NGHTTP2_TOKEN__PATH:
-    if (!nghttp2_check_path(nv->value->base, nv->value->len) ||
+    if (!check_path_value(nv->value) ||
         !check_pseudo_header(stream, nv, NGHTTP2_HTTP_FLAG__PATH)) {
       return NGHTTP2_ERR_HTTP_HEADER;
     }
@@ -239,7 +294,7 @@ static int http_request_on_header(nghttp2_stream *stream, nghttp2_hd_nv *nv,
     }
     break;
   case NGHTTP2_TOKEN__SCHEME:
-    if (!check_scheme(nv->value->base, nv->value->len) ||
+    if (!check_scheme_value(nv->value) ||
         !check_pseudo_header(stream, nv, NGHTTP2_HTTP_FLAG__SCHEME)) {
       return NGHTTP2_ERR_HTTP_HEADER;
     }
@@ -258,17 +313,17 @@ static int http_request_on_header(nghttp2_stream *stream, nghttp2_hd_nv *nv,
       /* Check the value consists of just white spaces, which was done
          in check_pseudo_header before
          nghttp2_check_header_value_rfc9113 has been introduced. */
-      if (lws(nv->value->base, nv->value->len) ||
-          !nghttp2_check_header_value(nv->value->base, nv->value->len)) {
+      if (lws(nv->value->base, nv->value->len)) {
         return NGHTTP2_ERR_HTTP_HEADER;
       }
-    } else if (!nghttp2_check_header_value_rfc9113(nv->value->base,
-                                                   nv->value->len)) {
+    }
+
+    if (!check_field_value(stream, nv->value)) {
       return NGHTTP2_ERR_HTTP_HEADER;
     }
     break;
   case NGHTTP2_TOKEN_HOST:
-    if (!check_authority(nv->value->base, nv->value->len)) {
+    if (trailer || !check_authority_value(nv->value)) {
       return NGHTTP2_ERR_IGN_HTTP_HEADER;
     }
     if (!check_pseudo_header(stream, nv, NGHTTP2_HTTP_FLAG_HOST)) {
@@ -298,7 +353,7 @@ static int http_request_on_header(nghttp2_stream *stream, nghttp2_hd_nv *nv,
     }
     break;
   case NGHTTP2_TOKEN_PRIORITY:
-    if (!check_header_value(stream, nv->value)) {
+    if (!check_field_value(stream, nv->value)) {
       stream->http_flags &= ~NGHTTP2_HTTP_FLAG_PRIORITY;
       stream->http_flags |= NGHTTP2_HTTP_FLAG_BAD_PRIORITY;
 
@@ -310,7 +365,8 @@ static int http_request_on_header(nghttp2_stream *stream, nghttp2_hd_nv *nv,
         (stream->stream_id & 1) &&
         !(stream->http_flags & NGHTTP2_HTTP_FLAG_BAD_PRIORITY)) {
       nghttp2_extpri_from_uint8(&extpri, stream->http_extpri);
-      if (nghttp2_http_parse_priority(&extpri, nv->value->base,
+      if (nv->value->len <= NGHTTP2_HTTP_MAX_PRIORITY_VALUELEN &&
+          nghttp2_http_parse_priority(&extpri, nv->value->base,
                                       nv->value->len) == 0) {
         stream->http_extpri = nghttp2_extpri_to_uint8(&extpri);
         stream->http_flags |= NGHTTP2_HTTP_FLAG_PRIORITY;
@@ -325,7 +381,7 @@ static int http_request_on_header(nghttp2_stream *stream, nghttp2_hd_nv *nv,
       return NGHTTP2_ERR_HTTP_HEADER;
     }
 
-    if (!check_header_value(stream, nv->value)) {
+    if (!check_field_value(stream, nv->value)) {
       return NGHTTP2_ERR_IGN_HTTP_HEADER;
     }
   }
@@ -346,7 +402,8 @@ static int http_response_on_header(nghttp2_stream *stream, nghttp2_hd_nv *nv) {
     break;
   }
   case NGHTTP2_TOKEN_CONTENT_LENGTH: {
-    if (stream->status_code == 204) {
+    if (stream->status_code == 204 &&
+        !(stream->http_flags & NGHTTP2_HTTP_FLAG_METH_CONNECT)) {
       /* content-length header field in 204 response is prohibited by
          RFC 7230.  But some widely used servers send content-length:
          0.  Until they get fixed, we ignore it. */
@@ -394,9 +451,50 @@ static int http_response_on_header(nghttp2_stream *stream, nghttp2_hd_nv *nv) {
       return NGHTTP2_ERR_HTTP_HEADER;
     }
 
-    if (!check_header_value(stream, nv->value)) {
+    if (!check_field_value(stream, nv->value)) {
       return NGHTTP2_ERR_IGN_HTTP_HEADER;
     }
+  }
+
+  return 0;
+}
+
+static int check_nonempty_header_name(nghttp2_rcbuf *name) {
+  int rv;
+
+  if (name->flags & NGHTTP2_HPACK_NAME_FLAG_VALIDATED) {
+    if (name->flags & NGHTTP2_HPACK_NAME_FLAG_OK) {
+      return 1;
+    }
+
+    if (name->flags & NGHTTP2_HPACK_NAME_FLAG_UPCASE) {
+      return 2;
+    }
+
+    return 0;
+  }
+
+  rv = nghttp2_check_nonempty_header_name(name->base, name->len);
+  if (rv == 1) {
+    if (!nghttp2_rcbuf_is_static(name)) {
+      name->flags |=
+        NGHTTP2_HPACK_NAME_FLAG_VALIDATED | NGHTTP2_HPACK_NAME_FLAG_OK;
+    }
+
+    return 1;
+  }
+
+  if (rv == 2) {
+    if (!nghttp2_rcbuf_is_static(name)) {
+      name->flags |=
+        NGHTTP2_HPACK_NAME_FLAG_VALIDATED | NGHTTP2_HPACK_NAME_FLAG_UPCASE;
+    }
+
+    return 2;
+  }
+
+  if (!nghttp2_rcbuf_is_static(name)) {
+    name->flags |= NGHTTP2_HPACK_NAME_FLAG_VALIDATED;
   }
 
   return 0;
@@ -426,7 +524,7 @@ int nghttp2_http_on_header(nghttp2_session *session, nghttp2_stream *stream,
   } else {
     stream->http_flags |= NGHTTP2_HTTP_FLAG_PSEUDO_HEADER_DISALLOWED;
 
-    switch (nghttp2_check_nonempty_header_name(nv->name->base, nv->name->len)) {
+    switch (check_nonempty_header_name(nv->name)) {
     case 0:
       return NGHTTP2_ERR_IGN_HTTP_HEADER;
     case 2:
@@ -463,10 +561,13 @@ int nghttp2_http_on_request_headers(nghttp2_stream *stream,
          (NGHTTP2_HTTP_FLAG__AUTHORITY | NGHTTP2_HTTP_FLAG_HOST)) == 0) {
       return -1;
     }
-    if ((stream->http_flags & NGHTTP2_HTTP_FLAG__PROTOCOL) &&
-        ((stream->http_flags & NGHTTP2_HTTP_FLAG_METH_CONNECT) == 0 ||
-         (stream->http_flags & NGHTTP2_HTTP_FLAG__AUTHORITY) == 0)) {
-      return -1;
+    if (stream->http_flags & NGHTTP2_HTTP_FLAG__PROTOCOL) {
+      if ((stream->http_flags & NGHTTP2_HTTP_FLAG_METH_CONNECT) == 0 ||
+          (stream->http_flags & NGHTTP2_HTTP_FLAG__AUTHORITY) == 0) {
+        return -1;
+      }
+
+      stream->content_length = -1;
     }
     if (!check_path(stream)) {
       return -1;
@@ -502,8 +603,9 @@ int nghttp2_http_on_response_headers(nghttp2_stream *stream) {
 
   if (!expect_response_body(stream)) {
     stream->content_length = 0;
-  } else if (stream->http_flags & (NGHTTP2_HTTP_FLAG_METH_CONNECT |
-                                   NGHTTP2_HTTP_FLAG_METH_UPGRADE_WORKAROUND)) {
+  } else if ((stream->http_flags & NGHTTP2_HTTP_FLAG_METH_UPGRADE_WORKAROUND) ||
+             ((stream->http_flags & NGHTTP2_HTTP_FLAG_METH_CONNECT) &&
+              stream->status_code / 100 == 2)) {
     stream->content_length = -1;
   }
 
@@ -584,53 +686,11 @@ void nghttp2_http_record_request_method(nghttp2_stream *stream,
   }
 }
 
+static const nghttp2_extpri default_pri = {
+  .urgency = NGHTTP2_EXTPRI_DEFAULT_URGENCY,
+};
+
 int nghttp2_http_parse_priority(nghttp2_extpri *dest, const uint8_t *value,
                                 size_t valuelen) {
-  nghttp2_extpri pri = *dest;
-  sfparse_parser sfp;
-  sfparse_vec key;
-  sfparse_value val;
-  int rv;
-
-  sfparse_parser_init(&sfp, value, valuelen);
-
-  for (;;) {
-    rv = sfparse_parser_dict(&sfp, &key, &val);
-    if (rv != 0) {
-      if (rv == SFPARSE_ERR_EOF) {
-        break;
-      }
-
-      return NGHTTP2_ERR_INVALID_ARGUMENT;
-    }
-
-    if (key.len != 1) {
-      continue;
-    }
-
-    switch (key.base[0]) {
-    case 'i':
-      if (val.type != SFPARSE_TYPE_BOOLEAN) {
-        return NGHTTP2_ERR_INVALID_ARGUMENT;
-      }
-
-      pri.inc = val.boolean;
-
-      break;
-    case 'u':
-      if (val.type != SFPARSE_TYPE_INTEGER ||
-          val.integer < NGHTTP2_EXTPRI_URGENCY_HIGH ||
-          NGHTTP2_EXTPRI_URGENCY_LOW < val.integer) {
-        return NGHTTP2_ERR_INVALID_ARGUMENT;
-      }
-
-      pri.urgency = (uint32_t)val.integer;
-
-      break;
-    }
-  }
-
-  *dest = pri;
-
-  return 0;
+  return nghttp2_extpri_parse_priority2(dest, &default_pri, value, valuelen);
 }

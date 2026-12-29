@@ -24,12 +24,11 @@
  */
 #include "nghttp2_pq.h"
 
-#include <stdio.h>
 #include <assert.h>
 
 #include "nghttp2_helper.h"
 
-void nghttp2_pq_init(nghttp2_pq *pq, nghttp2_less less, nghttp2_mem *mem) {
+void nghttp2_pq_init(nghttp2_pq *pq, nghttp2_pq_less less, nghttp2_mem *mem) {
   *pq = (nghttp2_pq){
     .mem = mem,
     .less = less,
@@ -37,30 +36,58 @@ void nghttp2_pq_init(nghttp2_pq *pq, nghttp2_less less, nghttp2_mem *mem) {
 }
 
 void nghttp2_pq_free(nghttp2_pq *pq) {
+  if (!pq) {
+    return;
+  }
+
   nghttp2_mem_free(pq->mem, pq->q);
-  pq->q = NULL;
 }
 
-static void swap(nghttp2_pq *pq, size_t i, size_t j) {
-  nghttp2_pq_entry *a = pq->q[i];
-  nghttp2_pq_entry *b = pq->q[j];
-
-  pq->q[i] = b;
-  b->index = i;
-  pq->q[j] = a;
-  a->index = j;
-}
-
-static void bubble_up(nghttp2_pq *pq, size_t index) {
+void nghttp2_pq_sift_up(nghttp2_pq *pq, nghttp2_pq_entry *item) {
+  nghttp2_pq_entry **q = pq->q;
+  nghttp2_pq_less less = pq->less;
+  size_t index = item->index;
   size_t parent;
-  while (index != 0) {
+
+  while (index) {
     parent = (index - 1) / 2;
-    if (!pq->less(pq->q[index], pq->q[parent])) {
-      return;
+    if (!less(item, q[parent])) {
+      break;
     }
-    swap(pq, parent, index);
+
+    q[index] = q[parent];
+    q[index]->index = index;
     index = parent;
   }
+
+  q[index] = item;
+  item->index = index;
+}
+
+void nghttp2_pq_sift_down(nghttp2_pq *pq, nghttp2_pq_entry *item) {
+  nghttp2_pq_entry **q = pq->q;
+  nghttp2_pq_less less = pq->less;
+  size_t index = item->index;
+  size_t length = pq->length;
+  size_t child;
+
+  for (; index < length / 2;) {
+    child = index * 2 + 1;
+    if (child + 1 < length && less(q[child + 1], q[child])) {
+      ++child;
+    }
+
+    if (!less(q[child], item)) {
+      break;
+    }
+
+    q[index] = q[child];
+    q[index]->index = index;
+    index = child;
+  }
+
+  q[index] = item;
+  item->index = index;
 }
 
 int nghttp2_pq_push(nghttp2_pq *pq, nghttp2_pq_entry *item) {
@@ -68,62 +95,48 @@ int nghttp2_pq_push(nghttp2_pq *pq, nghttp2_pq_entry *item) {
     void *nq;
     size_t ncapacity;
 
-    ncapacity = nghttp2_max_size(4, (pq->capacity * 2));
+    ncapacity = nghttp2_max_size(4, pq->capacity * 2);
 
     nq = nghttp2_mem_realloc(pq->mem, pq->q,
                              ncapacity * sizeof(nghttp2_pq_entry *));
     if (nq == NULL) {
       return NGHTTP2_ERR_NOMEM;
     }
+
     pq->capacity = ncapacity;
     pq->q = nq;
   }
-  pq->q[pq->length] = item;
+
   item->index = pq->length;
   ++pq->length;
-  bubble_up(pq, pq->length - 1);
+  nghttp2_pq_sift_up(pq, item);
+
   return 0;
 }
 
-nghttp2_pq_entry *nghttp2_pq_top(nghttp2_pq *pq) {
-  if (pq->length == 0) {
-    return NULL;
-  } else {
-    return pq->q[0];
-  }
-}
-
-static void bubble_down(nghttp2_pq *pq, size_t index) {
-  size_t i, j, minindex;
-  for (;;) {
-    j = index * 2 + 1;
-    minindex = index;
-    for (i = 0; i < 2; ++i, ++j) {
-      if (j >= pq->length) {
-        break;
-      }
-      if (pq->less(pq->q[j], pq->q[minindex])) {
-        minindex = j;
-      }
-    }
-    if (minindex == index) {
-      return;
-    }
-    swap(pq, index, minindex);
-    index = minindex;
-  }
+nghttp2_pq_entry *nghttp2_pq_top(const nghttp2_pq *pq) {
+  assert(pq->length);
+  return pq->q[0];
 }
 
 void nghttp2_pq_pop(nghttp2_pq *pq) {
-  if (pq->length > 0) {
-    pq->q[0] = pq->q[pq->length - 1];
-    pq->q[0]->index = 0;
-    --pq->length;
-    bubble_down(pq, 0);
+  nghttp2_pq_entry *item;
+
+  assert(pq->length);
+
+  if (--pq->length == 0) {
+    return;
   }
+
+  item = pq->q[pq->length];
+  item->index = 0;
+
+  nghttp2_pq_sift_down(pq, item);
 }
 
 void nghttp2_pq_remove(nghttp2_pq *pq, nghttp2_pq_entry *item) {
+  nghttp2_pq_entry *last;
+
   assert(pq->q[item->index] == item);
 
   if (item->index == 0) {
@@ -131,52 +144,24 @@ void nghttp2_pq_remove(nghttp2_pq *pq, nghttp2_pq_entry *item) {
     return;
   }
 
-  if (item->index == pq->length - 1) {
-    --pq->length;
-    return;
-  }
-
-  pq->q[item->index] = pq->q[pq->length - 1];
-  pq->q[item->index]->index = item->index;
   --pq->length;
 
-  if (pq->less(item, pq->q[item->index])) {
-    bubble_down(pq, item->index);
-  } else {
-    bubble_up(pq, item->index);
-  }
-}
-
-int nghttp2_pq_empty(nghttp2_pq *pq) { return pq->length == 0; }
-
-size_t nghttp2_pq_size(nghttp2_pq *pq) { return pq->length; }
-
-void nghttp2_pq_update(nghttp2_pq *pq, nghttp2_pq_item_cb fun, void *arg) {
-  size_t i;
-  int rv = 0;
-  if (pq->length == 0) {
+  if (item->index == pq->length) {
     return;
   }
-  for (i = 0; i < pq->length; ++i) {
-    rv |= (*fun)(pq->q[i], arg);
-  }
-  if (rv) {
-    for (i = pq->length; i > 0; --i) {
-      bubble_down(pq, i - 1);
-    }
+
+  last = pq->q[pq->length];
+  last->index = item->index;
+
+  if (pq->less(item, last)) {
+    nghttp2_pq_sift_down(pq, last);
+  } else {
+    nghttp2_pq_sift_up(pq, last);
   }
 }
 
-int nghttp2_pq_each(nghttp2_pq *pq, nghttp2_pq_item_cb fun, void *arg) {
-  size_t i;
+int nghttp2_pq_empty(const nghttp2_pq *pq) { return pq->length == 0; }
 
-  if (pq->length == 0) {
-    return 0;
-  }
-  for (i = 0; i < pq->length; ++i) {
-    if ((*fun)(pq->q[i], arg)) {
-      return 1;
-    }
-  }
-  return 0;
-}
+size_t nghttp2_pq_size(const nghttp2_pq *pq) { return pq->length; }
+
+void nghttp2_pq_clear(nghttp2_pq *pq) { pq->length = 0; }

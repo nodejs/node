@@ -1758,7 +1758,10 @@ typedef int (*nghttp2_on_data_chunk_recv_callback)(nghttp2_session *session,
  *
  * The implementation of this function must return 0 if it succeeds.
  * It can also return :enum:`nghttp2_error.NGHTTP2_ERR_CANCEL` to
- * cancel the transmission of the given frame.
+ * cancel the transmission of the given frame.  Canceling HEADERS or
+ * PUSH_PROMISE frame discards an already compressed header block, and
+ * the library resets the HPACK dynamic table in the next header block
+ * to keep the encoder in sync with the remote decoder.
  *
  * If there is a fatal error while executing this callback, the
  * implementation should return
@@ -4275,9 +4278,11 @@ nghttp2_session_create_idle_stream(nghttp2_session *session, int32_t stream_id,
  * |settings_payload|.  The |settings_payload| is unpacked and its
  * setting values will be submitted using `nghttp2_submit_settings()`.
  * This means that the client application code does not need to submit
- * SETTINGS by itself.  The stream with stream ID=1 is opened and the
- * |stream_user_data| is used for its stream_user_data.  The opened
- * stream becomes half-closed (local) state.
+ * SETTINGS by itself.  Because 101 response serves as implicit
+ * acknowledgement of these settings, they take effect immediately
+ * without waiting for SETTINGS ACK.  The stream with stream ID=1 is
+ * opened and the |stream_user_data| is used for its stream_user_data.
+ * The opened stream becomes half-closed (local) state.
  *
  * If called from server side, the |settings_payload| must be the
  * value received in ``HTTP2-Settings`` header field and must be
@@ -4316,9 +4321,11 @@ NGHTTP2_EXTERN int nghttp2_session_upgrade(nghttp2_session *session,
  * |settings_payload|.  The |settings_payload| is unpacked and its
  * setting values will be submitted using `nghttp2_submit_settings()`.
  * This means that the client application code does not need to submit
- * SETTINGS by itself.  The stream with stream ID=1 is opened and the
- * |stream_user_data| is used for its stream_user_data.  The opened
- * stream becomes half-closed (local) state.
+ * SETTINGS by itself.  Because 101 response serves as implicit
+ * acknowledgement of these settings, they take effect immediately
+ * without waiting for SETTINGS ACK.  The stream with stream ID=1 is
+ * opened and the |stream_user_data| is used for its stream_user_data.
+ * The opened stream becomes half-closed (local) state.
  *
  * If called from server side, the |settings_payload| must be the
  * value received in ``HTTP2-Settings`` header field and must be
@@ -5398,6 +5405,8 @@ NGHTTP2_EXTERN int nghttp2_submit_window_update(nghttp2_session *session,
  *
  * :enum:`nghttp2_error.NGHTTP2_ERR_INVALID_ARGUMENT`
  *     The |stream_id| is negative.
+ * :enum:`nghttp2_error.NGHTTP2_ERR_FLOW_CONTROL`
+ *     The local window size overflow or gets negative.
  * :enum:`nghttp2_error.NGHTTP2_ERR_NOMEM`
  *     Out of memory.
  */
@@ -5729,6 +5738,10 @@ NGHTTP2_EXTERN int nghttp2_session_get_extpri_stream_priority(
 /**
  * @function
  *
+ * .. warning::
+ *
+ *   Deprecated.  Use `nghttp2_extpri_parse_priority2()` instead.
+ *
  * Parses Priority header field value pointed by |value| of length
  * |len|, and stores the result in the object pointed by |extpri|.
  * Priority header field is defined in :rfc:`9218`.
@@ -5746,6 +5759,39 @@ NGHTTP2_EXTERN int nghttp2_session_get_extpri_stream_priority(
 NGHTTP2_EXTERN int nghttp2_extpri_parse_priority(nghttp2_extpri *extpri,
                                                  const uint8_t *value,
                                                  size_t len);
+
+/**
+ * @function
+ *
+ * `nghttp2_extpri_parse_priority2` parses Priority header field value
+ * pointed by |value| of length |len|, and stores the result in the
+ * object pointed by |dest|.  Priority header field is defined in
+ * :rfc:`9218`.
+ *
+ * This function does not initialize the object pointed by |dest|
+ * before storing the result.  If any invalid value is found in ``u``
+ * or it is not of type integer, |ini|->urgency is assigned to
+ * :member:`dest->urgency <nghttp2_extpri.urgency>`.  Likewise, if
+ * ``i`` is not of type boolean, |ini|->inc is assigned to
+ * :member:`dest->inc <nghttp2_extpri.inc>`.
+ *
+ * When parsing Priority field, first initialize |*dest| with |*ini|.
+ * When calling this function multiple times (e.g., multiple Priority
+ * fields), keep using |dest| without initializing it in 2nd or later
+ * invocation of this function.  That is initialize |dest| just once,
+ * and keep using the same |ini|.  |dest| and |ini| must not point to
+ * the same object.
+ *
+ * This function returns 0 if it succeeds, or one of the following
+ * negative error codes:
+ *
+ * :enum:`nghttp2_error.NGHTTP2_ERR_INVALID_ARGUMENT`
+ *     Failed to parse the header field value.
+ */
+NGHTTP2_EXTERN int nghttp2_extpri_parse_priority2(nghttp2_extpri *dest,
+                                                  const nghttp2_extpri *ini,
+                                                  const uint8_t *value,
+                                                  size_t len);
 
 /**
  * @function
