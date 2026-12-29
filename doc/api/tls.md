@@ -1872,7 +1872,7 @@ was present (see [CVE-2021-44531][]). Applications that wish to accept
 added: v0.11.3
 changes:
   - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68696
     description: The `maxDHSize` option is now supported.
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/67618
