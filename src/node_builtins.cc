@@ -176,6 +176,7 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
       "internal/ffi-shared-buffer",
       "internal/ffi/fast-api",
 #endif                    // !HAVE_FFI
+      "util/random",      // Experimental.
       "bench",            // Experimental.
       "bench/reporters",  // Experimental.
       "dtls",             // Experimental.

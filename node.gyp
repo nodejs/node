@@ -201,6 +201,8 @@
       'src/node_wasm_web_api.cc',
       'src/node_watchdog.cc',
       'src/node_worker.cc',
+      'src/node_random.cc',
+      'src/node_random_kernels.h',
       'src/node_zlib.cc',
       'src/path.cc',
       'src/permission/env_permission.cc',

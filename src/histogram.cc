@@ -298,6 +298,18 @@ double Histogram::Cdf(int64_t value) const {
   return 1.0;
 }
 
+std::vector<double> Histogram::RecordedBuckets() const {
+  RwLock::ScopedReadLock lock(mutex_);
+  std::vector<double> result;
+  hdr_iter iter;
+  hdr_iter_recorded_init(&iter, histogram_.get());
+  while (hdr_iter_next(&iter)) {
+    result.push_back(static_cast<double>(iter.median_equivalent_value));
+    result.push_back(static_cast<double>(iter.count));
+  }
+  return result;
+}
+
 double Histogram::Skewness() const {
   RwLock::ScopedReadLock lock(mutex_);
   int64_t total = histogram_->total_count;
@@ -1994,6 +2006,8 @@ void HistogramImpl::AddMethods(Isolate* isolate, Local<FunctionTemplate> tmpl) {
       isolate, instance, "percentile", GetPercentile, &fast_get_percentile_);
   SetFastMethodNoSideEffect(
       isolate, instance, "skewness", GetSkewness, &fast_get_skewness_);
+  SetMethodNoSideEffect(
+      isolate, instance, "recordedBuckets", GetRecordedBuckets);
   SetFastMethodNoSideEffect(
       isolate, instance, "kurtosis", GetKurtosis, &fast_get_kurtosis_);
   SetFastMethodNoSideEffect(isolate, instance, "cdf", GetCdf, &fast_get_cdf_);
@@ -2055,6 +2069,7 @@ void HistogramImpl::RegisterExternalReferences(
   registry->Register(fast_get_stddev_);
   registry->Register(fast_get_percentile_);
   registry->Register(GetSkewness);
+  registry->Register(GetRecordedBuckets);
   registry->Register(GetKurtosis);
   registry->Register(GetCdf);
   registry->Register(GetCountAt);
@@ -2976,6 +2991,16 @@ double HistogramImpl::FastGetPercentile(Local<Value> receiver,
   TRACK_V8_FAST_API_CALL("histogram.percentile");
   HistogramImpl* histogram = HistogramImpl::FromJSObject(receiver);
   return static_cast<double>((*histogram)->Percentile(percentile));
+}
+
+void HistogramImpl::GetRecordedBuckets(
+    const FunctionCallbackInfo<Value>& args) {
+  HistogramImpl* histogram = HistogramImpl::FromJSObject(args.This());
+  const std::vector<double> buckets = (*histogram)->RecordedBuckets();
+  const size_t size = buckets.size() * sizeof(double);
+  Local<ArrayBuffer> buffer = ArrayBuffer::New(args.GetIsolate(), size);
+  if (size > 0) memcpy(buffer->Data(), buckets.data(), size);
+  args.GetReturnValue().Set(Float64Array::New(buffer, 0, buckets.size()));
 }
 
 void HistogramImpl::GetSkewness(const FunctionCallbackInfo<Value>& args) {

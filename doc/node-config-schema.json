@@ -391,6 +391,10 @@
               "type": "boolean",
               "description": "Print pending top-level await. If --require-module is true, evaluate asynchronous graphs loaded by `require()` but do not run the microtasks, in order to find and print top-level await in the graph"
             },
+            "experimental-random": {
+              "type": "boolean",
+              "description": "experimental node:util/random module"
+            },
             "experimental-require-module": {
               "type": "boolean",
               "description": "Legacy alias for --require-module"

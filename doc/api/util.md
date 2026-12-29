@@ -18,6 +18,9 @@ import util from 'node:util';
 const util = require('node:util');
 ```
 
+The [`node:util/random`][] module, which generates random numbers with various
+distributions, is documented separately.
+
 ## `util.callbackify(original)`
 
 <!-- YAML
@@ -4028,6 +4031,7 @@ npx codemod@latest @nodejs/util-is
 [`mime.toString()`]: #mimetostring
 [`mimeParams.entries()`]: #mimeparamsentries
 [`napi_create_external()`]: n-api.md#napi_create_external
+[`node:util/random`]: util_random.md
 [`signal(7)`]: https://man7.org/linux/man-pages/man7/signal.7.html
 [`target` and `handler`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Proxy#terminology
 [`tty.hasColors()`]: tty.md#writestreamhascolorscount-env

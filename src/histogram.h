@@ -114,6 +114,8 @@ class Histogram : public MemoryRetainer {
   inline int64_t CountAt(int64_t value) const;
   double Cdf(int64_t value) const;
   double Skewness() const;
+  // Pairs of a value and its count, without buckets that are empty.
+  std::vector<double> RecordedBuckets() const;
   double Kurtosis() const;
   double KsTest(const Histogram& other) const;
   double Subtract(const Histogram& other);
@@ -242,6 +244,8 @@ class HistogramImpl {
       const v8::FunctionCallbackInfo<v8::Value>& args);
 
   static void GetSkewness(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void GetRecordedBuckets(
+      const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetKurtosis(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetCdf(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetCountAt(const v8::FunctionCallbackInfo<v8::Value>& args);

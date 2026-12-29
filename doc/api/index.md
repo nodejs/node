@@ -66,6 +66,7 @@
 * [UDP/datagram](dgram.md)
 * [URL](url.md)
 * [Utilities](util.md)
+* [Utilities: random numbers](util_random.md)
 * [V8](v8.md)
 * [Virtual File System](vfs.md)
 * [VM](vm.md)
