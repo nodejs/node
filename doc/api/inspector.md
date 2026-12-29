@@ -145,6 +145,12 @@ with an error. [`session.connect()`][] will need to be called to be able to send
 messages again. Reconnected session will lose all inspector state, such as
 enabled agents or configured breakpoints.
 
+On a same-thread session without `asyncDelivery: true`, calling
+`session.disconnect()` from a notification listener throws
+[`ERR_INSPECTOR_ASYNC_DELIVERY_REQUIRED`][], as the inspector back-end may
+still be using the session. A message callback of `session.post()` can call it.
+See [Asynchronous delivery][].
+
 #### `session.post(method[, params])`
 
 <!-- YAML
@@ -345,6 +351,12 @@ Immediately close the session. All pending message callbacks will be called
 with an error. [`session.connect()`][] will need to be called to be able to send
 messages again. Reconnected session will lose all inspector state, such as
 enabled agents or configured breakpoints.
+
+On a same-thread session without `asyncDelivery: true`, calling
+`session.disconnect()` from a notification listener throws
+[`ERR_INSPECTOR_ASYNC_DELIVERY_REQUIRED`][], as the inspector back-end may
+still be using the session. A message callback of `session.post()` can call it.
+See [Asynchronous delivery][].
 
 #### `session.post(method[, params][, callback])`
 

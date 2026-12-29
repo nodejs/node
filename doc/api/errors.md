@@ -2058,8 +2058,9 @@ inspector was already connected.
 
 An operation that would re-enter the inspector back-end was attempted on a
 same-thread `inspector.Session` without `asyncDelivery: true`, such as posting
-`HeapProfiler.takeHeapSnapshot` with `reportProgress: true`. Create the session
-with `asyncDelivery: true`, or use a remote inspector session. See
+`HeapProfiler.takeHeapSnapshot` with `reportProgress: true`, or calling
+`session.disconnect()` from a notification listener. Create the session with
+`asyncDelivery: true`, or use a remote inspector session. See
 [Asynchronous inspector delivery][].
 
 <a id="ERR_INSPECTOR_CLOSED"></a>
