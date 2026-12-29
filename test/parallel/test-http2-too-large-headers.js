@@ -5,9 +5,12 @@ if (!common.hasCrypto)
   common.skip('missing crypto');
 const http2 = require('http2');
 const assert = require('assert');
-const {
-  NGHTTP2_ENHANCE_YOUR_CALM
-} = http2.constants;
+
+// Since 1.72.0, nghttp2 enforces the header list size limit before
+// Node.js receives the oversized header.
+const [major, minor] = process.versions.nghttp2.split('.').map(Number);
+const expectedError = major > 1 || (major === 1 && minor >= 72) ?
+  'NGHTTP2_PROTOCOL_ERROR' : 'NGHTTP2_ENHANCE_YOUR_CALM';
 
 for (const prototype of ['maxHeaderListSize', 'maxHeaderSize']) {
   const server = http2.createServer({ settings: { [prototype]: 100 } });
@@ -21,10 +24,10 @@ for (const prototype of ['maxHeaderListSize', 'maxHeaderSize']) {
       req.on('error', common.expectsError({
         code: 'ERR_HTTP2_STREAM_ERROR',
         name: 'Error',
-        message: 'Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM'
+        message: `Stream closed with error code ${expectedError}`
       }));
       req.on('close', common.mustCall(() => {
-        assert.strictEqual(req.rstCode, NGHTTP2_ENHANCE_YOUR_CALM);
+        assert.strictEqual(req.rstCode, http2.constants[expectedError]);
         server.close();
         client.close();
       }));
