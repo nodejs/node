@@ -1,0 +1,23 @@
+<!doctype html>
+<html class="test-wait">
+<meta charset="utf-8">
+<title>Live URLPattern in a worker must not outlive worker shutdown</title>
+<link rel="help" href="https://bugzilla.mozilla.org/show_bug.cgi?id=2098904">
+<script>
+onload = () => {
+  const src = `
+    var keep = {};
+    keep.b = new Response("fuzz").body;
+    keep.p = new URLPattern();
+    postMessage("ready");
+  `;
+  const worker = new Worker(
+    URL.createObjectURL(new Blob([src], { type: "text/javascript" }))
+  );
+  worker.onmessage = () => {
+    worker.terminate();
+    document.documentElement.classList.remove("test-wait");
+  };
+};
+</script>
+</html>
