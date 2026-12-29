@@ -16,6 +16,7 @@ const types = {
   SRV: 33,
   ANY: 255,
   CAA: 257,
+  TLSA: 52,
 };
 
 const classes = {
@@ -287,6 +288,14 @@ function writeDNSPacket(parsed) {
         rdLengthBuf[0] = 6 + target.length;
         buffers.push(new Uint16Array([rr.priority, rr.weight, rr.port]));
         buffers.push(target);
+        break;
+      }
+      case 'TLSA':
+      {
+        // TLSA record format: usage (1) + selector (1) + match (1) + data
+        rdLengthBuf[0] = 3 + rr.data.length;
+        buffers.push(new Uint8Array([rr.certUsage, rr.selector, rr.match]));
+        buffers.push(rr.data);
         break;
       }
       default:

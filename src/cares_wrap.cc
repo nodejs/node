@@ -557,11 +557,12 @@ Maybe<int> ParseTlsaReply(Environment* env,
                                 names);
 
   const uint32_t offset = ret->Length();
+  uint32_t count = 0;
   return ForEachAnswer(
       buf,
       len,
       ARES_REC_TYPE_TLSA,
-      [&](const ares_dns_rr_t* rr, size_t i) {
+      [&](const ares_dns_rr_t* rr, size_t) {
         unsigned char certusage =
             ares_dns_rr_get_u8(rr, ARES_RR_TLSA_CERT_USAGE);
         unsigned char selector = ares_dns_rr_get_u8(rr, ARES_RR_TLSA_SELECTOR);
@@ -580,7 +581,7 @@ Maybe<int> ParseTlsaReply(Environment* env,
             Integer::NewFromUnsigned(env->isolate(), match),
             data_ab,
         };
-        return AppendRecord(env, tmpl, values, ret, offset + i);
+        return AppendRecord(env, tmpl, values, ret, offset + count++);
       },
       /* allow_empty */ true);
 }
