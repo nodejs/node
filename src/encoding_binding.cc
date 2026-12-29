@@ -1,30 +1,39 @@
 #include "encoding_binding.h"
 #include "ada.h"
 #include "env-inl.h"
+#include "node_debug.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
 #include "simdutf.h"
 #include "string_bytes.h"
 #include "util.h"
+#include "v8-fast-api-calls.h"
 #include "v8.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 namespace node {
 namespace encoding_binding {
 
 using v8::ArrayBuffer;
 using v8::ArrayBufferBase;
+using v8::ArrayBufferView;
 using v8::BackingStore;
 using v8::BackingStoreInitializationMode;
 using v8::BackingStoreOnFailureMode;
+using v8::CFunction;
 using v8::Context;
+using v8::FastApiCallbackOptions;
+using v8::FastOneByteString;
 using v8::FunctionCallbackInfo;
+using v8::HandleScope;
 using v8::Isolate;
 using v8::Local;
 using v8::Object;
 using v8::ObjectTemplate;
+using v8::SharedArrayBuffer;
 using v8::SnapshotCreator;
 using v8::String;
 using v8::Uint8Array;
@@ -70,12 +79,6 @@ InternalFieldInfoBase* BindingData::Serialize(int index) {
   return TakeInternalFieldInfo(index, &internal_field_info_);
 }
 
-// The following code is adapted from Cloudflare workers.
-// Particularly from: https://github.com/cloudflare/workerd/pull/5448
-//
-// Copyright (c) 2017-2025 Cloudflare, Inc.
-// Licensed under the Apache 2.0 license found in the LICENSE file or at:
-//     https://opensource.org/licenses/Apache-2.0
 namespace {
 constexpr int MAX_SIZE_FOR_STACK_ALLOC = 4096;
 
@@ -83,97 +86,150 @@ constexpr bool isSurrogatePair(uint16_t lead, uint16_t trail) {
   return (lead & 0xfc00) == 0xd800 && (trail & 0xfc00) == 0xdc00;
 }
 
-constexpr size_t simpleUtfEncodingLength(uint16_t c) {
-  if (c < 0x80) return 1;
-  if (c < 0x400) return 2;
-  return 3;
+struct EncodeIntoResult {
+  size_t read;
+  size_t written;
+};
+
+inline EncodeIntoResult EncodeOneByteInto(const char* src,
+                                          size_t src_len,
+                                          char* dst,
+                                          size_t dst_len) {
+  size_t limit = std::min(src_len, dst_len);
+  size_t read = 0;
+  size_t written = 0;
+
+  if (limit <= 512) {
+    while (read + 32 <= limit) {
+      uint64_t v0, v1, v2, v3;
+      memcpy(&v0, src + read, 8);
+      memcpy(&v1, src + read + 8, 8);
+      memcpy(&v2, src + read + 16, 8);
+      memcpy(&v3, src + read + 24, 8);
+      if (((v0 | v1 | v2 | v3) & UINT64_C(0x8080808080808080)) != 0) break;
+      memcpy(dst + read, &v0, 8);
+      memcpy(dst + read + 8, &v1, 8);
+      memcpy(dst + read + 16, &v2, 8);
+      memcpy(dst + read + 24, &v3, 8);
+      read += 32;
+    }
+    while (read + 8 <= limit) {
+      uint64_t chunk;
+      memcpy(&chunk, src + read, 8);
+      if ((chunk & UINT64_C(0x8080808080808080)) != 0) break;
+      memcpy(dst + read, &chunk, 8);
+      read += 8;
+    }
+    while (read < limit && static_cast<uint8_t>(src[read]) < 0x80) {
+      dst[read] = src[read];
+      read++;
+    }
+    written = read;
+    if (read == limit) {
+      return {read, written};
+    }
+  } else {
+    simdutf::result res = simdutf::validate_ascii_with_errors(src, limit);
+    read = written = res.count;
+    if (read != 0) {
+      memcpy(dst, src, read);
+    }
+    if (read == limit) {
+      return {read, written};
+    }
+  }
+
+  while (read < src_len) {
+    size_t dst_rem = dst_len - written;
+    size_t max_chars = std::min(src_len - read, dst_rem >> 1);
+    if (max_chars < 32) break;
+    size_t w =
+        simdutf::convert_latin1_to_utf8(src + read, max_chars, dst + written);
+    read += max_chars;
+    written += w;
+  }
+
+  while (read < src_len && written < dst_len) {
+    uint8_t c = static_cast<uint8_t>(src[read]);
+    if (c < 0x80) {
+      dst[written++] = static_cast<char>(c);
+    } else {
+      if (written + 2 > dst_len) break;
+      dst[written++] = static_cast<char>(0xC0 | (c >> 6));
+      dst[written++] = static_cast<char>(0x80 | (c & 0x3F));
+    }
+    read++;
+  }
+
+  return {read, written};
 }
 
-// Finds the maximum number of input characters (UTF-16 or Latin1) that can be
-// encoded into a UTF-8 buffer of the given size.
-//
-// The challenge is that UTF-8 encoding expands characters by variable amounts:
-// - ASCII (< 0x80): 1 byte
-// - Code points < 0x800: 2 bytes
-// - Other BMP characters: 3 bytes
-// - Surrogate pairs (supplementary planes): 4 bytes total
-//
-// This function uses an adaptive chunking algorithm:
-// 1. Process the input in chunks, estimating how many characters will fit
-// 2. Calculate the actual UTF-8 length for each chunk using simdutf
-// 3. Adjust the expansion factor based on observed encoding ratios
-// 4. Fall back to character-by-character processing near the buffer boundary
-// 5. Handle UTF-16 surrogate pairs to avoid splitting them across boundaries
-//
-// The algorithm starts with a conservative expansion estimate (1.15x) and
-// dynamically adjusts based on actual character distribution, making it
-// efficient for common ASCII-heavy text while remaining correct for
-// multi-byte heavy content.
-template <typename Char>
-size_t findBestFit(const Char* data, size_t length, size_t bufferSize) {
-  size_t pos = 0;
-  size_t utf8Accumulated = 0;
-  constexpr size_t CHUNK = 257;
-  constexpr bool UTF16 = sizeof(Char) == 2;
-  constexpr size_t MAX_FACTOR = UTF16 ? 3 : 2;
+inline EncodeIntoResult EncodeTwoByteInto(const char16_t* src,
+                                          size_t src_len,
+                                          char* dst,
+                                          size_t dst_len) {
+  size_t read = 0;
+  size_t written = 0;
 
-  double expansion = 1.15;
-
-  while (pos < length && utf8Accumulated < bufferSize) {
-    size_t remainingInput = length - pos;
-    size_t spaceRemaining = bufferSize - utf8Accumulated;
-    DCHECK_GE(expansion, 1.15);
-
-    size_t guaranteedToFit = spaceRemaining / MAX_FACTOR;
-    if (guaranteedToFit >= remainingInput) {
-      return length;
+  while (read < src_len) {
+    size_t dst_rem = dst_len - written;
+    size_t max_chars = std::min(src_len - read, dst_rem / 3);
+    if (max_chars < 16) break;
+    if (read + max_chars < src_len &&
+        isSurrogatePair(src[read + max_chars - 1], src[read + max_chars])) {
+      max_chars--;
+      if (max_chars < 16) break;
     }
-    size_t likelyToFit =
-        std::min(static_cast<size_t>(spaceRemaining / expansion), CHUNK);
-    size_t fitEstimate =
-        std::max(size_t{1}, std::max(guaranteedToFit, likelyToFit));
-    size_t chunkSize = std::min(remainingInput, fitEstimate);
-    if (chunkSize == 1) break;
-    CHECK_GT(chunkSize, 1);
-
-    size_t chunkUtf8Len;
-    if constexpr (UTF16) {
-      // TODO(anonrig): Use utf8_length_from_utf16_with_replacement when
-      // available For now, validate and use utf8_length_from_utf16
-      size_t newPos = pos + chunkSize;
-      if (newPos < length && isSurrogatePair(data[newPos - 1], data[newPos]))
-        chunkSize--;
-      chunkUtf8Len = simdutf::utf8_length_from_utf16(data + pos, chunkSize);
+    simdutf::result res = simdutf::convert_utf16_to_utf8_with_errors(
+        src + read, max_chars, dst + written);
+    if (res.error == simdutf::SUCCESS) {
+      read += max_chars;
+      written += res.count;
     } else {
-      chunkUtf8Len = simdutf::utf8_length_from_latin1(data + pos, chunkSize);
-    }
-
-    if (utf8Accumulated + chunkUtf8Len > bufferSize) {
-      DCHECK_GT(chunkSize, guaranteedToFit);
-      expansion = std::max(expansion * 1.1, (chunkUtf8Len * 1.1) / chunkSize);
-    } else {
-      expansion = std::max(1.15, (chunkUtf8Len * 1.1) / chunkSize);
-      pos += chunkSize;
-      utf8Accumulated += chunkUtf8Len;
+      written += simdutf::utf8_length_from_utf16(src + read, res.count);
+      dst[written++] = '\xEF';
+      dst[written++] = '\xBF';
+      dst[written++] = '\xBD';
+      read += res.count + 1;
     }
   }
 
-  while (pos < length && utf8Accumulated < bufferSize) {
-    size_t extra = simpleUtfEncodingLength(data[pos]);
-    if (utf8Accumulated + extra > bufferSize) break;
-    pos++;
-    utf8Accumulated += extra;
-  }
-
-  if (UTF16 && pos != 0 && pos != length &&
-      isSurrogatePair(data[pos - 1], data[pos])) {
-    if (utf8Accumulated < bufferSize) {
-      pos++;
+  while (read < src_len && written < dst_len) {
+    uint16_t c = static_cast<uint16_t>(src[read]);
+    if (c < 0x80) {
+      dst[written++] = static_cast<char>(c);
+      read++;
+    } else if (c < 0x800) {
+      if (written + 2 > dst_len) break;
+      dst[written++] = static_cast<char>(0xC0 | (c >> 6));
+      dst[written++] = static_cast<char>(0x80 | (c & 0x3F));
+      read++;
+    } else if ((c & 0xF800) != 0xD800) {
+      if (written + 3 > dst_len) break;
+      dst[written++] = static_cast<char>(0xE0 | (c >> 12));
+      dst[written++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+      dst[written++] = static_cast<char>(0x80 | (c & 0x3F));
+      read++;
+    } else if ((c & 0xFC00) == 0xD800 && read + 1 < src_len &&
+               (static_cast<uint16_t>(src[read + 1]) & 0xFC00) == 0xDC00) {
+      if (written + 4 > dst_len) break;
+      uint32_t cp = ((static_cast<uint32_t>(c) - 0xD800) << 10) +
+                    (static_cast<uint32_t>(src[read + 1]) - 0xDC00) + 0x10000;
+      dst[written++] = static_cast<char>(0xF0 | (cp >> 18));
+      dst[written++] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+      dst[written++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+      dst[written++] = static_cast<char>(0x80 | (cp & 0x3F));
+      read += 2;
     } else {
-      pos--;
+      if (written + 3 > dst_len) break;
+      dst[written++] = '\xEF';
+      dst[written++] = '\xBF';
+      dst[written++] = '\xBD';
+      read++;
     }
   }
-  return pos;
+
+  return {read, written};
 }
 }  // namespace
 
@@ -186,115 +242,113 @@ void BindingData::Deserialize(Local<Context> context,
       context, holder, static_cast<InternalFieldInfo*>(info));
 }
 
+int32_t BindingData::FastEncodeInto(Local<Object> receiver,
+                                    const FastOneByteString& source,
+                                    Local<Value> dest_val,
+                                    // NOLINTNEXTLINE(runtime/references)
+                                    FastApiCallbackOptions& options) {
+  TRACK_V8_FAST_API_CALL("encoding.encodeInto");
+  CHECK(dest_val->IsUint8Array());
+
+  HandleScope handle_scope(options.isolate);
+  Local<Uint8Array> dest = dest_val.As<Uint8Array>();
+  size_t dest_length = dest->ByteLength();
+  if (source.length == 0 || dest_length == 0) return 0;
+
+  EncodeIntoResult result;
+  if (dest->HasBuffer()) {
+    Local<ArrayBufferBase> buf = dest->GetBuffer();
+    void* ab_data = buf->Data();
+    if (ab_data == nullptr) return 0;
+    char* write_result = static_cast<char*>(ab_data) + dest->ByteOffset();
+    result = EncodeOneByteInto(
+        source.data, source.length, write_result, dest_length);
+  } else {
+    // Encode into stack storage before calling GetBuffer(), which allocates
+    // on the V8 heap and could trigger GC, invalidating source.data.
+    MaybeStackBuffer<char, 64> stack_out(dest_length);
+    result = EncodeOneByteInto(
+        source.data, source.length, stack_out.out(), dest_length);
+    Local<ArrayBufferBase> buf = dest->GetBuffer();
+    void* ab_data = buf->Data();
+    if (ab_data == nullptr) return 0;
+    if (result.written != 0) {
+      memcpy(static_cast<char*>(ab_data) + dest->ByteOffset(),
+             stack_out.out(),
+             result.written);
+    }
+  }
+  DCHECK_LE(result.written, dest_length);
+
+  static_assert(String::kMaxLength <= INT32_MAX / 4);
+  if (result.read == result.written) {
+    return static_cast<int32_t>(result.written);
+  }
+
+  BindingData* binding_data = FromJSObject<BindingData>(receiver);
+  binding_data->encode_into_results_buffer_[0] =
+      static_cast<uint32_t>(result.read);
+  binding_data->encode_into_results_buffer_[1] =
+      static_cast<uint32_t>(result.written);
+  return -1;
+}
+
+static const CFunction fast_encode_into(
+    CFunction::Make(BindingData::FastEncodeInto));
+
 void BindingData::EncodeInto(const FunctionCallbackInfo<Value>& args) {
   CHECK_GE(args.Length(), 2);
   CHECK(args[0]->IsString());
   CHECK(args[1]->IsUint8Array());
 
-  Realm* realm = Realm::GetCurrent(args);
-  Isolate* isolate = realm->isolate();
-  BindingData* binding_data = realm->GetBindingData<BindingData>();
-
+  Isolate* isolate = args.GetIsolate();
   Local<String> source = args[0].As<String>();
-
   Local<Uint8Array> dest = args[1].As<Uint8Array>();
-  Local<ArrayBufferBase> buf = dest->GetBuffer();
 
-  // Handle detached buffers - return {read: 0, written: 0}
-  if (buf->Data() == nullptr) {
-    binding_data->encode_into_results_buffer_[0] = 0;
-    binding_data->encode_into_results_buffer_[1] = 0;
-    return;
-  }
-
-  char* write_result = static_cast<char*>(buf->Data()) + dest->ByteOffset();
   size_t dest_length = dest->ByteLength();
-  size_t read = 0;
-  size_t written = 0;
-
-  // For small strings (length <= 32), use the old V8 path for better
-  // performance
-  static constexpr int kSmallStringThreshold = 32;
-  if (source->Length() <= kSmallStringThreshold) {
-    written = source->WriteUtf8V2(isolate,
-                                  write_result,
-                                  dest_length,
-                                  String::WriteFlags::kReplaceInvalidUtf8,
-                                  &read);
-    binding_data->encode_into_results_buffer_[0] = static_cast<double>(read);
-    binding_data->encode_into_results_buffer_[1] = static_cast<double>(written);
+  if (source->Length() == 0 || dest_length == 0) {
+    args.GetReturnValue().Set(0);
     return;
   }
 
-  StringValueView view(isolate, source);
-  size_t length_that_fits =
-      std::min(static_cast<size_t>(view.length()), dest_length);
+  Local<ArrayBufferBase> buf = dest->GetBuffer();
+  void* ab_data = buf->Data();
+  if (ab_data == nullptr) {
+    args.GetReturnValue().Set(0);
+    return;
+  }
 
-  if (view.is_one_byte()) {
-    auto data = reinterpret_cast<const char*>(view.data8());
-    simdutf::result result =
-        simdutf::validate_ascii_with_errors(data, length_that_fits);
-    written = read = result.count;
-    memcpy(write_result, data, read);
-    write_result += read;
-    data += read;
-    length_that_fits -= read;
-    dest_length -= read;
-    if (length_that_fits != 0 && dest_length != 0) {
-      if (size_t rest = findBestFit(data, length_that_fits, dest_length)) {
-        DCHECK_LE(simdutf::utf8_length_from_latin1(data, rest), dest_length);
-        written += simdutf::convert_latin1_to_utf8(data, rest, write_result);
-        read += rest;
-      }
-    }
-  } else {
-    auto data = reinterpret_cast<const char16_t*>(view.data16());
-
-    // Limit conversion to what could fit in destination, avoiding splitting
-    // a valid surrogate pair at the boundary, which could cause a spurious call
-    // of simdutf::to_well_formed_utf16()
-    if (length_that_fits > 0 && length_that_fits < view.length() &&
-        isSurrogatePair(data[length_that_fits - 1], data[length_that_fits])) {
-      length_that_fits--;
-    }
-
-    // Check if input has unpaired surrogates - if so, convert to well-formed
-    // first
-    simdutf::result validation_result =
-        simdutf::validate_utf16_with_errors(data, length_that_fits);
-
-    if (validation_result.error == simdutf::SUCCESS) {
-      // Valid UTF-16 - use the fast path
-      read = findBestFit(data, length_that_fits, dest_length);
-      if (read != 0) {
-        DCHECK_LE(simdutf::utf8_length_from_utf16(data, read), dest_length);
-        written = simdutf::convert_utf16_to_utf8(data, read, write_result);
-      }
+  char* write_result = static_cast<char*>(ab_data) + dest->ByteOffset();
+  EncodeIntoResult result;
+  {
+    StringValueView view(isolate, source);
+    if (view.is_one_byte()) {
+      result = EncodeOneByteInto(reinterpret_cast<const char*>(view.data8()),
+                                 view.length(),
+                                 write_result,
+                                 dest_length);
     } else {
-      // Invalid UTF-16 with unpaired surrogates - convert to well-formed first
-      // TODO(anonrig): Use utf8_length_from_utf16_with_replacement when
-      // available
-      MaybeStackBuffer<char16_t, MAX_SIZE_FOR_STACK_ALLOC> conversion_buffer(
-          length_that_fits);
-      simdutf::to_well_formed_utf16(
-          data, length_that_fits, conversion_buffer.out());
-
-      // Now use findBestFit with the well-formed data
-      read =
-          findBestFit(conversion_buffer.out(), length_that_fits, dest_length);
-      if (read != 0) {
-        DCHECK_LE(
-            simdutf::utf8_length_from_utf16(conversion_buffer.out(), read),
-            dest_length);
-        written = simdutf::convert_utf16_to_utf8(
-            conversion_buffer.out(), read, write_result);
-      }
+      result =
+          EncodeTwoByteInto(reinterpret_cast<const char16_t*>(view.data16()),
+                            view.length(),
+                            write_result,
+                            dest_length);
     }
   }
-  DCHECK_LE(written, dest->ByteLength());
+  DCHECK_LE(result.written, dest_length);
 
-  binding_data->encode_into_results_buffer_[0] = static_cast<double>(read);
-  binding_data->encode_into_results_buffer_[1] = static_cast<double>(written);
+  static_assert(String::kMaxLength <= INT32_MAX / 4);
+  if (result.read == result.written) {
+    args.GetReturnValue().Set(static_cast<int32_t>(result.written));
+    return;
+  }
+
+  BindingData* binding_data = Realm::GetBindingData<BindingData>(args);
+  binding_data->encode_into_results_buffer_[0] =
+      static_cast<uint32_t>(result.read);
+  binding_data->encode_into_results_buffer_[1] =
+      static_cast<uint32_t>(result.written);
+  args.GetReturnValue().Set(-1);
 }
 
 // Encode a single string to a UTF-8 Uint8Array (not Buffer).
@@ -307,6 +361,7 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
   CHECK(args[0]->IsString());
 
   Local<String> source = args[0].As<String>();
+  size_t length = source->Length();
 
   char* scratch = nullptr;
   size_t scratch_length = 0;
@@ -320,13 +375,13 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
     }
   }
 
-  // For small strings, use the V8 path
-  static constexpr int kSmallStringThreshold = 32;
-  if (scratch == nullptr && source->Length() <= kSmallStringThreshold) {
-    size_t length = source->Utf8LengthV2(isolate);
+  // For small strings, use the V8 path.
+  static constexpr size_t kSmallStringThreshold = 32;
+  if (scratch == nullptr && length <= kSmallStringThreshold) {
+    size_t utf8_len = source->Utf8LengthV2(isolate);
     std::unique_ptr<BackingStore> bs = ArrayBuffer::NewBackingStore(
         isolate,
-        length,
+        utf8_len,
         BackingStoreInitializationMode::kUninitialized,
         BackingStoreOnFailureMode::kReturnNull);
 
@@ -340,11 +395,10 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
                         bs->MaxByteLength(),
                         String::WriteFlags::kReplaceInvalidUtf8);
     Local<ArrayBuffer> ab = ArrayBuffer::New(isolate, std::move(bs));
-    args.GetReturnValue().Set(Uint8Array::New(ab, 0, length));
+    args.GetReturnValue().Set(Uint8Array::New(ab, 0, utf8_len));
     return;
   }
 
-  size_t length = source->Length();
   size_t utf8_length = 0;
 
   // Inspect the string's flat content directly to determine the encoding and
@@ -355,63 +409,36 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
   // on the string, so re-acquiring the view for the conversion pass is cheap.
   bool is_one_byte;
   bool is_ascii = false;
-  bool is_well_formed = true;
+  bool has_surrogates = false;
   {
     StringValueView view(isolate, source);
     is_one_byte = view.is_one_byte();
     if (is_one_byte) {
       auto data = reinterpret_cast<const char*>(view.data8());
-      is_ascii = simdutf::validate_ascii_with_errors(data, length).error ==
-                 simdutf::SUCCESS;
-      utf8_length =
-          is_ascii ? length : simdutf::utf8_length_from_latin1(data, length);
+      utf8_length = simdutf::utf8_length_from_latin1(data, length);
+      is_ascii = (utf8_length == length);
     } else {
       auto data = reinterpret_cast<const char16_t*>(view.data16());
-      is_well_formed =
-          simdutf::validate_utf16_with_errors(data, length).error ==
-          simdutf::SUCCESS;
-      if (is_well_formed) {
-        utf8_length = simdutf::utf8_length_from_utf16(data, length);
-      }
+      simdutf::result res =
+          simdutf::utf8_length_from_utf16_with_replacement(data, length);
+      utf8_length = res.count;
+      has_surrogates = (res.error != simdutf::SUCCESS);
     }
   }
 
-  // Rare path: two-byte string with unpaired surrogates. Copy into a mutable
-  // buffer, make it well-formed, then encode.
-  if (!is_well_formed) {
-    MaybeStackBuffer<uint16_t, MAX_SIZE_FOR_STACK_ALLOC> utf16_buffer(length);
-    source->WriteV2(isolate, 0, length, utf16_buffer.out());
-    auto data = reinterpret_cast<char16_t*>(utf16_buffer.out());
-    simdutf::to_well_formed_utf16(data, length, data);
-
-    utf8_length = simdutf::utf8_length_from_utf16(data, length);
-    if (scratch != nullptr && utf8_length <= scratch_length) {
-      [[maybe_unused]] size_t written =
-          simdutf::convert_utf16_to_utf8(data, length, scratch);
-      DCHECK_EQ(written, utf8_length);
-      args.GetReturnValue().Set(static_cast<uint32_t>(utf8_length));
-      return;
-    }
-    std::unique_ptr<BackingStore> bs = ArrayBuffer::NewBackingStore(
-        isolate, utf8_length, BackingStoreInitializationMode::kUninitialized);
-    CHECK(bs);
-    [[maybe_unused]] size_t written = simdutf::convert_utf16_to_utf8(
-        data, length, static_cast<char*>(bs->Data()));
-    DCHECK_EQ(written, utf8_length);
-    Local<ArrayBuffer> ab = ArrayBuffer::New(isolate, std::move(bs));
-    args.GetReturnValue().Set(Uint8Array::New(ab, 0, utf8_length));
-    return;
-  }
-
-  // Common path: allocate the exact-size output, then re-acquire the flat
-  // content and encode directly into the backing store.
   const bool use_scratch = scratch != nullptr && utf8_length <= scratch_length;
   std::unique_ptr<BackingStore> bs;
   char* out = scratch;
   if (!use_scratch) {
     bs = ArrayBuffer::NewBackingStore(
-        isolate, utf8_length, BackingStoreInitializationMode::kUninitialized);
-    CHECK(bs);
+        isolate,
+        utf8_length,
+        BackingStoreInitializationMode::kUninitialized,
+        BackingStoreOnFailureMode::kReturnNull);
+    if (!bs) [[unlikely]] {
+      THROW_ERR_MEMORY_ALLOCATION_FAILED(isolate);
+      return;
+    }
     out = static_cast<char*>(bs->Data());
   }
   {
@@ -427,9 +454,28 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
       }
     } else {
       auto data = reinterpret_cast<const char16_t*>(view.data16());
-      [[maybe_unused]] size_t written =
-          simdutf::convert_utf16_to_utf8(data, length, out);
-      DCHECK_EQ(written, utf8_length);
+      if (!has_surrogates) {
+        [[maybe_unused]] size_t written =
+            simdutf::convert_valid_utf16_to_utf8(data, length, out);
+        DCHECK_EQ(written, utf8_length);
+      } else {
+        size_t pos = 0;
+        size_t written = 0;
+        while (pos < length) {
+          simdutf::result res = simdutf::convert_utf16_to_utf8_with_errors(
+              data + pos, length - pos, out + written);
+          if (res.error == simdutf::SUCCESS) {
+            written += res.count;
+            break;
+          }
+          written += simdutf::utf8_length_from_utf16(data + pos, res.count);
+          out[written++] = '\xEF';
+          out[written++] = '\xBF';
+          out[written++] = '\xBD';
+          pos += res.count + 1;
+        }
+        DCHECK_EQ(written, utf8_length);
+      }
     }
   }
   if (use_scratch) {
@@ -442,70 +488,94 @@ void BindingData::EncodeUtf8String(const FunctionCallbackInfo<Value>& args) {
 
 // Convert the input into an encoded string
 void BindingData::DecodeUTF8(const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);  // list, flags
-
+  Isolate* isolate = args.GetIsolate();
   CHECK_GE(args.Length(), 1);
-  auto isShared = args[0]->IsSharedArrayBuffer();
 
-  if (!(args[0]->IsArrayBuffer() || isShared || args[0]->IsArrayBufferView())) {
+  Local<Value> input = args[0];
+  bool is_shared = false;
+  const char* data = nullptr;
+  size_t length = 0;
+  char stack_buf[64];
+
+  if (input->IsArrayBufferView()) {
+    Local<ArrayBufferView> view = input.As<ArrayBufferView>();
+    length = view->ByteLength();
+    if (length == 0) {
+      args.GetReturnValue().SetEmptyString();
+      return;
+    }
+    if (view->HasBuffer()) {
+      Local<ArrayBufferBase> ab = view->GetBuffer();
+      void* ab_data = ab->Data();
+      if (ab_data == nullptr) {
+        args.GetReturnValue().SetEmptyString();
+        return;
+      }
+      is_shared = ab->IsSharedArrayBuffer();
+      data = static_cast<const char*>(ab_data) + view->ByteOffset();
+    } else if (length <= sizeof(stack_buf)) {
+      view->CopyContents(stack_buf, length);
+      data = stack_buf;
+    } else {
+      Local<ArrayBufferBase> ab = view->GetBuffer();
+      void* ab_data = ab->Data();
+      if (ab_data == nullptr) {
+        args.GetReturnValue().SetEmptyString();
+        return;
+      }
+      is_shared = ab->IsSharedArrayBuffer();
+      data = static_cast<const char*>(ab_data) + view->ByteOffset();
+    }
+  } else if (input->IsArrayBuffer()) {
+    Local<ArrayBuffer> ab = input.As<ArrayBuffer>();
+    length = ab->ByteLength();
+    void* ab_data = ab->Data();
+    if (length == 0 || ab_data == nullptr) {
+      args.GetReturnValue().SetEmptyString();
+      return;
+    }
+    data = static_cast<const char*>(ab_data);
+  } else if (input->IsSharedArrayBuffer()) {
+    Local<SharedArrayBuffer> sab = input.As<SharedArrayBuffer>();
+    length = sab->ByteLength();
+    if (length == 0) {
+      args.GetReturnValue().SetEmptyString();
+      return;
+    }
+    is_shared = true;
+    data = static_cast<const char*>(sab->Data());
+  } else {
     return node::THROW_ERR_INVALID_ARG_TYPE(
-        env->isolate(),
+        isolate,
         "The \"list\" argument must be an instance of SharedArrayBuffer, "
         "ArrayBuffer or ArrayBufferView.");
   }
 
-  if (args[0]->IsArrayBufferView()) {
-    Local<v8::ArrayBufferView> view = args[0].As<v8::ArrayBufferView>();
-    isShared = view->HasBuffer() && view->GetBuffer()->IsSharedArrayBuffer();
-  }
-
-  ArrayBufferViewContents<char> buffer(args[0]);
-
   bool ignore_bom = args[1]->IsTrue();
   bool has_fatal = args[2]->IsTrue();
 
-  const char* data = buffer.data();
-  size_t length = buffer.length();
-
-  std::unique_ptr<char[]> data_copy;
-  if (isShared && length != 0) {
-    data_copy = std::make_unique_for_overwrite<char[]>(length);
-    memcpy(data_copy.get(), data, length);
-    data = data_copy.get();
+  MaybeStackBuffer<char, MAX_SIZE_FOR_STACK_ALLOC> data_copy;
+  if (is_shared) {
+    data_copy.AllocateSufficientStorage(length);
+    memcpy(data_copy.out(), data, length);
+    data = data_copy.out();
   }
 
-  if (!ignore_bom && length >= 3) {
-    if (memcmp(data, "\xEF\xBB\xBF", 3) == 0) {
-      data += 3;
-      length -= 3;
-    }
-  }
-
-  if (has_fatal) {
-    // Are we perhaps ASCII? Then we won't have to check for UTF-8
-    if (!simdutf::validate_ascii_with_errors(data, length).error) {
-      Local<Value> ret;
-      if (StringBytes::Encode(env->isolate(), data, length, LATIN1)
-              .ToLocal(&ret)) {
-        args.GetReturnValue().Set(ret);
-      }
+  if (!ignore_bom && length >= 3 && static_cast<uint8_t>(data[0]) == 0xEF &&
+      static_cast<uint8_t>(data[1]) == 0xBB &&
+      static_cast<uint8_t>(data[2]) == 0xBF) {
+    data += 3;
+    length -= 3;
+    if (length == 0) {
+      args.GetReturnValue().SetEmptyString();
       return;
     }
-
-    auto result = simdutf::validate_utf8_with_errors(data, length);
-
-    if (result.error) {
-      return node::THROW_ERR_ENCODING_INVALID_ENCODED_DATA(
-          env->isolate(), "The encoded data was not valid for encoding utf-8");
-    }
   }
-
-  if (length == 0) return args.GetReturnValue().SetEmptyString();
 
   Local<Value> ret;
   v8::MaybeLocal<Value> encoded =
-      has_fatal ? StringBytes::EncodeValidUtf8(env->isolate(), data, length)
-                : StringBytes::Encode(env->isolate(), data, length, UTF8);
+      has_fatal ? StringBytes::EncodeFatalUtf8(isolate, data, length)
+                : StringBytes::Encode(isolate, data, length, UTF8);
   if (encoded.ToLocal(&ret)) {
     args.GetReturnValue().Set(ret);
   }
@@ -540,7 +610,7 @@ void BindingData::ToUnicode(const FunctionCallbackInfo<Value>& args) {
 void BindingData::CreatePerIsolateProperties(IsolateData* isolate_data,
                                              Local<ObjectTemplate> target) {
   Isolate* isolate = isolate_data->isolate();
-  SetMethod(isolate, target, "encodeInto", EncodeInto);
+  SetFastMethod(isolate, target, "encodeInto", EncodeInto, &fast_encode_into);
   SetMethod(isolate, target, "encodeUtf8String", EncodeUtf8String);
   SetMethodNoSideEffect(isolate, target, "decodeUTF8", DecodeUTF8);
   SetMethodNoSideEffect(isolate, target, "toASCII", ToASCII);
@@ -558,6 +628,7 @@ void BindingData::CreatePerContextProperties(Local<Object> target,
 void BindingData::RegisterTimerExternalReferences(
     ExternalReferenceRegistry* registry) {
   registry->Register(EncodeInto);
+  registry->Register(fast_encode_into);
   registry->Register(EncodeUtf8String);
   registry->Register(DecodeUTF8);
   registry->Register(ToASCII);
