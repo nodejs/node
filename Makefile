@@ -956,8 +956,12 @@ out/doc/.docbuildstamp: $(apidoc_sources) tools/doc/node_modules | out/doc/api
 			-o out/doc/api \
 			-v $(VERSION) \
 			$(if $(JOBS),-p $(JOBS)) \
-		) \
-	fi
+		) && \
+		# Keep documentation.html as a backward-compatible alias of index.html.
+		# Remove this once references to the old documentation.html URL have
+		# been migrated, since the documentation is now consolidated in index.html.
+		cp out/doc/api/index.html out/doc/api/documentation.html \
+	; fi
 	@touch $@
 
 $(apidoc_outputs): out/doc/.docbuildstamp
