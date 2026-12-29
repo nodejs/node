@@ -2454,7 +2454,7 @@ target.removeEventListener('foo', handler, { capture: true });
 <!-- YAML
 added: v14.5.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/67765
     description: Keep the event in its dispatching state across all listeners.
                  Re-dispatching the same event or calling `initEvent()` from any

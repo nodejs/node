@@ -1498,7 +1498,7 @@ Enable exposition of [EventSource Web API][] on the global scope.
 ### `--experimental-fileapi`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 Enable exposition of the [File API][] globals `FileReader`, `FileReaderSync`,
@@ -2411,7 +2411,7 @@ This flag is only available in builds with FFI support.
 <!-- YAML
 added: v21.2.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68555
     description: This API is no longer experimental.
 -->
@@ -2517,7 +2517,7 @@ dynamically when `async_hooks` is enabled.
 ### `--no-global-navigator`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.0.6.0
 -->
 
 Disable exposition of [Navigator API][] on the global scope.

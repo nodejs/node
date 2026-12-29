@@ -687,7 +687,7 @@ sending it to the associated `stream`.
 <!-- YAML
 added: v17.0.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68295
     description: The `bracketedPaste` option is supported now.
 -->
@@ -934,7 +934,7 @@ the current position of the cursor down.
 <!-- YAML
 added: v0.1.98
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68295
     description: The `bracketedPaste` option is supported now.
   - version:
