@@ -9,6 +9,7 @@ const { isMainThread } = require('worker_threads');
 
 const basicValidEnvFilePath = fixtures.path('dotenv/basic-valid.env');
 const validEnvFilePath = fixtures.path('dotenv/valid.env');
+const bomEnvFilePath = fixtures.path('dotenv/bom.env');
 const missingEnvFile = fixtures.path('dir%20with unusual"chars \'åß∂ƒ©∆¬…`/non-existent-file.env');
 
 describe('process.loadEnvFile()', () => {
@@ -39,6 +40,24 @@ describe('process.loadEnvFile()', () => {
       process.execPath,
       [ '--eval', code ],
       { cwd: fixtures.path('dotenv/') },
+    );
+    assert.strictEqual(child.stderr, '');
+    assert.strictEqual(child.code, 0);
+  });
+
+  it('strips a leading UTF-8 BOM', async () => {
+    // Ref: https://github.com/nodejs/node/issues/67102
+    const code = `
+      process.loadEnvFile(${JSON.stringify(bomEnvFilePath)});
+      const assert = require('assert');
+      assert.strictEqual(process.env.BOM_FIRST_KEY, 'first');
+      assert.strictEqual(process.env.BOM_SECOND_KEY, 'second');
+      assert.strictEqual(process.env['\\uFEFFBOM_FIRST_KEY'], undefined);
+    `.trim();
+    const child = await common.spawnPromisified(
+      process.execPath,
+      [ '--eval', code ],
+      { cwd: __dirname },
     );
     assert.strictEqual(child.stderr, '');
     assert.strictEqual(child.code, 0);
