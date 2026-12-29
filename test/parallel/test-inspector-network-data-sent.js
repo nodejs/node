@@ -102,13 +102,14 @@ test('Network.getRequestPostData should send all buffered text data', async () =
   await triggerNetworkEvents(requestId, 'utf-8');
   await loadingFinishedFuture;
 
-  const { postData } = await session.post('Network.getRequestPostData', {
+  const { postData, base64Encoded } = await session.post('Network.getRequestPostData', {
     requestId,
   });
+  assert.strictEqual(base64Encoded, false);
   assert.strictEqual(postData, 'Hello, world');
 });
 
-test('Network.getRequestPostData does not support binary data', async () => {
+test('Network.getRequestPostData should send all buffered binary data as base64', async () => {
   session.removeAllListeners();
 
   const requestId = 'my-req-id-2';
@@ -117,11 +118,11 @@ test('Network.getRequestPostData does not support binary data', async () => {
   await triggerNetworkEvents(requestId);
   await loadingFinishedFuture;
 
-  await assert.rejects(session.post('Network.getRequestPostData', {
+  const { postData, base64Encoded } = await session.post('Network.getRequestPostData', {
     requestId,
-  }), {
-    code: 'ERR_INSPECTOR_COMMAND',
   });
+  assert.strictEqual(base64Encoded, true);
+  assert.strictEqual(postData, Buffer.from('Hello, world').toString('base64'));
 });
 
 test('Network.getRequestPostData should reject if request id not found', async () => {

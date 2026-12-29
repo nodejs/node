@@ -77,7 +77,9 @@ async function main() {
     assert.deepStrictEqual(params.initiator, initiator);
     const { scriptSource } = await sessions[i].post('Debugger.getScriptSource', { scriptId: frame.scriptId });
     assert.strictEqual(scriptSource, source);
-    const { postData } = await sessions[i].post('Network.getRequestPostData', { requestId: params.requestId });
+    const { postData, base64Encoded } =
+      await sessions[i].post('Network.getRequestPostData', { requestId: params.requestId });
+    assert.strictEqual(base64Encoded, false);
     assert.strictEqual(postData, 'hello');
   }
   for (const session of sessions) session.disconnect();

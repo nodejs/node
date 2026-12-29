@@ -87,7 +87,9 @@ async function main() {
     const [{ params }] = await sent;
     assert.strictEqual(params.request.hasPostData, testCase.body !== '');
     await Promise.all([response, finished]);
-    const { postData } = await session.post('Network.getRequestPostData', { requestId: params.requestId });
+    const { postData, base64Encoded: postBase64Encoded } =
+      await session.post('Network.getRequestPostData', { requestId: params.requestId });
+    assert.strictEqual(postBase64Encoded, false);
     assert.strictEqual(postData, testCase.body);
     const { body, base64Encoded } = await session.post('Network.getResponseBody', { requestId: params.requestId });
     assert.strictEqual(body, testCase.body);
