@@ -12,6 +12,7 @@ const {
 
 const {
   Duplex,
+  Transform,
   Writable,
   PassThrough,
 } = require('stream');
@@ -252,4 +253,103 @@ class TestWritable extends Writable {
   }).then(common.mustCall(() => {
     assert.deepStrictEqual(chunks, ['a', 'b', 'c']);
   }));
+}
+
+{
+  // Closing a WritableStream adapted from a Duplex should not wait for the
+  // readable side to end.
+  const duplex = new Duplex({
+    write(chunk, encoding, callback) {
+      setImmediate(callback);
+    },
+    final(callback) {
+      setImmediate(callback);
+    },
+    read() {},
+  });
+
+  const writer = Writable.toWeb(duplex).getWriter();
+  writer.write(Buffer.from('hello'));
+  writer.close().then(common.mustCall(() => {
+    assert.strictEqual(duplex.writableFinished, true);
+    assert.strictEqual(duplex.readableEnded, false);
+  }));
+}
+
+{
+  // Premature destroy() before 'finish' on a Duplex should still reject
+  // writer.close().
+  const duplex = new Duplex({
+    write(chunk, encoding, callback) {},
+    read() {},
+  });
+
+  const writer = Writable.toWeb(duplex).getWriter();
+  writer.write(Buffer.from('hello')).catch(() => {});
+  assert.rejects(writer.close(), { code: 'ABORT_ERR' }).then(common.mustCall());
+  duplex.destroy();
+}
+
+{
+  // Errors before 'finish' on a Duplex should still reject writer.close().
+  const error = new Error('boom');
+  const duplex = new Duplex({
+    write(chunk, encoding, callback) {
+      setImmediate(() => callback(error));
+    },
+    read() {},
+  });
+
+  const writer = Writable.toWeb(duplex).getWriter();
+  writer.write(Buffer.from('hello')).catch(() => {});
+  assert.rejects(writer.close(), error).then(common.mustCall());
+}
+
+{
+  // Errors in Transform._flush() happen before 'finish' and should reject
+  // writer.close().
+  const error = new Error('flush boom');
+  const transform = new Transform({
+    transform(chunk, encoding, callback) {
+      callback(null, chunk);
+    },
+    flush(callback) {
+      setImmediate(() => callback(error));
+    },
+  });
+
+  const writer = Writable.toWeb(transform).getWriter();
+  writer.write(Buffer.from('hello'));
+  assert.rejects(writer.close(), error).then(common.mustCall());
+}
+
+{
+  // Standalone Writable.toWeb(duplex) should not emit an unhandled 'error'
+  // if the Duplex errors after writer.close() has already resolved.
+  const duplex = new Duplex({
+    write(chunk, encoding, callback) { callback(); },
+    read() {},
+  });
+
+  const writer = Writable.toWeb(duplex).getWriter();
+  writer.write(Buffer.from('hello'));
+  writer.close().then(common.mustCall(() => {
+    duplex.destroy(new Error('late error'));
+  }));
+}
+
+{
+  // Pure Writable streams should still wait for 'close' and surface _destroy()
+  // errors on writer.close().
+  const error = new Error('destroy boom');
+  const writable = new Writable({
+    write(chunk, encoding, callback) { callback(); },
+    destroy(err, callback) {
+      setImmediate(() => callback(err || error));
+    },
+  });
+
+  const writer = Writable.toWeb(writable).getWriter();
+  writer.write(Buffer.from('hello'));
+  assert.rejects(writer.close(), error).then(common.mustCall());
 }
