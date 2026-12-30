@@ -366,7 +366,6 @@ protocol::DispatchResponse NetworkAgent::getResponseBody(
     UNREACHABLE("Response charset not implemented");
   }
 
-  requests_.erase(request_entry);
   return protocol::DispatchResponse::Success();
 }
 
