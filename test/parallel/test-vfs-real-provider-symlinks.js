@@ -140,6 +140,91 @@ const myVfs = vfs.create(new vfs.RealFSProvider(root));
     assert.strictEqual(fs.existsSync(path.join(outsideDir, 'pwned.txt')), false);
   }
 
+  // Regression test: chained relative symlink escaping root via an existing
+  // in-root symlink (lexical path.resolve() misses symlink expansion).
+  {
+    const chainRoot = path.join(root, 'chain');
+    fs.mkdirSync(path.join(chainRoot, 'a/b'), { recursive: true });
+    const chainVfs = vfs.create(new vfs.RealFSProvider(chainRoot));
+
+    // Legitimate in-root symlink pointing to chainRoot itself.
+    chainVfs.symlinkSync('../..', '/a/b/rootlink');
+
+    // Escapes chainRoot to <root>/escaped.txt once rootlink is expanded,
+    // even though path.resolve(chainRoot, 'a/b/rootlink/../escaped.txt')
+    // lexically stays inside chainRoot/a/b.
+    const escTarget = 'a/b/rootlink/../escaped.txt';
+    assert.throws(() => chainVfs.symlinkSync(escTarget, '/esc-chain'),
+                  { code: 'EACCES' });
+    await assert.rejects(chainVfs.promises.symlink(escTarget, '/esc-chain2'),
+                         { code: 'EACCES' });
+    assert.strictEqual(fs.existsSync(path.join(chainRoot, 'esc-chain')), false);
+    assert.strictEqual(
+      fs.existsSync(path.join(chainRoot, 'esc-chain2')), false);
+
+    // Pre-existing dangling symlink pointing outside chainRoot: open/write/copy
+    // must reject with EACCES and must not create any file outside chainRoot.
+    const outsideNew = path.join(root, 'dangling-outside.txt');
+    fs.symlinkSync(escTarget, path.join(chainRoot, 'dangling-esc'));
+    assert.throws(() => chainVfs.openSync('/dangling-esc', 'w'),
+                  { code: 'EACCES' });
+    assert.throws(() => chainVfs.writeFileSync('/dangling-esc', 'pwned'),
+                  { code: 'EACCES' });
+    await assert.rejects(chainVfs.promises.open('/dangling-esc', 'w'),
+                         { code: 'EACCES' });
+    await assert.rejects(chainVfs.promises.writeFile('/dangling-esc', 'pwned'),
+                         { code: 'EACCES' });
+    fs.writeFileSync(path.join(chainRoot, 'src.txt'), 'data');
+    assert.throws(() => chainVfs.copyFileSync('/src.txt', '/dangling-esc'),
+                  { code: 'EACCES' });
+    await assert.rejects(
+      chainVfs.promises.copyFile('/src.txt', '/dangling-esc'),
+      { code: 'EACCES' });
+    assert.strictEqual(fs.existsSync(outsideNew), false);
+
+    // lstat/readlink on the dangling symlink itself still works (no follow).
+    assert.strictEqual(chainVfs.lstatSync('/dangling-esc').isSymbolicLink(),
+                       true);
+    assert.strictEqual(chainVfs.readlinkSync('/dangling-esc'), escTarget);
+
+    // Creating a file beneath a dangling directory symlink pointing outside
+    // chainRoot must also reject with EACCES.
+    fs.symlinkSync('a/b/rootlink/../dangling-outside-dir',
+                   path.join(chainRoot, 'dangling-esc-dir'));
+    assert.throws(() => chainVfs.openSync('/dangling-esc-dir/pwned.txt', 'w'),
+                  { code: 'EACCES' });
+    assert.throws(() => chainVfs.lstatSync('/dangling-esc-dir/pwned.txt'),
+                  { code: 'EACCES' });
+    assert.strictEqual(
+      fs.existsSync(path.join(root, 'dangling-outside-dir')), false);
+
+    // Sibling-prefix directory name must not bypass containment.
+    const siblingName = path.basename(chainRoot) + '-sibling';
+    const siblingTarget = `a/b/rootlink/../${siblingName}/pwn.txt`;
+    assert.throws(() => chainVfs.symlinkSync(siblingTarget, '/esc-sibling'),
+                  { code: 'EACCES' });
+
+    // Stepping outside chainRoot and back in must also be rejected.
+    const bounceTarget =
+      `a/b/rootlink/../${path.basename(chainRoot)}/src.txt`;
+    assert.throws(() => chainVfs.symlinkSync(bounceTarget, '/esc-bounce'),
+                  { code: 'EACCES' });
+
+    // Symlink loop must fail with ELOOP rather than infinite recursion.
+    fs.symlinkSync('loop', path.join(chainRoot, 'loop'));
+    assert.throws(() => chainVfs.symlinkSync('loop/x', '/esc-loop'),
+                  { code: 'ELOOP' });
+
+    // Legitimate in-root dangling symlink target remains allowed.
+    chainVfs.symlinkSync('a/b/rootlink/a/b/inside-new.txt', '/ok-in-root');
+    const fh = chainVfs.openSync('/ok-in-root', 'w');
+    fh.writeFileSync('safe');
+    fh.closeSync();
+    assert.strictEqual(
+      fs.readFileSync(path.join(chainRoot, 'a/b/inside-new.txt'), 'utf8'),
+      'safe');
+  }
+
   // Realpath on root and on a subdir
   {
     fs.mkdirSync(path.join(root, 'sub2'), { recursive: true });
