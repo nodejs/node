@@ -1053,9 +1053,11 @@ changes:
     inbound datagram to specific IP addresses, IP ranges, or IP subnets. This does not
     work if the server is behind a reverse proxy, NAT, etc. because the address
     checked against the blocklist is the address of the proxy, or the one
-    specified by the NAT.
+    specified by the NAT. The block list is not preserved when the socket is
+    [sent to a child process][].
   * `sendBlockList` {net.BlockList} `sendBlockList` can be used for disabling outbound
-    access to specific IP addresses, IP ranges, or IP subnets.
+    access to specific IP addresses, IP ranges, or IP subnets. The block list is
+    not preserved when the socket is [sent to a child process][].
 * `callback` {Function} Attached as a listener for `'message'` events. Optional.
 * Returns: {dgram.Socket}
 
@@ -1124,3 +1126,4 @@ and `udp6` sockets). The bound address and port can be retrieved using
 [`socket.connect()`]: #socketconnectport-address-callback
 [`socket.remoteAddress()`]: #socketremoteaddress
 [byte length]: buffer.md#static-method-bufferbytelengthstring-encoding
+[sent to a child process]: child_process.md#block-lists-and-sent-handles

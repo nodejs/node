@@ -1302,6 +1302,10 @@ Transferring a {net.BoundSocket} moves an un-adopted pre-bound socket, so a
 port can be reserved synchronously on one thread and adopted on another.
 Only TCP handles are supported.
 
+The `blockList` of a transferred {net.Server} is preserved, but the `blockList`
+of a transferred {net.Socket} is not. See
+[Transferring TCP handles to other threads][].
+
 If `value` contains {SharedArrayBuffer} instances, those are accessible
 from either thread. They cannot be listed in `transferList`.
 
@@ -2283,6 +2287,7 @@ thread spawned will spawn another until the application crashes.
 [HTML structured clone algorithm]: https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Structured_clone_algorithm
 [LockManager]: #class-lockmanager
 [Signals events]: process.md#signal-events
+[Transferring TCP handles to other threads]: net.md#transferring-tcp-handles-to-other-threads
 [Web Workers]: https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API
 [`'close'` event]: #event-close
 [`'exit'` event]: #event-exit

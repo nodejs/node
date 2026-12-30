@@ -2003,6 +2003,9 @@ process, leaving the source instance in the adopted state as if it had been
 adopted by a server or socket. The bound socket must not have been adopted or
 closed, and pipe (`path`) binds cannot be sent.
 
+Any [`net.BlockList`][] associated with a server or socket is not sent with the
+handle. See [Block lists and sent handles][].
+
 The optional `callback` is a function that is invoked after the message is
 sent but before the child process may have received it. The function is called with a
 single argument: `null` on success, or an [`Error`][] object on failure.
@@ -2148,6 +2151,64 @@ The parent cannot track when the socket is destroyed.
 Any `'message'` handlers in the subprocess should verify that `socket` exists,
 as the connection may have been closed during the time it takes to send the
 connection to the child.
+
+#### Block lists and sent handles
+
+Sending a [`net.Server`][], [`net.Socket`][], or [`dgram.Socket`][] to another
+process, whether with `subprocess.send()` or [`process.send()`][], passes only
+the underlying handle. A [`net.BlockList`][] is enforced by the JavaScript object
+it was configured on, not by the operating system, so the `blockList`,
+`receiveBlockList`, and `sendBlockList` options are not applied to the object
+created in the receiving process. In particular, a server that is shared with a
+child process does not block any connections that are accepted by the child, even
+if the server in the parent was created with a `blockList`.
+
+This behavior is intentional and is **not** a vulnerability in Node.js. Sending a
+handle deliberately gives the receiving process access to the underlying socket,
+and that process is responsible for applying any restrictions it requires.
+Applications that rely on a `net.BlockList` must apply it in every process that
+uses the handle.
+
+Connections that the parent accepted before sending the individual
+`net.Socket` have already been checked against the `blockList` of the parent's
+server.
+
+To apply the same rules in the receiving process, send them along with the
+handle and check them explicitly:
+
+```cjs
+const { fork } = require('node:child_process');
+const { BlockList, createServer } = require('node:net');
+
+if (process.argv[2] === 'child') {
+  process.on('message', ({ rules }, server) => {
+    const blockList = new BlockList();
+    blockList.fromJSON(rules);
+
+    server.on('connection', (socket) => {
+      const { remoteAddress, remoteFamily } = socket;
+      // The remote address is undefined if the client already disconnected.
+      if (remoteAddress === undefined ||
+          blockList.check(remoteAddress, remoteFamily.toLowerCase())) {
+        socket.destroy();
+        return;
+      }
+      socket.end('handled by child');
+    });
+  });
+} else {
+  const blockList = new BlockList();
+  blockList.addSubnet('10.0.0.0', 8);
+
+  const server = createServer({ blockList }, (socket) => {
+    socket.end('handled by parent');
+  });
+  server.listen(1337, () => {
+    const subprocess = fork(__filename, ['child']);
+    subprocess.send({ rules: blockList.toJSON() }, server);
+  });
+}
+```
 
 ### `subprocess.signalCode`
 
@@ -2437,6 +2498,7 @@ Therefore, this feature requires opting in by setting the
 or [`child_process.fork()`][].
 
 [Advanced serialization]: #advanced-serialization
+[Block lists and sent handles]: #block-lists-and-sent-handles
 [DEP0190]: deprecations.md#DEP0190
 [Default Windows shell]: #default-windows-shell
 [HTML structured clone algorithm]: https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Structured_clone_algorithm
@@ -2458,6 +2520,7 @@ or [`child_process.fork()`][].
 [`child_process.spawnSync()`]: #child_processspawnsynccommand-args-options
 [`dgram.Socket`]: dgram.md#class-dgramsocket
 [`maxBuffer` and Unicode]: #maxbuffer-and-unicode
+[`net.BlockList`]: net.md#class-netblocklist
 [`net.BoundSocket`]: net.md#class-netboundsocket
 [`net.Server`]: net.md#class-netserver
 [`net.Socket`]: net.md#class-netsocket

@@ -1010,6 +1010,13 @@ server.listen(8000);
 A listening [`net.Server`][] can be transferred the same way, which moves the
 listening socket itself (and its pending accept queue) to the receiving thread.
 
+If the server was created with a `blockList`, the transferred server continues to
+enforce it on the receiving thread. The rules are shared between the threads, so
+rules later added to or removed from the original [`net.BlockList`][] also apply
+to the transferred server. The `blockList` of a `net.Socket` is not transferred.
+This has no effect on the existing connection, but the block list is not checked
+if [`socket.connect()`][] is later called on the transferred socket.
+
 An un-adopted TCP [`BoundSocket`][] can also be transferred, which moves the
 bound (but not yet listening or connected) socket. This allows a port to be
 reserved synchronously on one thread and adopted by a server or outgoing
@@ -1041,7 +1048,9 @@ changes:
     [`net.createServer()`][] and the [`'end'`][] event for details. **Default:**
     `false`.
   * `blockList` {net.BlockList} `blockList` can be used for disabling outbound
-    access to specific IP addresses, IP ranges, or IP subnets.
+    access to specific IP addresses, IP ranges, or IP subnets. The block list is
+    not preserved when the socket is [sent to a child process][] or
+    [transferred to another thread][].
   * `fd` {number} If specified, wrap around an existing socket with
     the given file descriptor, otherwise a new socket will be created.
   * `handle` {net.BoundSocket} If specified, wrap around the bound socket from a
@@ -2366,7 +2375,9 @@ changes:
     access to specific IP addresses, IP ranges, or IP subnets. This does not
     work if the server is behind a reverse proxy, NAT, etc. because the address
     checked against the block list is the address of the proxy, or the one
-    specified by the NAT.
+    specified by the NAT. The block list is not preserved when the server is
+    [sent to a child process][], but is preserved when the server is
+    [transferred to another thread][].
 
 * `connectionListener` {Function} Automatically set as a listener for the
   [`'connection'`][] event.
@@ -2661,6 +2672,7 @@ console.log('listening on', server.address().port);
 [`child_process.fork()`]: child_process.md#child_processforkmodulepath-args-options
 [`dns.lookup()`]: dns.md#dnslookuphostname-options-callback
 [`dns.lookup()` hints]: dns.md#supported-getaddrinfo-flags
+[`net.BlockList`]: #class-netblocklist
 [`net.Server`]: #class-netserver
 [`net.Socket`]: #class-netsocket
 [`net.connect()`]: #netconnect
@@ -2714,6 +2726,8 @@ console.log('listening on', server.address().port);
 [`writable.writableLength`]: stream.md#writablewritablelength
 [dot-decimal notation]: https://en.wikipedia.org/wiki/Dot-decimal_notation
 [half-closed]: https://tools.ietf.org/html/rfc1122
+[sent to a child process]: child_process.md#block-lists-and-sent-handles
 [stream_writable_write]: stream.md#writablewritechunk-encoding-callback
+[transferred to another thread]: #transferring-tcp-handles-to-other-threads
 [unspecified IPv4 address]: https://en.wikipedia.org/wiki/0.0.0.0
 [unspecified IPv6 address]: https://en.wikipedia.org/wiki/IPv6_address#Unspecified_address
