@@ -148,15 +148,22 @@ bench('json failed', { samples: 1 }, () => {
 
   const circular = {};
   circular.self = circular;
+  const shared = { value: 1 };
+  const list = [shared, shared];
   const aggregate = new AggregateError([1n], 'aggregate failure');
   const jsonEdgeChunks = await Readable.from([{
     type: 'bench:diagnostic',
-    data: { aggregate, circular },
+    data: { aggregate, circular, shared, list, repeated: { list, aggregate } },
   }]).compose(json).toArray();
   assert.strictEqual(jsonEdgeChunks.length, 2);
   const jsonEdge = JSON.parse(jsonEdgeChunks[1]);
   assert.deepStrictEqual(jsonEdge.data.aggregate.errors, ['1']);
   assert.strictEqual(jsonEdge.data.circular.self, '[Circular]');
+  assert.deepStrictEqual(jsonEdge.data.shared, shared);
+  assert.deepStrictEqual(jsonEdge.data.list, [shared, shared]);
+  assert.deepStrictEqual(jsonEdge.data.repeated.list, list);
+  assert.deepStrictEqual(jsonEdge.data.repeated.aggregate,
+                         jsonEdge.data.aggregate);
 
   async function* undefinedRecord() {
     yield undefined;
