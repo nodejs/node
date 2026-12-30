@@ -137,7 +137,7 @@ added:
   - v20.3.0
   - v18.17.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67920
     description: Objects that implement `aborted`, `reason`,
                  `addEventListener()` and `removeEventListener()` like an
@@ -1609,7 +1609,7 @@ A browser-compatible implementation of {WebSocket}.
 <!-- YAML
 added: v26.9.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/65323
     description: This feature is now enabled by default.
 -->

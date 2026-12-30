@@ -170,7 +170,7 @@ added:
   - v23.7.0
   - v22.14.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67090
     description: Always `false`, as Node.js no longer runs code in internal threads.
 -->
@@ -809,7 +809,7 @@ This implementation matches the [browser `LockManager`][] API.
 <!-- YAML
 added: v24.5.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68619
     description: The `callback` is always called asynchronously, in the
                  asynchronous context of the call to `locks.request()`. The lock
@@ -866,7 +866,7 @@ locks.request('my_resource', async (lock) => {
 <!-- YAML
 added: v24.5.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68619
     description: The locks of all threads are now included, and not only those
                  of the current thread.

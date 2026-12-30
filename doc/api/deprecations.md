@@ -754,7 +754,7 @@ npx codemod@latest @nodejs/slow-buffer-to-buffer-alloc-unsafe-slow
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67493
     description: End-of-Life.
   - version: v25.0.0
@@ -2949,7 +2949,7 @@ npx codemod @nodejs/timers-deprecations
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67487
     description: End-of-Life.
   - version: v16.0.0
@@ -3512,7 +3512,7 @@ npx codemod@latest @nodejs/crypto-rsa-pss-update
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67488
     description: End-of-Life.
   - version: v17.0.0
@@ -3772,7 +3772,7 @@ that will be removed in a future V8 release.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67488
     description: End-of-Life.
   - version: v19.0.0
@@ -4048,7 +4048,7 @@ npx codemod@latest @nodejs/dirent-path-to-parent-path
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67490
     description: End-of-Life.
   - version: v22.0.0
@@ -4073,7 +4073,7 @@ continue to work.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67491
     description: End-of-Life.
   - version: v22.0.0
@@ -4095,7 +4095,7 @@ continue to work.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67490
     description: End-of-Life.
   - version: v22.0.0
@@ -4222,7 +4222,7 @@ npx codemod@latest @nodejs/repl-classes-with-new
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67494
     description: End-of-Life.
   - version: v24.0.0
@@ -4650,7 +4650,7 @@ no longer supported.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67090
     description: End-of-Life.
   - version: v26.0.0
@@ -4900,7 +4900,7 @@ Use global `TextDecoder` and `TextEncoder` instead.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67618
     description: Runtime deprecation. Renegotiation is disabled by default.
   - version: v27.0.0-alpha.0.2.0
@@ -4972,7 +4972,7 @@ or `tls.getCACertificates('bundled')` to get the bundled Mozilla CA store.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67271
     description: Runtime deprecation.
   - version: v27.0.0-alpha.0.5.0
@@ -4999,7 +4999,7 @@ a future version of Node.js.
 
 <!-- YAML
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68009
     description: Runtime deprecation.
   - version: v27.0.0-alpha.0.5.0

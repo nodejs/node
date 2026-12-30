@@ -1276,7 +1276,7 @@ is permitted.
 <!-- YAML
 added: v12.12.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67627
     description: Source maps in `node_modules` are skipped by default.
   - version:
@@ -1546,7 +1546,7 @@ Enable experimental support for inspector network resources.
 ### `--experimental-json5`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 > Stability: 1.0 - Early development
@@ -1556,7 +1556,7 @@ Enable the experimental [`node:formats/json5`][] module.
 ### `--experimental-jsonc`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 > Stability: 1.0 - Early development
@@ -1566,7 +1566,7 @@ Enable the experimental [`node:formats/jsonc`][] module.
 ### `--experimental-logger`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 > Stability: 1.0 - Early development
@@ -1778,7 +1778,7 @@ before running any tests.
 ### `--experimental-toml`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 > Stability: 1.0 - Early development
@@ -1829,7 +1829,7 @@ Enable experimental support for the worker inspection with Chrome DevTools.
 ### `--experimental-yaml`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 > Stability: 1.0 - Early development
@@ -2485,7 +2485,7 @@ Disable the experimental [`node:vfs`][] module and `--vfs-load`.
 <!-- YAML
 added: v26.9.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/65323
     description: This feature is now enabled by default.
 -->

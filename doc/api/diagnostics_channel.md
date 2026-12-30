@@ -2188,7 +2188,7 @@ added:
  - v25.9.0
  - v24.15.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/68619
     description: All events of a request now have the same message, with the new
                  property `outcome`. The channel `'locks.request.queue'` was
@@ -2262,7 +2262,7 @@ and its other events, even if the callback is called much later.
 ##### Event: `'locks.request.queue'`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 Emitted if the lock is not available, and the request has to wait for it.

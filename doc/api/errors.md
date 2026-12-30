@@ -2180,7 +2180,7 @@ An IP address is not valid.
 ### `ERR_INVALID_JSON5`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 The text passed to [`json5.parse()`][] is not valid JSON5. The message names
@@ -2363,7 +2363,7 @@ in other Node.js APIs as well in the future.
 ### `ERR_INVALID_YAML`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 The input passed to [`yaml.parse()`][] is not valid YAML. The message names
@@ -2586,7 +2586,7 @@ OpenSSL crypto support.
 ### `ERR_NO_FORMAT_SUPPORT`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 An attempt was made to use a [`node:formats/*`][] module, but Node.js was not
@@ -3991,7 +3991,7 @@ attempting a [`require()`][] operation or when loading the program entry point.
 ### `ERR_ASYNC_LOADER_REQUEST_NEVER_SETTLED`
 
 <!-- YAML
-removed: REPLACEME
+removed: v27.0.0-alpha.1.0.0
 -->
 
 An operation related to module loading is customized by an asynchronous loader
@@ -4243,7 +4243,7 @@ An invalid transfer object was passed to `postMessage()`.
 added:
   - v18.6.0
   - v16.17.0
-removed: REPLACEME
+removed: v27.0.0-alpha.1.0.0
 -->
 
 An ESM loader hook returned without calling `next()` and without explicitly

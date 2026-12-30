@@ -1,6 +1,6 @@
 # Logger
 
-<!--introduced_in=REPLACEME-->
+<!--introduced_in=v27.0.0-alpha.1.0.0-->
 
 > Stability: 1.0 - Early development
 
@@ -64,7 +64,7 @@ functions are not invoked.
 ## `logger.getDefaultProvider()`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * Returns: {Object}
@@ -82,7 +82,7 @@ it used. `instanceof` checks against provider classes from another copy fail.
 ## `logger.setDefaultProvider(provider)`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `provider` {Object} The provider to use by default.
@@ -110,7 +110,7 @@ throws an `ERR_INVALID_STATE` error.
 ### Event: `'defaultLoggerProviderChanged'`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `provider` {Object} The new default logger provider.
@@ -129,7 +129,7 @@ process.on('defaultLoggerProviderChanged', (provider, defaultProvider) => {
 ## `logger.create([provider][, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `provider` {Object} The provider that receives log events. **Default:**
@@ -190,13 +190,13 @@ synchronously.
 ## Class: `Logger`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 ### `new Logger([provider][, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `provider` {Object} The provider that receives log events. **Default:**
@@ -210,7 +210,7 @@ Equivalent to [`logger.create()`][].
 ### `logger.provider`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {Object}
@@ -220,7 +220,7 @@ The provider used by the logger. The property is read-only.
 ### `logger.name`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {string|undefined}
@@ -230,7 +230,7 @@ The logger name.
 ### `logger.bindings`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {Object}
@@ -250,7 +250,7 @@ The shallowly frozen bindings associated with the logger.
 ### `logger.fatal(message[, attributes])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `message` {any} The log message value.
@@ -289,7 +289,7 @@ logger.info('request completed', {
 ### `logger.log(level, message[, attributes])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `level` {string|Object} A built-in level name or an object containing a
@@ -306,7 +306,7 @@ logger.log({ name: 'notice', value: 35 }, 'configuration reloaded');
 ### `logger.isEnabled(level)`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `level` {string|Object} A built-in level name or custom level descriptor.
@@ -317,7 +317,7 @@ Returns whether the provider enables the level for this logger.
 ### `logger.child(bindings[, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `bindings` {Object} Additional logger bindings.
@@ -331,7 +331,7 @@ Child bindings with the same key replace parent bindings.
 ## Class: `AggregateProvider`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 The `AggregateProvider` delivers log events to a fixed list of providers. It
@@ -344,7 +344,7 @@ from being called.
 ### `new AggregateProvider(providers)`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `providers` {Object\[]} The providers that receive log events.
@@ -355,7 +355,7 @@ construction. Duplicate and nested aggregate providers are supported.
 ### `aggregateProvider.providers`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {Object\[]}
@@ -365,7 +365,7 @@ The frozen provider list. The provider objects themselves are not frozen.
 ## Class: `ConsoleProvider`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 The `ConsoleProvider` serializes each event and writes it followed by a newline
@@ -374,7 +374,7 @@ to stdout or stderr. Events are serialized as JSON by default.
 ### `new ConsoleProvider([options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `options` {Object}
@@ -492,7 +492,7 @@ threads take it over after 2 seconds.
 ### `consoleProvider.destination`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {string}
@@ -502,7 +502,7 @@ The configured destination.
 ### `consoleProvider.flatten`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {boolean}
@@ -512,7 +512,7 @@ Whether bindings and attributes are flattened into the serialized record.
 ### `consoleProvider.level`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {Object}
@@ -523,7 +523,7 @@ custom level descriptor to update the minimum level.
 ### `consoleProvider.pid`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {boolean}
@@ -533,7 +533,7 @@ Whether serialized records include the process ID.
 ### `consoleProvider.serializer`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {Function}
@@ -543,7 +543,7 @@ The configured serializer.
 ### `consoleProvider.stream`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {fs.Utf8Stream}
@@ -557,7 +557,7 @@ directly bypasses the provider's batching and stdio lock.
 ### `consoleProvider.flush([callback])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `callback` {Function} Called with `null`, or the write error, once buffered
@@ -570,7 +570,7 @@ Without `callback`, a write error is emitted as an `'error'` event on
 ### `consoleProvider.flushSync()`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 Writes buffered records synchronously. Throws write errors.
@@ -578,7 +578,7 @@ Writes buffered records synchronously. Throws write errors.
 ## Class: `EventProvider`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * Extends: {EventEmitter}
@@ -592,7 +592,7 @@ events, so events emitted without a matching or fallback listener are discarded.
 ### `new EventProvider([options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `options` {Object}
@@ -601,7 +601,7 @@ added: REPLACEME
 ### Event: `'<level name>'`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `event` {Object} The structured log event.
@@ -630,7 +630,7 @@ logger.info('info!');
 ### Event: `'log'`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `event` {Object} The structured log event.
@@ -641,7 +641,7 @@ name.
 ### `eventProvider.level`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {Object}
@@ -711,7 +711,7 @@ the channel.
 ## `logger.levels`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {Object}

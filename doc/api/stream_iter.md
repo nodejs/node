@@ -559,7 +559,7 @@ falsy reasons, such as `null`, are kept as given.
 #### `writer.signal`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * {AbortSignal}
@@ -1234,7 +1234,7 @@ run().catch(console.error);
 #### `channel.abort([reason])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `reason` {any} **Default:** a new `AbortError` {DOMException}.
@@ -1908,7 +1908,7 @@ automatically and pushed to all subscribers.
 ### `broadcastFrom(input[, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `input` {AsyncIterable|Iterable|BroadcastChannel|string|ArrayBuffer|ArrayBufferView|Object}

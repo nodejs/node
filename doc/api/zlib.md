@@ -2475,7 +2475,7 @@ crc = zlib.crc32c('world', crc);  // 1456190592
 ## `zlib.crc64nvme(data[, value])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `data` {string|Buffer|TypedArray|DataView} When `data` is a string,

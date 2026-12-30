@@ -971,7 +971,7 @@ connection is open.
 <!-- YAML
 added: v0.11.4
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67618
     description: The `allowRenegotiation` option now defaults to `false`.
   - version: v27.0.0-alpha.0.2.0
@@ -1692,7 +1692,7 @@ Returns the numeric representation of the remote port. For example, `443`.
 added: v0.11.8
 deprecated: v27.0.0-alpha.0.2.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67618
     description: Runtime deprecation. This method now fails unless the
                  connection was created with the `allowRenegotiation` option.
@@ -1861,7 +1861,7 @@ was present (see [CVE-2021-44531][]). Applications that wish to accept
 <!-- YAML
 added: v0.11.3
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67618
     description: The `allowRenegotiation` option now defaults to `false`.
   - version: v27.0.0-alpha.0.2.0
@@ -2346,7 +2346,7 @@ permissible, use 2048 bits or larger for stronger security.
 <!-- YAML
 added: v0.3.2
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67618
     description: The `allowRenegotiation` option now defaults to `false`.
   - version: v27.0.0-alpha.0.2.0

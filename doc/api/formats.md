@@ -1,6 +1,6 @@
 # Formats
 
-<!--introduced_in=REPLACEME-->
+<!--introduced_in=v27.0.0-alpha.1.0.0-->
 
 The `node:formats/*` modules read data interchange formats into JavaScript
 values, and some also write them. Each format has its own module, and each module is documented in its
@@ -22,7 +22,7 @@ responsible for limiting its size and validating the input.
 ## JSON5
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 > Stability: 1.0 - Early development
@@ -47,7 +47,7 @@ Loading the module emits an `ExperimentalWarning`.
 ### `json5.parse(text[, reviver])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `text` {string} The text to parse.
@@ -90,7 +90,7 @@ problem and its line and column, counted in characters. Nesting deeper than
 ### `json5.stringify(value[, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `value` {any} The value to convert.
@@ -164,7 +164,7 @@ console.log(json5.stringify({ size }));
 ## JSONC
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 > Stability: 1.0 - Early development
@@ -188,7 +188,7 @@ Loading the module emits an `ExperimentalWarning`.
 ### `jsonc.parse(text[, reviver])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `text` {string} The text to parse.
@@ -275,7 +275,7 @@ prototype of the result.
 ### `toml.parse(input[, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `input` {string|ArrayBuffer|SharedArrayBuffer|TypedArray|DataView} The TOML
@@ -295,7 +295,7 @@ Parsing a document that contains datetimes throws `ERR_INVALID_STATE` if
 ### `toml.stringify(value)`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `value` {Object} The root table.
@@ -326,7 +326,7 @@ years outside 0000-9999 throw `ERR_INVALID_ARG_VALUE`.
 ## YAML
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 > Stability: 1.0 - Early development
@@ -349,7 +349,7 @@ Loading the module emits an `ExperimentalWarning`.
 ### `yaml.parse(input[, options])`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * `input` {string|ArrayBuffer|SharedArrayBuffer|TypedArray|DataView} The YAML

@@ -1804,7 +1804,7 @@ public point (key) is also generated and set in the `ECDH` object.
 <!-- YAML
 added: v0.1.92
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67490
     description: Calling the `Hash` constructor directly now throws an
                  `ERR_ILLEGAL_CONSTRUCTOR` error.
@@ -2023,7 +2023,7 @@ This can be called many times with new data as it is streamed.
 <!-- YAML
 added: v0.1.94
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67490
     description: Calling the `Hmac` constructor directly now throws an
                  `ERR_ILLEGAL_CONSTRUCTOR` error.
@@ -2899,7 +2899,7 @@ be passed instead of a public key.
 <!-- YAML
 added: v15.6.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67408
     description: Required field conversion, certificate encoding, fingerprint
                  calculation, and AIA or EKU decoding failures now throw.
@@ -3081,7 +3081,7 @@ if (!x509.verify(otherCert.publicKey)) {
 <!-- YAML
 added: v15.6.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67408
     description: Unsupported key comparisons and comparison errors now throw.
 -->
@@ -3614,7 +3614,7 @@ v3. A certificate with no encoded version field has version `1`.
 <!-- YAML
 added: v15.6.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67408
     description: Errors reported separately from verification failure now throw.
 -->

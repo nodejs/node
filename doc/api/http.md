@@ -1764,7 +1764,7 @@ unless the user specified another socket type.
 <!-- YAML
 added: v0.1.90
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/66000
     description: Connections that are still active when the method is called
                  now close once they go idle, instead of staying open until

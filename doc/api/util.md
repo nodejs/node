@@ -3013,7 +3013,7 @@ added:
  - v19.7.0
  - v18.16.0
 changes:
- - version: REPLACEME
+ - version: v27.0.0-alpha.1.0.0
    pr-url: https://github.com/nodejs/node/pull/67920
    description: Objects that implement `aborted`, `reason`,
                 `addEventListener()` and `removeEventListener()` like an

@@ -1543,7 +1543,7 @@ emitMyWarning();
 ## `process.entrypoint`
 
 <!-- YAML
-added: REPLACEME
+added: v27.0.0-alpha.1.0.0
 -->
 
 * Type: {string | undefined}

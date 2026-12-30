@@ -900,7 +900,7 @@ If `len` is negative then `0` will be used.
 <!-- YAML
 added: v10.0.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
@@ -1553,7 +1553,7 @@ added:
   - v14.5.0
   - v12.19.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
@@ -2301,7 +2301,7 @@ documentation for more detail.
 <!-- YAML
 added: v10.0.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
@@ -3719,7 +3719,7 @@ If `len` is negative then `0` will be used.
 <!-- YAML
 added: v0.4.2
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
@@ -3912,7 +3912,7 @@ added:
   - v14.5.0
   - v12.19.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
@@ -5454,7 +5454,7 @@ and `fs.unwatchFile()` when possible.
 <!-- YAML
 added: v0.4.2
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
@@ -6367,7 +6367,7 @@ behavior is similar to `cp dir1/ dir2/`.
 <!-- YAML
 added: v0.1.21
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67494
     description: Passing an invalid argument type now throws an
                  `ERR_INVALID_ARG_TYPE` error instead of returning `false`.
@@ -6488,7 +6488,7 @@ this API: [`fs.ftruncate()`][].
 <!-- YAML
 added: v0.4.2
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
@@ -6617,7 +6617,7 @@ added:
   - v14.5.0
   - v12.19.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
@@ -7356,7 +7356,7 @@ Synchronous unlink(2). Returns `undefined`.
 <!-- YAML
 added: v0.4.2
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/66634
     description: Negative numeric times are no longer replaced with the
                  current time, and instead represent times before the Unix
@@ -8115,14 +8115,14 @@ this property is `Infinity`.
 <!-- YAML
 added: v0.1.21
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/66634
     description: On Windows, negative times are no longer reinterpreted as
                  times after `2038-01-19T03:14:07Z`.
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67716
     description: Added `Stats.isStats` static method.
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67491
     description: Calling the constructor directly now throws an
                  `ERR_ILLEGAL_CONSTRUCTOR` error.

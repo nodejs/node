@@ -5,7 +5,7 @@
 <!-- YAML
 added: v22.5.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67698
     description: No longer disableable with the `--no-experimental-sqlite` CLI flag.
   - version: v27.0.0-alpha.0.2.0

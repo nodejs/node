@@ -150,7 +150,7 @@ function promiseResolve(asyncId) { }
 added: v8.1.0
 deprecated: v27.0.0-alpha.0.5.0
 changes:
-  - version: REPLACEME
+  - version: v27.0.0-alpha.1.0.0
     pr-url: https://github.com/nodejs/node/pull/67271
     description: Runtime deprecation (DEP0215).
 -->
