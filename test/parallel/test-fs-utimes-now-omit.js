@@ -7,7 +7,6 @@
 const common = require('../common');
 const assert = require('assert');
 const fs = require('fs');
-const path = require('path');
 const { promisify } = require('util');
 
 const tmpdir = require('../common/tmpdir');
@@ -96,7 +95,7 @@ function assertAtimeUnchanged(stats, before, start, name) {
 
 async function test(name, setter) {
   const start = Date.now();
-  const file = path.join(tmpdir.path, `${name}.txt`);
+  const file = tmpdir.resolve(`${name}.txt`);
   fs.writeFileSync(file, 'test');
   fs.utimesSync(file, 1000.123456, 2000.123456);
   let before = stat(file);
@@ -152,7 +151,7 @@ async function test(name, setter) {
 // The values that the constants are converted to internally are not valid
 // times.
 {
-  const file = path.join(tmpdir.path, 'invalid.txt');
+  const file = tmpdir.resolve('invalid.txt');
   fs.writeFileSync(file, 'test');
   const expected = { code: 'ERR_INVALID_ARG_TYPE', name: 'TypeError' };
   const invalid = [

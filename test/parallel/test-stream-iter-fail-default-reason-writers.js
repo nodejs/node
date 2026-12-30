@@ -11,7 +11,6 @@
 
 const common = require('../common');
 const assert = require('assert');
-const path = require('path');
 const { Writable } = require('stream');
 const { open } = require('fs/promises');
 const tmpdir = require('../common/tmpdir');
@@ -85,7 +84,7 @@ async function testFromWritableFalsyReasons() {
 async function testFileHandle() {
   let i = 0;
   for (const name in failures) {
-    const fh = await open(path.join(tmpdir.path, `fail-${i++}.txt`), 'w');
+    const fh = await open(tmpdir.resolve(`fail-${i++}.txt`), 'w');
     const writer = fh.writer();
     await writer.write('a');
     failures[name](writer);
@@ -100,7 +99,7 @@ async function testFileHandle() {
 async function testFileHandleFalsyReasons() {
   let i = 0;
   for (const reason of [null, 0, '', false]) {
-    const fh = await open(path.join(tmpdir.path, `falsy-${i++}.txt`), 'w');
+    const fh = await open(tmpdir.resolve(`falsy-${i++}.txt`), 'w');
     const writer = fh.writer();
     writer.fail(reason);
     await assert.rejects(writer.write('more'), (error) => error === reason);

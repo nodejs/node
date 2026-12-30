@@ -116,7 +116,7 @@ const myVfs = vfs.create(new vfs.RealFSProvider(root));
     assert.throws(() => myVfs.writeFileSync('/esc-link', 'pwned'),
                   { code: 'EACCES' });
     assert.strictEqual(
-      fs.readFileSync(path.join(tmpdir.path, 'outside.txt'), 'utf8'),
+      fs.readFileSync(tmpdir.resolve('outside.txt'), 'utf8'),
       'forbidden');
   }
 
@@ -125,7 +125,7 @@ const myVfs = vfs.create(new vfs.RealFSProvider(root));
   // which relied on #verifyAncestorInRoot -- previously a no-op because it
   // swallowed its own containment rejection).
   {
-    const outsideDir = path.join(tmpdir.path, 'outside-dir');
+    const outsideDir = tmpdir.resolve('outside-dir');
     fs.mkdirSync(outsideDir, { recursive: true });
     fs.symlinkSync(outsideDir, path.join(root, 'esc-dir'));
 

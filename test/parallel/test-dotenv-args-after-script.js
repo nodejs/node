@@ -3,7 +3,6 @@
 require('../common');
 const assert = require('node:assert');
 const fs = require('node:fs');
-const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const tmpdir = require('../common/tmpdir');
 
@@ -13,10 +12,10 @@ const tmpdir = require('../common/tmpdir');
 
 tmpdir.refresh();
 
-const envFile = path.join(tmpdir.path, 'test.env');
+const envFile = tmpdir.resolve('test.env');
 fs.writeFileSync(envFile, 'FOO=fromfile\nNODE_OPTIONS=--stack-trace-limit=7\n');
 
-const script = path.join(tmpdir.path, 'script.js');
+const script = tmpdir.resolve('script.js');
 fs.writeFileSync(script, `
 console.log(JSON.stringify({
   foo: process.env.FOO ?? null,

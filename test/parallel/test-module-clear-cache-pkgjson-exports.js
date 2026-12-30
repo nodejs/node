@@ -14,7 +14,7 @@ const { clearCache, createRequire } = require('node:module');
 tmpdir.refresh();
 
 // Create a temporary package with two entry points.
-const pkgDir = path.join(tmpdir.path, 'node_modules', 'test-exports-pkg');
+const pkgDir = tmpdir.resolve('node_modules', 'test-exports-pkg');
 fs.mkdirSync(pkgDir, { recursive: true });
 
 fs.writeFileSync(path.join(pkgDir, 'entry-a.js'),
@@ -29,7 +29,7 @@ fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({
 }));
 
 // Create a require function rooted in tmpdir so it finds node_modules there.
-const parentFile = path.join(tmpdir.path, 'parent.js');
+const parentFile = tmpdir.resolve('parent.js');
 fs.writeFileSync(parentFile, '');
 const localRequire = createRequire(parentFile);
 

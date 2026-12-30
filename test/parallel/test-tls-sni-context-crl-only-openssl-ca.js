@@ -69,7 +69,6 @@ if (process.argv[2] === 'child') {
 
 const { execFileSync } = require('child_process');
 const fs = require('fs');
-const path = require('path');
 const { spawnSyncAndExitWithoutError } = require('../common/child_process');
 const tmpdir = require('../common/tmpdir');
 
@@ -78,7 +77,7 @@ tmpdir.refresh();
 const ca2 = fixtures.path('keys', 'ca2-cert.pem');
 const hash = execFileSync(opensslCli, ['x509', '-hash', '-noout', '-in', ca2],
                           { encoding: 'utf8' }).trim();
-fs.copyFileSync(ca2, path.join(tmpdir.path, `${hash}.0`));
+fs.copyFileSync(ca2, tmpdir.resolve(`${hash}.0`));
 
 spawnSyncAndExitWithoutError(
   process.execPath,
