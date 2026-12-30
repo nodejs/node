@@ -1,7 +1,10 @@
 // Flags: --experimental-yaml --expose-internals
 'use strict';
 
-require('../common');
+const common = require('../common');
+if (!common.hasYAML) {
+  common.skip('missing YAML');
+}
 const assert = require('node:assert');
 const { test } = require('node:test');
 const { internalBinding } = require('internal/test/binding');

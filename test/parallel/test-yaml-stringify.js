@@ -5,7 +5,10 @@
 // igname emitter reads back with yaml.parse(). The choice of scalar styles
 // is covered by the tests of igname.
 
-require('../common');
+const common = require('../common');
+if (!common.hasYAML) {
+  common.skip('missing YAML');
+}
 const assert = require('assert');
 const { parse, stringify } = require('node:formats/yaml');
 
