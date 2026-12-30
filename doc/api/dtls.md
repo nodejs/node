@@ -199,13 +199,13 @@ console.log('DTLS server listening on', endpoint.address);
 <!-- YAML
 added: v26.9.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68553
+    description: Added the `ccm8IntegrityLimit` option.
   - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68344
     description: A pre-shared key may name the hash it is bound to under
                  DTLS 1.3.
-  - version: REPLACEME
-    pr-url: https://github.com/nodejs/node/pull/68553
-    description: Added the `ccm8IntegrityLimit` option.
   - version: v27.0.0-alpha.0.4.0
     pr-url: https://github.com/nodejs/node/pull/68039
     description: The handshake starts on the next tick, so handlers set on
