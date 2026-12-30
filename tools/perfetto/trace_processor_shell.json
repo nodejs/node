@@ -13,6 +13,6 @@
   },
   "linux-riscv64": {
     "crossSystem": "riscv64-musl",
-    "storePath": "/nix/store/q1hpi42n66hbk76ipskkli8iy2qiahls-perfetto-static-riscv64-unknown-linux-musl-59.2-tools/bin/trace_processor_shell"
+    "storePath": "/nix/store/5vqixm3234j2mxfvgw1qnkf5k4dwz7kh-perfetto-static-riscv64-unknown-linux-musl-60.0-tools/bin/trace_processor_shell"
   }
 }
