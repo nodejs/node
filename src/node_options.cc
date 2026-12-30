@@ -851,6 +851,10 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             BOOL_FIELD(experimental_vfs),
             kAllowedInEnvvar,
             true);
+  AddOption("--experimental-collections",
+            "experimental node:collections/* modules",
+            BOOL_FIELD(experimental_collections),
+            kAllowedInEnvvar);
   AddOption("--experimental-json5",
             "experimental node:formats/json5 module",
             BOOL_FIELD(experimental_json5),

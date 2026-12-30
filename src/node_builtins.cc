@@ -201,6 +201,22 @@ BuiltinLoader::BuiltinCategories BuiltinLoader::GetBuiltinCategories() const {
 #endif  // !HAVE_TOML
       "internal/test/binding",
       "internal/v8_prof_polyfill",
+      // Experimental.
+      "collections/bitset",
+      "collections/cache",
+      "collections/disjointset",
+      "collections/filter",
+      "collections/heap",
+      "collections/linkedlist",
+      "collections/multimap",
+      "collections/persistent",
+      "collections/pool",
+      "collections/range",
+      "collections/ringbuffer",
+      "collections/sketch",
+      "collections/sortedmap",
+      "collections/trie",
+      "collections/weak",
   };
 
   auto source = source_.read();
