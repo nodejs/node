@@ -143,7 +143,7 @@ const ada::url_aggregator* BindingData::GetOrParseBaseUrl(
     Local<String> base_string,
     ada::result<ada::url_aggregator>* uncached_out) {
   {
-    String::ValueView view(isolate, base_string);
+    StringValueView view(isolate, base_string);
     if (view.is_one_byte()) {
       const char* data = reinterpret_cast<const char*>(view.data8());
       const size_t length = static_cast<size_t>(view.length());
