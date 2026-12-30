@@ -127,7 +127,7 @@ export default [
         },
         {
           selector: 'CallExpression[arguments.0.object.name="tmpdir"][arguments.0.property.name="path"]:matches([callee.object.name="path"][callee.property.name="join"], [callee.name="join"])',
-          message: 'Use `tmpdir.resolve()` instead of `tmpdir.resolve( ...)`.',
+          message: 'Use `tmpdir.resolve()` instead of `path.join(tmpdir.path, ...)`.',
         },
         ...((fixturesSpecifier) => [
           {
