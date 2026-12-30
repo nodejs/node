@@ -473,7 +473,7 @@ ContextifyContext* ContextifyContext::ContextFromContextifiedSandbox(
           ->GetPrivate(env->context(), env->contextify_context_private_symbol())
           .ToLocal(&contextify) &&
       contextify->IsObject()) {
-    return Unwrap<ContextifyContext>(contextify.As<Object>());
+    return Unwrap<ContextifyContext>(env->isolate(), contextify.As<Object>());
   }
   return nullptr;
 }
@@ -1160,7 +1160,7 @@ void ContextifyScript::CreateCachedData(
     const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   ContextifyScript* wrapped_script;
-  ASSIGN_OR_RETURN_UNWRAP_CPPGC(&wrapped_script, args.This());
+  ASSIGN_OR_RETURN_UNWRAP_CPPGC(&wrapped_script, env->isolate(), args.This());
   std::unique_ptr<ScriptCompiler::CachedData> cached_data(
       ScriptCompiler::CreateCodeCache(wrapped_script->unbound_script()));
 
@@ -1182,7 +1182,7 @@ void ContextifyScript::CreateCachedData(
 void ContextifyScript::RunInContext(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   ContextifyScript* wrapped_script;
-  ASSIGN_OR_RETURN_UNWRAP_CPPGC(&wrapped_script, args.This());
+  ASSIGN_OR_RETURN_UNWRAP_CPPGC(&wrapped_script, env->isolate(), args.This());
 
   CHECK_EQ(args.Length(), 5);
   CHECK(args[0]->IsObject() || args[0]->IsNull());
@@ -1255,7 +1255,8 @@ bool ContextifyScript::EvalMachine(Local<Context> context,
 
   TryCatchScope try_catch(env);
   ContextifyScript* wrapped_script;
-  ASSIGN_OR_RETURN_UNWRAP_CPPGC(&wrapped_script, args.This(), false);
+  ASSIGN_OR_RETURN_UNWRAP_CPPGC(
+      &wrapped_script, env->isolate(), args.This(), false);
   Local<Script> script =
       wrapped_script->unbound_script()->BindToCurrentContext();
 
