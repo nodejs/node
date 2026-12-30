@@ -32,7 +32,8 @@ jobs:
           platform2label["macOS ARM64"]="macos";
           platform2label["macOS x64"]="macos";
           platform2label["SmartOS"]="smartos";
-          platform2label["Windows"]="windows";
+          platform2label["Windows ARM64"]="windows";
+          platform2label["Windows x64"]="windows";
 
           # sed is cleaning up the edges
           PLATFORMS=$(echo $BODY | sed 's/^.*Platform\\n\\n//' | sed 's/\(, Other\)\?\\n\\n.*$//') 2> /dev/null
