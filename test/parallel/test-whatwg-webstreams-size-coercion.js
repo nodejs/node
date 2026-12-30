@@ -9,6 +9,7 @@ const {
   ReadableStream,
   WritableStream,
 } = require('node:stream/web');
+const { setImmediate } = require('node:timers/promises');
 
 // Brand check on ByteLengthQueuingStrategy.prototype.size and
 // CountQueuingStrategy.prototype.size.
@@ -183,6 +184,9 @@ const {
     { write: sinkWrite },
     { size() { return 1n; } },
   );
+
+  // Let the destination start so the write takes the idle fast path.
+  await setImmediate();
 
   await assert.rejects(readable.pipeTo(writable), { name: 'TypeError' });
   assert.strictEqual(readable.locked, false);
