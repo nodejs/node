@@ -655,6 +655,36 @@ import featureX from 'es-module-package/features/x.js';
 // Loads ./node_modules/es-module-package/src/features/x.js
 ```
 
+Exact key matches take precedence over wildcard patterns. When multiple wildcard
+keys match in `"exports"` or `"imports"`, precedence is determined by the
+[`PATTERN_KEY_COMPARE`](esm.md#resolution-algorithm-specification) sorting
+function in the `Node.js Module Resolution And Loading Algorithm`, prioritizing:
+
+1. The longest static prefix (the text before the `*`).
+2. The longest total length (effectively the longest suffix after the `*`).
+
+If both lengths are equal, the original object key declaration order is
+preserved. Once the highest-precedence key matches, resolution does not fall
+back to less specific patterns if its target fails to resolve (including `null`
+targets, as in the `./features/private-internal/*` example above).
+
+```json
+// package.json
+{
+  "exports": {
+    "./*": "./dist/*.js",
+    "./src/*": "./src/*.js",
+    "./src/*.js": "./src/esm/*.js"
+  }
+}
+```
+
+An import of `pkg/src/button` matches `./*` and `./src/*`, and `./src/*` wins
+because its static prefix (`./src/`) is longer than `./`. An import of
+`pkg/src/button.js` also matches `./src/*.js`, which wins over `./src/*`
+because both share the `./src/` prefix while `./src/*.js` has a longer total
+length.
+
 ### Conditional exports
 
 <!-- YAML
