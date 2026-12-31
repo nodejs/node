@@ -14,13 +14,13 @@ const agent = new https.Agent();
 // empty argument
 assert.strictEqual(
   agent.getName(),
-  'localhost::::::::::::::::::::::::::::'
+  'localhost:::::::::::::::::::::::::::::'
 );
 
 // empty options
 assert.strictEqual(
   agent.getName({}),
-  'localhost::::::::::::::::::::::::::::'
+  'localhost:::::::::::::::::::::::::::::'
 );
 
 // Pass all options arguments
@@ -50,7 +50,7 @@ assert.strictEqual(
   '0.0.0.0:443:192.168.1.1:s2:ca:s4:cert:s7:ciphers:s3:key::' +
     's3:pfx::b5:false:s9:localhost:::s14:secureProtocol:' +
     'a3:7:v1:Yw==:7:v1:cg==:7:v1:bA==:b5:false:s9:ecdhCurve:s7:dhparam:' +
-    'n1:0:s16:sessionIdContext:s7:sigalgs:::::::::'
+    'n1:0:s16:sessionIdContext:s7:sigalgs::::::::::'
 );
 
 {
@@ -137,6 +137,38 @@ assert.strictEqual(
   assert.notStrictEqual(
     agent.getName(baseOptions),
     agent.getName({ ...baseOptions, allowRenegotiation: false })
+  );
+
+  const certHash1 = Buffer.alloc(32, 1);
+  const certHash2 = Buffer.alloc(32, 2);
+  assert.notStrictEqual(
+    agent.getName(baseOptions),
+    agent.getName({
+      ...baseOptions,
+      serverCertificateHashes: [{ algorithm: 'sha-256', value: certHash1 }],
+    })
+  );
+  assert.strictEqual(
+    agent.getName({
+      ...baseOptions,
+      serverCertificateHashes: [{ algorithm: 'sha-256', value: certHash1 }],
+    }),
+    agent.getName({
+      ...baseOptions,
+      serverCertificateHashes: [
+        { algorithm: 'SHA-256', value: Buffer.from(certHash1) },
+      ],
+    })
+  );
+  assert.notStrictEqual(
+    agent.getName({
+      ...baseOptions,
+      serverCertificateHashes: [{ algorithm: 'sha-256', value: certHash1 }],
+    }),
+    agent.getName({
+      ...baseOptions,
+      serverCertificateHashes: [{ algorithm: 'sha-256', value: certHash2 }],
+    })
   );
 
   const secureContext1 = tls.createSecureContext({ ca: agent1 });
