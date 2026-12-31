@@ -3980,6 +3980,8 @@ MaybeLocal<Value> StatementExecutionHelper::All(Environment* env,
       }
     }
 
+    // Only the row outlives this iteration, not the handles used to build it.
+    EscapableHandleScope row_scope(isolate);
     if (ExtractRowValues(env, stmt, num_cols, use_big_ints, &row_values)
             .IsNothing()) {
       return MaybeLocal<Value>();
@@ -3988,13 +3990,13 @@ MaybeLocal<Value> StatementExecutionHelper::All(Environment* env,
     if (return_arrays) {
       Local<Array> row_array =
           Array::New(isolate, row_values.data(), row_values.size());
-      rows.emplace_back(row_array);
+      rows.emplace_back(row_scope.Escape(row_array));
     } else {
       Local<Object> row_obj;
       if (!statement->RowToObject(&row_values).ToLocal(&row_obj)) {
         return MaybeLocal<Value>();
       }
-      rows.emplace_back(row_obj);
+      rows.emplace_back(row_scope.Escape(row_obj));
     }
   }
 
