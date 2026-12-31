@@ -40,3 +40,14 @@ test('the binding rejects events that are not a document', () => {
     });
   }
 });
+
+test('the binding rethrows an error thrown while reading the events', () => {
+  const events = [kSequence, 'a', kEndSequence];
+  Object.defineProperty(events, 1, {
+    get() { throw new RangeError('boom'); },
+  });
+  assert.throws(() => stringify(events, 0), {
+    name: 'RangeError',
+    message: 'boom',
+  });
+});
