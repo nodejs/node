@@ -68,9 +68,10 @@ function blockList() {
       assert.strictEqual(failed, kAddresses);
       assert.deepStrictEqual(socket.autoSelectFamilyAttemptedAddresses,
                              ['127.0.0.1:' + server.address().port]);
-      socket.destroy();
-      server.close();
     }));
     socket.on('error', common.mustNotCall());
+
+    // Wait for the server's EOF instead of closing before it accepts.
+    socket.on('close', common.mustCall(() => server.close()));
   }));
 }
