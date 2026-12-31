@@ -14,11 +14,11 @@
 // Request head record (native -> JS):
 //   u32 id, u8 flags, u8 method, u8 http_major, u8 http_minor,
 //   u32 url_length, u32 header_count, u32 connection_id, then
-//   header_count times: u16 name (kKnownHeader | index, or the byte length
-//   of a name that is not known).
+//   header_count times: u16 name (kKnownHeader | index of a common header,
+//   or the byte length of any other name).
 //   The strings of all the heads of a batch are passed as one array. A
 //   record has its url there, followed for each of its headers by the name,
-//   if it is not known, and by the value.
+//   if it is not a common one, and by the value.
 // While a head is parsed its record holds these strings in line: the url
 // after the connection id, a name after its length, and after every name
 // u32 value_length and the value.
@@ -61,6 +61,7 @@
 #include "memory_tracker-inl.h"
 #include "node_buffer.h"
 #include "node_external_reference.h"
+#include "node_http_headers.h"
 #include "node_internals.h"
 #include "string_bytes.h"
 #include "util-inl.h"
@@ -93,6 +94,8 @@
 namespace node {
 namespace http_batch {
 
+using http::CommonHeaderTable;
+using http::kCommonHeaderTable;
 using v8::Array;
 using v8::ArrayBufferView;
 using v8::BackingStore;
@@ -217,77 +220,11 @@ enum LenientFlags : uint32_t {
   kLenientHeaderValueRelaxed = 1 << 10,
 };
 
-// Request header names sent as an index instead of bytes. The order is part
-// of the protocol: JavaScript gets the same list through the binding.
-constexpr std::string_view kKnownHeaders[] = {
-    "host",
-    "user-agent",
-    "accept",
-    "accept-encoding",
-    "accept-language",
-    "connection",
-    "content-length",
-    "content-type",
-    "cookie",
-    "authorization",
-    "cache-control",
-    "origin",
-    "referer",
-    "upgrade",
-    "transfer-encoding",
-    "expect",
-    "if-none-match",
-    "if-modified-since",
-    "x-forwarded-for",
-    "x-forwarded-proto",
-    "x-forwarded-host",
-    "x-real-ip",
-    "x-request-id",
-    "pragma",
-    "range",
-    "accept-charset",
-    "keep-alive",
-    "te",
-    "priority",
-    "dnt",
-    "upgrade-insecure-requests",
-    "sec-fetch-dest",
-    "sec-fetch-mode",
-    "sec-fetch-site",
-    "sec-fetch-user",
-    "sec-ch-ua",
-    "sec-ch-ua-mobile",
-    "sec-ch-ua-platform",
-};
-constexpr size_t kExpectHeader = 15;
-constexpr size_t kKnownHeaderCount = arraysize(kKnownHeaders);
-
-static inline char ToUpper(char c) {
-  return static_cast<unsigned char>(c - 'a') < 26 ? c - ('a' - 'A') : c;
-}
-
-// The character at `pos` of the Canonical-Case spelling of a known header.
-static inline char CanonicalChar(std::string_view name, size_t pos) {
-  return pos == 0 || name[pos - 1] == '-' ? ToUpper(name[pos]) : name[pos];
-}
-
-// Names are matched with their case preserved, because rawHeaders keeps the
-// case the client used. Every known header has two indexes: the lowercase
-// name, then its Canonical-Case spelling at kKnownHeaderCount + index.
-static int FindKnownHeader(std::string_view name) {
-  for (size_t i = 0; i < kKnownHeaderCount; i++) {
-    std::string_view known = kKnownHeaders[i];
-    if (known.size() != name.size()) continue;
-    if (known == name) return static_cast<int>(i);
-    size_t matched = 0;
-    while (matched < name.size() &&
-           name[matched] == CanonicalChar(known, matched)) {
-      matched++;
-    }
-    if (matched == name.size()) return static_cast<int>(kKnownHeaderCount + i);
-  }
-  return -1;
-}
+// Common request header names are sent as their index in kCommonHeaderTable
+// instead of bytes. JavaScript gets the names in the same order through the
+// binding.
+constexpr size_t kExpectHeader = CommonHeaderTable::IndexOf("Expect");
+static_assert(kExpectHeader != CommonHeaderTable::kNotFound);
 
 // Whether `value` is `lowercase` in any case.
 static inline bool EqualsIgnoreCase(std::string_view value,
@@ -561,7 +498,6 @@ struct Connection {
   size_t name_pos = 0;
   size_t value_pos = SIZE_MAX;
   size_t chunk_extensions = 0;
-  int current_header = -1;
   uint32_t connection_id = 0;
   uint32_t url_length = 0;
   uint32_t header_bytes = 0;
@@ -576,6 +512,7 @@ struct Connection {
   bool is_pipe : 1 = false;
   bool seen_request : 1 = false;  // Bytes of a first request arrived.
   bool in_header_field : 1 = false;
+  bool in_expect : 1 = false;  // The header being parsed is Expect.
   bool in_message : 1 = false;
   bool headers_done : 1 = false;  // Fields from now on are trailers.
   bool in_trailers : 1 = false;
@@ -975,7 +912,7 @@ static int OnMessageBegin(llhttp_t* p) {
   conn->header_bytes = 0;
   conn->header_count = 0;
   conn->value_pos = SIZE_MAX;
-  conn->current_header = -1;
+  conn->in_expect = false;
   conn->in_header_field = false;
   conn->in_message = true;
   conn->headers_done = false;
@@ -1036,23 +973,24 @@ static int OnHeaderFieldComplete(llhttp_t* p) {
   std::string_view name =
       std::string_view(conn->head).substr(conn->name_pos + 2);
   size_t name_length = name.size();
-  int index = FindKnownHeader(name);
-  // Expect in an unusual case still matters.
-  const bool expect = index < 0 && EqualsIgnoreCase(name, "expect");
-  if (index >= 0) {
+  size_t index = kCommonHeaderTable.Find(name.data(), name_length);
+  if (index != CommonHeaderTable::kNotFound) {
+    conn->in_expect = index % CommonHeaderTable::kCount == kExpectHeader;
     conn->head.resize(conn->name_pos + 2);
-    WriteU16(&conn->head, conn->name_pos, kKnownHeader | index);
+    WriteU16(&conn->head,
+             conn->name_pos,
+             kKnownHeader | static_cast<uint16_t>(index));
   } else {
     if (name_length >= kKnownHeader) {
       return UserError(conn, "HPE_HEADER_OVERFLOW", "Header overflow");
     }
+    // Expect in an unusual case still matters.
+    conn->in_expect = EqualsIgnoreCase(name, "expect");
     WriteU16(&conn->head, conn->name_pos, static_cast<uint16_t>(name_length));
   }
-  if (expect) index = static_cast<int>(kExpectHeader);
   if (conn->header_count >= conn->server->max_headers() && !conn->in_trailers) {
     return UserError(conn, "HPE_HEADER_OVERFLOW", "Header overflow");
   }
-  conn->current_header = index;
   conn->value_pos = conn->head.size();
   conn->head.append(4, '\0');
   return 0;
@@ -1066,10 +1004,7 @@ void Connection::FinishValue() {
   head.resize(end);
   uint32_t value_length = static_cast<uint32_t>(end - value_pos - 4);
   WriteU32(&head, value_pos, value_length);
-  if (current_header >= 0 &&
-      static_cast<size_t>(current_header) % kKnownHeaderCount ==
-          kExpectHeader &&
-      !in_trailers) {
+  if (in_expect && !in_trailers) {
     has_expect = true;
     expect_continue = EqualsIgnoreCase(
         std::string_view(head).substr(value_pos + 4), "100-continue");
@@ -3526,14 +3461,11 @@ static void Initialize(Local<Object> target,
   SetConstructorFunction(context, target, "BatchServer", t);
 
   LocalVector<Value> headers(isolate);
-  for (std::string_view name : kKnownHeaders)
+  for (std::string_view name : http::kCommonHeaders)
     headers.push_back(OneByteString(isolate, name.data(), name.size()));
-  for (std::string_view name : kKnownHeaders) {
-    std::string canonical(name);
-    for (size_t i = 0; i < name.size(); i++)
-      canonical[i] = CanonicalChar(name, i);
-    headers.push_back(
-        OneByteString(isolate, canonical.data(), canonical.size()));
+  for (std::string_view name : http::kCommonHeaders) {
+    std::string lower = ToLower(name);
+    headers.push_back(OneByteString(isolate, lower.data(), lower.size()));
   }
   target
       ->Set(context,

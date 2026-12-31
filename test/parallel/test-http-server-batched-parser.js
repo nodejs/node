@@ -167,6 +167,31 @@ test('pipelined requests have their own url and headers', async () => {
   await stop(server);
 });
 
+test('header names keep the case the client used', async () => {
+  const names = [
+    'X-Real-IP', 'x-real-ip', 'X-Real-Ip', 'X-REAL-IP',
+    'Sec-CH-UA', 'sec-ch-ua', 'Sec-Ch-Ua',
+    'DNT', 'dnt', 'Dnt',
+    'ETag', 'etag', 'Etag',
+    'Content-Type', 'content-type', 'Content-type', 'CONTENT-TYPE',
+  ];
+  const { server, port } = await start(common.mustCall((req, res) => {
+    assert.deepStrictEqual(req.rawHeaders, [
+      'hOST', 'x',
+      ...names.flatMap((name, i) => [name, `${i}`]),
+      'connection', 'close',
+    ]);
+    res.end();
+  }));
+  const text = await raw(
+    port,
+    'GET / HTTP/1.1\r\nhOST: x\r\n' +
+    names.map((name, i) => `${name}: ${i}\r\n`).join('') +
+    'connection: close\r\n\r\n');
+  assert.match(text, /^HTTP\/1\.1 200 OK\r\n/);
+  await stop(server);
+});
+
 test('header names split between two reads', async () => {
   const { server, port } = await start(common.mustCallAtLeast((req, res) => {
     if (req.url === '/settled') return res.end();
@@ -227,12 +252,17 @@ test('maxHeadersCount does not apply to trailers', async () => {
 });
 
 test('Expect in any case asks for 100 Continue', async () => {
-  const { server, port } = await start(common.mustCall(echo));
-  const text = await raw(port, 'POST / HTTP/1.1\r\nHost: x\r\n' +
-                               'EXPECT: 100-continue\r\nContent-Length: 5\r\n' +
-                               'Connection: close\r\n\r\nhello');
-  assert.match(text, /^HTTP\/1\.1 100 Continue\r\n\r\nHTTP\/1\.1 200 OK\r\n/);
-  assert.match(text, /\r\n\r\nhello$/);
+  const names = ['Expect', 'expect', 'EXPECT', 'eXpect'];
+  const { server, port } = await start(common.mustCall(echo, names.length));
+  for (const name of names) {
+    const text = await raw(port, 'POST / HTTP/1.1\r\nHost: x\r\n' +
+                                 `${name}: 100-continue\r\n` +
+                                 'Content-Length: 5\r\n' +
+                                 'Connection: close\r\n\r\nhello');
+    assert.match(text,
+                 /^HTTP\/1\.1 100 Continue\r\n\r\nHTTP\/1\.1 200 OK\r\n/);
+    assert.match(text, /\r\n\r\nhello$/);
+  }
   await stop(server);
 });
 
