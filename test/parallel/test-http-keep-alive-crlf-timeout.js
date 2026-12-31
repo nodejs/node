@@ -30,7 +30,13 @@ function testRepeatedCrlfCloses({ unconsumed }) {
 
   if (unconsumed) {
     server.on('connection', common.mustCall((socket) => {
-      socket.on('data', () => {});
+      socket.on('data', common.mustCallAtLeast((chunk) => {
+        if (chunk.toString() === '\r\n') {
+          // Ignored data must neither refresh nor shorten the socket timeout.
+          assert.strictEqual(socket.timeout,
+                             keepAliveTimeout + keepAliveTimeoutBuffer);
+        }
+      }));
     }));
   }
 
@@ -66,7 +72,7 @@ function testRepeatedCrlfCloses({ unconsumed }) {
   }));
 }
 
-function testSlowSecondRequestSucceeds() {
+function testSlowSecondRequestSucceeds({ unconsumed }) {
   const keepAliveTimeout = common.platformTimeout(200);
   const keepAliveTimeoutBuffer = common.platformTimeout(100);
   const totalKeepAlive = keepAliveTimeout + keepAliveTimeoutBuffer;
@@ -79,6 +85,12 @@ function testSlowSecondRequestSucceeds() {
   }, common.mustCall((req, res) => {
     res.end(req.url);
   }, 2));
+
+  if (unconsumed) {
+    server.on('connection', common.mustCall((socket) => {
+      socket.on('data', () => {});
+    }));
+  }
 
   server.listen(0, common.mustCall(() => {
     const client = net.connect(server.address().port, common.mustCall(() => {
@@ -112,6 +124,58 @@ function testSlowSecondRequestSucceeds() {
   }));
 }
 
+function testSlowRequestBodySucceeds({ unconsumed }) {
+  const keepAliveTimeout = common.platformTimeout(200);
+  const keepAliveTimeoutBuffer = common.platformTimeout(100);
+  const totalKeepAlive = keepAliveTimeout + keepAliveTimeoutBuffer;
+
+  const server = http.createServer({
+    keepAliveTimeout,
+    keepAliveTimeoutBuffer,
+    headersTimeout: 0,
+    requestTimeout: 0,
+  }, common.mustCall((req, res) => {
+    // Completing the response must not prevent body chunks from refreshing
+    // the socket timeout while the request is still in progress.
+    res.end('ok');
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', common.mustCall(() => {
+      assert.strictEqual(body, 'xxx');
+    }));
+  }));
+
+  if (unconsumed) {
+    server.on('connection', common.mustCall((socket) => {
+      socket.on('data', () => {});
+    }));
+  }
+
+  server.listen(0, common.mustCall(() => {
+    const client = net.connect(server.address().port, common.mustCall(() => {
+      client.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\n');
+    }));
+    let interval;
+    client.once('data', common.mustCall(() => {
+      let chunks = 0;
+      interval = setInterval(() => {
+        client.write('x');
+        if (++chunks === 3) {
+          clearInterval(interval);
+        }
+      }, Math.floor(totalKeepAlive / 2));
+    }));
+    client.on('close', common.mustCall(() => {
+      clearInterval(interval);
+      server.close();
+    }));
+  }));
+}
+
 testRepeatedCrlfCloses({ unconsumed: false });
 testRepeatedCrlfCloses({ unconsumed: true });
-testSlowSecondRequestSucceeds();
+testSlowSecondRequestSucceeds({ unconsumed: false });
+testSlowSecondRequestSucceeds({ unconsumed: true });
+testSlowRequestBodySucceeds({ unconsumed: false });
+testSlowRequestBodySucceeds({ unconsumed: true });
