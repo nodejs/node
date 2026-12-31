@@ -8,7 +8,23 @@ const { spawnSyncAndAssert } = require('../common/child_process');
 // Test that --prof also tracks Worker threads.
 // Refs: https://github.com/nodejs/node/issues/24016
 
-if (process.argv[2] === 'child') {
+// Idle threads are not sampled, and how long a thread waits for another one
+// depends on the machine. Keep the thread busy until it used enough CPU time to
+// be sampled often, no matter how long that takes.
+function spin() {
+  // There is no per-thread CPU usage on SunOS.
+  const cpuUsage = common.isSunOS ? process.cpuUsage : process.threadCpuUsage;
+  const start = cpuUsage();
+  let usage;
+  do {
+    for (let i = 0; i < 1e5; i++);
+    usage = cpuUsage(start);
+  } while (usage.user + usage.system < 300_000);
+}
+
+if (process.argv[2] === 'worker') {
+  spin();
+} else if (process.argv[2] === 'child') {
   let files = fs.readdirSync(process.cwd());
   console.log('files found in working directory before worker starts', files);
   const parentProf = files.find((name) => name.endsWith('.log'));
@@ -16,35 +32,10 @@ if (process.argv[2] === 'child') {
   console.log('parent prof file:', parentProf);
 
   const { Worker } = require('worker_threads');
-  let spinTime = 1500;
-  if (common.isWindows || common.isMacOS || process.arch === 's390x') {
-    // Windows and MacOS tend to be flaky in CI, s390x as well.
-    // Give them more spins.
-    spinTime = 4500;
-  }
-  const w = new Worker(`
-  const { parentPort, workerData } = require('worker_threads');
-
-  const SPIN_MS = ${spinTime};
-  const start = Date.now();
-  parentPort.on('message', (data) => {
-    if (Date.now() - start < SPIN_MS) {
-      parentPort.postMessage(data);
-    } else {
-      process.exit(0);
-    }
-  });
-`, { eval: true });
-
-  let count = 1;
-  w.postMessage('hello\n');
-  w.on('message', () => {
-    count++;
-    w.postMessage('hello\n');
-  });
+  const w = new Worker(__filename, { argv: ['worker'] });
+  w.on('online', common.mustCall(spin));
 
   w.on('exit', common.mustCall(() => {
-    console.log(`parent posted ${count} messages`);
     files = fs.readdirSync(process.cwd());
     console.log('files found in working directory before worker exits', files);
     const workerProf = files.find((name) => name !== parentProf && name.endsWith('.log'));
@@ -82,8 +73,8 @@ if (process.argv[2] === 'child') {
   console.log('parent ticks', parentTicks.length);
   // When not tracking Worker threads, only 1 or 2 ticks would
   // have been recorded.
-  // prof_sampling_interval is by default 1 millisecond. A higher SPIN_MS
-  // should result in more ticks, while 10 should be safe on most machines.
+  // prof_sampling_interval is by default 1 millisecond, so the CPU time that
+  // each thread uses should result in far more than 10 ticks.
   assert(workerTicks.length > 10, `worker ticks <= 10:\n${workerTicks.join('\n')}`);
   assert(parentTicks.length > 10, `parent ticks <= 10:\n${parentTicks.join('\n')}`);
 }
