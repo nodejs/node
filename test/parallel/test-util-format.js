@@ -615,3 +615,102 @@ assert.strictEqual(
     message: /"inspectOptions".+object/
   });
 });
+
+// Placeholder scanning edge cases (escaped '%', trailing '%', exhausted args)
+{
+  const pad = 'x'.repeat(30);
+  assert.strictEqual(util.format(pad, 1, 'a'), `${pad} 1 a`);
+  assert.strictEqual(util.format(`${pad}%`, 1), `${pad}% 1`);
+  assert.strictEqual(
+    util.format(`%s${pad}%d%%%%%s%%`, 'A', 42, 'B'),
+    `A${pad}42%%B%`
+  );
+  assert.strictEqual(
+    util.format(`%s${pad}%%%%%s%%`, 'only'),
+    `only${pad}%%%s%`
+  );
+  assert.strictEqual(
+    util.format('replace%%%%s%%%%many%s%s%s', 'percent'),
+    'replace%%s%%manypercent%s%s'
+  );
+}
+
+// Trailing primitive fast path and inspectOptions / defaultOptions semantics
+{
+  const trailingArgs = [
+    -0, 0, NaN, Infinity, -Infinity, true, false, null, undefined,
+    1000n, Symbol('test'),
+  ];
+  const expectedUncolored =
+    '-0 0 NaN Infinity -Infinity true false null undefined 1000n Symbol(test)';
+
+  assert.strictEqual(util.format(...trailingArgs), expectedUncolored);
+  assert.strictEqual(
+    util.formatWithOptions({ colors: false }, ...trailingArgs),
+    expectedUncolored
+  );
+  assert.strictEqual(
+    util.formatWithOptions(
+      { numericSeparator: true },
+      'vals:', 10000, -0, 10000n
+    ),
+    'vals: 10_000 -0 10_000n'
+  );
+
+  const prevColors = util.inspect.defaultOptions.colors;
+  const prevNumericSeparator = util.inspect.defaultOptions.numericSeparator;
+  try {
+    util.inspect.defaultOptions.numericSeparator = true;
+    assert.strictEqual(
+      util.format('vals:', 10000, -0, 10000n),
+      'vals: 10_000 -0 10_000n'
+    );
+
+    util.inspect.defaultOptions.colors = true;
+    assert.strictEqual(
+      util.format('vals:', 10000),
+      'vals: \u001b[33m10_000\u001b[39m'
+    );
+
+    // Mid-call defaultOptions mutation via custom inspect must take effect
+    util.inspect.defaultOptions.colors = false;
+    assert.strictEqual(
+      util.format(
+        1,
+        {
+          [util.inspect.custom]() {
+            util.inspect.defaultOptions.colors = true;
+            return 'mut';
+          },
+        },
+        2
+      ),
+      '1 mut \u001b[33m2\u001b[39m'
+    );
+  } finally {
+    util.inspect.defaultOptions.colors = prevColors;
+    util.inspect.defaultOptions.numericSeparator = prevNumericSeparator;
+  }
+
+  // inspectOptions getters must not be accessed for string-only formatting
+  let accessed = false;
+  const getterOptions = {
+    get colors() {
+      accessed = true;
+      return false;
+    },
+    get numericSeparator() {
+      accessed = true;
+      return false;
+    },
+  };
+  assert.strictEqual(
+    util.formatWithOptions(getterOptions, '%s', 'foo'),
+    'foo'
+  );
+  assert.strictEqual(
+    util.formatWithOptions(getterOptions, 'foo', 'bar', 'baz'),
+    'foo bar baz'
+  );
+  assert.strictEqual(accessed, false);
+}
