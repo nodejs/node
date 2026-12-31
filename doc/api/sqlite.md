@@ -204,12 +204,15 @@ compatibility with the class's previous name. See
 [DEP0210](deprecations.md#dep0210-sqlitedatabasesync).
 
 Close each database explicitly with [`database.close()`][] or a `using`
-declaration when it is no longer needed. Until it is closed, a connection holds
-its file locks, which can cause other connections to fail with `SQLITE_BUSY`.
+declaration when it is no longer needed. An open connection keeps its resources
+until it is closed. If it has an unfinished transaction, it can also hold locks
+that cause other connections to fail with `SQLITE_BUSY`.
+
 As a fallback, a database that is garbage collected while still open is closed
-automatically, and a warning with the code `SQLITE_DATABASE_GC_CLOSE` is
-emitted. The timing of garbage collection is not guaranteed. Databases that are
-still open when the process exits are closed without a warning.
+automatically, rolling back any unfinished transaction, and a warning with the
+code `SQLITE_DATABASE_GC_CLOSE` is emitted. The timing of garbage collection is
+not guaranteed. Databases that are still open when the process exits are closed
+without a warning.
 
 ### `new Database(path[, options])`
 
