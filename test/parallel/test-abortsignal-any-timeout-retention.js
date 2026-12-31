@@ -51,8 +51,8 @@ function createComposites(delay, count, addAndRemoveListener = false) {
     // A timeout that already fired, passed to AbortSignal.any(), is collected.
     const signals = Array.from({ length: 20 }, () => AbortSignal.timeout(1));
     await sleep(common.platformTimeout(20));
+    assert.ok(signals.every((signal) => signal.aborted));
     const refs = signals.map((signal) => {
-      assert.ok(signal.aborted);
       AbortSignal.any([signal]);
       return new WeakRef(signal);
     });
