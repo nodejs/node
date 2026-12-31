@@ -36,15 +36,27 @@ function test({ onConnection, stopsReading }) {
     client.pause();
     client.write(get.repeat(3));
 
-    setTimeout(common.mustCall(() => {
+    // Waits until the server got the requests. If it must not get any more, then
+    // all that can be done is to give it some time to do so.
+    function waitForRequests(expected, callback) {
+      if (count < expected) {
+        setTimeout(waitForRequests, 10, expected, callback);
+      } else if (stopsReading) {
+        setTimeout(callback, common.platformTimeout(100));
+      } else {
+        callback();
+      }
+    }
+
+    waitForRequests(3, common.mustCall(() => {
       assert.strictEqual(count, 3);
       // More than once: the socket has to stay paused after the first attempt.
       serverSocket.emit('test');
       client.write(get);
-      setTimeout(common.mustCall(() => {
+      waitForRequests(stopsReading ? 3 : 4, common.mustCall(() => {
         serverSocket.emit('test');
         client.write(get);
-        setTimeout(common.mustCall(() => {
+        waitForRequests(stopsReading ? 3 : 5, common.mustCall(() => {
           assert.strictEqual(count, stopsReading ? 3 : 5);
           first.end('small');
 
@@ -60,9 +72,9 @@ function test({ onConnection, stopsReading }) {
             }
           }));
           client.resume();
-        }), common.platformTimeout(100));
-      }), common.platformTimeout(100));
-    }), common.platformTimeout(200));
+        }));
+      }));
+    }));
   }));
 }
 
@@ -107,7 +119,7 @@ test({
 // there is none.
 for (const body of ['', 'body']) {
   for (const observe of [true, false]) {
-    let upgradeStream;
+    let client;
     const server = http.createServer(common.mustCall((req, res) => {
       if (!server.first) {
         server.first = res;
@@ -122,7 +134,9 @@ for (const body of ['', 'body']) {
     }));
 
     server.on('upgrade', common.mustCall((req, stream) => {
-      upgradeStream = stream;
+      // The first response is still pending, so the server does not read.
+      assert.strictEqual(server.first.writableEnded, false);
+      client.write(`${body.slice(2)}upgraded`);
       let received = '';
       stream.on('data', common.mustCallAtLeast((chunk) => {
         received += chunk.latin1Slice();
@@ -134,16 +148,12 @@ for (const body of ['', 'body']) {
     }));
 
     server.listen(0, common.mustCall(() => {
-      const client = net.connect(server.address().port);
+      client = net.connect(server.address().port);
       client.on('error', () => {});
       client.resume();
       client.write(get.repeat(3) +
         'POST / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: b\r\n' +
         `Content-Length: ${body.length}\r\n\r\n${body.slice(0, 2)}`);
-      setTimeout(common.mustCall(() => {
-        assert(upgradeStream);
-        client.write(`${body.slice(2)}upgraded`);
-      }), common.platformTimeout(200));
     }));
   }
 }
