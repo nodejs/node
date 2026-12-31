@@ -14,6 +14,21 @@ function logRequest(logs, req) {
   });
 }
 
+// Do not depend on the resolver of the system. It may ask a DNS server for
+// localhost, which can take longer than the client waits for the tunnel.
+// Return both loopback addresses, because the target may only listen on one.
+function lookupLocalhost(hostname, options, callback) {
+  const addresses = [
+    { address: '127.0.0.1', family: 4 },
+    { address: '::1', family: 6 },
+  ];
+  if (options.all) {
+    process.nextTick(callback, null, addresses);
+  } else {
+    process.nextTick(callback, null, addresses[0].address, addresses[0].family);
+  }
+}
+
 // This creates a minimal proxy server that logs the requests it gets
 // to an array before performing proxying.
 function createProxyServer(options = {}) {
@@ -86,6 +101,7 @@ function createProxyServer(options = {}) {
     const proxyReq = net.connect({
       port,
       host: normalizedHostname,
+      lookup: normalizedHostname === 'localhost' ? lookupLocalhost : undefined,
       allowHalfOpen: true,
     }, () => {
       res.write(

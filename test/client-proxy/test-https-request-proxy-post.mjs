@@ -48,7 +48,9 @@ const { code, signal, stderr, stdout } = await runProxiedPOST({
   NODE_USE_ENV_PROXY: 1,
   REQUEST_URL: requestUrl,
   RESOURCE_DATA: resourceData,
-  HTTPS_PROXY: `http://localhost:${proxy.address().port}`,
+  // Use an address, so that the client does not have to look up the proxy. The
+  // host of the request URL is only resolved by the proxy.
+  HTTPS_PROXY: `http://127.0.0.1:${proxy.address().port}`,
   NODE_EXTRA_CA_CERTS: fixtures.path('keys', 'fake-startcom-root-cert.pem'),
 });
 
