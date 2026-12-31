@@ -220,6 +220,34 @@ for (const versions of [V12, V13]) {
   socket.close();
 }
 
+// Only a wake that retransmits is counted. libuv starts a timer from the
+// event loop's cached time, which blocking JavaScript leaves behind, so the
+// timer for the ClientHello fires early here and finds nothing due yet.
+for (const versions of [V12, V13]) {
+  const { promise: retransmitted, resolve } = Promise.withResolvers();
+  let hellos = 0;
+  const socket = dgram.createSocket('udp4');
+  socket.on('message', (msg) => {
+    const hs = handshakeOf(msg);
+    if (hs?.type === kClientHello && hs.offset === 0 && ++hellos === 2) {
+      resolve();
+    }
+  });
+  await new Promise((resolve) => socket.bind(0, HOST, resolve));
+
+  const blockedAt = performance.now();
+  while (performance.now() - blockedAt < 300);
+  const client = connect(HOST, socket.address().port, {
+    rejectUnauthorized: false, initialRetransmitTimeout: 500, ...versions,
+  });
+  await retransmitted;
+  assert.strictEqual(client.stats.retransmitCount, 1n, versions.maxVersion);
+
+  client.destroy();
+  await client.closed;
+  socket.close();
+}
+
 // Validation, for both entry points.
 for (const bad of [49, 60001, 0, -1]) {
   assert.throws(() => connect(HOST, 1, { initialRetransmitTimeout: bad }),

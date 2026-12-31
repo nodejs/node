@@ -154,14 +154,18 @@ DTLSSession::DTLSSession(Environment* env,
                             return;
                           }
 
-                          DTLS_STAT_INCREMENT(DTLSSessionStats,
-                                              retransmit_count);
                           int ret = DTLSv1_handle_timeout(ssl_.get());
                           if (ret < 0) {
                             // OpenSSL gave up first, having exhausted its own
                             // retransmit budget.
                             EmitHandshakeTimeout();
                             return;
+                          }
+                          // 0 means nothing was due, so nothing was sent;
+                          // Cycle() re-arms the timer for what remains.
+                          if (ret > 0) {
+                            DTLS_STAT_INCREMENT(DTLSSessionStats,
+                                                retransmit_count);
                           }
                           Cycle();
                         }),
