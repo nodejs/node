@@ -14,7 +14,7 @@ import {
   mkdirSync,
   existsSync,
 } from 'node:fs';
-import { test, describe } from 'node:test';
+import { test, describe, before } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import assert from 'node:assert';
@@ -111,6 +111,8 @@ const patterns = {
   'a/{b,c,d,e,f}/**/g': [],
   'a/b/**': ['a/b', 'a/b/c', 'a/b/c/d'],
   'a/{b/**,b/c}': ['a/b', 'a/b/c', 'a/b/c/d'],
+  '{a/c/d/*,a/c/**/*}': ['a/c/d', 'a/c/d/c', 'a/c/d/c/b'],
+  'a/c/{*/*,**/*}': ['a/c/d', 'a/c/d/c', 'a/c/d/c/b'],
   './**/g': ['a/abcdef/g', 'a/abcfed/g'],
   'a/abc{fed,def}/g/h': ['a/abcdef/g/h', 'a/abcfed/g/h'],
   'a/abc{fed/g,def}/**/': ['a/abcdef', 'a/abcdef/g', 'a/abcfed/g'],
@@ -982,6 +984,59 @@ describe('glob - seen cache', function() {
       { encoding: 'utf8' },
     );
   });
+
+  test('walks a repeated pattern once', async () => {
+    for (const run of [globSync, promisify(glob)]) {
+      const calls = { once: [], repeated: [] };
+      const options = (list) => ({ cwd: fixtureDir, exclude: (name) => { list.push(name); } });
+      await run(['a/**/*'], options(calls.once));
+      await run(['a/**/*', 'a/**/*'], options(calls.repeated));
+      assert.notStrictEqual(calls.once.length, 0);
+      assert.deepStrictEqual(calls.repeated, calls.once);
+    }
+  });
+});
+
+// Visits of one directory that have only a part of the remaining pattern in
+// common. None of them may keep another one from its matches.
+describe('glob - overlapping patterns', function() {
+  const cwd = tmpdir.resolve('overlapping/x/y');
+  const cases = [
+    [['a/b/*', 'a/**/*'], ['a/b', 'a/b/c', 'a/b/c/x', 'a/p', 'a/q']],
+    [['a/**/../p', 'a/**/../q'], ['a/p', 'a/q']],
+    [['..', '../'], ['../']],
+    [['..', 'a/**/../..'], ['.', '..', 'a']],
+    // These two read the same when converted to UTF-8.
+    [['**/*\ud800', '**/*\ufffd'], ['\ufffd']],
+  ];
+  if (!common.isWindows) {
+    cases.push(
+      [['s/s/**/x', '**/s/**/x'], ['s/s/x', 's/x']],
+      [['./**', 'a/**/../**'],
+       ['.', 'a', 'a/b', 'a/b/c', 'a/b/c/x', 'a/p', 'a/q', 's', 's/s', 's/x', 't', 't/x', '\ufffd']],
+      [['**/../*'],
+       ['../y', 'a', 'a/b', 'a/b/c', 'a/p', 'a/q', 's', 's/s', 's/x', 't', '\ufffd'],
+       { followSymlinks: true }],
+    );
+  }
+
+  before(async () => {
+    for (const dir of ['a/b/c', 's', 't']) await mkdir(join(cwd, dir), { recursive: true });
+    for (const file of ['a/p', 'a/q', 'a/b/c/x', 's/x', 't/x', '\ufffd']) await writeFile(join(cwd, file), '');
+    if (!common.isWindows) await symlink('../t', join(cwd, 's/s'));
+  });
+
+  for (const [patterns, paths, options] of cases) {
+    test(patterns.join(' '), async () => {
+      const expected = paths.map((path) => path.replaceAll('/', sep));
+      for (const list of [patterns, patterns.toReversed()]) {
+        assert.deepStrictEqual(globSync(list, { cwd, ...options }).sort(), expected);
+        assert.deepStrictEqual((await promisify(glob)(list, { cwd, ...options })).sort(), expected);
+        const exclude = common.mustCallAtLeast(() => false);
+        assert.deepStrictEqual((await promisify(glob)(list, { cwd, exclude, ...options })).sort(), expected);
+      }
+    });
+  }
 });
 
 // gh-58991: exclude patterns must apply the same case-sensitivity as include
