@@ -3,6 +3,7 @@
 const common = require('../common');
 if (!common.hasCrypto)
   common.skip('missing crypto');
+const assert = require('assert');
 const http2 = require('http2');
 const Countdown = require('../common/countdown');
 
@@ -16,7 +17,7 @@ server.listen(0, common.mustCall(() => {
   const client = http2.connect(`http://localhost:${server.address().port}`);
   client.setMaxListeners(33);
 
-  const countdown = new Countdown(count + 1, () => {
+  const countdown = new Countdown(count, () => {
     server.close();
     client.close();
   });
@@ -32,6 +33,10 @@ server.listen(0, common.mustCall(() => {
     req.on('close', common.mustCall(() => countdown.dec()));
   }
 
-  for (let i = 0; i <= count; i += 1)
+  assert.throws(() => {
+    client.request({ ':path': 'bad\0path' });
+  }, { code: 'ERR_INVALID_CHAR' });
+
+  for (let i = 1; i <= count; i += 1)
     doTest(i);
 }));

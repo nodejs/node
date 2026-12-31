@@ -136,6 +136,7 @@ using Nghttp2SessionCallbacksPointer =
 
 struct Http2HeadersTraits {
   typedef nghttp2_nv nv_t;
+  static constexpr uint8_t kAllowedFlags = NGHTTP2_NV_FLAG_NO_INDEX;
 };
 
 struct Http2RcBufferPointerTraits {

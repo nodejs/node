@@ -10,6 +10,7 @@
 #include "v8.h"
 
 #include <algorithm>
+#include <cstring>
 #include "nbytes.h"
 
 namespace node {
@@ -46,25 +47,47 @@ NgHeaders<T>::NgHeaders(Environment* env, v8::Local<v8::Array> headers) {
                               LATIN1),
            static_cast<size_t>(header_string_len));
 
+  const char* const end = header_contents + header_string_len;
+  auto set_invalid = [&]() {
+    static uint8_t zero = '\0';
+    nva[0].name = nva[0].value = &zero;
+    nva[0].namelen = nva[0].valuelen = 1;
+    nva[0].flags = 0;
+    count_ = 1;
+  };
+
   size_t n = 0;
   char* p;
-  for (p = header_contents; p < header_contents + header_string_len; n++) {
+  for (p = header_contents; p < end; n++) {
     if (n >= count_) {
-      static uint8_t zero = '\0';
-      nva[0].name = nva[0].value = &zero;
-      nva[0].namelen = nva[0].valuelen = 1;
-      count_ = 1;
+      set_invalid();
       return;
     }
 
+    char* name_end = static_cast<char*>(memchr(p, '\0', end - p));
+    if (name_end == nullptr || name_end + 1 >= end) {
+      set_invalid();
+      return;
+    }
     nva[n].name = reinterpret_cast<uint8_t*>(p);
-    nva[n].namelen = strlen(p);
-    p += nva[n].namelen + 1;
+    nva[n].namelen = name_end - p;
+    p = name_end + 1;
+
+    char* value_end = static_cast<char*>(memchr(p, '\0', end - p));
+    if (value_end == nullptr || value_end + 1 >= end) {
+      set_invalid();
+      return;
+    }
     nva[n].value = reinterpret_cast<uint8_t*>(p);
-    nva[n].valuelen = strlen(p);
-    p += nva[n].valuelen + 1;
-    nva[n].flags = *p;
+    nva[n].valuelen = value_end - p;
+    p = value_end + 1;
+
+    nva[n].flags = static_cast<uint8_t>(*p) & T::kAllowedFlags;
     p++;
+  }
+
+  if (n != count_) {
+    set_invalid();
   }
 }
 
