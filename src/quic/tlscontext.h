@@ -54,7 +54,6 @@ class OSSLContext final {
   bool set_hostname(std::string_view hostname) const;
   bool set_verify_hostname(std::string_view hostname) const;
   bool set_early_data_enabled(bool enabled) const;
-  bool set_transport_params(const ngtcp2_vec& tp) const;
 
   bool get_early_data_accepted() const;
   bool get_early_data_rejected() const;

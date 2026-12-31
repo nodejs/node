@@ -238,46 +238,6 @@ TransportParams::TransportParams(const ngtcp2_vec& vec, Version version)
   }
 }
 
-Store TransportParams::Encode(Environment* env, Version version) const {
-  if (ptr_ == nullptr) {
-    return {};
-  }
-
-  // Preflight to see how much storage we'll need.
-  ssize_t size = ngtcp2_transport_params_encode_versioned(
-      nullptr, 0, static_cast<int>(version), &params_);
-  if (size == 0) {
-    return {};
-  }
-
-  JS_TRY_ALLOCATE_BACKING_OR_RETURN(env, result, size, {});
-
-  auto ret = ngtcp2_transport_params_encode_versioned(
-      static_cast<uint8_t*>(result->Data()),
-      size,
-      static_cast<int>(version),
-      &params_);
-
-  // The ret is the number of bytes written, or a negative error code.
-  if (ret < 0) return {};
-  CHECK_EQ(ret, size);
-  return Store(std::move(result), static_cast<size_t>(size));
-}
-
-ssize_t TransportParams::EncodedSize(Version version) const {
-  if (ptr_ == nullptr) return 0;
-  return ngtcp2_transport_params_encode_versioned(
-      nullptr, 0, static_cast<int>(version), &params_);
-}
-
-ssize_t TransportParams::EncodeInto(uint8_t* buf,
-                                    size_t len,
-                                    Version version) const {
-  if (ptr_ == nullptr) return -1;
-  return ngtcp2_transport_params_encode_versioned(
-      buf, len, static_cast<int>(version), &params_);
-}
-
 void TransportParams::SetPreferredAddress(const SocketAddress& address) {
   DCHECK(ptr_ == &params_);
   params_.preferred_addr_present = 1;
