@@ -23,7 +23,6 @@
 #include <cmath>
 #include <cstdint>
 #include <string_view>
-#include <vector>
 #include "util-inl.h"
 
 #include "debug_utils-inl.h"
@@ -33,6 +32,7 @@
 #include "node_internals.h"
 #include "node_snapshot_builder.h"
 #include "node_v8_platform-inl.h"
+#include "path.h"
 #include "string_bytes.h"
 #include "v8-value.h"
 
@@ -839,10 +839,6 @@ constexpr bool IsWindowsPathSeparator(char c) noexcept {
   return c == '\\' || c == '/';
 }
 
-constexpr bool IsWindowsDriveLetterChar(char c) noexcept {
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-}
-
 constexpr bool IsAsciiWhitespace(char c) noexcept {
   return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' ||
          c == '\v';
@@ -878,11 +874,9 @@ bool IsWindowsBatchFile(std::string_view filename) {
   if (filename.empty()) return false;
 
   size_t pos = 0;
-  bool is_absolute = false;
 
   if (filename.size() >= 2 && IsWindowsPathSeparator(filename[0]) &&
       IsWindowsPathSeparator(filename[1])) {
-    is_absolute = true;
     if (filename.size() >= 4 && (filename[2] == '?' || filename[2] == '.') &&
         IsWindowsPathSeparator(filename[3])) {
       pos = 4;
@@ -895,7 +889,7 @@ bool IsWindowsBatchFile(std::string_view filename) {
         }
         pos = SkipUncRoot(filename, pos);
       } else if (filename.size() >= pos + 2 &&
-                 IsWindowsDriveLetterChar(filename[pos]) &&
+                 IsWindowsDeviceRoot(filename[pos]) &&
                  filename[pos + 1] == ':') {
         pos += 2;
       }
@@ -905,47 +899,46 @@ bool IsWindowsBatchFile(std::string_view filename) {
       pos = 2;
     }
   } else if (IsWindowsPathSeparator(filename[0])) {
-    is_absolute = true;
     pos = 1;
-  } else if (filename.size() >= 2 && IsWindowsDriveLetterChar(filename[0]) &&
+  } else if (filename.size() >= 2 && IsWindowsDeviceRoot(filename[0]) &&
              filename[1] == ':') {
     pos = 2;
-    if (pos < filename.size() && IsWindowsPathSeparator(filename[pos])) {
-      is_absolute = true;
-    }
   }
 
-  std::vector<std::string_view> segments;
-  while (pos < filename.size()) {
-    while (pos < filename.size() && IsWindowsPathSeparator(filename[pos])) {
-      ++pos;
+  // Find the last surviving component without walking above the root.
+  std::string_view final_component;
+  size_t skip = 0;
+  size_t end = filename.size();
+  while (end > pos) {
+    while (end > pos && IsWindowsPathSeparator(filename[end - 1])) {
+      --end;
     }
-    if (pos >= filename.size()) break;
 
-    const size_t start = pos;
-    while (pos < filename.size() && !IsWindowsPathSeparator(filename[pos])) {
-      ++pos;
+    size_t start = end;
+    while (start > pos && !IsWindowsPathSeparator(filename[start - 1])) {
+      --start;
     }
-    const std::string_view segment = filename.substr(start, pos - start);
+    const std::string_view segment = filename.substr(start, end - start);
+    end = start;
     const std::string_view trimmed = TrimTrailingAsciiWhitespace(segment);
 
     if (trimmed.empty() || trimmed == ".") {
       continue;
     }
     if (trimmed == "..") {
-      if (!segments.empty() && segments.back() != "..") {
-        segments.pop_back();
-      } else if (!is_absolute) {
-        segments.push_back("..");
-      }
+      ++skip;
       continue;
     }
-    segments.push_back(segment);
+    if (skip > 0) {
+      --skip;
+      continue;
+    }
+
+    final_component = segment;
+    break;
   }
 
-  if (segments.empty()) return false;
-
-  std::string_view final_component = segments.back();
+  // Only the final component also ignores trailing dots.
   while (!final_component.empty() &&
          (final_component.back() == '.' ||
           IsAsciiWhitespace(final_component.back()))) {
