@@ -262,10 +262,6 @@ constexpr std::string_view kKnownHeaders[] = {
 constexpr size_t kExpectHeader = 15;
 constexpr size_t kKnownHeaderCount = arraysize(kKnownHeaders);
 
-static inline char ToLower(char c) {
-  return static_cast<unsigned char>(c - 'A') < 26 ? c + ('a' - 'A') : c;
-}
-
 static inline char ToUpper(char c) {
   return static_cast<unsigned char>(c - 'a') < 26 ? c - ('a' - 'A') : c;
 }
