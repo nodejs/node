@@ -35,6 +35,7 @@ namespace node {
 using errors::TryCatchScope;
 using v8::Array;
 using v8::ArrayBuffer;
+using v8::ArrayBufferView;
 using v8::BackingStore;
 using v8::BackingStoreInitializationMode;
 using v8::Boolean;
@@ -79,6 +80,8 @@ class SendWrap : public ReqWrap<uv_udp_send_t> {
   SendWrap(Environment* env, Local<Object> req_wrap_obj, bool have_callback);
   inline bool have_callback() const;
   size_t msg_size;
+  // Keeps the memory of the sent chunks alive until the send completes.
+  std::vector<std::shared_ptr<BackingStore>> backing_stores;
 
   SET_NO_MEMORY_INFO()
   SET_MEMORY_INFO_NAME(SendWrap)
@@ -572,6 +575,8 @@ void UDPWrap::DoSend(const FunctionCallbackInfo<Value>& args, int family) {
   size_t count = args[2].As<Uint32>()->Value();
 
   MaybeStackBuffer<uv_buf_t, 16> bufs(count);
+  std::vector<std::shared_ptr<BackingStore>> backing_stores;
+  backing_stores.reserve(count);
 
   // construct uv_buf_t array
   for (size_t i = 0; i < count; i++) {
@@ -581,6 +586,10 @@ void UDPWrap::DoSend(const FunctionCallbackInfo<Value>& args, int family) {
     size_t length = Buffer::Length(chunk);
 
     bufs[i] = uv_buf_init(Buffer::Data(chunk), length);
+    if (chunk->IsArrayBufferView()) {
+      backing_stores.push_back(
+          chunk.As<ArrayBufferView>()->GetBuffer()->GetBackingStore());
+    }
   }
 
   int err = 0;
@@ -598,11 +607,13 @@ void UDPWrap::DoSend(const FunctionCallbackInfo<Value>& args, int family) {
     wrap->current_send_req_wrap_ = args[0].As<Object>();
     wrap->current_send_has_callback_ =
         sendto ? args[5]->IsTrue() : args[3]->IsTrue();
+    wrap->current_send_backing_stores_ = std::move(backing_stores);
 
     err = static_cast<int>(wrap->Send(*bufs, count, addr));
 
     wrap->current_send_req_wrap_.Clear();
     wrap->current_send_has_callback_ = false;
+    wrap->current_send_backing_stores_.clear();
   }
 
   args.GetReturnValue().Set(err);
@@ -671,6 +682,7 @@ ReqWrap<uv_udp_send_t>* UDPWrap::CreateSendWrap(size_t msg_size) {
                                     current_send_req_wrap_,
                                     current_send_has_callback_);
   req_wrap->msg_size = msg_size;
+  req_wrap->backing_stores = std::move(current_send_backing_stores_);
   return req_wrap;
 }
 
