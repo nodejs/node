@@ -62,10 +62,14 @@ class PolyfillSignal {
 
   {
     // A timeout that already fired, passed to AbortSignal.any(), is collected.
-    const refs = [];
-    for (let i = 0; i < 20; i++) refs.push(new WeakRef(AbortSignal.timeout(1)));
+    const signals = Array.from({ length: 20 }, () => AbortSignal.timeout(1));
     await sleep(common.platformTimeout(20));
-    for (const ref of refs) AbortSignal.any([ref.deref()]);
+    assert.ok(signals.every((signal) => signal.aborted));
+    const refs = signals.map((signal) => {
+      AbortSignal.any([signal]);
+      return new WeakRef(signal);
+    });
+    signals.length = 0;
     await collectGarbage();
     assert.strictEqual(refs.filter((ref) => ref.deref() !== undefined).length, 0);
   }
