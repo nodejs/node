@@ -38,7 +38,7 @@ jobs:
           days-before-stale: 90
           days-before-close: 30
           stale-issue-label: stale
-          exempt-issue-labels: never-stale, confirmed-bug
+          exempt-issue-labels: never-stale
           close-issue-message: ${{ env.CLOSE_MESSAGE }}
           stale-issue-message: ${{ env.WARN_MESSAGE }}
           # Pull requests are handled by the `stale-pull-requests` job.
