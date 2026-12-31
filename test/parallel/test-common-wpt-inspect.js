@@ -32,7 +32,12 @@ async function main() {
   ]);
   await session.send({ method: 'NodeRuntime.disable' });
   await session.waitForNotification('Debugger.paused');
-  await session.send({ method: 'Debugger.resume' });
+  // The WPT runner kills the process as soon as the test is done, so there may
+  // be no response.
+  await Promise.race([
+    session.send({ method: 'Debugger.resume' }),
+    session.waitForServerDisconnect(),
+  ]);
   await session.disconnect();
 
   const { exitCode, signal } = await parent.expectShutdown();
