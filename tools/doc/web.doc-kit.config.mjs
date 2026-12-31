@@ -15,7 +15,8 @@ export default {
   'extends': '@node-core/doc-kit/config',
 
   'target': [
-    'legacy-json-all',
+    'json-all',
+    'html-all',
     'section-pages',
     'llms-txt',
   ],

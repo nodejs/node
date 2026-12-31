@@ -105,8 +105,7 @@ test('exiting with a pending exclusive request unblocks a shared request', async
     const request = navigator.locks.request(
       name, { mode: 'shared' }, common.mustCall(() => 'granted'));
     const { pending } = await navigator.locks.query();
-    assert.strictEqual(pending.length, 1);
-    assert.strictEqual(pending[0].mode, 'shared');
+    assert.deepStrictEqual(pending.map(({ mode }) => mode), ['exclusive', 'shared']);
 
     const exited = once(worker, 'exit');
     worker.postMessage('exit');
@@ -170,7 +169,7 @@ test('concurrent holder exits wake multiple requests and workers', async (t) => 
     })));
   }
   const { pending } = await navigator.locks.query();
-  assert.strictEqual(pending.length, 2);
+  assert.strictEqual(pending.length, waiters.length + requests.length);
 
   const exited = holders.map((worker) => once(worker, 'exit'));
   const completed = Promise.all([...exited, ...requests, ...granted]);

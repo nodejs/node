@@ -178,6 +178,8 @@ async function testWriterFailWhileClosing() {
   writer.fail(reason);
 
   await endRejected;
+  // The data buffered before fail() is read first.
+  assert.strictEqual((await iter.next()).done, false);
   await assert.rejects(iter.next(), (error) => error === reason);
 }
 
@@ -268,7 +270,7 @@ async function testPushPreAbortedSignalDoesNotAddConsumer() {
 }
 
 // =============================================================================
-// Writer fail detaches consumers
+// Writer fail detaches consumers once they have read their buffered data
 // =============================================================================
 
 async function testFailDetachesConsumers() {
@@ -282,27 +284,27 @@ async function testFailDetachesConsumers() {
   await writer.write('data');
   await writer.fail(new Error('writer failed'));
 
-  // After fail, consumers are detached
+  // After fail, consumers stay attached until they have read the data
+  // buffered for them.
+  assert.strictEqual(bc.consumerCount, 2);
+
+  // Both consumers read the data, then see the error
+  for (const consumer of [consumer1, consumer2]) {
+    const chunks = [];
+    await assert.rejects(
+      async () => {
+        for await (const batch of consumer) {
+          chunks.push(...batch);
+        }
+      },
+      { message: 'writer failed' },
+    );
+    assert.strictEqual(new TextDecoder().decode(chunks[0]), 'data');
+    assert.strictEqual(chunks.length, 1);
+  }
+
+  // After reading the error, consumers are detached
   assert.strictEqual(bc.consumerCount, 0);
-
-  // Both consumers should see the error
-  await assert.rejects(
-    async () => {
-      for await (const _ of consumer1) {
-        assert.fail('Should not reach here');
-      }
-    },
-    { message: 'writer failed' },
-  );
-
-  await assert.rejects(
-    async () => {
-      for await (const _ of consumer2) {
-        assert.fail('Should not reach here');
-      }
-    },
-    { message: 'writer failed' },
-  );
 }
 
 // =============================================================================

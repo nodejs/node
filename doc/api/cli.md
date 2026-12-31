@@ -1276,6 +1276,9 @@ is permitted.
 <!-- YAML
 added: v12.12.0
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/67627
+    description: Source maps in `node_modules` are skipped by default.
   - version:
       - v15.11.0
       - v14.18.0
@@ -1289,6 +1292,9 @@ When using a transpiler, such as TypeScript, stack traces thrown by an
 application reference the transpiled code, not the original source position.
 `--enable-source-maps` enables caching of Source Maps and makes a best
 effort to report stack traces relative to the original source file.
+
+Source maps of files in `node_modules` are skipped. Use
+[`module.setSourceMapsSupport()`][] to enable source maps for them.
 
 Overriding `Error.prepareStackTrace` may prevent `--enable-source-maps` from
 modifying the stack trace. Call and return the results of the original
@@ -1537,32 +1543,35 @@ added:
 
 Enable experimental support for inspector network resources.
 
-### `--experimental-loader=module`
+### `--experimental-json5`
 
 <!-- YAML
-added: v8.8.0
-changes:
-  - version:
-    - v23.6.1
-    - v22.13.1
-    - v20.18.2
-    pr-url: https://github.com/nodejs-private/node-private/pull/629
-    description: Using this feature with the permission model enabled requires
-                 passing `--allow-worker`.
-  - version: v12.11.1
-    pr-url: https://github.com/nodejs/node/pull/29752
-    description: This flag was renamed from `--loader` to
-                 `--experimental-loader`.
+added: v27.0.0-alpha.1.0.0
 -->
 
-> This flag is discouraged and may be removed in a future version of Node.js.
-> Please use
-> [`--import` with `register()`][preloading asynchronous module customization hooks] instead.
+> Stability: 1.0 - Early development
 
-Specify the `module` containing exported [asynchronous module customization hooks][].
-`module` may be any string accepted as an [`import` specifier][].
+Enable the experimental [`node:formats/json5`][] module.
 
-This feature requires `--allow-worker` if used with the [Permission Model][].
+### `--experimental-jsonc`
+
+<!-- YAML
+added: v27.0.0-alpha.1.0.0
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:formats/jsonc`][] module.
+
+### `--experimental-logger`
+
+<!-- YAML
+added: v27.0.0-alpha.1.0.0
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:logger`][] module.
 
 ### `--experimental-network-inspection`
 
@@ -1639,16 +1648,6 @@ added: v20.0.0
 Use this flag to generate a blob that can be injected into the Node.js
 binary to produce a [single executable application][]. See the documentation
 about [this configuration][`--experimental-sea-config`] for details.
-
-### `--experimental-shadow-realm`
-
-<!-- YAML
-added:
-  - v19.0.0
-  - v18.13.0
--->
-
-Use this flag to enable [ShadowRealm][] support.
 
 ### `--experimental-storage-inspection`
 
@@ -1776,6 +1775,16 @@ with AND, so a test must satisfy every expression to run.
 A malformed expression causes the test runner to exit with a non-zero status
 before running any tests.
 
+### `--experimental-toml`
+
+<!-- YAML
+added: v27.0.0-alpha.1.0.0
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:formats/toml`][] module.
+
 ### `--experimental-vm-modules`
 
 <!-- YAML
@@ -1805,14 +1814,6 @@ changes:
 
 Enable experimental WebAssembly System Interface (WASI) support.
 
-### `--experimental-web-worker`
-
-<!-- YAML
-added: v26.9.0
--->
-
-Enable experimental support for the Web Worker API.
-
 ### `--experimental-worker-inspection`
 
 <!-- YAML
@@ -1824,6 +1825,16 @@ added:
 > Stability: 1.1 - Active Development
 
 Enable experimental support for the worker inspection with Chrome DevTools.
+
+### `--experimental-yaml`
+
+<!-- YAML
+added: v27.0.0-alpha.1.0.0
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:formats/yaml`][] module.
 
 ### `--force-context-aware`
 
@@ -2457,20 +2468,6 @@ changes:
 
 Legacy alias for [`--no-require-module`][].
 
-### `--no-experimental-sqlite`
-
-<!-- YAML
-added: v22.5.0
-changes:
-  - version:
-    - v23.4.0
-    - v22.13.0
-    pr-url: https://github.com/nodejs/node/pull/55890
-    description: SQLite is unflagged but still experimental.
--->
-
-Disable the [`node:sqlite`][] module.
-
 ### `--no-experimental-vfs`
 
 <!-- YAML
@@ -2482,6 +2479,20 @@ changes:
 -->
 
 Disable the experimental [`node:vfs`][] module and `--vfs-load`.
+
+### `--no-experimental-web-worker`
+
+<!-- YAML
+added: v26.9.0
+changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/65323
+    description: This feature is now enabled by default.
+-->
+
+> Stability: 1.1 - Active Development
+
+Disable support for the Web Worker API.
 
 ### `--no-experimental-webstorage`
 
@@ -4492,23 +4503,26 @@ one is included in the list below.
 * `--experimental-fileapi`
 * `--experimental-import-meta-resolve`
 * `--experimental-json-modules`
-* `--experimental-loader`
+* `--experimental-json5`
+* `--experimental-jsonc`
+* `--experimental-logger`
 * `--experimental-modules`
 * `--experimental-package-map`
 * `--experimental-print-required-tla`
 * `--experimental-quic`
 * `--experimental-repl-await`
 * `--experimental-require-module`
-* `--experimental-shadow-realm`
 * `--experimental-specifier-resolution`
+* `--experimental-sqlite`
 * `--experimental-stream-iter`
 * `--experimental-strip-private-modules`
 * `--experimental-test-isolation`
+* `--experimental-toml`
 * `--experimental-top-level-await`
 * `--experimental-vm-modules`
 * `--experimental-wasi-unstable-preview1`
-* `--experimental-web-worker`
 * `--experimental-websocket`
+* `--experimental-yaml`
 * `--force-context-aware`
 * `--force-fips`
 * `--force-node-api-uncaught-exceptions-policy`
@@ -4539,9 +4553,9 @@ one is included in the list below.
 * `--no-experimental-ffi`
 * `--no-experimental-global-navigator`
 * `--no-experimental-import-text`
-* `--no-experimental-sqlite`
 * `--no-experimental-strip-types`
 * `--no-experimental-vfs`
+* `--no-experimental-web-worker`
 * `--no-experimental-webstorage`
 * `--no-extra-info-on-fatal-exception`
 * `--no-force-async-hooks-checks`
@@ -5010,8 +5024,6 @@ documented here:
 
 ### `--expose-gc`
 
-### `--harmony-shadow-realm`
-
 ### `--heap-snapshot-on-oom`
 
 ### `--interpreted-frames-native-stack`
@@ -5119,7 +5131,6 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [Permission Model]: permissions.md#permission-model
 [REPL]: repl.md
 [ScriptCoverage]: https://chromedevtools.github.io/devtools-protocol/tot/Profiler#type-ScriptCoverage
-[ShadowRealm]: https://github.com/tc39/proposal-shadowrealm
 [Source Map]: https://tc39.es/ecma426/
 [Test tags]: test.md#test-tags
 [TypeScript type-stripping]: typescript.md#type-stripping
@@ -5188,11 +5199,15 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`dns.setDefaultResultOrder()`]: dns.md#dnssetdefaultresultorderorder
 [`dnsPromises.lookup()`]: dns.md#dnspromiseslookuphostname-options
 [`import.meta.url`]: esm.md#importmetaurl
-[`import` specifier]: esm.md#import-specifiers
 [`inspector.open()`]: inspector.md#inspectoropenport-host-wait
+[`module.setSourceMapsSupport()`]: module.md#modulesetsourcemapssupportenabled-options
 [`net.getDefaultAutoSelectFamilyAttemptTimeout()`]: net.md#netgetdefaultautoselectfamilyattempttimeout
 [`node:ffi`]: ffi.md
-[`node:sqlite`]: sqlite.md
+[`node:formats/json5`]: formats.md#json5
+[`node:formats/jsonc`]: formats.md#jsonc
+[`node:formats/toml`]: formats.md#toml
+[`node:formats/yaml`]: formats.md#yaml
+[`node:logger`]: logger.md
 [`node:stream/iter`]: stream_iter.md
 [`node:vfs`]: vfs.md
 [`permission.drop()`]: permissions.md#permissiondropscope-reference
@@ -5207,7 +5222,6 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`v8.startupSnapshot.setDeserializeMainFunction()`]: v8.md#v8startupsnapshotsetdeserializemainfunctioncallback-data
 [`v8.startupSnapshot` API]: v8.md#startup-snapshot-api
 [`vfs.mount()`]: vfs.md#vfsmount
-[asynchronous module customization hooks]: module.md#asynchronous-customization-hooks
 [benchmark runner]: bench.md#command-line-runner
 [captured by the built-in snapshot of Node.js]: https://github.com/nodejs/node/blob/b19525a33cc84033af4addd0f80acd4dc33ce0cf/test/parallel/test-bootstrap-modules.js#L24
 [collecting code coverage from tests]: test.md#collecting-code-coverage
@@ -5225,7 +5239,6 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [jitless]: https://v8.dev/blog/jitless
 [libuv threadpool documentation]: https://docs.libuv.org/en/latest/threadpool.html
 [module compile cache]: module.md#module-compile-cache
-[preloading asynchronous module customization hooks]: module.md#registration-of-asynchronous-customization-hooks
 [randomizing tests execution order]: test.md#randomizing-tests-execution-order
 [remote code execution]: https://www.owasp.org/index.php/Code_Injection
 [repeating tests]: test.md#repeating-tests

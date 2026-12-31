@@ -468,10 +468,20 @@
     }, {
       'defines': [ 'HAVE_SQLITE=0' ]
     }],
+    [ 'node_use_toml=="true"', {
+      'defines': [ 'HAVE_TOML=1' ],
+    }, {
+      'defines': [ 'HAVE_TOML=0' ]
+    }],
     [ 'node_use_ffi=="true"', {
       'defines': [ 'HAVE_FFI=1' ],
     }, {
       'defines': [ 'HAVE_FFI=0' ]
+    }],
+    [ 'node_use_yaml=="true"', {
+      'defines': [ 'HAVE_YAML=1' ],
+    }, {
+      'defines': [ 'HAVE_YAML=0' ]
     }],
     [ 'node_shared_ffi=="true"', {
       'defines': [ 'NODE_SHARED_FFI=1' ],

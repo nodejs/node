@@ -24,63 +24,38 @@ std::string EscapeJsonChars(std::string_view str);
 std::string Reindent(const std::string& str, int indentation);
 
 // Rewrites JSON with comments (JSONC) into JSON in place. Line (`//`) and
-// block comments outside of strings, and commas that directly precede a
-// closing `]` or `}`, are replaced with spaces; newlines in comments are kept.
-// The length and every byte offset stay the same, so parser errors point at
-// the original text. An unterminated block comment is left as it is, so the
-// parser rejects it. `Char` can be any code unit type (UTF-8, Latin-1 or
-// UTF-16), since all JSON structural characters are ASCII.
+// block comments outside of strings, and commas that follow a value and
+// precede a closing `]` or `}`, are replaced with spaces; newlines in comments
+// are kept. The length and every offset stay the same, so parser errors point
+// at the original text. An unterminated block comment and everything after it
+// is left as it is, so the parser rejects it. Returns whether anything was
+// replaced. `Char` is char or uint8_t (UTF-8 or Latin-1), or uint16_t or
+// char16_t (UTF-16): all JSON structural characters are ASCII.
+// `start` is 0 or a value returned by JsonStripStart() for the same text.
 template <typename Char>
-void StripJsonComments(Char* data, size_t length) {
-  // The offset of a comma that would be a trailing comma if the next
-  // significant character closes an array or object.
-  size_t pending_comma = length;
-  // Commas are only trailing after a value, which never ends in `[{,:`.
-  bool after_value = false;
-  size_t i = 0;
-  while (i < length) {
-    const Char c = data[i];
-    if (c == '"') {
-      pending_comma = length;
-      for (i++; i < length && data[i] != '"'; i++) {
-        if (data[i] == '\\') i++;
-      }
-      i++;
-      after_value = true;
-      continue;
-    }
-    if (c == '/' && i + 1 < length && data[i + 1] == '/') {
-      for (; i < length && data[i] != '\n' && data[i] != '\r'; i++) {
-        data[i] = ' ';
-      }
-      continue;
-    }
-    if (c == '/' && i + 1 < length && data[i + 1] == '*') {
-      size_t end = i + 2;
-      while (end + 1 < length && !(data[end] == '*' && data[end + 1] == '/')) {
-        end++;
-      }
-      if (end + 1 >= length) return;  // Unterminated: leave it for the parser.
-      for (; i < end + 2; i++) {
-        if (data[i] != '\n' && data[i] != '\r') data[i] = ' ';
-      }
-      continue;
-    }
-    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-      i++;
-      continue;
-    }
-    if ((c == ']' || c == '}') && pending_comma != length) {
-      data[pending_comma] = ' ';
-    }
-    pending_comma = (c == ',' && after_value) ? i : length;
-    after_value = c != '[' && c != '{' && c != ',' && c != ':';
-    i++;
-  }
-}
+bool StripJsonComments(Char* data, size_t length, size_t start = 0);
 
-inline void StripJsonComments(std::string* text) {
-  StripJsonComments(text->data(), text->size());
+// Like StripJsonComments(), but writes the result to `dst`, which holds
+// `length` code units and is either `src` or does not overlap it. This saves
+// copying the text before stripping it.
+template <typename Char>
+bool StripJsonComments(const Char* src,
+                       Char* dst,
+                       size_t length,
+                       size_t start = 0);
+
+// Returns an offset at or before the first character that StripJsonComments()
+// would replace, from which it can start, or `length` if it would replace
+// nothing.
+template <typename Char>
+size_t JsonStripStart(const Char* data, size_t length);
+
+// For tests: sets whether StripJsonComments() and JsonStripStart() may use
+// AVX2 where the CPU supports it, and returns the previous setting.
+bool SetJsonStripAvx2Allowed(bool allowed);
+
+inline bool StripJsonComments(std::string* text) {
+  return StripJsonComments(text->data(), text->size());
 }
 
 // JSON compiler definitions.

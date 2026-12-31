@@ -1,3 +1,4 @@
+// Flags: --expose-internals
 'use strict';
 
 const common = require('../common');
@@ -10,7 +11,7 @@ const { open } = fs.promises;
 const path = require('path');
 const tmpdir = require('../common/tmpdir');
 const assert = require('assert');
-const { getEventListeners } = require('node:events');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 const { finished } = require('stream/promises');
 const { buffer } = require('stream/consumers');
 const tmpDir = tmpdir.path;
@@ -73,7 +74,7 @@ async function validateFailedWriteStreamWithSignal() {
   }), { code: 'ERR_UNKNOWN_ENCODING' });
   await fileHandle.stat();
   assert.strictEqual(fileHandle.listenerCount('close'), 0);
-  assert.strictEqual(getEventListeners(controller.signal, 'abort').length, 0);
+  assert.strictEqual(getAbortAlgorithmCount(controller.signal), 0);
   await fileHandle.close();
 }
 

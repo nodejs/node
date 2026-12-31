@@ -22,6 +22,7 @@
 #include "src/maglev/maglev-reducer.h"
 #include "src/maglev/maglev-tracer.h"
 #include "src/objects/map.h"
+#include "src/zone/zone-containers.h"
 
 namespace v8 {
 namespace internal {
@@ -53,17 +54,19 @@ class RecomputeKnownNodeAspectsProcessor {
         known_node_aspects_(nullptr),
         tracker_(tracker),
         tracer_(graph->compilation_info()),
-        reducer_(this, graph) {}
+        reducer_(this, graph),
+        edge_split_kna_(graph->zone()),
+        incoming_phi_types_(graph->zone()) {}
 
   void PreProcessGraph(Graph* graph) {
-    known_node_aspects_ = zone()->New<KnownNodeAspects>(zone());
+    known_node_aspects_ = KnownNodeAspects::New(graph->kna_pool());
     for (BasicBlock* block : graph->blocks()) {
       if (block->has_state()) {
         block->state()->ClearKnownNodeAspects();
       }
     }
   }
-  void PostProcessGraph(Graph* graph) {}
+  void PostProcessGraph(Graph* graph) { DCHECK(edge_split_kna_.empty()); }
   BlockProcessResult PostProcessBasicBlock(BasicBlock* block) {
     return BlockProcessResult::kContinue;
   }
@@ -79,13 +82,6 @@ class RecomputeKnownNodeAspectsProcessor {
     return &current_node()->eager_deopt_info()->top_frame();
   }
 
-  static BasicBlock* SkipEdgeSplits(BasicBlock* block) {
-    while (block->is_edge_split_block()) {
-      block = block->control_node()->Cast<Jump>()->target();
-    }
-    return block;
-  }
-
   BlockProcessResult PreProcessBasicBlock(BasicBlock* block) {
     // TODO(victorgomes): Clean up set_current_block usage; now both
     // MaglevGraphOptimizer and RecomputeKnownNodeAspectsProcessor set it.
@@ -94,7 +90,8 @@ class RecomputeKnownNodeAspectsProcessor {
     if (block->is_loop() && block->state()->is_resumable_loop()) {
       // TODO(victorgomes): Ideally, we should use the loop backedge KNA cache
       // for all loops.
-      known_node_aspects_ = zone()->New<KnownNodeAspects>(zone());
+      block->state()->ClearKnownNodeAspects();
+      known_node_aspects_ = KnownNodeAspects::New(graph_->kna_pool());
     } else if (block->is_loop()) {
       DCHECK_EQ(block->predecessor_count(), 2);
       known_node_aspects_ = block->state()->TakeKnownNodeAspects();
@@ -106,7 +103,7 @@ class RecomputeKnownNodeAspectsProcessor {
                 << "## Forward KNA:" << TraceNewline{} << *known_node_aspects_
                 << TraceNewline{} << "## Backward KNA:" << TraceNewline{}
                 << *backedge_known_node_aspects);
-      backedge_known_node_aspects->UnwrapIdentitiesAndPhisInKeys(zone());
+      backedge_known_node_aspects->UnwrapIdentitiesAndPhisInKeys();
       known_node_aspects_->MergeForLoop(
           *backedge_known_node_aspects, zone(),
           block->state()->AsLoopHeader()->loop_effects(),
@@ -114,9 +111,10 @@ class RecomputeKnownNodeAspectsProcessor {
     } else if (block->has_state()) {
       known_node_aspects_ = block->state()->TakeKnownNodeAspects();
     } else if (block->is_edge_split_block()) {
-      // Clone the next available KNA.
-      known_node_aspects_ =
-          SkipEdgeSplits(block)->state()->CloneKnownNodeAspects(zone());
+      auto it = edge_split_kna_.find(block);
+      CHECK_NE(it, edge_split_kna_.end());
+      known_node_aspects_ = std::move(it->second);
+      edge_split_kna_.erase(it);
     } else {
       is_fallthrough = true;
     }
@@ -144,6 +142,18 @@ class RecomputeKnownNodeAspectsProcessor {
     if (!block->has_state()) return;
     if (block->is_exception_handler_block()) return;
     if (!block->has_phi()) return;
+    if (!block->is_loop() && block->predecessor_count() > 1) {
+      for (Phi* phi : *block->state()->phis()) {
+        auto it = incoming_phi_types_.find(phi);
+        CHECK_NE(it, incoming_phi_types_.end());
+        NodeType new_type = it->second;
+        incoming_phi_types_.erase(it);
+        NodeInfo* info = known_node_aspects_->GetOrCreateInfoFor(broker(), phi);
+        info->IntersectType(new_type);
+        phi->set_type(info->type());
+      }
+      return;
+    }
     // Loop-header phis can use other phis of the same block
     // as input, so we iterate until we reach a fixpoint.
     bool changed;
@@ -153,7 +163,7 @@ class RecomputeKnownNodeAspectsProcessor {
         DCHECK_GE(phi->input_count(), 1);
         NodeType new_type = NodeType::kNone;
         for (int i = 0; i < phi->input_count(); ++i) {
-          ValueNode* input = phi->input_node(i)->UnwrapIdentities();
+          ValueNode* input = phi->input_node(i)->UnwrapIdentitiesAndPhis();
           NodeType input_type =
               known_node_aspects_->GetTypeUnchecked(broker(), input);
           new_type = UnionType(new_type, input_type);
@@ -186,23 +196,24 @@ class RecomputeKnownNodeAspectsProcessor {
       // TODO(verwaest): Look into making loaded_context_constants_ monotonic,
       // e.g. by folding the hole check into the context load rather than
       // temporarily clearing the cached constant here.
-      ValueNode** cached_slot = nullptr;
-      ValueNode* value = nullptr;
+      LoadContextSlotNoCells* cached_load = nullptr;
       if (auto* throw_if_hole = node->TryCast<ThrowReferenceErrorIfTdzHole>()) {
-        value = throw_if_hole->ValueInput().node();
+        ValueNode* value = throw_if_hole->ValueInput().node();
         if (auto* load = value->TryCast<LoadContextSlotNoCells>();
             load && load->maybe_assigned() == kNotAssigned) {
           ValueNode*& slot = known_node_aspects().GetContextCachedValue(
               load->input(0).node(), load->offset(), kNotAssigned);
           if (slot == value) {
-            cached_slot = &slot;
-            *cached_slot = nullptr;
+            cached_load = load;
+            slot = nullptr;
           }
         }
       }
-      Merge(exception_handler);
-      if (cached_slot) {
-        *cached_slot = value;
+      Merge(/*pred=*/nullptr, exception_handler);
+      if (cached_load) {
+        known_node_aspects().GetContextCachedValue(
+            cached_load->input(0).node(), cached_load->offset(), kNotAssigned) =
+            cached_load;
       }
     }
   }
@@ -218,51 +229,47 @@ class RecomputeKnownNodeAspectsProcessor {
   }
 
   ProcessResult Process(Switch* node, const ProcessingState& state) {
+    BasicBlock* pred = state.block();
     for (int i = 0; i < node->size(); i++) {
-      Merge(node->targets()[i].block_ptr());
+      Merge(pred, node->targets()[i].block_ptr());
     }
     if (node->has_fallthrough()) {
-      Merge(node->fallthrough());
+      Merge(pred, node->fallthrough());
     }
     return ProcessResult::kContinue;
   }
 
   ProcessResult Process(BranchControlNode* node, const ProcessingState& state) {
-    Merge(node->if_true());
-    Merge(node->if_false());
+    BasicBlock* pred = state.block();
+    Merge(pred, node->if_true());
+    Merge(pred, node->if_false());
     return ProcessResult::kContinue;
   }
 
   ProcessResult Process(Jump* node, const ProcessingState& state) {
-    MergeFromDeadSource(node->target());
+    MergeFromDeadSource(state.block(), node->target());
     return ProcessResult::kContinue;
   }
 
   ProcessResult Process(CheckpointedJump* node, const ProcessingState& state) {
-    MergeFromDeadSource(node->target());
+    MergeFromDeadSource(state.block(), node->target());
     return ProcessResult::kContinue;
   }
 
   ProcessResult Process(JumpLoop* node, const ProcessingState& state) {
-#ifdef DEBUG
     known_node_aspects_ = nullptr;
-#endif  // DEBUG
     return ProcessResult::kContinue;
   }
 
   ProcessResult Process(Throw* node, const ProcessingState& state) {
     ProcessThrowingNode(node);
-#ifdef DEBUG
     known_node_aspects_ = nullptr;
-#endif  // DEBUG
     return ProcessResult::kContinue;
   }
 
   ProcessResult Process(TerminalControlNode* node,
                         const ProcessingState& state) {
-#ifdef DEBUG
     known_node_aspects_ = nullptr;
-#endif  // DEBUG
     return ProcessResult::kContinue;
   }
 
@@ -275,10 +282,14 @@ class RecomputeKnownNodeAspectsProcessor {
     return *known_node_aspects_;
   }
 
-  // Swap the active KNA pointer. Used by Subgraph<MaglevGraphOptimizer> to
-  // maintain a per-branch KNA snapshot during off-graph subgraph construction.
-  void set_known_node_aspects(KnownNodeAspects* known_node_aspects) {
-    known_node_aspects_ = known_node_aspects;
+  // Move or replace the active KNA pointer. Used by
+  // Subgraph<MaglevGraphOptimizer> to maintain a per-branch KNA snapshot during
+  // off-graph subgraph construction.
+  KnownNodeAspects::Ptr TakeKnownNodeAspects() {
+    return std::move(known_node_aspects_);
+  }
+  void set_known_node_aspects(KnownNodeAspects::Ptr known_node_aspects) {
+    known_node_aspects_ = std::move(known_node_aspects);
   }
 
  private:
@@ -288,11 +299,13 @@ class RecomputeKnownNodeAspectsProcessor {
   }
 
   Graph* graph_;
-  KnownNodeAspects* known_node_aspects_;
+  KnownNodeAspects::Ptr known_node_aspects_;
   ReachableExceptionHandlerTracker& tracker_;
   Tracer tracer_;
   MaglevReducer<RecomputeKnownNodeAspectsProcessor> reducer_;
   NodeBase* current_node_ = nullptr;
+  ZoneAbslFlatHashMap<BasicBlock*, KnownNodeAspects::Ptr> edge_split_kna_;
+  ZoneAbslFlatHashMap<Phi*, NodeType> incoming_phi_types_;
 
   Zone* zone() { return graph_->zone(); }
   compiler::JSHeapBroker* broker() { return graph_->broker(); }
@@ -306,19 +319,55 @@ class RecomputeKnownNodeAspectsProcessor {
                                         const compiler::ZoneRefSet<Map>& maps);
   V8_NODISCARD ProcessResult OnContradiction();
 
-  void Merge(BasicBlock* block) {
-    block = SkipEdgeSplits(block);
+  // Records each non-loop phi input's type in its predecessor's outgoing KNA
+  // before KnownNodeAspects::Merge destructively intersects node_infos_ across
+  // predecessors.
+  void RecordIncomingPhiTypes(BasicBlock* pred, BasicBlock* block) {
+    if (block->is_loop() || block->is_exception_handler_block() ||
+        !block->has_phi() || block->predecessor_count() <= 1) {
+      return;
+    }
+    DCHECK_NOT_NULL(pred);
+    auto* control = pred->control_node()->TryCast<UnconditionalControlNode>();
+    CHECK_NOT_NULL(control);
+    int pred_id = control->predecessor_id();
+    CHECK_GE(pred_id, 0);
+    CHECK_LT(pred_id, block->predecessor_count());
+    CHECK_EQ(block->predecessor_at(pred_id), pred);
+    for (Phi* phi : *block->state()->phis()) {
+      ValueNode* input = phi->input_node(pred_id)->UnwrapIdentitiesAndPhis();
+      NodeType input_type =
+          known_node_aspects_->GetTypeUnchecked(broker(), input);
+      auto [it, inserted] = incoming_phi_types_.emplace(phi, input_type);
+      if (!inserted) {
+        it->second = UnionType(it->second, input_type);
+      }
+    }
+  }
+
+  template <bool kFromDeadSource = false>
+  void Merge(BasicBlock* pred, BasicBlock* block) {
+    if (block->is_edge_split_block()) {
+      DCHECK_EQ(block->predecessor(), pred);
+      KnownNodeAspects::Ptr kna = kFromDeadSource
+                                      ? std::move(known_node_aspects_)
+                                      : known_node_aspects_->Clone();
+      CHECK(edge_split_kna_.emplace(block, std::move(kna)).second);
+      return;
+    }
     // If we don't have state, this must be a fallthrough basic block.
     if (!block->has_state()) return;
-    block->state()->MergeNodeAspects(zone(), *known_node_aspects_);
+    RecordIncomingPhiTypes(pred, block);
+    if constexpr (kFromDeadSource) {
+      block->state()->MergeNodeAspects(zone(), std::move(known_node_aspects_));
+    } else {
+      block->state()->MergeNodeAspects(zone(), *known_node_aspects_);
+    }
   }
 
   // Like Merge, but consume known_node_aspects_ instead of copying it.
-  void MergeFromDeadSource(BasicBlock* block) {
-    block = SkipEdgeSplits(block);
-    // If we don't have state, this must be a fallthrough basic block.
-    if (!block->has_state()) return;
-    block->state()->MergeNodeAspects(zone(), &known_node_aspects_);
+  void MergeFromDeadSource(BasicBlock* pred, BasicBlock* block) {
+    Merge</*kFromDeadSource=*/true>(pred, block);
   }
 
   template <typename NodeT>
@@ -336,7 +385,34 @@ class RecomputeKnownNodeAspectsProcessor {
   PROCESS_CHECK(StringOrStringWrapper)
   PROCESS_CHECK(StringOrOddball)
   PROCESS_CHECK(Symbol)
+  PROCESS_CHECK(JSReceiverOrNullOrUndefined)
 #undef PROCESS_CHECK
+
+  ProcessResult ProcessNode(CheckHeapObject* node) {
+    return RecordType(node->input_node(0), NodeType::kAnyHeapObject);
+  }
+
+  ProcessResult ProcessNode(CheckDetectableCallable* node) {
+    return RecordType(node->input_node(0), NodeType::kCallable);
+  }
+
+  ProcessResult ProcessNode(CheckInstanceType* node) {
+    NodeType type = (node->first_instance_type() == HEAP_NUMBER_TYPE &&
+                     node->last_instance_type() == HEAP_NUMBER_TYPE)
+                        ? NodeType::kHeapNumber
+                        : NodeType::kAnyHeapObject;
+    return RecordType(node->input_node(0), type);
+  }
+
+  ProcessResult ProcessNode(CheckValue* node) {
+    return RecordType(
+        node->input_node(0),
+        graph_->GetConstant(node->value())->GetStaticType(broker()));
+  }
+
+  ProcessResult ProcessNode(CheckValueEqualsString* node) {
+    return RecordType(node->input_node(0), NodeType::kString);
+  }
 
   ProcessResult ProcessNode(CheckNumber* node) {
     switch (node->mode()) {
@@ -347,6 +423,10 @@ class RecomputeKnownNodeAspectsProcessor {
         return RecordType(node->input_node(0), NodeType::kNumeric);
     }
     return ProcessResult::kContinue;
+  }
+
+  ProcessResult ProcessNode(CheckHoleyFloat64NotHoleOrUndefined* node) {
+    return RecordType(node->input_node(0), NodeType::kNumber);
   }
 
 #define SAFE_CONVERSION_LIST(V)                                            \
@@ -418,6 +498,28 @@ class RecomputeKnownNodeAspectsProcessor {
     return RecordMaps(node->ReceiverInput().node(), node->maps());
   }
 
+  ProcessResult ProcessNode(CheckMapsWithMigration* node) {
+    return RecordMaps(node->ReceiverInput().node(), node->maps());
+  }
+
+  ProcessResult ProcessNode(CheckMapsWithMigrationAndDeopt* node) {
+    return RecordMaps(node->ReceiverInput().node(), node->maps());
+  }
+
+  ProcessResult ProcessNode(StoreMap* node) {
+    compiler::MapRef map = node->map();
+    ValueNode* object = node->ValueInput().node();
+    if (!GetOrCreateInfoFor(object)->SetPossibleMaps(
+            PossibleMaps{map}, !map.is_stable(),
+            StaticTypeForMap(map, broker()), broker(), known_node_aspects())) {
+      return OnContradiction();
+    }
+    if (!map.is_stable()) {
+      known_node_aspects().MarkSideEffectsRequireInvalidation();
+    }
+    return ProcessResult::kContinue;
+  }
+
   ProcessResult ProcessNode(LoadTaggedField* node) {
     // Re-establish the static type recorded at graph building time (field
     // representation / stable field map derived).
@@ -435,7 +537,7 @@ class RecomputeKnownNodeAspectsProcessor {
     }
     if (!node->property_key().is_none()) {
       auto& props_for_key = known_node_aspects().GetLoadedPropertiesForKey(
-          zone(), node->is_const(), node->property_key());
+          node->constness(), node->property_key());
       props_for_key[node->ValueInput().node()] = node;
     }
     return ProcessResult::kContinue;
@@ -448,18 +550,32 @@ class RecomputeKnownNodeAspectsProcessor {
   }
 
   ProcessResult ProcessNode(LoadDataViewByteLength* node) {
-    bool is_const = !v8_flags.track_array_buffer_views;
+    PropertyConstness constness = v8_flags.track_array_buffer_views
+                                      ? PropertyConstness::kMutable
+                                      : PropertyConstness::kConst;
     auto& props_for_key = known_node_aspects().GetLoadedPropertiesForKey(
-        zone(), is_const, PropertyKey::ArrayBufferViewByteLength());
+        constness, PropertyKey::ArrayBufferViewByteLength());
+    props_for_key[node->ValueInput().node()] = node;
+    return ProcessResult::kContinue;
+  }
+
+  ProcessResult ProcessNode(LoadDataViewDataPointer* node) {
+    PropertyConstness constness = v8_flags.track_array_buffer_views
+                                      ? PropertyConstness::kMutable
+                                      : PropertyConstness::kConst;
+    auto& props_for_key = known_node_aspects().GetLoadedPropertiesForKey(
+        constness, PropertyKey::ArrayBufferViewDataPointer());
     props_for_key[node->ValueInput().node()] = node;
     return ProcessResult::kContinue;
   }
 
   ProcessResult ProcessNode(LoadTypedArrayLength* node) {
     if (!IsRabGsabTypedArrayElementsKind(node->elements_kind())) {
-      bool is_const = !v8_flags.track_array_buffer_views;
+      PropertyConstness constness = v8_flags.track_array_buffer_views
+                                        ? PropertyConstness::kMutable
+                                        : PropertyConstness::kConst;
       auto& props_for_key = known_node_aspects().GetLoadedPropertiesForKey(
-          zone(), is_const, PropertyKey::TypedArrayLength());
+          constness, PropertyKey::TypedArrayLength());
       props_for_key[node->ValueInput().node()] = node;
     }
     return ProcessResult::kContinue;
@@ -481,8 +597,19 @@ class RecomputeKnownNodeAspectsProcessor {
     }
     // ... otherwise we try the properties cache.
     if (node->property_key().is_none()) return;
+    // Transitioning stores only mark maps as stale without clearing
+    // loaded_properties_, so a store to a tagged field must also invalidate
+    // any cached double-field HeapNumber box for the same property name (and
+    // vice versa for transitioning double-field box stores).
+    if (node->property_key().type() == PropertyKey::kName) {
+      known_node_aspects().ClearLoadedPropertiesForKey(
+          PropertyKey::DoubleField(node->property_key().name()));
+    } else if (node->property_key().type() == PropertyKey::kDoubleField) {
+      known_node_aspects().ClearLoadedPropertiesForKey(
+          PropertyKey(node->property_key().name()));
+    }
     auto& props_for_key = known_node_aspects().GetLoadedPropertiesForKey(
-        zone(), false, node->property_key());
+        PropertyConstness::kMutable, node->property_key());
     // We don't do any aliasing analysis, so stores clobber all other cached
     // loads of a property with that key. We only need to do this for
     // non-constant properties, since constant properties are known not to
@@ -561,9 +688,7 @@ class RecomputeKnownNodeAspectsProcessor {
   }
 
   ProcessResult ProcessNode(CheckInt32IsSmi* node) {
-    NodeInfo* info = GetOrCreateInfoFor(node->input_node(0));
-    info->IntersectType(NodeType::kSmi);
-    return ProcessResult::kContinue;
+    return RecordType(node->input_node(0), NodeType::kSmi);
   }
 
   ProcessResult ProcessNode(Node* node) { return ProcessResult::kContinue; }

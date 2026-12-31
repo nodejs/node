@@ -7,11 +7,6 @@
 #include "threadpoolwork-inl.h"
 #include "v8.h"
 
-#include <openssl/bn.h>
-#include <openssl/dsa.h>
-
-#include <cstdio>
-
 namespace node {
 
 using ncrypto::Dsa;

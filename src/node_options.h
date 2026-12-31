@@ -100,11 +100,6 @@ class DebugOptions : public Options {
     break_first_line = true;
   }
 
-  void DisableWaitOrBreakFirstLine() {
-    inspect_wait = false;
-    break_first_line = false;
-  }
-
   bool wait_for_connect() const {
     return break_first_line || break_node_first_line || inspect_wait;
   }
@@ -187,7 +182,6 @@ class EnvironmentOptions : public Options {
   std::vector<std::string> experimental_test_tag_filter;
   std::vector<std::string> coverage_include_pattern;
   std::vector<std::string> coverage_exclude_pattern;
-  std::vector<std::string> userland_loaders;
   std::vector<std::string> watch_mode_paths;
   std::vector<std::string> preload_cjs_modules;
   std::vector<std::string> preload_esm_modules;
@@ -225,11 +219,15 @@ class EnvironmentOptions : public Options {
   DEFINE_BOOL_FIELD(experimental_eventsource) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_fileapi) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_ffi) = HAVE_FFI;
-  DEFINE_BOOL_FIELD(experimental_web_worker) = EXPERIMENTALS_DEFAULT_VALUE;
+  DEFINE_BOOL_FIELD(experimental_json5) = EXPERIMENTALS_DEFAULT_VALUE;
+  DEFINE_BOOL_FIELD(experimental_jsonc) = EXPERIMENTALS_DEFAULT_VALUE;
+  DEFINE_BOOL_FIELD(experimental_logger) = EXPERIMENTALS_DEFAULT_VALUE;
+  DEFINE_BOOL_FIELD(experimental_web_worker) = true;
   DEFINE_BOOL_FIELD(experimental_websocket) = true;
-  DEFINE_BOOL_FIELD(experimental_sqlite) = HAVE_SQLITE;
   DEFINE_BOOL_FIELD(experimental_stream_iter) = EXPERIMENTALS_DEFAULT_VALUE;
+  DEFINE_BOOL_FIELD(experimental_toml) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(experimental_vfs) = true;
+  DEFINE_BOOL_FIELD(experimental_yaml) = EXPERIMENTALS_DEFAULT_VALUE;
   DEFINE_BOOL_FIELD(vfs_load) = false;
   DEFINE_BOOL_FIELD(sea_vfs) = false;
   DEFINE_BOOL_FIELD(webstorage) = HAVE_SQLITE;
@@ -368,7 +366,6 @@ class PerIsolateOptions : public Options {
   DEFINE_BOOL_FIELD(track_heap_objects) = false;
   DEFINE_BOOL_FIELD(report_uncaught_exception) = false;
   DEFINE_BOOL_FIELD(report_on_signal) = false;
-  DEFINE_BOOL_FIELD(experimental_shadow_realm) = false;
   DEFINE_BOOL_FIELD(build_snapshot) = false;
 
   inline EnvironmentOptions* get_per_env_options();

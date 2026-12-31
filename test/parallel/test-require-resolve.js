@@ -62,7 +62,16 @@ require(fixtures.path('resolve-paths', 'default', 'verify-paths.js'));
   builtinModules.forEach((mod) => {
     // TODO(@jasnell): Remove once node:quic is no longer flagged
     if (mod === 'node:quic') return;
+    // Remove once node:formats/json5 is no longer flagged
+    if (mod === 'node:formats/json5') return;
+    // Remove once node:formats/jsonc is no longer flagged
+    if (mod === 'node:formats/jsonc') return;
+    // Remove once node:formats/yaml is no longer flagged
+    if (mod === 'node:formats/yaml') return;
+    // Remove once node:logger is no longer flagged
+    if (mod === 'node:logger') return;
     if (mod === 'node:sqlite' && !common.hasSQLite) return;
+    if (mod === 'node:formats/toml' && !common.hasTOML) return;
     assert.strictEqual(require.resolve.paths(mod), null);
     if (!mod.startsWith('node:')) {
       assert.strictEqual(require.resolve.paths(`node:${mod}`), null);

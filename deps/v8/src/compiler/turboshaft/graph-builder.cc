@@ -95,6 +95,11 @@ struct GraphBuilder {
   struct BlockData {
     Block* block;
     V<EagerFrameState> final_frame_state;
+    // True once this scheduled block has emitted control-flow edges to its
+    // successors. False if the block was unreachable, terminated early (e.g.
+    // via `Unreachable` or `DeadValue`), or ended with a non-branching
+    // terminator (`Return`, `Deoptimize`, `Throw`, `TailCall`).
+    bool has_emitted_control = false;
   };
   NodeAuxData<OpIndex> op_mapping{phase_zone};
   ZoneVector<BlockData> block_mapping{schedule.RpoBlockCount(), phase_zone};
@@ -286,8 +291,9 @@ std::optional<BailoutReason> GraphBuilder::Run() {
                        predecessors[j]->rpo_number();
               });
 
-    // Skip loop back-edge predecessors: their final_frame_state hasn't been
-    // computed yet at header-visit time.
+    // Skip loop back-edge predecessors (their final_frame_state hasn't been
+    // computed yet at header-visit time) and predecessors that did not emit
+    // control edges (unreachable or terminated early).
     V<EagerFrameState> dominating_frame_state = V<EagerFrameState>::Invalid();
     bool first_fs = true;
     for (BasicBlock* pred : predecessors) {
@@ -296,8 +302,11 @@ std::optional<BailoutReason> GraphBuilder::Run() {
         DCHECK(block->IsLoopHeader());
         continue;
       }
-      V<EagerFrameState> pred_fs =
-          block_mapping[pred->rpo_number()].final_frame_state;
+      const BlockData& pred_data = block_mapping[pred->rpo_number()];
+      if (!pred_data.has_emitted_control) {
+        continue;
+      }
+      V<EagerFrameState> pred_fs = pred_data.final_frame_state;
       if (first_fs) {
         dominating_frame_state = pred_fs;
         first_fs = false;
@@ -306,15 +315,6 @@ std::optional<BailoutReason> GraphBuilder::Run() {
         break;
       }
     }
-
-    // Provisionally store the incoming frame state here as the block's final
-    // frame state, such that the successor blocks can still compute their
-    // dominating_frame_state even if this block terminates prematurely due to
-    // `Unreachable` or `DeadValue`. In this block contains a new Checkpoint, we
-    // will overwrite this block's `final_frame_state` after visiting all
-    // operations.
-    block_mapping[block->rpo_number()].final_frame_state =
-        dominating_frame_state;
 
     std::optional<BailoutReason> bailout = std::nullopt;
     for (Node* node : *block->nodes()) {
@@ -362,14 +362,17 @@ std::optional<BailoutReason> GraphBuilder::Run() {
           DCHECK(destination->IsLoop());
           FixLoopPhis(block->SuccessorAt(0));
         }
+        block_mapping[block->rpo_number()].has_emitted_control = true;
         break;
       }
       case BasicBlock::kBranch:
       case BasicBlock::kSwitch:
+      case BasicBlock::kCall:
+        block_mapping[block->rpo_number()].has_emitted_control = true;
+        break;
       case BasicBlock::kReturn:
       case BasicBlock::kDeoptimize:
       case BasicBlock::kThrow:
-      case BasicBlock::kCall:
       case BasicBlock::kTailCall:
         break;
       case BasicBlock::kNone:
@@ -500,15 +503,16 @@ OpIndex GraphBuilder::Process(
       } else {
         base::SmallVector<OpIndex, 16> inputs;
         for (int i = 0; i < input_count; ++i) {
-          // If this predecessor end with an unreachable (and doesn't jump to
-          // this merge block), we skip its Phi input.
-          Block* pred = Map(block->PredecessorAt(predecessor_permutation[i]));
-          if (!pred->IsBound() ||
-              pred->LastOperation(__ output_graph()).Is<UnreachableOp>()) {
+          // If this predecessor was unreachable or terminated early (even
+          // after being split into multiple Turboshaft blocks), it never
+          // emitted an edge to this merge block, so skip its Phi input.
+          BasicBlock* pred = block->PredecessorAt(predecessor_permutation[i]);
+          if (!block_mapping[pred->rpo_number()].has_emitted_control) {
             continue;
           }
           inputs.push_back(Map(node->InputAt(predecessor_permutation[i])));
         }
+        DCHECK_EQ(inputs.size(), __ current_block()->PredecessorCount());
         return __ Phi(base::VectorOf(inputs), rep);
       }
     }
@@ -756,7 +760,6 @@ OpIndex GraphBuilder::Process(
       UNARY_CASE(Float64Atanh, Float64Atanh)
       UNARY_CASE(Float64Cbrt, Float64Cbrt)
 
-      UNARY_CASE(BitcastWord32ToWord64, BitcastWord32ToWord64)
       UNARY_CASE(BitcastFloat32ToInt32, BitcastFloat32ToWord32)
       UNARY_CASE(BitcastInt32ToFloat32, BitcastWord32ToFloat32)
       UNARY_CASE(BitcastFloat64ToInt64, BitcastFloat64ToWord64)
@@ -1036,6 +1039,8 @@ OpIndex GraphBuilder::Process(
       return __ Convert(Map(node->InputAt(0)),
                         ConvertOp::Kind::kNumberOrOddball,
                         ConvertOp::Kind::kSmi);
+    case IrOpcode::kChangeTaggedToTaggedPointer:
+      return __ ConvertToHeapObject(Map(node->InputAt(0)));
 
     case IrOpcode::kCheckedTaggedToTaggedSigned: {
       DCHECK(dominating_frame_state.valid());
@@ -1402,13 +1407,15 @@ OpIndex GraphBuilder::Process(
           MemoryRepresentation::FromMachineType(LoadRepresentationOf(op));
       Node* base = node->InputAt(0);
       Node* index = node->InputAt(1);
-      // It's ok to merge LoadImmutable into Load after scheduling.
       LoadOp::Kind kind = opcode == IrOpcode::kUnalignedLoad
                               ? LoadOp::Kind::RawUnaligned()
                               : LoadOp::Kind::RawAligned();
       if (__ output_graph().Get(Map(base)).outputs_rep().at(0) ==
           RegisterRepresentation::Tagged()) {
         kind = LoadOp::Kind::TaggedBase();
+      }
+      if (opcode == IrOpcode::kLoadImmutable) {
+        kind = kind.Immutable();
       }
       if (index->opcode() == IrOpcode::kInt32Constant) {
         int32_t offset = OpParameter<int32_t>(index->op());
@@ -1742,7 +1749,9 @@ OpIndex GraphBuilder::Process(
       FieldAccess const& access = FieldAccessOf(node->op());
       // External pointer must never be stored by optimized code.
       DCHECK(!access.type.Is(compiler::Type::ExternalPointer()) ||
-             !V8_ENABLE_SANDBOX_BOOL);
+             !COMPRESS_POINTERS_BOOL ||
+             (!V8_ENABLE_SANDBOX_BOOL &&
+              access.external_pointer_tag == kExternalPointerNullTag));
       // SandboxedPointers are not currently stored by optimized code.
       DCHECK(!access.type.Is(compiler::Type::SandboxedPointer()));
 
@@ -1777,7 +1786,7 @@ OpIndex GraphBuilder::Process(
 
       __ Store(object, final_value, kind, final_rep, final_write_barrier,
                access.offset, initializing_transitioning,
-               access.indirect_pointer_tag);
+               access.trusted_pointer_tag);
       return OpIndex::Invalid();
     }
     case IrOpcode::kLoadFromObject:
@@ -1803,22 +1812,33 @@ OpIndex GraphBuilder::Process(
       }
       MemoryRepresentation rep =
           MemoryRepresentation::FromMachineType(machine_type);
-#ifdef V8_ENABLE_SANDBOX
-      bool is_sandboxed_external =
+#ifdef V8_COMPRESS_POINTERS
+      bool is_external_pointer_handle =
           access.type.Is(compiler::Type::ExternalPointer());
-      if (is_sandboxed_external) {
-        // Fields for sandboxed external pointer contain a 32-bit handle, not a
+#ifndef V8_ENABLE_SANDBOX
+      // When the sandbox is disabled, SandboxedPointer fields (e.g.
+      // JSTypedArray::external_pointer_ and JSDataView::data_pointer_) are
+      // represented as raw pointers with Type::ExternalPointer() and
+      // kExternalPointerNullTag rather than ExternalPointerTable handles.
+      if (access.external_pointer_tag == kExternalPointerNullTag) {
+        is_external_pointer_handle = false;
+      }
+#endif  // !V8_ENABLE_SANDBOX
+      if (is_external_pointer_handle) {
+        // Fields in the external pointer table contain a 32-bit handle, not a
         // 64-bit raw pointer.
         rep = MemoryRepresentation::Uint32();
       }
-#endif  // V8_ENABLE_SANDBOX
+#endif  // V8_COMPRESS_POINTERS
       OpIndex value = __ Load(Map(object), kind, rep, access.offset);
-#ifdef V8_ENABLE_SANDBOX
-      if (is_sandboxed_external) {
+#ifdef V8_COMPRESS_POINTERS
+      if (is_external_pointer_handle) {
         value = __ LoadExternalPointer(value, access.external_pointer_tag);
       }
+#endif  // V8_COMPRESS_POINTERS
+#ifdef V8_ENABLE_SANDBOX
       if (access.is_bounded_size_access) {
-        DCHECK(!is_sandboxed_external);
+        DCHECK(!is_external_pointer_handle);
         value = __ WordPtrShiftRightLogical(value, kBoundedSizeShift);
       }
 #endif  // V8_ENABLE_SANDBOX
@@ -1866,10 +1886,10 @@ OpIndex GraphBuilder::Process(
                               Map(node->InputAt(2)));
     case IrOpcode::kNewDoubleElements:
       return __ NewArray(Map(node->InputAt(0)), NewArrayOp::Kind::kDouble,
-                         AllocationTypeOf(node->op()));
+                         AllocationType::kYoung);
     case IrOpcode::kNewSmiOrObjectElements:
       return __ NewArray(Map(node->InputAt(0)), NewArrayOp::Kind::kObject,
-                         AllocationTypeOf(node->op()));
+                         AllocationType::kYoung);
 
     case IrOpcode::kDoubleArrayMin:
       return __ DoubleArrayMinMax(Map(node->InputAt(0)),

@@ -25,17 +25,21 @@ on:
           - gyp-next
           - histogram
           - icu
+          - igname
           - inspector_protocol
+          - json5-tests
           - libffi
           - libuv
           - lief
           - llhttp
+          - logger
           - nbytes
           - nixpkgs-unstable
           - nghttp2
           - nghttp3
           - ngtcp2
           - perfetto
+          - pomodoro
           - postject
           - root-certificates
           - simdjson
@@ -159,12 +163,28 @@ jobs:
               cat temp-output
               tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
               rm temp-output
+          - id: igname
+            subsystem: deps
+            label: dependencies
+            run: |
+              ./tools/dep_updaters/update-igname.sh > temp-output
+              cat temp-output
+              tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
+              rm temp-output
           - id: inspector_protocol
             subsystem: deps
             label: dependencies, inspector
             requires-python: true
             run: |
               ./tools/dep_updaters/update-inspector-protocol.sh > temp-output
+              cat temp-output
+              tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
+              rm temp-output
+          - id: json5-tests
+            subsystem: test
+            label: test
+            run: |
+              bash tools/dep_updaters/update-json5-tests.sh > temp-output
               cat temp-output
               tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
               rm temp-output
@@ -198,6 +218,14 @@ jobs:
             label: dependencies
             run: |
               ./tools/dep_updaters/update-llhttp.sh > temp-output
+              cat temp-output
+              tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
+              rm temp-output
+          - id: logger
+            subsystem: deps
+            label: dependencies
+            run: |
+              ./tools/dep_updaters/update-logger.sh > temp-output
               cat temp-output
               tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
               rm temp-output
@@ -249,6 +277,14 @@ jobs:
             label: dependencies
             run: |
               ./tools/dep_updaters/update-perfetto.sh > temp-output
+              cat temp-output
+              tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
+              rm temp-output
+          - id: pomodoro
+            subsystem: deps
+            label: dependencies
+            run: |
+              ./tools/dep_updaters/update-pomodoro.sh > temp-output
               cat temp-output
               tail -n1 temp-output | grep "NEW_VERSION=" >> "$GITHUB_ENV" || true
               rm temp-output

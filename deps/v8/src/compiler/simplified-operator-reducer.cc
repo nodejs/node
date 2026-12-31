@@ -31,7 +31,11 @@ Decision DecideObjectIsSmi(Node* const input) {
   }
   if (m.IsAllocate()) return Decision::kFalse;
   if (m.IsChangeBitToTagged()) return Decision::kFalse;
+  if (m.IsChangeFloat64OrUndefinedToTagged()) return Decision::kFalse;
+  if (m.IsChangeFloat64ToTaggedPointer()) return Decision::kFalse;
+  if (m.IsChangeTaggedToTaggedPointer()) return Decision::kFalse;
   if (m.IsChangeInt31ToTaggedSigned()) return Decision::kTrue;
+  if (m.IsChangeTaggedToTaggedSigned()) return Decision::kTrue;
   if (m.IsHeapConstant()) return Decision::kFalse;
   return Decision::kUnknown;
 }
@@ -86,7 +90,6 @@ Reduction SimplifiedOperatorReducer::Reduce(Node* node) {
     case IrOpcode::kChangeFloat64ToTagged: {
       Float64Matcher m(node->InputAt(0));
       if (m.HasResolvedValue()) return ReplaceNumber(m.ResolvedValue());
-      if (m.IsChangeTaggedToFloat64()) return Replace(m.node()->InputAt(0));
       break;
     }
     case IrOpcode::kChangeFloat64OrUndefinedToTagged: {
@@ -237,6 +240,13 @@ Reduction SimplifiedOperatorReducer::Reduce(Node* node) {
       }
       break;
     }
+    case IrOpcode::kChangeTaggedToTaggedPointer: {
+      Node* const input = node->InputAt(0);
+      if (DecideObjectIsSmi(input) == Decision::kFalse) {
+        return Replace(input);
+      }
+      break;
+    }
     case IrOpcode::kCheckedTaggedToTaggedPointer: {
       Node* const input = node->InputAt(0);
       switch (DecideObjectIsSmi(input)) {
@@ -381,11 +391,11 @@ Reduction SimplifiedOperatorReducer::ReplaceInt32(int32_t value) {
 }
 
 Reduction SimplifiedOperatorReducer::ReplaceNumber(double value) {
-  return Replace(jsgraph()->ConstantMaybeHole(value));
+  return Replace(jsgraph()->ConstantNoHole(value));
 }
 
 Reduction SimplifiedOperatorReducer::ReplaceNumber(Float64 value) {
-  return Replace(jsgraph()->ConstantMaybeHole(value));
+  return Replace(jsgraph()->ConstantNoHole(value));
 }
 
 Reduction SimplifiedOperatorReducer::ReplaceNumber(int32_t value) {

@@ -40,19 +40,9 @@ void BytecodeLoopAssignments::Add(interpreter::Register r) {
 }
 
 void BytecodeLoopAssignments::AddList(interpreter::Register r, uint32_t count) {
-  if (r.is_parameter()) {
-    for (uint32_t i = 0; i < count; i++) {
-      DCHECK(interpreter::Register(r.index() + i).is_parameter());
-      bit_vector_->Add(r.ToParameterIndex() + i);
-    }
-  } else {
-    for (uint32_t i = 0; i < count; i++) {
-      DCHECK(!interpreter::Register(r.index() + i).is_parameter());
-      bit_vector_->Add(parameter_count_ + r.index() + i);
-    }
-  }
+  DCHECK(!r.is_parameter());
+  bit_vector_->Add(parameter_count_ + r.index(), count);
 }
-
 
 void BytecodeLoopAssignments::Union(const BytecodeLoopAssignments& other) {
   bit_vector_->Union(*other.bit_vector_);
@@ -101,28 +91,16 @@ void UpdateInLivenessForOutOperand(
   } else if constexpr (operand_type == OperandType::kRegOutList) {
     Register r = iterator.GetRegisterOperand(i);
     uint32_t reg_count = iterator.GetRegisterCountOperand(i + 1);
-    if (!r.is_parameter()) {
-      for (uint32_t j = 0; j < reg_count; ++j) {
-        DCHECK(!Register(r.index() + j).is_parameter());
-        in_liveness->MarkRegisterDead(r.index() + j);
-      }
-    }
+    DCHECK(!r.is_parameter());
+    in_liveness->MarkRegistersDead(r.index(), reg_count);
   } else if constexpr (operand_type == OperandType::kRegOutPair) {
     Register r = iterator.GetRegisterOperand(i);
-    if (!r.is_parameter()) {
-      DCHECK(!Register(r.index() + 1).is_parameter());
-      in_liveness->MarkRegisterDead(r.index());
-      in_liveness->MarkRegisterDead(r.index() + 1);
-    }
+    DCHECK(!r.is_parameter());
+    in_liveness->MarkRegistersDead(r.index(), 2);
   } else if constexpr (operand_type == OperandType::kRegOutTriple) {
     Register r = iterator.GetRegisterOperand(i);
-    if (!r.is_parameter()) {
-      DCHECK(!Register(r.index() + 1).is_parameter());
-      DCHECK(!Register(r.index() + 2).is_parameter());
-      in_liveness->MarkRegisterDead(r.index());
-      in_liveness->MarkRegisterDead(r.index() + 1);
-      in_liveness->MarkRegisterDead(r.index() + 2);
-    }
+    DCHECK(!r.is_parameter());
+    in_liveness->MarkRegistersDead(r.index(), 3);
   } else {
     DCHECK(!Bytecodes::IsRegisterOutputOperandType(operand_type));
   }
@@ -140,19 +118,15 @@ void UpdateInLivenessForInOperand(
     }
   } else if constexpr (operand_type == OperandType::kRegPair) {
     Register r = iterator.GetRegisterOperand(i);
-    if (!r.is_parameter()) {
-      DCHECK(!Register(r.index() + 1).is_parameter());
-      in_liveness->MarkRegisterLive(r.index());
-      in_liveness->MarkRegisterLive(r.index() + 1);
-    }
+    DCHECK(!r.is_parameter());
+    in_liveness->MarkRegistersLive(r.index(), 2);
   } else if constexpr (operand_type == OperandType::kRegList) {
     Register r = iterator.GetRegisterOperand(i);
     uint32_t reg_count = iterator.GetRegisterCountOperand(i + 1);
     if (!r.is_parameter()) {
-      for (uint32_t j = 0; j < reg_count; ++j) {
-        DCHECK(!interpreter::Register(r.index() + j).is_parameter());
-        in_liveness->MarkRegisterLive(r.index() + j);
-      }
+      in_liveness->MarkRegistersLive(r.index(), reg_count);
+    } else {
+      DCHECK_EQ(reg_count, 1);
     }
   } else {
     DCHECK(!Bytecodes::IsRegisterInputOperandType(operand_type));
@@ -167,14 +141,18 @@ void UpdateInLiveness(BytecodeLivenessState* in_liveness,
   // Special case Suspend and Resume to just pass through liveness.
   if constexpr (bytecode == Bytecode::kSuspendGenerator) {
     // The generator object has to be live.
-    in_liveness->MarkRegisterLive(iterator.GetRegisterOperand(0).index());
+    Register generator_reg = iterator.GetRegisterOperand(0);
+    DCHECK(!generator_reg.is_parameter());
+    in_liveness->MarkRegisterLive(generator_reg.index());
     // Suspend additionally reads and returns the accumulator
     DCHECK(Bytecodes::ReadsAccumulator(bytecode));
     in_liveness->MarkAccumulatorLive();
     return;
   } else if constexpr (bytecode == Bytecode::kResumeGenerator) {
     // The generator object has to be live.
-    in_liveness->MarkRegisterLive(iterator.GetRegisterOperand(0).index());
+    Register generator_reg = iterator.GetRegisterOperand(0);
+    DCHECK(!generator_reg.is_parameter());
+    in_liveness->MarkRegisterLive(generator_reg.index());
     return;
   }
 
@@ -272,11 +250,12 @@ void UpdateOutLiveness(BytecodeLiveness& liveness,
     if (IsFirstUpdate) {
       // The generator register won't be live in the fallthrough, so copy the
       // liveness and make it live here.
-      int generator_reg_index = iterator.GetRegisterOperand(0).index();
-      DCHECK(!next_bytecode_in_liveness->RegisterIsLive(generator_reg_index));
+      Register generator_reg = iterator.GetRegisterOperand(0);
+      DCHECK(!generator_reg.is_parameter());
+      DCHECK(!next_bytecode_in_liveness->RegisterIsLive(generator_reg.index()));
       liveness.out =
           zone->New<BytecodeLivenessState>(*next_bytecode_in_liveness, zone);
-      liveness.out->MarkRegisterLive(generator_reg_index);
+      liveness.out->MarkRegisterLive(generator_reg.index());
     } else {
       liveness.out->Union(*next_bytecode_in_liveness);
     }
@@ -1072,11 +1051,45 @@ bool BytecodeAnalysis::BytecodeAnalysisImpl::LivenessIsValid() {
   }
 
   // Ensure that the accumulator is not live when jumping out of a loop, or on
-  // the back-edge of a loop.
+  // the back-edge of a loop, and that registers never transition from dead to
+  // live across an exception edge.
+  HandlerTable table(*bytecode_array_);
   for (iterator.GoToStart(); iterator.IsValid() && invalid_offset == -1;
        ++iterator) {
     Bytecode bytecode = iterator.current_bytecode();
     int current_offset = iterator.current_offset();
+
+    if (!interpreter::Bytecodes::IsWithoutExternalSideEffects(bytecode) &&
+        bytecode != Bytecode::kSuspendGenerator &&
+        bytecode != Bytecode::kResumeGenerator) {
+      int handler_index = table.LookupHandlerIndexForRange(current_offset);
+      if (handler_index != HandlerTable::kNoHandlerFound) {
+        uint32_t index = static_cast<uint32_t>(handler_index);
+        const BytecodeLivenessState* in_liveness =
+            liveness_map().GetInLiveness(current_offset);
+        const BytecodeLivenessState* handler_liveness =
+            liveness_map().GetInLiveness(table.GetRangeHandler(index));
+        int context_reg = table.GetRangeData(index);
+        bool valid_handler_liveness = in_liveness->RegisterIsLive(context_reg);
+        for (int reg : *handler_liveness) {
+          if (!in_liveness->RegisterIsLive(reg)) {
+            valid_handler_liveness = false;
+            break;
+          }
+        }
+        if (!valid_handler_liveness) {
+          invalid_liveness.CopyFrom(*in_liveness);
+          bool acc_live = invalid_liveness.AccumulatorIsLive();
+          invalid_liveness.Union(*handler_liveness);
+          invalid_liveness.MarkRegisterLive(context_reg);
+          if (!acc_live) invalid_liveness.MarkAccumulatorDead();
+          invalid_offset = current_offset;
+          which_invalid = 0;
+          break;
+        }
+      }
+    }
+
     int loop_header = res_.GetLoopOffsetFor(current_offset);
 
     // We only care if we're inside a loop.

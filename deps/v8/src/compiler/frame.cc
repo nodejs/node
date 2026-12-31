@@ -56,10 +56,16 @@ void FrameAccessState::SetFrameAccessToDefault() {
 
 FrameOffset FrameAccessState::GetFrameOffset(int spill_slot) const {
   const int frame_offset = FrameSlotToFPOffset(spill_slot);
-  if (access_frame_with_fp()) {
+  if (access_frame_with_fp() && spill_slot < frame_->GetTotalFrameSlotCount()) {
     return FrameOffset::FromFramePointer(frame_offset);
   } else {
-    // No frame. Retrieve all parameters relative to stack pointer.
+    // Either there is no frame (or we are accessing relative to SP), or this is
+    // a temporary stack slot pushed below the frame (e.g., by GapResolver).
+    // Temporary stack slots must always be addressed relative to SP because SP
+    // may have been dynamically adjusted (e.g., aligned by PrepareCallCFunction
+    // or switched by SetStackPointer), in which case FP-relative addressing
+    // would not reach the pushed slot.
+    DCHECK_IMPLIES(access_frame_with_fp(), has_frame());
     int sp_offset = frame_offset + GetSPToFPOffset();
     DCHECK_GE(sp_offset, 0);
     return FrameOffset::FromStackPointer(sp_offset);

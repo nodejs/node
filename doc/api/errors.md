@@ -733,13 +733,6 @@ by the `node:assert` module.
 An attempt was made to register something that is not a function as an
 `AsyncHooks` callback.
 
-<a id="ERR_ASYNC_LOADER_REQUEST_NEVER_SETTLED"></a>
-
-### `ERR_ASYNC_LOADER_REQUEST_NEVER_SETTLED`
-
-An operation related to module loading is customized by an asynchronous loader
-hook that never settled the promise before the loader thread exits.
-
 <a id="ERR_ASYNC_RESOURCE_DOMAIN_REMOVED"></a>
 
 ### `ERR_ASYNC_RESOURCE_DOMAIN_REMOVED`
@@ -2182,6 +2175,17 @@ An invalid HTTP token was supplied.
 
 An IP address is not valid.
 
+<a id="ERR_INVALID_JSON5"></a>
+
+### `ERR_INVALID_JSON5`
+
+<!-- YAML
+added: v27.0.0-alpha.1.0.0
+-->
+
+The text passed to [`json5.parse()`][] is not valid JSON5. The message names
+the problem and its line and column.
+
 <a id="ERR_INVALID_MIME_SYNTAX"></a>
 
 ### `ERR_INVALID_MIME_SYNTAX`
@@ -2354,6 +2358,17 @@ specific purpose. It is only used in the [WHATWG URL API][] support in the
 [`fs`][] module (which only accepts URLs with `'file'` scheme), but may be used
 in other Node.js APIs as well in the future.
 
+<a id="ERR_INVALID_YAML"></a>
+
+### `ERR_INVALID_YAML`
+
+<!-- YAML
+added: v27.0.0-alpha.1.0.0
+-->
+
+The input passed to [`yaml.parse()`][] is not valid YAML. The message names
+the problem and its line and column.
+
 <a id="ERR_IPC_CHANNEL_CLOSED"></a>
 
 ### `ERR_IPC_CHANNEL_CLOSED`
@@ -2389,19 +2404,6 @@ for more information.
 ### `ERR_IP_BLOCKED`
 
 IP is blocked by `net.BlockList`.
-
-<a id="ERR_LOADER_CHAIN_INCOMPLETE"></a>
-
-### `ERR_LOADER_CHAIN_INCOMPLETE`
-
-<!-- YAML
-added:
-  - v18.6.0
-  - v16.17.0
--->
-
-An ESM loader hook returned without calling `next()` and without explicitly
-signaling a short circuit.
 
 <a id="ERR_LOAD_SQLITE_EXTENSION"></a>
 
@@ -2578,6 +2580,17 @@ building a startup snapshot.
 
 An attempt was made to use crypto features while Node.js was not compiled with
 OpenSSL crypto support.
+
+<a id="ERR_NO_FORMAT_SUPPORT"></a>
+
+### `ERR_NO_FORMAT_SUPPORT`
+
+<!-- YAML
+added: v27.0.0-alpha.1.0.0
+-->
+
+An attempt was made to use a [`node:formats/*`][] module, but Node.js was not
+compiled with support for that format.
 
 <a id="ERR_NO_ICU"></a>
 
@@ -3439,6 +3452,12 @@ vector for denial-of-service attacks.
 An attempt was made to issue Server Name Indication from a TLS server-side
 socket, which is only valid from a client.
 
+<a id="ERR_TOML_PARSE"></a>
+
+### `ERR_TOML_PARSE`
+
+A TOML document passed to [`toml.parse()`][] is invalid.
+
 <a id="ERR_TRACE_EVENTS_CATEGORY_REQUIRED"></a>
 
 ### `ERR_TRACE_EVENTS_CATEGORY_REQUIRED`
@@ -3967,6 +3986,17 @@ attempting a [`require()`][] operation or when loading the program entry point.
 > Stability: 0 - Deprecated. These error codes are either inconsistent, or have
 > been removed.
 
+<a id="ERR_ASYNC_LOADER_REQUEST_NEVER_SETTLED"></a>
+
+### `ERR_ASYNC_LOADER_REQUEST_NEVER_SETTLED`
+
+<!-- YAML
+removed: v27.0.0-alpha.1.0.0
+-->
+
+An operation related to module loading is customized by an asynchronous loader
+hook that never settled the promise before the loader thread exits.
+
 <a id="ERR_CANNOT_TRANSFER_OBJECT"></a>
 
 ### `ERR_CANNOT_TRANSFER_OBJECT`
@@ -4204,6 +4234,20 @@ changes:
 -->
 
 An invalid transfer object was passed to `postMessage()`.
+
+<a id="ERR_LOADER_CHAIN_INCOMPLETE"></a>
+
+### `ERR_LOADER_CHAIN_INCOMPLETE`
+
+<!-- YAML
+added:
+  - v18.6.0
+  - v16.17.0
+removed: v27.0.0-alpha.1.0.0
+-->
+
+An ESM loader hook returned without calling `next()` and without explicitly
+signaling a short circuit.
 
 <a id="ERR_MANIFEST_ASSERT_INTEGRITY"></a>
 
@@ -4891,6 +4935,7 @@ An error occurred trying to allocate memory. This should never happen.
 [`hash.update()`]: crypto.md#hashupdatedata-inputencoding
 [`http`]: http.md
 [`https`]: https.md
+[`json5.parse()`]: formats.md#json5parsetext-reviver
 [`libuv Error handling`]: https://docs.libuv.org/en/v1.x/errors.html
 [`mac.update()`]: crypto.md#macupdatedata-inputencoding
 [`net.Server`]: net.md#class-netserver
@@ -4900,6 +4945,7 @@ An error occurred trying to allocate memory. This should never happen.
 [`new URL(input)`]: url.md#new-urlinput-base
 [`new URLPattern(input)`]: url.md#new-urlpatternstring-baseurl-options
 [`new URLSearchParams(iterable)`]: url.md#new-urlsearchparamsiterable
+[`node:formats/*`]: formats.md
 [`node:sqlite`]: sqlite.md
 [`package.json`]: packages.md#nodejs-packagejson-field-definitions
 [`postMessage()`]: worker_threads.md#portpostmessagevalue-transferlist
@@ -4918,12 +4964,14 @@ An error occurred trying to allocate memory. This should never happen.
 [`stream.write()`]: stream.md#writablewritechunk-encoding-callback
 [`subprocess.kill()`]: child_process.md#subprocesskillsignal
 [`subprocess.send()`]: child_process.md#subprocesssendmessage-sendhandle-options-callback
+[`toml.parse()`]: formats.md#tomlparseinput-options
 [`url.parse()`]: url.md#urlparseurlstring-parsequerystring-slashesdenotehost
 [`util.getSystemErrorName(error.errno)`]: util.md#utilgetsystemerrornameerr
 [`util.inspect()`]: util.md#utilinspectobject-options
 [`util.parseArgs()`]: util.md#utilparseargsconfig
 [`v8.startupSnapshot.setDeserializeMainFunction()`]: v8.md#v8startupsnapshotsetdeserializemainfunctioncallback-data
 [`vfs.mount()`]: vfs.md#vfsmount
+[`yaml.parse()`]: formats.md#yamlparseinput-options
 [`zlib`]: zlib.md
 [crypto digest algorithm]: crypto.md#cryptogethashes
 [debugger]: debugger.md

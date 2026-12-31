@@ -797,12 +797,12 @@ StringReplaceGlobalRegExpWithEmptyString(
   int prev = 0;
   int position = 0;
 
-  DisallowGarbageCollection no_gc;
   do {
     start = current_match[0];
     end = current_match[1];
     if (prev < start) {
       // Add substring subject[prev;start] to answer string.
+      DisallowGarbageCollection no_gc;
       String::WriteToFlat(*subject, answer->GetChars(no_gc) + position, prev,
                           start - prev);
       position += start - prev;
@@ -819,32 +819,14 @@ StringReplaceGlobalRegExpWithEmptyString(
 
   if (prev < subject_length) {
     // Add substring subject[prev;length] to answer string.
+    DisallowGarbageCollection no_gc;
     String::WriteToFlat(*subject, answer->GetChars(no_gc) + position, prev,
                         subject_length - prev);
     position += subject_length - prev;
   }
 
-  if (position == 0) return ReadOnlyRoots(isolate).empty_string();
-
-  // Shorten string and fill
-  int string_size = ResultSeqString::SizeFor(position);
-  int allocated_string_size = ResultSeqString::SizeFor(new_length);
-  int delta = allocated_string_size - string_size;
-
-  answer->set_length(position);
-  if (delta == 0) return *answer;
-
-  Address end_of_string = answer->address() + string_size;
-  Heap* heap = isolate->heap();
-
-  // The trimming is performed on a newly allocated object, which is on a
-  // freshly allocated page or on an already swept page. Hence, the sweeper
-  // thread can not get confused with the filler creation. No synchronization
-  // needed.
-  if (!HeapLayout::InAnyLargeSpace(*answer)) {
-    heap->CreateFillerObjectAt(end_of_string, delta);
-  }
-  return *answer;
+  return *SeqString::Truncate(isolate, indirect_handle(answer, isolate),
+                              position);
 }
 
 RUNTIME_FUNCTION(Runtime_StringSplit) {
@@ -1308,6 +1290,21 @@ DirectHandle<FixedArray> CopyMatches(Isolate* isolate,
   return copy;
 }
 
+// Returns whether the argument arrays in the cached {matches} were created in
+// {native_context}.
+bool CachedMatchesBelongTo(Tagged<FixedArray> matches,
+                           Tagged<NativeContext> native_context) {
+  DisallowGarbageCollection no_gc;
+  const uint32_t length = matches->ulength().value();
+  for (uint32_t i = 0; i < length; i++) {
+    Tagged<Object> match = matches->get(i);
+    if (!IsJSArray(match)) continue;
+    return Cast<JSArray>(match)->GetCreationContext() == native_context;
+  }
+  // Entries are only created when there is at least one match.
+  UNREACHABLE();
+}
+
 // Only called from Runtime_RegExpExecMultiple so it doesn't need to maintain
 // separate last match info.  See comment on that function.
 template <bool has_capture>
@@ -1339,7 +1336,11 @@ static Tagged<UnionOf<ExceptionHole, Null, FixedArray>> SearchRegExpMultiple(
 
   // has_capture can only be true for IrRegExp.
   DirectHandle<IrRegExpData> re_data;
-  if (has_capture) re_data = TrustedCast<IrRegExpData>(regexp_data);
+  bool has_named_captures = false;
+  if (has_capture) {
+    re_data = TrustedCast<IrRegExpData>(regexp_data);
+    has_named_captures = re_data->has_capture_name_map();
+  }
 
   static const int kMinLengthToCache = 0x1000;
 
@@ -1349,23 +1350,27 @@ static Tagged<UnionOf<ExceptionHole, Null, FixedArray>> SearchRegExpMultiple(
         isolate->heap(), *subject, regexp_data->wrapper(), &last_match_cache,
         regexp::ResultsCache::REGEXP_MULTIPLE_INDICES);
     if (IsFixedArray(cached_answer)) {
-      int capture_registers = JSRegExp::RegistersForCaptureCount(capture_count);
-      std::unique_ptr<int32_t[]> last_match(new int32_t[capture_registers]);
-      int32_t* raw_last_match = last_match.get();
-      for (int i = 0; i < capture_registers; i++) {
-        raw_last_match[i] = Smi::ToInt(last_match_cache->get(i));
+      Tagged<FixedArray> cached_answer_array = Cast<FixedArray>(cached_answer);
+      // An entry from another native context is a miss.
+      if (!has_capture ||
+          CachedMatchesBelongTo(cached_answer_array,
+                                isolate->raw_native_context())) {
+        int capture_registers =
+            JSRegExp::RegistersForCaptureCount(capture_count);
+        std::unique_ptr<int32_t[]> last_match(new int32_t[capture_registers]);
+        int32_t* raw_last_match = last_match.get();
+        for (int i = 0; i < capture_registers; i++) {
+          raw_last_match[i] = Smi::ToInt(last_match_cache->get(i));
+        }
+        DirectHandle<FixedArray> cached_fixed_array(cached_answer_array,
+                                                    isolate);
+        // The cache FixedArray is a COW-array and we need to return a copy.
+        DirectHandle<FixedArray> copied_fixed_array = CopyMatches(
+            isolate, cached_fixed_array, has_named_captures, capture_count);
+        RegExp::SetLastMatchInfo(isolate, last_match_array, subject,
+                                 capture_count, raw_last_match);
+        return *copied_fixed_array;
       }
-      DirectHandle<FixedArray> cached_fixed_array(
-          Cast<FixedArray>(cached_answer), isolate);
-      // The cache FixedArray is a COW-array and we need to return a copy. A
-      // cache hit implies an earlier run compiled the pattern, so the capture
-      // name map is populated.
-      DirectHandle<FixedArray> copied_fixed_array = CopyMatches(
-          isolate, cached_fixed_array,
-          has_capture && re_data->has_capture_name_map(), capture_count);
-      RegExp::SetLastMatchInfo(isolate, last_match_array, subject,
-                               capture_count, raw_last_match);
-      return *copied_fixed_array;
     }
   }
 
@@ -1383,10 +1388,10 @@ static Tagged<UnionOf<ExceptionHole, Null, FixedArray>> SearchRegExpMultiple(
   // Two smis before and after the match, for very long strings.
   static const uint32_t kMaxBuilderEntriesPerRegExpMatch = 5;
 
-  // The capture name map is populated lazily, so this must stay below the
-  // GlobalExecRunner constructor, which is what compiles the pattern.
-  const bool has_named_captures =
-      has_capture && re_data->has_capture_name_map();
+  DirectHandle<TrustedFixedArray> capture_map;
+  if (has_named_captures) {
+    capture_map = direct_handle(re_data->capture_name_map(), isolate);
+  }
 
   while (true) {
     int32_t* current_match = runner.FetchNext();
@@ -1444,8 +1449,6 @@ static Tagged<UnionOf<ExceptionHole, Null, FixedArray>> SearchRegExpMultiple(
         elements->set(cursor++, *subject);
 
         if (has_named_captures) {
-          DirectHandle<TrustedFixedArray> capture_map(
-              re_data->capture_name_map(), isolate);
           DirectHandle<JSObject> groups = ConstructNamedCaptureGroupsObject(
               isolate, capture_map, [=](int ix) { return elements->get(ix); });
           elements->set(cursor++, *groups);
@@ -1489,8 +1492,7 @@ static Tagged<UnionOf<ExceptionHole, Null, FixedArray>> SearchRegExpMultiple(
       DirectHandle<FixedArray> copied_fixed_array = CopyMatches(
           isolate, result_fixed_array, has_named_captures, capture_count);
       regexp::ResultsCache::Enter(
-          isolate, subject,
-          direct_handle(regexp->data(isolate)->wrapper(), isolate),
+          isolate, subject, direct_handle(regexp_data->wrapper(), isolate),
           copied_fixed_array, last_match_cache,
           regexp::ResultsCache::REGEXP_MULTIPLE_INDICES);
     }

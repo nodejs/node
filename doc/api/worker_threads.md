@@ -169,27 +169,16 @@ if (isMainThread) {
 added:
   - v23.7.0
   - v22.14.0
+changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/67090
+    description: Always `false`, as Node.js no longer runs code in internal threads.
 -->
 
 * Type: {boolean}
 
-Is `true` if this code is running inside of an internal [`Worker`][] thread (e.g the loader thread).
-
-```bash
-node --experimental-loader ./loader.js main.js
-```
-
-```mjs
-// loader.js
-import { isInternalThread } from 'node:worker_threads';
-console.log(isInternalThread);  // true
-```
-
-```cjs
-// loader.js
-const { isInternalThread } = require('node:worker_threads');
-console.log(isInternalThread);  // true
-```
+Always `false`. Node.js no longer runs user-visible code in internal [`Worker`][]
+threads, so this is retained only for backward compatibility.
 
 ```mjs
 // main.js
@@ -819,6 +808,12 @@ This implementation matches the [browser `LockManager`][] API.
 
 <!-- YAML
 added: v24.5.0
+changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/68619
+    description: The `callback` is always called asynchronously, in the
+                 asynchronous context of the call to `locks.request()`. The lock
+                 is now held until a thenable that it returns is settled.
 -->
 
 * `name` {string}
@@ -832,16 +827,20 @@ added: v24.5.0
     requests. **Default:** `false`.
   * `signal` {AbortSignal} that can be used to abort a
     pending (but not yet granted) lock request.
-* `callback` {Function} Invoked once the lock is granted (or immediately with
-  `null` if `ifAvailable` is `true` and the lock is unavailable). The lock is
-  released automatically when the function returns, or—if the function returns
-  a promise—when that promise settles.
+* `callback` {Function} Invoked once the lock is granted (or without waiting,
+  with `null`, if `ifAvailable` is `true` and the lock is unavailable). It is
+  never invoked before `locks.request()` returns. The lock is released
+  automatically when the function returns, or—if the function returns a promise
+  or another thenable—when that settles.
 * Returns: {Promise} Resolves once the lock has been released.
 
 A pending lock request keeps its environment alive, including the main thread.
 It stops doing so when the request is granted or canceled with `signal`. If a
 request waits for a lock held by the same environment and the holder cannot
 release it, the process can remain running indefinitely.
+
+The `callback` has the same [`AsyncLocalStorage`][] stores as the call to
+`locks.request()`, no matter which code released the lock.
 
 ```mjs
 import { locks } from 'node:worker_threads';
@@ -866,12 +865,30 @@ locks.request('my_resource', async (lock) => {
 
 <!-- YAML
 added: v24.5.0
+changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/68619
+    description: The locks of all threads are now included, and not only those
+                 of the current thread.
 -->
 
 * Returns: {Promise}
 
 Resolves with a `LockManagerSnapshot` describing the currently held and pending
-locks for the current process.
+locks for the current process, including those of other threads. It has two
+arrays:
+
+* `held` {Object\[]} The locks that are held, in the order in which they were
+  granted.
+* `pending` {Object\[]} The requests that wait for a lock, in the order in which
+  they were made.
+
+Each lock or request has these properties:
+
+* `name` {string}
+* `mode` {string} Either `'exclusive'` or `'shared'`.
+* `clientId` {string} Identifies the thread that made the request, as
+  `` `node-${process.pid}-${threadId}` ``.
 
 ```mjs
 import { locks } from 'node:worker_threads';
@@ -2249,6 +2266,7 @@ thread spawned will spawn another until the application crashes.
 [`'online'` event]: #event-online
 [`--max-old-space-size`]: cli.md#--max-old-space-sizesize-in-mib
 [`--max-semi-space-size`]: cli.md#--max-semi-space-sizesize-in-mib
+[`AsyncLocalStorage`]: async_context.md#class-asynclocalstorage
 [`AsyncResource`]: async_hooks.md#class-asyncresource
 [`Buffer.allocUnsafe()`]: buffer.md#static-method-bufferallocunsafesize-alignment
 [`ERR_MISSING_MESSAGE_PORT_IN_TRANSFER_LIST`]: errors.md#err_missing_message_port_in_transfer_list

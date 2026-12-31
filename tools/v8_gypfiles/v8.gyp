@@ -182,6 +182,35 @@
       ],
     },  # v8_maybe_icu
     {
+      # V8 uses BoringSSL/OpenSSL for SHA-256. If configured --without-ssl,
+      # use V8_USE_OPENSSL to fall back to the Omaha implementation.
+      'target_name': 'v8_maybe_openssl',
+      'type': 'none',
+      'toolsets': ['host', 'target'],
+      'hard_dependency': 1,
+      'conditions': [
+        ['node_use_openssl=="false" or _toolset=="host" or target_arch in "ppc64 s390x loong64"', {
+          'direct_dependent_settings': {
+            'defines': ['V8_USE_OPENSSL=0'],
+          },
+        }, {
+          'direct_dependent_settings': {
+            'defines': ['V8_USE_OPENSSL=1'],
+          },
+          'conditions': [
+            ['node_shared_openssl=="false"', {
+              'dependencies': [
+                '../../deps/openssl/openssl.gyp:openssl',
+              ],
+              'export_dependent_settings': [
+                '../../deps/openssl/openssl.gyp:openssl',
+              ],
+            }],
+          ],
+        }],
+      ],
+    },  # v8_maybe_openssl
+    {
       'target_name': 'torque_runtime_support',
       'type': 'none',
       'toolsets': ['host', 'target'],
@@ -414,7 +443,6 @@
           'variables': {
             'mksnapshot_flags': [
               '--turbo_instruction_scheduling',
-              '--turbo-always-optimize-spills',
               # In cross builds, the snapshot may be generated for both the host and
               # target toolchains.  The same host binary is used to generate both, so
               # mksnapshot needs to know which target OS to use at runtime.  It's weird,
@@ -654,7 +682,7 @@
       ],
       'direct_dependent_settings': {
         'sources': [
-          '<!@pymod_do_main(GN-scraper "<(V8_ROOT)/BUILD.gn"  "v8_header_set.\\"v8_internal_headers\\".*?sources = ")',
+          '<!@pymod_do_main(GN-scraper "<(V8_ROOT)/BUILD.gn"  "v8_header_set.\\"v8_internal_headers\\".*?sources \\+= ")',
         ],
         'conditions': [
           ['v8_enable_snapshot_compression==1', {
@@ -1116,6 +1144,7 @@
         'run_torque#target',
         'v8_internal_headers',
         'v8_maybe_icu',
+        'v8_maybe_openssl',
         'v8_zlib',
         'v8_pch',
       ],
@@ -1458,6 +1487,9 @@
         }],
         ['node_shared_abseil=="false"', {
           'dependencies': ['abseil.gyp:abseil'],
+        }],
+        ['node_shared_simdutf=="false"', {
+          'dependencies': ['simdutf.gyp:simdutf'],
         }],
       ],
     },  # torque_base

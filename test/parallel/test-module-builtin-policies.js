@@ -31,6 +31,8 @@ const { options } = getCLIOptionsInfo();
 const moduleAvailability = new Map([
   ['dtls', common.hasDtls],
   ['ffi', common.hasFFI],
+  ['formats/toml', common.hasTOML],
+  ['formats/yaml', common.hasYAML],
   ['quic', common.hasQuic],
   ['sqlite', common.hasSQLite],
 ]);
@@ -50,7 +52,7 @@ const moduleAvailability = new Map([
     assert.strictEqual(typeof schemeOnly, 'boolean', id);
 
     if (option === null) continue;
-    assert.match(option, /^--experimental-[a-z-]+$/);
+    assert.match(option, /^--experimental-[a-z0-9-]+$/);
 
     // FFI has no CLI option in builds without FFI support.
     const missingFFIOption = id === 'ffi' && !common.hasFFI &&

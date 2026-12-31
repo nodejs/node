@@ -17,7 +17,7 @@
 #include <string_view>
 #include <vector>
 
-#if NCRYPTO_USE_OPENSSL_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
 #include <openssl/core_dispatch.h>
 #include <openssl/core_names.h>
 #include <openssl/params.h>
@@ -174,7 +174,7 @@ TEST(NodeCrypto, KeyAlgorithmNames) {
   EXPECT_FALSE(empty.isA(static_cast<const char*>(nullptr)));
 }
 
-#if NCRYPTO_USE_OPENSSL_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
 TEST(NodeCrypto, DhNamedGroupCheckDoesNotRequireRandomness) {
   ncrypto::ClearErrorOnReturn clear_errors;
   ncrypto::DeleteFnPtr<OSSL_LIB_CTX, OSSL_LIB_CTX_free> libctx(
@@ -491,7 +491,7 @@ TEST(NodeCrypto, RsaPrimeProduct) {
   EXPECT_FALSE(rsa.checkPrimeProduct());
 }
 
-#if NCRYPTO_USE_OPENSSL_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
 namespace {
 constexpr int kMinimumPrimeChecks = 64;
 
@@ -765,7 +765,7 @@ TEST(NodeCrypto, ResolveKeyAlgorithm) {
     key.reset();
     EXPECT_EQ(key.getAlgorithm(), nullptr);
   }
-#if NCRYPTO_USE_OPENSSL_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
   // Legacy keys must resolve even without provider-backed key material.
   key = EVPKeyPointer::New();
   ASSERT_EQ(EVP_PKEY_set_type(key.get(), NID_rsaEncryption), 1);
@@ -789,7 +789,7 @@ TEST(NodeCrypto, PublicKeyTypeNames) {
   EXPECT_STREQ(key.getKeyTypeName(), "ed25519");
 }
 
-#if NCRYPTO_USE_OPENSSL_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
 TEST(NodeCrypto, LegacyKeyAlgorithmResolution) {
   ncrypto::ClearErrorOnReturn clear_errors;
   auto key = EVPKeyPointer::New();
@@ -835,7 +835,7 @@ TEST(NodeCrypto, EcGroupNames) {
   }
 }
 
-#if NCRYPTO_USE_OPENSSL_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
 namespace {
 // Deliberately longer than the fixed-size group buffer formerly used by
 // ncrypto.
@@ -1025,7 +1025,7 @@ TEST(NodeCrypto, NamedRawKey) {
   EXPECT_TRUE(key.supportsRawPublic());
   EXPECT_TRUE(key.supportsRawPrivate());
   EXPECT_EQ(key.getAlgorithm()->seedSize(), 0);
-#if NCRYPTO_USE_OPENSSL_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
   // Provider aliases are recognized without comparing the primary type name.
   EXPECT_TRUE(key.isA("1.3.101.112"));
   auto ctx = ncrypto::EVPKeyCtxPointer::NewFromName("1.3.101.112");
@@ -1080,7 +1080,7 @@ TEST(NodeCrypto, ProviderPqcKeyWithoutLegacyId) {
                                                      algorithm->seedSize()};
     auto key = EVPKeyPointer::NewRawSeed(*algorithm, input);
     ASSERT_TRUE(key);
-#if NCRYPTO_USE_OPENSSL_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
     EXPECT_EQ(EVP_PKEY_id(key.get()), -1);
 #endif
     EXPECT_TRUE(key.isA(*algorithm));
@@ -1157,7 +1157,7 @@ TEST(NodeCrypto, UnavailableBoringSSLKeyAlgorithms) {
 }
 #endif
 
-#if NCRYPTO_USE_OPENSSL_PROVIDER
+#if !NCRYPTO_USE_BORINGSSL
 TEST(NodeCrypto, PrivateKeyEncodingOwnsFetchedCipher) {
   ncrypto::ClearErrorOnReturn clear_errors;
   EVPKeyPointer::PrivateKeyEncodingConfig assigned;
@@ -1441,7 +1441,7 @@ TEST(NodeCrypto, X509UsageVisitorPreservesCallbackErrors) {
 
   ERR_clear_error();
   int calls = 0;
-  EXPECT_TRUE(cert.view().enumUsages([&calls](const char* oid) {
+  const auto result = cert.view().enumUsages([&calls](const char* oid) {
     calls++;
     EXPECT_STREQ(oid, "1.3.6.1.5.5.7.3.1");
 #if NCRYPTO_USE_OPENSSL_PROVIDER
@@ -1451,10 +1451,68 @@ TEST(NodeCrypto, X509UsageVisitorPreservesCallbackErrors) {
 #else
 #error "Unsupported crypto backend"
 #endif
-  }));
+  });
+  EXPECT_EQ(result, ncrypto::X509View::UsageResult::PRESENT);
   EXPECT_EQ(calls, 1);
   EXPECT_NE(ERR_peek_error(), 0UL);
   ERR_clear_error();
+}
+
+TEST(NodeCrypto, X509UsageVisitorReportsFailures) {
+  using UsageResult = ncrypto::X509View::UsageResult;
+  ncrypto::ClearErrorOnReturn clear_errors;
+  ncrypto::X509Pointer cert(X509_new());
+  ASSERT_TRUE(cert);
+  const auto unexpected_usage = [](const char*) {
+    ADD_FAILURE() << "Unexpected extended key usage";
+  };
+  EXPECT_EQ(cert.view().enumUsages(unexpected_usage), UsageResult::ABSENT);
+
+  ncrypto::StackOfASN1 usages(sk_ASN1_OBJECT_new_null());
+  ASSERT_TRUE(usages);
+  X509ExtensionPointer empty_eku(
+      X509V3_EXT_i2d(NID_ext_key_usage, 0, usages.get()));
+  ASSERT_TRUE(empty_eku);
+  ASSERT_EQ(X509_add_ext(cert.get(), empty_eku.get(), -1), 1);
+  EXPECT_EQ(cert.view().enumUsages(unexpected_usage), UsageResult::PRESENT);
+
+  ASSERT_EQ(X509_add_ext(cert.get(), empty_eku.get(), -1), 1);
+  EXPECT_EQ(cert.view().enumUsages(unexpected_usage),
+            UsageResult::OPERATION_FAILED);
+
+  ncrypto::X509Pointer malformed(X509_new());
+  ncrypto::DeleteFnPtr<ASN1_OCTET_STRING, ASN1_OCTET_STRING_free> value(
+      ASN1_OCTET_STRING_new());
+  ASSERT_TRUE(malformed);
+  ASSERT_TRUE(value);
+  const unsigned char truncated_sequence[] = {0x30};
+  ASSERT_EQ(ASN1_OCTET_STRING_set(
+                value.get(), truncated_sequence, sizeof(truncated_sequence)),
+            1);
+  X509ExtensionPointer malformed_eku(
+      X509_EXTENSION_create_by_NID(nullptr, NID_ext_key_usage, 0, value.get()));
+  ASSERT_TRUE(malformed_eku);
+  ASSERT_EQ(X509_add_ext(malformed.get(), malformed_eku.get(), -1), 1);
+  EXPECT_EQ(malformed.view().enumUsages(unexpected_usage),
+            UsageResult::OPERATION_FAILED);
+}
+
+TEST(NodeCrypto, X509InfoAccessReportsPresence) {
+  ncrypto::ClearErrorOnReturn clear_errors;
+  ncrypto::X509Pointer cert(X509_new());
+  ASSERT_TRUE(cert);
+  bool has_extension = true;
+  EXPECT_FALSE(cert.view().getInfoAccess(&has_extension));
+  EXPECT_FALSE(has_extension);
+
+  AccessDescriptionsPointer descriptions(sk_ACCESS_DESCRIPTION_new_null());
+  ASSERT_TRUE(descriptions);
+  X509ExtensionPointer info_access(
+      X509V3_EXT_i2d(NID_info_access, 0, descriptions.get()));
+  ASSERT_TRUE(info_access);
+  ASSERT_EQ(X509_add_ext(cert.get(), info_access.get(), -1), 1);
+  EXPECT_FALSE(cert.view().getInfoAccess(&has_extension));
+  EXPECT_TRUE(has_extension);
 }
 
 TEST(NodeCrypto, PreservesLongX509NameObjectIdentifiers) {

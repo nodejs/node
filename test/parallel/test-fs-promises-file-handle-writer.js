@@ -855,7 +855,9 @@ async function testEndRejectsOnErrored() {
 }
 
 async function testFailPreservesReason() {
-  for (const reason of [undefined, null, false, 0, '', 'failure']) {
+  // fail() without a reason uses an AbortError (see
+  // testFailDefaultReason()); falsy reasons are kept as given.
+  for (const reason of [null, false, 0, '', 'failure']) {
     const suffix = String(reason).replaceAll(' ', '-');
     const filePath = path.join(tmpDir, `writer-fail-${suffix}.txt`);
     const fh = await open(filePath, 'w');
@@ -865,6 +867,23 @@ async function testFailPreservesReason() {
 
     await assert.rejects(w.write('data'), (error) => error === reason);
     await assert.rejects(w.end(), (error) => error === reason);
+    await fh.close();
+  }
+}
+
+async function testFailDefaultReason() {
+  for (const failWith of [(w) => w.fail(), (w) => w.fail(undefined),
+                          (w) => w[Symbol.dispose]()]) {
+    const filePath = path.join(tmpDir, 'writer-fail-default.txt');
+    const fh = await open(filePath, 'w');
+    const w = fh.writer();
+    failWith(w);
+    let first;
+    await assert.rejects(w.write('data'), (error) => {
+      first = error;
+      return error.name === 'AbortError';
+    });
+    await assert.rejects(w.end(), (error) => error === first);
     await fh.close();
   }
 }
@@ -959,10 +978,11 @@ async function testAsyncDisposeCallsFail() {
   // Dispose without end() - should call fail(), not graceful cleanup
   await w[Symbol.asyncDispose]();
 
-  // Writer should be in errored state - write should reject
+  // Writer should be in errored state - write should reject, with the
+  // AbortError fail() uses without a reason
   await assert.rejects(
     w.write(Buffer.from('more')),
-    (reason) => reason === undefined,
+    { name: 'AbortError' },
   );
 
   // Handle should be unlocked and reusable
@@ -1237,6 +1257,7 @@ Promise.all([
   testFullSyncPipeline(),
   testEndRejectsOnErrored(),
   testFailPreservesReason(),
+  testFailDefaultReason(),
   testFailRejectsPendingWriteWithReason(),
   testFailWhileClosingPreservesReason(),
   testEndIdempotent(),

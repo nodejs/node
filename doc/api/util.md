@@ -3013,6 +3013,11 @@ added:
  - v19.7.0
  - v18.16.0
 changes:
+ - version: v27.0.0-alpha.1.0.0
+   pr-url: https://github.com/nodejs/node/pull/67920
+   description: Objects that implement `aborted`, `reason`,
+                `addEventListener()` and `removeEventListener()` like an
+                `AbortSignal`, such as `AbortSignal` polyfills, are accepted.
  - version:
    - v24.0.0
    - v22.16.0
@@ -3032,6 +3037,12 @@ If `resource` is provided, it weakly references the operation's associated objec
 so if `resource` is garbage collected before the `signal` aborts,
 then returned promise shall remain pending.
 This prevents memory leaks in long-running or non-cancelable operations.
+
+`signal` can also be an object that is not an `AbortSignal` but implements its
+`aborted` and `reason` properties and its `addEventListener()` and
+`removeEventListener()` methods, such as an `AbortSignal` polyfill. An
+`'abort'` event listener is then added to it, which is removed if `resource`
+is garbage collected before `signal` aborts.
 
 ```cjs
 const { aborted } = require('node:util');

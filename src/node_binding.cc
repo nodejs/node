@@ -71,6 +71,7 @@
   V(fs_dir)                                                                    \
   V(fs_event_wrap)                                                             \
   V(glob)                                                                      \
+  V(json5)                                                                     \
   V(heap_utils)                                                                \
   V(http2)                                                                     \
   V(http_parser)                                                               \
@@ -126,7 +127,9 @@
   NODE_BUILTIN_DTLS_BINDINGS(V)                                                \
   NODE_BUILTIN_QUIC_BINDINGS(V)                                                \
   NODE_BUILTIN_SQLITE_BINDINGS(V)                                              \
-  NODE_BUILTIN_FFI_BINDINGS(V)
+  NODE_BUILTIN_FFI_BINDINGS(V)                                                 \
+  NODE_BUILTIN_TOML_BINDINGS(V)                                                \
+  NODE_BUILTIN_YAML_BINDINGS(V)
 
 // This is used to load built-in bindings. Instead of using
 // __attribute__((constructor)), we call the _register_<modname>

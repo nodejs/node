@@ -1,7 +1,6 @@
 #include "crypto/crypto_rsa.h"
 #include "async_wrap-inl.h"
 #include "base_object-inl.h"
-#include "crypto/crypto_bio.h"
 #include "crypto/crypto_keys.h"
 #include "crypto/crypto_util.h"
 #include "env-inl.h"
@@ -9,7 +8,6 @@
 #include "threadpoolwork-inl.h"
 #include "v8.h"
 
-#include <openssl/bn.h>
 #include <openssl/rsa.h>
 
 namespace node {
@@ -20,7 +18,7 @@ using ncrypto::Digest;
 using ncrypto::EVPKeyCtxPointer;
 using ncrypto::EVPKeyPointer;
 using ncrypto::KeyAlgorithm;
-#if NCRYPTO_USE_LEGACY_KEY_TYPES
+#if NCRYPTO_USE_BORINGSSL
 using ncrypto::RSAPointer;
 #endif
 using v8::Array;

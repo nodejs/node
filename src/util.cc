@@ -54,6 +54,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 
 static std::atomic_int seq = {0};  // Sequence number for diagnostic filenames.
@@ -88,14 +89,48 @@ namespace node {
 using v8::ArrayBuffer;
 using v8::ArrayBufferView;
 using v8::BackingStore;
+using v8::BackingStoreInitializationMode;
+using v8::BackingStoreOnFailureMode;
+using v8::CFunction;
+using v8::ConstructorBehavior;
 using v8::Context;
+using v8::CppHeap;
+using v8::CppHeapCreateParams;
+using v8::Function;
+using v8::FunctionCallback;
 using v8::FunctionTemplate;
+using v8::Int32;
 using v8::Isolate;
+using v8::JSON;
+using v8::Just;
 using v8::Local;
+using v8::Maybe;
+using v8::MaybeLocal;
+using v8::MemorySpan;
+using v8::NewStringType;
+using v8::Nothing;
+using v8::Number;
 using v8::Object;
+using v8::SideEffectType;
+using v8::Signature;
 using v8::String;
+using v8::Symbol;
 using v8::Template;
 using v8::Value;
+
+// The number of StringValueViews that are alive on this thread. V8 tracks its
+// own no-GC scopes per thread as well.
+// NOLINTNEXTLINE(runtime/thread_local)
+static thread_local size_t live_string_value_views = 0;
+
+StringValueView::StringValueView(Isolate* isolate, Local<String> string)
+    : view_(isolate, string) {
+  live_string_value_views++;
+}
+
+StringValueView::~StringValueView() {
+  live_string_value_views--;
+}
 
 template <typename T>
 static void MakeUtf8String(Isolate* isolate,
@@ -103,37 +138,48 @@ static void MakeUtf8String(Isolate* isolate,
                            MaybeStackBuffer<T>* target) {
   Local<String> string;
   if (!value->ToString(isolate->GetCurrentContext()).ToLocal(&string)) return;
-  String::ValueView value_view(isolate, string);
 
-  auto value_length = value_view.length();
+  // If the target has to grow, close the view first and reopen it afterwards.
+  // Otherwise, LowMemoryNotification() could not free any memory if the
+  // allocation fails.
+  std::optional<StringValueView> view;
+  view.emplace(isolate, string);
 
-  if (value_view.is_one_byte()) {
-    auto const_char = reinterpret_cast<const char*>(value_view.data8());
-    auto expected_length =
-        target->capacity() < (static_cast<size_t>(value_length) * 2 + 1)
-            ? simdutf::utf8_length_from_latin1(const_char, value_length)
-            : value_length * 2;
-
-    // Add +1 for null termination.
-    target->AllocateSufficientStorage(expected_length + 1);
-    const auto actual_length = simdutf::convert_latin1_to_utf8(
-        const_char, value_length, target->out());
-    target->SetLengthAndZeroTerminate(actual_length);
-    return;
+  const size_t length = view->length();
+  size_t storage;
+  if (view->is_one_byte()) {
+    // Only compute the exact length if the worst case does not fit already.
+    storage = length * 2 + 1;
+    if (storage > target->capacity()) {
+      storage = simdutf::utf8_length_from_latin1(
+                    reinterpret_cast<const char*>(view->data8()), length) +
+                1;
+    }
+  } else {
+    storage = length * 3 + 1;
   }
 
-  auto const_char16 = reinterpret_cast<const char16_t*>(value_view.data16());
-  size_t storage = static_cast<size_t>(value_length) * 3 + 1;
+  const bool needs_allocation = storage > target->capacity();
+  if (needs_allocation) view.reset();
   target->AllocateSufficientStorage(storage);
+  if (needs_allocation) view.emplace(isolate, string);
 
-  size_t actual_length =
-      simdutf::convert_utf16_to_utf8(const_char16, value_length, target->out());
-  if (actual_length == 0) {
-    actual_length =
-        string->WriteUtf8V2(isolate,
-                            target->out(),
-                            storage,
-                            String::WriteFlags::kReplaceInvalidUtf8);
+  size_t actual_length;
+  if (view->is_one_byte()) {
+    actual_length = simdutf::convert_latin1_to_utf8(
+        reinterpret_cast<const char*>(view->data8()), length, target->out());
+  } else {
+    actual_length = simdutf::convert_utf16_to_utf8(
+        reinterpret_cast<const char16_t*>(view->data16()),
+        length,
+        target->out());
+    if (actual_length == 0) {
+      actual_length =
+          string->WriteUtf8V2(isolate,
+                              target->out(),
+                              storage,
+                              String::WriteFlags::kReplaceInvalidUtf8);
+    }
   }
   target->SetLengthAndZeroTerminate(actual_length);
 }
@@ -185,6 +231,8 @@ BufferValue::BufferValue(Isolate* isolate, Local<Value> value) {
 }
 
 void LowMemoryNotification() {
+  // The garbage collection could move the string that a view points into.
+  if (live_string_value_views > 0) return;
   if (per_process::v8_initialized) {
     auto isolate = Isolate::TryGetCurrent();
     if (isolate != nullptr) {
@@ -288,349 +336,288 @@ std::string DiagnosticFilename::MakeFilename(
   return oss.str();
 }
 
-Local<v8::FunctionTemplate> NewFunctionTemplate(
-    v8::Isolate* isolate,
-    v8::FunctionCallback callback,
-    Local<v8::Signature> signature,
-    v8::ConstructorBehavior behavior,
-    v8::SideEffectType side_effect_type,
-    const v8::CFunction* c_function) {
-  return v8::FunctionTemplate::New(isolate,
-                                   callback,
-                                   Local<v8::Value>(),
-                                   signature,
-                                   0,
-                                   behavior,
-                                   side_effect_type,
-                                   c_function);
+Local<FunctionTemplate> NewFunctionTemplate(Isolate* isolate,
+                                            FunctionCallback callback,
+                                            Local<Signature> signature,
+                                            ConstructorBehavior behavior,
+                                            SideEffectType side_effect_type,
+                                            const CFunction* c_function) {
+  return FunctionTemplate::New(isolate,
+                               callback,
+                               Local<Value>(),
+                               signature,
+                               0,
+                               behavior,
+                               side_effect_type,
+                               c_function);
 }
 
-void SetMethod(Local<v8::Context> context,
-               Local<v8::Object> that,
-               const std::string_view name,
-               v8::FunctionCallback callback) {
+namespace {
+
+// kInternalized strings are created in the old space.
+Local<String> NewMethodName(Isolate* isolate, const std::string_view name) {
+  return String::NewFromUtf8(
+             isolate, name.data(), NewStringType::kInternalized, name.size())
+      .ToLocalChecked();
+}
+
+// Creates the template for a non-constructible method. When `receiver` is not
+// empty, calls are restricted to instances of it via a receiver signature.
+Local<FunctionTemplate> NewMethodTemplate(
+    Isolate* isolate,
+    FunctionCallback callback,
+    SideEffectType side_effect_type,
+    const CFunction* c_function = nullptr,
+    Local<FunctionTemplate> receiver = {}) {
+  return NewFunctionTemplate(isolate,
+                             callback,
+                             receiver.IsEmpty()
+                                 ? Local<Signature>()
+                                 : Signature::New(isolate, receiver),
+                             ConstructorBehavior::kThrow,
+                             side_effect_type,
+                             c_function);
+}
+
+Local<FunctionTemplate> NewMethodTemplate(
+    Isolate* isolate,
+    FunctionCallback slow_callback,
+    SideEffectType side_effect_type,
+    const MemorySpan<const CFunction>& methods) {
+  return FunctionTemplate::NewWithCFunctionOverloads(
+      isolate,
+      slow_callback,
+      Local<Value>(),
+      Local<Signature>(),
+      0,
+      ConstructorBehavior::kThrow,
+      side_effect_type,
+      methods);
+}
+
+// Instantiates `t` in `context` and installs it on `that` as `name`.
+void SetMethodFromTemplate(Local<Context> context,
+                           Local<Object> that,
+                           const std::string_view name,
+                           Local<FunctionTemplate> t) {
   Isolate* isolate = Isolate::GetCurrent();
-  Local<v8::Function> function =
-      NewFunctionTemplate(isolate,
-                          callback,
-                          Local<v8::Signature>(),
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasSideEffect)
-          ->GetFunction(context)
-          .ToLocalChecked();
-  // kInternalized strings are created in the old space.
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
+  Local<Function> function = t->GetFunction(context).ToLocalChecked();
+  Local<String> name_string = NewMethodName(isolate, name);
   that->Set(context, name_string, function).Check();
   function->SetName(name_string);  // NODE_SET_METHOD() compatibility.
 }
 
-void SetMethod(v8::Isolate* isolate,
-               v8::Local<v8::Template> that,
-               const std::string_view name,
-               v8::FunctionCallback callback) {
-  Local<v8::FunctionTemplate> t =
-      NewFunctionTemplate(isolate,
-                          callback,
-                          Local<v8::Signature>(),
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasSideEffect);
-  // kInternalized strings are created in the old space.
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
+// Installs `t` on the template `that` as `name`.
+void SetClassMethodFromTemplate(Isolate* isolate,
+                                Local<Template> that,
+                                const std::string_view name,
+                                Local<FunctionTemplate> t) {
+  Local<String> name_string = NewMethodName(isolate, name);
   that->Set(name_string, t);
+  t->SetClassName(name_string);  // NODE_SET_PROTOTYPE_METHOD() compatibility.
+}
+
+}  // namespace
+
+void SetMethod(Local<Context> context,
+               Local<Object> that,
+               const std::string_view name,
+               FunctionCallback callback) {
+  SetMethodFromTemplate(
+      context,
+      that,
+      name,
+      NewMethodTemplate(
+          Isolate::GetCurrent(), callback, SideEffectType::kHasSideEffect));
+}
+
+void SetMethod(Isolate* isolate,
+               Local<Template> that,
+               const std::string_view name,
+               FunctionCallback callback) {
+  SetClassMethodFromTemplate(
+      isolate,
+      that,
+      name,
+      NewMethodTemplate(isolate, callback, SideEffectType::kHasSideEffect));
 }
 
 void SetFastMethod(Isolate* isolate,
                    Local<Template> that,
                    const std::string_view name,
-                   v8::FunctionCallback slow_callback,
-                   const v8::CFunction* c_function) {
-  Local<v8::FunctionTemplate> t =
-      NewFunctionTemplate(isolate,
-                          slow_callback,
-                          Local<v8::Signature>(),
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasSideEffect,
-                          c_function);
-  // kInternalized strings are created in the old space.
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->Set(name_string, t);
+                   FunctionCallback slow_callback,
+                   const CFunction* c_function) {
+  SetClassMethodFromTemplate(
+      isolate,
+      that,
+      name,
+      NewMethodTemplate(
+          isolate, slow_callback, SideEffectType::kHasSideEffect, c_function));
 }
 
-void SetFastMethod(Local<v8::Context> context,
-                   Local<v8::Object> that,
+void SetFastMethod(Local<Context> context,
+                   Local<Object> that,
                    const std::string_view name,
-                   v8::FunctionCallback slow_callback,
-                   const v8::CFunction* c_function) {
-  Isolate* isolate = Isolate::GetCurrent();
-  Local<v8::Function> function =
-      NewFunctionTemplate(isolate,
-                          slow_callback,
-                          Local<v8::Signature>(),
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasSideEffect,
-                          c_function)
-          ->GetFunction(context)
-          .ToLocalChecked();
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->Set(context, name_string, function).Check();
+                   FunctionCallback slow_callback,
+                   const CFunction* c_function) {
+  SetMethodFromTemplate(context,
+                        that,
+                        name,
+                        NewMethodTemplate(Isolate::GetCurrent(),
+                                          slow_callback,
+                                          SideEffectType::kHasSideEffect,
+                                          c_function));
 }
 
-void SetFastMethodNoSideEffect(Local<v8::Context> context,
-                               Local<v8::Object> that,
+void SetFastMethodNoSideEffect(Local<Context> context,
+                               Local<Object> that,
                                const std::string_view name,
-                               v8::FunctionCallback slow_callback,
-                               const v8::CFunction* c_function) {
-  Isolate* isolate = Isolate::GetCurrent();
-  Local<v8::Function> function =
-      NewFunctionTemplate(isolate,
-                          slow_callback,
-                          Local<v8::Signature>(),
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasNoSideEffect,
-                          c_function)
-          ->GetFunction(context)
-          .ToLocalChecked();
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->Set(context, name_string, function).Check();
+                               FunctionCallback slow_callback,
+                               const CFunction* c_function) {
+  SetMethodFromTemplate(context,
+                        that,
+                        name,
+                        NewMethodTemplate(Isolate::GetCurrent(),
+                                          slow_callback,
+                                          SideEffectType::kHasNoSideEffect,
+                                          c_function));
 }
 
 void SetFastMethodNoSideEffect(Isolate* isolate,
                                Local<Template> that,
                                const std::string_view name,
-                               v8::FunctionCallback slow_callback,
-                               const v8::CFunction* c_function) {
-  Local<v8::FunctionTemplate> t =
-      NewFunctionTemplate(isolate,
-                          slow_callback,
-                          Local<v8::Signature>(),
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasNoSideEffect,
-                          c_function);
-  // kInternalized strings are created in the old space.
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->Set(name_string, t);
+                               FunctionCallback slow_callback,
+                               const CFunction* c_function) {
+  SetClassMethodFromTemplate(isolate,
+                             that,
+                             name,
+                             NewMethodTemplate(isolate,
+                                               slow_callback,
+                                               SideEffectType::kHasNoSideEffect,
+                                               c_function));
 }
 
 void SetFastMethod(Isolate* isolate,
                    Local<Template> that,
                    const std::string_view name,
-                   v8::FunctionCallback slow_callback,
-                   const v8::MemorySpan<const v8::CFunction>& methods) {
-  Local<v8::FunctionTemplate> t = FunctionTemplate::NewWithCFunctionOverloads(
+                   FunctionCallback slow_callback,
+                   const MemorySpan<const CFunction>& methods) {
+  SetClassMethodFromTemplate(
       isolate,
-      slow_callback,
-      Local<Value>(),
-      Local<v8::Signature>(),
-      0,
-      v8::ConstructorBehavior::kThrow,
-      v8::SideEffectType::kHasSideEffect,
-      methods);
-
-  // kInternalized strings are created in the old space.
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->Set(name_string, t);
+      that,
+      name,
+      NewMethodTemplate(
+          isolate, slow_callback, SideEffectType::kHasSideEffect, methods));
 }
 
-void SetFastMethodNoSideEffect(
-    Isolate* isolate,
-    Local<Template> that,
-    const std::string_view name,
-    v8::FunctionCallback slow_callback,
-    const v8::MemorySpan<const v8::CFunction>& methods) {
-  Local<v8::FunctionTemplate> t = FunctionTemplate::NewWithCFunctionOverloads(
+void SetFastMethodNoSideEffect(Isolate* isolate,
+                               Local<Template> that,
+                               const std::string_view name,
+                               FunctionCallback slow_callback,
+                               const MemorySpan<const CFunction>& methods) {
+  SetClassMethodFromTemplate(
       isolate,
-      slow_callback,
-      Local<Value>(),
-      Local<v8::Signature>(),
-      0,
-      v8::ConstructorBehavior::kThrow,
-      v8::SideEffectType::kHasNoSideEffect,
-      methods);
-
-  // kInternalized strings are created in the old space.
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->Set(name_string, t);
+      that,
+      name,
+      NewMethodTemplate(
+          isolate, slow_callback, SideEffectType::kHasNoSideEffect, methods));
 }
 
-void SetFastMethodNoSideEffect(
-    Local<v8::Context> context,
-    Local<v8::Object> that,
-    const std::string_view name,
-    v8::FunctionCallback slow_callback,
-    const v8::MemorySpan<const v8::CFunction>& methods) {
-  Isolate* isolate = Isolate::GetCurrent();
-  Local<v8::Function> function = FunctionTemplate::NewWithCFunctionOverloads(
-                                     isolate,
-                                     slow_callback,
-                                     Local<Value>(),
-                                     Local<v8::Signature>(),
-                                     0,
-                                     v8::ConstructorBehavior::kThrow,
-                                     v8::SideEffectType::kHasNoSideEffect,
-                                     methods)
-                                     ->GetFunction(context)
-                                     .ToLocalChecked();
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->Set(context, name_string, function).Check();
+void SetFastMethodNoSideEffect(Local<Context> context,
+                               Local<Object> that,
+                               const std::string_view name,
+                               FunctionCallback slow_callback,
+                               const MemorySpan<const CFunction>& methods) {
+  SetMethodFromTemplate(context,
+                        that,
+                        name,
+                        NewMethodTemplate(Isolate::GetCurrent(),
+                                          slow_callback,
+                                          SideEffectType::kHasNoSideEffect,
+                                          methods));
 }
 
-void SetMethodNoSideEffect(Local<v8::Context> context,
-                           Local<v8::Object> that,
+void SetMethodNoSideEffect(Local<Context> context,
+                           Local<Object> that,
                            const std::string_view name,
-                           v8::FunctionCallback callback) {
-  Isolate* isolate = Isolate::GetCurrent();
-  Local<v8::Function> function =
-      NewFunctionTemplate(isolate,
-                          callback,
-                          Local<v8::Signature>(),
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasNoSideEffect)
-          ->GetFunction(context)
-          .ToLocalChecked();
-  // kInternalized strings are created in the old space.
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->Set(context, name_string, function).Check();
-  function->SetName(name_string);  // NODE_SET_METHOD() compatibility.
+                           FunctionCallback callback) {
+  SetMethodFromTemplate(
+      context,
+      that,
+      name,
+      NewMethodTemplate(
+          Isolate::GetCurrent(), callback, SideEffectType::kHasNoSideEffect));
 }
 
 void SetMethodNoSideEffect(Isolate* isolate,
-                           Local<v8::Template> that,
+                           Local<Template> that,
                            const std::string_view name,
-                           v8::FunctionCallback callback) {
-  Local<v8::FunctionTemplate> t =
-      NewFunctionTemplate(isolate,
-                          callback,
-                          Local<v8::Signature>(),
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasNoSideEffect);
-  // kInternalized strings are created in the old space.
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->Set(name_string, t);
+                           FunctionCallback callback) {
+  SetClassMethodFromTemplate(
+      isolate,
+      that,
+      name,
+      NewMethodTemplate(isolate, callback, SideEffectType::kHasNoSideEffect));
 }
 
-void SetProtoDispose(v8::Isolate* isolate,
-                     v8::Local<v8::FunctionTemplate> that,
-                     v8::FunctionCallback callback) {
-  Local<v8::Signature> signature = v8::Signature::New(isolate, that);
-  Local<v8::FunctionTemplate> t =
-      NewFunctionTemplate(isolate,
-                          callback,
-                          signature,
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasSideEffect);
-  that->PrototypeTemplate()->Set(v8::Symbol::GetDispose(isolate), t);
+void SetProtoDispose(Isolate* isolate,
+                     Local<FunctionTemplate> that,
+                     FunctionCallback callback) {
+  Local<FunctionTemplate> t = NewMethodTemplate(
+      isolate, callback, SideEffectType::kHasSideEffect, nullptr, that);
+  t->SetClassName(FIXED_ONE_BYTE_STRING(isolate, "[Symbol.dispose]"));
+  that->PrototypeTemplate()->Set(Symbol::GetDispose(isolate), t);
 }
 
-void SetProtoAsyncDispose(v8::Isolate* isolate,
-                          v8::Local<v8::FunctionTemplate> that,
-                          v8::FunctionCallback callback) {
-  Local<v8::Signature> signature = v8::Signature::New(isolate, that);
-  Local<v8::FunctionTemplate> t =
-      NewFunctionTemplate(isolate,
-                          callback,
-                          signature,
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasSideEffect);
-  that->PrototypeTemplate()->Set(v8::Symbol::GetAsyncDispose(isolate), t);
+void SetProtoAsyncDispose(Isolate* isolate,
+                          Local<FunctionTemplate> that,
+                          FunctionCallback callback) {
+  Local<FunctionTemplate> t = NewMethodTemplate(
+      isolate, callback, SideEffectType::kHasSideEffect, nullptr, that);
+  t->SetClassName(FIXED_ONE_BYTE_STRING(isolate, "[Symbol.asyncDispose]"));
+  that->PrototypeTemplate()->Set(Symbol::GetAsyncDispose(isolate), t);
 }
 
-void SetProtoMethod(v8::Isolate* isolate,
-                    Local<v8::FunctionTemplate> that,
+void SetProtoMethod(Isolate* isolate,
+                    Local<FunctionTemplate> that,
                     const std::string_view name,
-                    v8::FunctionCallback callback) {
-  Local<v8::Signature> signature = v8::Signature::New(isolate, that);
-  Local<v8::FunctionTemplate> t =
-      NewFunctionTemplate(isolate,
-                          callback,
-                          signature,
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasSideEffect);
-  // kInternalized strings are created in the old space.
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->PrototypeTemplate()->Set(name_string, t);
-  t->SetClassName(name_string);  // NODE_SET_PROTOTYPE_METHOD() compatibility.
+                    FunctionCallback callback) {
+  SetClassMethodFromTemplate(
+      isolate,
+      that->PrototypeTemplate(),
+      name,
+      NewMethodTemplate(
+          isolate, callback, SideEffectType::kHasSideEffect, nullptr, that));
 }
 
-void SetProtoMethodNoSideEffect(v8::Isolate* isolate,
-                                Local<v8::FunctionTemplate> that,
+void SetProtoMethodNoSideEffect(Isolate* isolate,
+                                Local<FunctionTemplate> that,
                                 const std::string_view name,
-                                v8::FunctionCallback callback) {
-  Local<v8::Signature> signature = v8::Signature::New(isolate, that);
-  Local<v8::FunctionTemplate> t =
-      NewFunctionTemplate(isolate,
-                          callback,
-                          signature,
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasNoSideEffect);
-  // kInternalized strings are created in the old space.
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->PrototypeTemplate()->Set(name_string, t);
-  t->SetClassName(name_string);  // NODE_SET_PROTOTYPE_METHOD() compatibility.
+                                FunctionCallback callback) {
+  SetClassMethodFromTemplate(
+      isolate,
+      that->PrototypeTemplate(),
+      name,
+      NewMethodTemplate(
+          isolate, callback, SideEffectType::kHasNoSideEffect, nullptr, that));
 }
 
-void SetInstanceMethod(v8::Isolate* isolate,
-                       Local<v8::FunctionTemplate> that,
+void SetInstanceMethod(Isolate* isolate,
+                       Local<FunctionTemplate> that,
                        const std::string_view name,
-                       v8::FunctionCallback callback) {
-  Local<v8::Signature> signature = v8::Signature::New(isolate, that);
-  Local<v8::FunctionTemplate> t =
-      NewFunctionTemplate(isolate,
-                          callback,
-                          signature,
-                          v8::ConstructorBehavior::kThrow,
-                          v8::SideEffectType::kHasSideEffect);
-  // kInternalized strings are created in the old space.
-  const v8::NewStringType type = v8::NewStringType::kInternalized;
-  Local<v8::String> name_string =
-      v8::String::NewFromUtf8(isolate, name.data(), type, name.size())
-          .ToLocalChecked();
-  that->InstanceTemplate()->Set(name_string, t);
-  t->SetClassName(name_string);
+                       FunctionCallback callback) {
+  SetClassMethodFromTemplate(
+      isolate,
+      that->InstanceTemplate(),
+      name,
+      NewMethodTemplate(
+          isolate, callback, SideEffectType::kHasSideEffect, nullptr, that));
 }
 
-void SetConstructorFunction(Local<v8::Context> context,
-                            Local<v8::Object> that,
+void SetConstructorFunction(Local<Context> context,
+                            Local<Object> that,
                             const char* name,
-                            Local<v8::FunctionTemplate> tmpl,
+                            Local<FunctionTemplate> tmpl,
                             SetConstructorFunctionFlag flag) {
   Isolate* isolate = Isolate::GetCurrent();
   SetConstructorFunction(
@@ -688,8 +675,8 @@ std::unique_ptr<BackingStore> AdoptIntoBackingStore(
   std::unique_ptr<BackingStore> store = ArrayBuffer::NewBackingStore(
       isolate,
       byte_length,
-      v8::BackingStoreInitializationMode::kUninitialized,
-      v8::BackingStoreOnFailureMode::kReturnNull);
+      BackingStoreInitializationMode::kUninitialized,
+      BackingStoreOnFailureMode::kReturnNull);
   if (store && byte_length > 0) memcpy(store->Data(), data, byte_length);
   if (data != nullptr) deleter(data, byte_length, deleter_data);
   return store;
@@ -709,8 +696,8 @@ RAIIIsolateWithoutEntering::RAIIIsolateWithoutEntering(const SnapshotData* data)
     SnapshotBuilder::InitializeIsolateParams(data, &params);
   }
   params.array_buffer_allocator = allocator_.get();
-  params.cpp_heap = v8::CppHeap::Create(per_process::v8_platform.Platform(),
-                                        v8::CppHeapCreateParams{{}})
+  params.cpp_heap = CppHeap::Create(per_process::v8_platform.Platform(),
+                                    CppHeapCreateParams{{}})
                         .release();
   Isolate::Initialize(isolate_, params);
 }
@@ -726,8 +713,7 @@ RAIIIsolate::~RAIIIsolate() {}
 
 // Returns a string representation of the input value, including type.
 // JavaScript implementation is available in lib/internal/errors.js
-std::string DetermineSpecificErrorType(Environment* env,
-                                       v8::Local<v8::Value> input) {
+std::string DetermineSpecificErrorType(Environment* env, Local<Value> input) {
   if (input->IsFunction()) {
     return "function";
   } else if (input->IsString()) {
@@ -741,18 +727,16 @@ std::string DetermineSpecificErrorType(Environment* env,
 
     // Stringify the input value.
     Local<String> stringified =
-        v8::JSON::Stringify(env->context(), input).ToLocalChecked();
+        JSON::Stringify(env->context(), input).ToLocalChecked();
     Utf8Value stringified_value(env->isolate(), stringified);
     return SPrintF("type string (%s)", stringified_value.out());
   } else if (input->IsObject()) {
-    v8::Local<v8::String> constructor_name =
-        input.As<v8::Object>()->GetConstructorName();
+    Local<String> constructor_name = input.As<Object>()->GetConstructorName();
     Utf8Value name(env->isolate(), constructor_name);
     return SPrintF("an instance of %s", name.out());
   } else if (input->IsSymbol()) {
-    v8::MaybeLocal<v8::String> str =
-        input.As<v8::Symbol>()->ToDetailString(env->context());
-    v8::Local<v8::String> js_str;
+    MaybeLocal<String> str = input.As<Symbol>()->ToDetailString(env->context());
+    Local<String> js_str;
     if (!str.ToLocal(&js_str)) {
       return "Symbol";
     }
@@ -765,7 +749,7 @@ std::string DetermineSpecificErrorType(Environment* env,
                        input->ToString(env->context()).ToLocalChecked());
 
   if (input->IsNumber() || input->IsInt32() || input->IsUint32()) {
-    auto value = input.As<v8::Number>()->Value();
+    auto value = input.As<Number>()->Value();
     if (std::isnan(value)) {
       return "type number (NaN)";
     } else if (std::isinf(value)) {
@@ -781,24 +765,23 @@ std::string DetermineSpecificErrorType(Environment* env,
   return utf8_value.ToString();
 }
 
-v8::Maybe<int32_t> GetValidatedFd(Environment* env,
-                                  v8::Local<v8::Value> input) {
+Maybe<int32_t> GetValidatedFd(Environment* env, Local<Value> input) {
   if (!input->IsInt32() && !input->IsNumber()) {
     std::string error_type = node::DetermineSpecificErrorType(env, input);
     THROW_ERR_INVALID_ARG_TYPE(env,
                                "The \"fd\" argument must be of type "
                                "number. Received %s",
                                error_type.c_str());
-    return v8::Nothing<int32_t>();
+    return Nothing<int32_t>();
   }
 
-  const double fd = input.As<v8::Number>()->Value();
+  const double fd = input.As<Number>()->Value();
   const bool is_out_of_range = fd < 0 || fd > INT32_MAX;
 
   if (is_out_of_range || !IsSafeJsInt(input)) {
     Local<String> str;
     if (!input->ToDetailString(env->context()).ToLocal(&str)) {
-      return v8::Nothing<int32_t>();
+      return Nothing<int32_t>();
     }
     Utf8Value utf8_value(env->isolate(), str);
     if (is_out_of_range && !std::isinf(fd)) {
@@ -814,28 +797,28 @@ v8::Maybe<int32_t> GetValidatedFd(Environment* env,
           "Received %s",
           utf8_value.out());
     }
-    return v8::Nothing<int32_t>();
+    return Nothing<int32_t>();
   }
 
-  return v8::Just(static_cast<int32_t>(fd));
+  return Just(static_cast<int32_t>(fd));
 }
 
-v8::Maybe<int> GetValidFileMode(Environment* env,
-                                v8::Local<v8::Value> input,
-                                uv_fs_type type) {
+Maybe<int> GetValidFileMode(Environment* env,
+                            Local<Value> input,
+                            uv_fs_type type) {
   // Allow only int32 or null/undefined values.
   if (input->IsNumber()) {
     // We cast the input to v8::Number to avoid overflows.
-    auto num = input.As<v8::Number>()->Value();
+    auto num = input.As<Number>()->Value();
 
     // Handle infinity and NaN values
     if (std::isinf(num) || std::isnan(num)) {
       THROW_ERR_OUT_OF_RANGE(env, "mode is out of range");
-      return v8::Nothing<int>();
+      return Nothing<int>();
     }
   } else if (!input->IsNullOrUndefined()) {
     THROW_ERR_INVALID_ARG_TYPE(env, "mode must be int32 or null/undefined");
-    return v8::Nothing<int>();
+    return Nothing<int>();
   }
 
   int min = kMinimumAccessMode;
@@ -848,30 +831,30 @@ v8::Maybe<int> GetValidFileMode(Environment* env,
     min = kMinimumCopyMode;
     max = kMaximumCopyMode;
     def = input->IsNullOrUndefined() ? kDefaultCopyMode
-                                     : input.As<v8::Int32>()->Value();
+                                     : input.As<Int32>()->Value();
   }
 
   if (input->IsNullOrUndefined()) {
-    return v8::Just(def);
+    return Just(def);
   }
 
-  const int mode = input.As<v8::Int32>()->Value();
+  const int mode = input.As<Int32>()->Value();
   if (mode < min || mode > max) {
     THROW_ERR_OUT_OF_RANGE(
         env, "mode is out of range: >= %d && <= %d", min, max);
-    return v8::Nothing<int>();
+    return Nothing<int>();
   }
 
-  return v8::Just(mode);
+  return Just(mode);
 }
 
-v8::MaybeLocal<v8::Value> ToV8Value(v8::Local<v8::Context> context,
-                                    std::string_view str,
-                                    v8::Isolate* isolate) {
-  if (isolate == nullptr) isolate = v8::Isolate::GetCurrent();
-  if (str.size() >= static_cast<size_t>(v8::String::kMaxLength)) [[unlikely]] {
+MaybeLocal<Value> ToV8Value(Local<Context> context,
+                            std::string_view str,
+                            Isolate* isolate) {
+  if (isolate == nullptr) isolate = Isolate::GetCurrent();
+  if (str.size() >= static_cast<size_t>(String::kMaxLength)) [[unlikely]] {
     ThrowErrStringTooLong(isolate);
-    return v8::MaybeLocal<v8::Value>();
+    return MaybeLocal<Value>();
   }
   return StringBytes::Encode(isolate, str.data(), str.size(), UTF8);
 }

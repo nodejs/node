@@ -17,19 +17,15 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
-#include "math.h"
 
 #ifndef OPENSSL_IS_BORINGSSL
+#include <openssl/core_names.h>
+#include <openssl/params.h>
 #include "openssl/provider.h"
 #endif
 
-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(3, 4)
+#if defined(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR)
 #include <openssl/indicator.h>
-#endif
-
-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 0)
-#include <openssl/core_names.h>
-#include <openssl/params.h>
 #endif
 
 namespace node {
@@ -86,105 +82,107 @@ size_t MemoryRetainerTraits<crypto::ByteSource>::SelfSize(
 
 namespace crypto {
 
-CShakeOptions::CShakeOptions(CShakeOptions&& other) noexcept
-    : function_name(std::move(other.function_name)),
-      customization(std::move(other.customization)),
-      flags(other.flags) {}
-
-CShakeOptions& CShakeOptions::operator=(CShakeOptions&& other) noexcept {
-  if (&other == this) return *this;
-  this->~CShakeOptions();
-  return *new (this) CShakeOptions(std::move(other));
+void DigestOptions::MemoryInfo(MemoryTracker* tracker) const {
+  for (size_t i = 0; i < values.size(); i++) {
+    if (values[i].has_value()) {
+      tracker->TrackFieldWithSize(kParameters[i].key, values[i]->size());
+    }
+  }
 }
 
-void CShakeOptions::MemoryInfo(MemoryTracker* tracker) const {
-  tracker->TrackFieldWithSize("function_name", function_name.size());
-  tracker->TrackFieldWithSize("customization", customization.size());
-}
-
-bool CShakeOptions::Initialize(ncrypto::EVPMDCtxPointer* ctx,
-                               const EVP_MD* digest) const {
+bool DigestOptions::Initialize(ncrypto::EVPMDCtxPointer* ctx,
+                               const EVP_MD* digest,
+                               const char** unsupported_option) const {
   if (!ctx || !*ctx || digest == nullptr) return false;
   if (empty()) return ctx->digestInit(digest);
 
-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 0)
-  const bool is_cshake =
-      EVP_MD_is_a(digest, "CSHAKE-128") || EVP_MD_is_a(digest, "CSHAKE-256");
-  if (!is_cshake) return false;
+  auto unsupported = [unsupported_option](size_t i) {
+    if (unsupported_option != nullptr) {
+      *unsupported_option = kParameters[i].name;
+    }
+    return false;
+  };
 
-  OSSL_PARAM params[3];
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  const OSSL_PARAM* settable = EVP_MD_settable_ctx_params(digest);
+
+  std::array<OSSL_PARAM, kParameters.size() + 1> params;
   size_t count = 0;
-  if (has(kFunctionName)) {
-    params[count++] = OSSL_PARAM_construct_utf8_string(
-        OSSL_DIGEST_PARAM_FUNCTION_NAME,
-        const_cast<char*>(function_name.c_str()),
-        function_name.size());
-  }
-  if (has(kCustomization)) {
-    params[count++] = OSSL_PARAM_construct_utf8_string(
-        OSSL_DIGEST_PARAM_CUSTOMIZATION,
-        const_cast<char*>(customization.c_str()),
-        customization.size());
+  for (size_t i = 0; i < values.size(); i++) {
+    if (!values[i].has_value()) continue;
+    const char* key = kParameters[i].key;
+    const std::string& value = *values[i];
+    const OSSL_PARAM* descriptor =
+        settable == nullptr ? nullptr : OSSL_PARAM_locate_const(settable, key);
+    if (descriptor == nullptr) return unsupported(i);
+    switch (descriptor->data_type) {
+      case OSSL_PARAM_UTF8_STRING:
+        if (value.find('\0') != std::string::npos) return false;
+        params[count++] = OSSL_PARAM_construct_utf8_string(
+            key, const_cast<char*>(value.c_str()), value.size());
+        break;
+      case OSSL_PARAM_OCTET_STRING:
+        params[count++] = OSSL_PARAM_construct_octet_string(
+            key, const_cast<char*>(value.data()), value.size());
+        break;
+      default:
+        return unsupported(i);
+    }
   }
   params[count] = OSSL_PARAM_construct_end();
-  return ctx->digestInit(digest, params);
+  return ctx->digestInit(digest, params.data());
+#elif NCRYPTO_USE_BORINGSSL
+  // BoringSSL does not support these digest parameters.
+  for (size_t i = 0; i < values.size(); i++) {
+    if (values[i].has_value()) return unsupported(i);
+  }
+  UNREACHABLE();
 #else
-  return false;
+#error "Unsupported crypto backend"
 #endif
 }
 
 namespace {
-bool ContainsNullByte(std::string_view value) {
-  return value.find('\0') != std::string_view::npos;
-}
-
-v8::Maybe<void> GetDigestStringOption(
-    Environment* env,
-    const v8::FunctionCallbackInfo<v8::Value>& args,
-    unsigned int offset,
-    CShakeOptions::Flag flag,
-    std::string* target,
-    CShakeOptions* options) {
-  if (args[offset]->IsUndefined()) return v8::JustVoid();
-  CHECK(IsAnyBufferSource(args[offset]));
-  ArrayBufferOrViewContents<char> value(args[offset]);
-  if (!value.CheckSizeInt32()) {
-    THROW_ERR_OUT_OF_RANGE(env, "digest option is too big");
-    return v8::Nothing<void>();
-  }
-  target->assign(value.data(), value.size());
-  if (ContainsNullByte(*target)) {
-    THROW_ERR_INVALID_ARG_VALUE(env,
-                                "Digest options must not contain null bytes");
-    return v8::Nothing<void>();
-  }
-  options->flags |= flag;
-  return v8::JustVoid();
+bool IsOctetParameter(const EVP_MD* digest, const char* name) {
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  if (digest == nullptr) return false;
+  const OSSL_PARAM* params = EVP_MD_settable_ctx_params(digest);
+  const OSSL_PARAM* descriptor =
+      params == nullptr ? nullptr : OSSL_PARAM_locate_const(params, name);
+  return descriptor != nullptr &&
+         descriptor->data_type == OSSL_PARAM_OCTET_STRING;
+#elif NCRYPTO_USE_BORINGSSL
+  static_cast<void>(digest);
+  static_cast<void>(name);
+  return false;
+#else
+#error "Unsupported crypto backend"
+#endif
 }
 }  // namespace
 
-v8::Maybe<void> GetCShakeOptions(
+v8::Maybe<void> GetDigestOptions(
     const v8::FunctionCallbackInfo<v8::Value>& args,
     unsigned int offset,
-    CShakeOptions* options) {
+    const EVP_MD* digest,
+    DigestOptions* options) {
   Environment* env = Environment::GetCurrent(args);
-  if (GetDigestStringOption(env,
-                            args,
-                            offset,
-                            CShakeOptions::kFunctionName,
-                            &options->function_name,
-                            options)
-          .IsNothing() ||
-      GetDigestStringOption(env,
-                            args,
-                            offset + 1,
-                            CShakeOptions::kCustomization,
-                            &options->customization,
-                            options)
-          .IsNothing()) {
-    return v8::Nothing<void>();
+  for (size_t i = 0; i < DigestOptions::kParameters.size(); i++) {
+    if (args[offset + i]->IsUndefined()) continue;
+    CHECK(IsAnyBufferSource(args[offset + i]));
+    ArrayBufferOrViewContents<char> value(args[offset + i]);
+    if (!value.CheckSizeInt32()) {
+      THROW_ERR_OUT_OF_RANGE(env, "digest option is too big");
+      return v8::Nothing<void>();
+    }
+    std::string& bytes = options->values[i].emplace(value.data(), value.size());
+    if (bytes.find('\0') != std::string::npos &&
+        !IsOctetParameter(digest, DigestOptions::kParameters[i].key)) {
+      THROW_ERR_INVALID_ARG_VALUE(env,
+                                  "Digest options must not contain null bytes");
+      return v8::Nothing<void>();
+    }
   }
-
   return v8::JustVoid();
 }
 
@@ -211,7 +209,7 @@ int NoPasswordCallback(char* buf, int size, int rwflag, void* u) {
   return 0;
 }
 
-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(3, 4)
+#if defined(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR)
 namespace {
 
 constexpr size_t kMaxPendingFipsIndicatorEvents = 256;
@@ -421,7 +419,7 @@ class FipsIndicatorState final {
 #endif
 
 void InstallFipsIndicatorCallback() {
-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(3, 4)
+#if defined(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR)
   const auto& options = per_process::cli_options;
   const bool strict = options->force_fips_crypto &&
                       options->force_fips_crypto_policy == "strict";
@@ -432,7 +430,7 @@ void InstallFipsIndicatorCallback() {
 }
 
 void SetupFipsIndicatorChannel(const FunctionCallbackInfo<Value>& args) {
-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(3, 4)
+#if defined(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR)
   Environment* env = Environment::GetCurrent(args);
   if (env->owns_process_state() &&
       per_process::cli_options->enable_fips_indicator_events) {
@@ -653,7 +651,8 @@ MaybeLocal<Value> cryptoErrorListToException(Environment* env,
         v8::Array::New(env->isolate(), stack.data(), stack.size());
 
     if (exception_obj
-            ->Set(env->context(), env->openssl_error_stack(), stackArray)
+            ->CreateDataProperty(
+                env->context(), env->openssl_error_stack(), stackArray)
             .IsNothing()) {
       return {};
     }
@@ -697,7 +696,9 @@ MaybeLocal<Value> CryptoErrorStore::ToException(
   if (!Empty()) {
     Local<Value> stack;
     if (!ToV8Value(env->context(), errors_).ToLocal(&stack) ||
-        exception->Set(env->context(), env->openssl_error_stack(), stack)
+        exception
+            ->CreateDataProperty(
+                env->context(), env->openssl_error_stack(), stack)
             .IsNothing()) {
       return MaybeLocal<Value>();
     }
@@ -709,9 +710,10 @@ MaybeLocal<Value> CryptoErrorStore::ToException(
     }
   } else if (node_error_code_ != nullptr) {
     if (exception
-            ->Set(env->context(),
-                  env->code_string(),
-                  OneByteString(env->isolate(), node_error_code_))
+            ->CreateDataProperty(
+                env->context(),
+                env->code_string(),
+                OneByteString(env->isolate(), node_error_code_))
             .IsNothing()) {
       return MaybeLocal<Value>();
     }
@@ -887,20 +889,23 @@ Maybe<void> Decorate(Environment* env,
   Local<Context> context = isolate->GetCurrentContext();
 
   if (ls != nullptr) {
-    if (obj->Set(context, env->library_string(),
-                 OneByteString(isolate, ls)).IsNothing()) {
+    if (obj->CreateDataProperty(
+               context, env->library_string(), OneByteString(isolate, ls))
+            .IsNothing()) {
       return Nothing<void>();
     }
   }
   if (fs != nullptr) {
-    if (obj->Set(context, env->function_string(),
-                 OneByteString(isolate, fs)).IsNothing()) {
+    if (obj->CreateDataProperty(
+               context, env->function_string(), OneByteString(isolate, fs))
+            .IsNothing()) {
       return Nothing<void>();
     }
   }
   if (rs != nullptr) {
-    if (obj->Set(context, env->reason_string(),
-                 OneByteString(isolate, rs)).IsNothing()) {
+    if (obj->CreateDataProperty(
+               context, env->reason_string(), OneByteString(isolate, rs))
+            .IsNothing()) {
       return Nothing<void>();
     }
 
@@ -918,7 +923,7 @@ Maybe<void> Decorate(Environment* env,
 
 #ifdef OPENSSL_IS_BORINGSSL
 #define OSSL_ERROR_CODES_MAP_OPENSSL_ONLY(V)
-#else
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
 #define OSSL_ERROR_CODES_MAP_OPENSSL_ONLY(V)                                   \
   V(PKCS12)                                                                    \
   V(DSO)                                                                       \
@@ -929,6 +934,8 @@ Maybe<void> Decorate(Environment* env,
   V(ASYNC)                                                                     \
   V(KDF)                                                                       \
   V(SM2)
+#else
+#error "Unsupported crypto backend"
 #endif
 
 #define OSSL_ERROR_CODES_MAP(V)                                                \
@@ -981,9 +988,10 @@ Maybe<void> Decorate(Environment* env,
     char code[128];
     snprintf(code, sizeof(code), "ERR_%s%s%s", prefix, lib, reason.c_str());
 
-    if (obj->Set(env->isolate()->GetCurrentContext(),
-             env->code_string(),
-             OneByteString(env->isolate(), code)).IsNothing())
+    if (obj->CreateDataProperty(env->isolate()->GetCurrentContext(),
+                                env->code_string(),
+                                OneByteString(env->isolate(), code))
+            .IsNothing())
       return Nothing<void>();
   }
 
@@ -1102,7 +1110,7 @@ MaybeLocal<Value> ToWebCryptoJobResult(Environment* env, Local<Value> value) {
   }
 
   if (Buffer::HasInstance(value)) {
-    return value.As<ArrayBufferView>()->Buffer();
+    return value.As<ArrayBufferView>()->GetBuffer();
   }
 
   CHECK(value->IsBoolean() || (value->IsObject() && !value->IsArray() &&
@@ -1156,6 +1164,20 @@ void SecureHeapUsed(const FunctionCallbackInfo<Value>& args) {
   args.GetReturnValue().Set(
       BigInt::New(args.GetIsolate(), DataPointer::GetSecureHeapUsed()));
 }
+
+void IsKdfAlgorithmAvailable(const FunctionCallbackInfo<Value>& args) {
+  CHECK(args[0]->IsString());
+#if NCRYPTO_USE_OPENSSL_PROVIDER
+  const Utf8Value name(args.GetIsolate(), args[0]);
+  ncrypto::MarkPopErrorOnReturn mark_pop_error_on_return;
+  args.GetReturnValue().Set(static_cast<bool>(ncrypto::KDF::Fetch(*name)));
+#elif NCRYPTO_USE_BORINGSSL
+  // BoringSSL does not provide the provider KDF API.
+  args.GetReturnValue().Set(false);
+#else
+#error "Unsupported crypto backend"
+#endif
+}
 }  // namespace
 
 namespace Util {
@@ -1178,6 +1200,8 @@ void Initialize(Environment* env, Local<Object> target) {
 
   SetMethodNoSideEffect(
       context, target, "getOpenSSLSecLevelCrypto", GetOpenSSLSecLevelCrypto);
+  SetMethodNoSideEffect(
+      context, target, "isKdfAlgorithmAvailable", IsKdfAlgorithmAvailable);
 }
 void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(GetFipsCrypto);
@@ -1188,6 +1212,7 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(SecureBuffer);
   registry->Register(SecureHeapUsed);
   registry->Register(GetOpenSSLSecLevelCrypto);
+  registry->Register(IsKdfAlgorithmAvailable);
 }
 
 }  // namespace Util

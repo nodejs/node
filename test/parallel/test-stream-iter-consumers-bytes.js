@@ -1,9 +1,9 @@
-// Flags: --experimental-stream-iter
+// Flags: --experimental-stream-iter --expose-internals
 'use strict';
 
 const common = require('../common');
 const assert = require('assert');
-const { getEventListeners } = require('events');
+const { getAbortAlgorithmCount } = require('internal/abort_controller');
 const {
   from,
   fromSync,
@@ -289,7 +289,7 @@ async function testBytesSignalAndLimit() {
     bytes(source(), { signal: ac.signal, limit: 20 }),
     { code: 'ERR_OUT_OF_RANGE' });
   assert.strictEqual(closed, true);
-  assert.strictEqual(getEventListeners(ac.signal, 'abort').length, 0);
+  assert.strictEqual(getAbortAlgorithmCount(ac.signal), 0);
 }
 
 Promise.all([

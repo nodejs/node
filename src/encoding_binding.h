@@ -29,6 +29,11 @@ class BindingData : public SnapshotableObject {
   SET_MEMORY_INFO_NAME(BindingData)
 
   static void EncodeInto(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static int32_t FastEncodeInto(v8::Local<v8::Object> receiver,
+                                const v8::FastOneByteString& source,
+                                v8::Local<v8::Value> dest,
+                                // NOLINTNEXTLINE(runtime/references)
+                                v8::FastApiCallbackOptions& options);
   static void EncodeUtf8String(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DecodeUTF8(const v8::FunctionCallbackInfo<v8::Value>& args);
 

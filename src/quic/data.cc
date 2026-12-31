@@ -124,47 +124,10 @@ Maybe<Store> Store::From(Local<ArrayBufferView> view) {
   }
   if (length > 0) {
     memcpy(dest->Data(),
-           static_cast<const uint8_t*>(view->Buffer()->Data()) + offset,
+           static_cast<const uint8_t*>(view->GetBuffer()->Data()) + offset,
            length);
   }
   return Just(Store(std::move(dest), length, 0));
-}
-
-Store Store::CopyFrom(Local<ArrayBuffer> buffer) {
-  Isolate* isolate = Isolate::GetCurrent();
-  auto backing = buffer->GetBackingStore();
-  auto length = buffer->ByteLength();
-  auto dest = ArrayBuffer::NewBackingStore(
-      isolate,
-      length,
-      BackingStoreInitializationMode::kUninitialized,
-      BackingStoreOnFailureMode::kReturnNull);
-  if (!dest) {
-    THROW_ERR_MEMORY_ALLOCATION_FAILED(Environment::GetCurrent(isolate));
-    return Store();
-  }
-  // copy content
-  memcpy(dest->Data(), backing->Data(), length);
-  return Store(std::move(dest), length, 0);
-}
-
-Store Store::CopyFrom(Local<ArrayBufferView> view) {
-  Isolate* isolate = Isolate::GetCurrent();
-  auto backing = view->Buffer()->GetBackingStore();
-  auto length = view->ByteLength();
-  auto offset = view->ByteOffset();
-  auto dest = ArrayBuffer::NewBackingStore(
-      isolate,
-      length,
-      BackingStoreInitializationMode::kUninitialized,
-      BackingStoreOnFailureMode::kReturnNull);
-  // copy content
-  if (!dest) {
-    THROW_ERR_MEMORY_ALLOCATION_FAILED(Environment::GetCurrent(isolate));
-    return Store();
-  }
-  memcpy(dest->Data(), static_cast<char*>(backing->Data()) + offset, length);
-  return Store(std::move(dest), length, 0);
 }
 
 Local<Uint8Array> Store::ToUint8Array(Environment* env) const {

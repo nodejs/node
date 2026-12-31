@@ -52,6 +52,7 @@
   V(ffi_sb_return_symbol, "ffi_sb_return_symbol")                              \
   V(constructor_key_symbol, "constructor_key_symbol")                          \
   V(handle_onclose_symbol, "handle_onclose")                                   \
+  V(lock_stolen_symbol, "lock_stolen_symbol")                                  \
   V(no_message_symbol, "no_message_symbol")                                    \
   V(messaging_deserialize_symbol, "messaging_deserialize_symbol")              \
   V(imported_cjs_symbol, "imported_cjs_symbol")                                \
@@ -443,6 +444,7 @@
   V(lock_query_template, v8::DictionaryTemplate)                               \
   V(message_port_constructor_template, v8::FunctionTemplate)                   \
   V(module_wrap_constructor_template, v8::FunctionTemplate)                    \
+  V(module_request_template, v8::DictionaryTemplate)                           \
   V(mx_record_template, v8::DictionaryTemplate)                                \
   V(naptr_record_template, v8::DictionaryTemplate)                             \
   V(network_initiator_constructor_template, v8::FunctionTemplate)              \

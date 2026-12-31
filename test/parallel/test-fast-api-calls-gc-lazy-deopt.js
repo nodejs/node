@@ -14,6 +14,7 @@ const cases = {
   'Buffer.byteLength': (s) => Buffer.byteLength(s, 'utf8'),
   'zlib.crc32': (s) => zlib.crc32(s),
   'zlib.crc32c': (s) => zlib.crc32c(s),
+  'zlib.crc64nvme': (s) => zlib.crc64nvme(s),
   'URL.canParse': (s) => URL.canParse(s),
   'URL.canParse with base': (s) => URL.canParse(s, 'http://example.com/'),
 };

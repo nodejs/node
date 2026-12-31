@@ -694,8 +694,8 @@ TEST_F(EnvironmentTest, RunAndClearNativeImmediatesSkipsEmptyScope) {
       v8::Function::New(
           context,
           [](const v8::FunctionCallbackInfo<v8::Value>& info) {
-            IntVec* callback_calls =
-                static_cast<IntVec*>(info.Data().As<v8::External>()->Value(
+            IntVec* callback_calls = static_cast<IntVec*>(
+                info.DataV2().As<v8::Value>().As<v8::External>()->Value(
                     v8::kExternalPointerTypeTagDefault));
             callback_calls->push_back(info[0].As<v8::Int32>()->Value());
           },
@@ -755,7 +755,7 @@ TEST_F(EnvironmentTest, BufferWithFreeCallbackIsDetached) {
 
   int callback_calls = 0;
 
-  v8::Local<v8::ArrayBuffer> ab;
+  v8::Local<v8::ArrayBufferBase> ab;
   {
     Env env {handle_scope, argv};
     v8::Local<v8::Object> buf_obj = node::Buffer::New(
@@ -768,7 +768,7 @@ TEST_F(EnvironmentTest, BufferWithFreeCallbackIsDetached) {
         },
         &callback_calls).ToLocalChecked();
     CHECK(buf_obj->IsUint8Array());
-    ab = buf_obj.As<v8::Uint8Array>()->Buffer();
+    ab = buf_obj.As<v8::Uint8Array>()->GetBuffer();
     CHECK_EQ(ab->ByteLength(), sizeof(hello));
   }
 
@@ -1081,8 +1081,8 @@ TEST_F(EnvironmentTest, NestedMicrotaskQueue) {
       v8::Function::New(
           context,
           [](const v8::FunctionCallbackInfo<v8::Value>& info) {
-            IntVec* callback_calls =
-                static_cast<IntVec*>(info.Data().As<v8::External>()->Value(
+            IntVec* callback_calls = static_cast<IntVec*>(
+                info.DataV2().As<v8::Value>().As<v8::External>()->Value(
                     v8::kExternalPointerTypeTagDefault));
             callback_calls->push_back(info[0].As<v8::Int32>()->Value());
           },

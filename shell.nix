@@ -14,13 +14,15 @@
   # Build options
   icu ? pkgs.icu,
   withAmaro ? true,
+  withFFI ? true,
   withLief ? true,
+  withPerfetto ? true,
   withQuic ? false,
   withSQLite ? true,
-  withFFI ? true,
   withSSL ? true,
   withTemporal ? true,
-  withPerfetto ? false,
+  withTOML ? true,
+  withYAML ? true,
   sharedLibDeps ? (
     import ./tools/nix/sharedLibDeps.nix {
       inherit
@@ -90,7 +92,7 @@ let
   ]
   ++ builtins.map (depName: "--shared-${depName}") sharedV8Deps
   ++ pkgs.lib.optional (builtins.elem "zlib" sharedV8Deps) "--shared-v8-zlib"
-  ++ pkgs.lib.optional withPerfetto "--with-perfetto";
+  ++ pkgs.lib.optional (!withPerfetto) "--without-perfetto";
 
   v8Derivation =
     if useSeparateDerivationForV8 == true then
@@ -141,11 +143,13 @@ pkgs.mkShell {
       ++ pkgs.lib.optional (ninja != null) "--ninja"
       ++ pkgs.lib.optional coverage "--coverage"
       ++ pkgs.lib.optional (!withAmaro) "--without-amaro"
-      ++ pkgs.lib.optional (!withLief) "--without-lief"
-      ++ pkgs.lib.optional withQuic "--experimental-quic"
-      ++ pkgs.lib.optional (!withSQLite) "--without-sqlite"
       ++ pkgs.lib.optional (!withFFI) "--without-ffi"
+      ++ pkgs.lib.optional (!withLief) "--without-lief"
+      ++ pkgs.lib.optional (!withSQLite) "--without-sqlite"
       ++ pkgs.lib.optional (!withSSL) "--without-ssl"
+      ++ pkgs.lib.optional (!withTOML) "--without-toml"
+      ++ pkgs.lib.optional (!withYAML) "--without-yaml"
+      ++ pkgs.lib.optional withQuic "--experimental-quic"
       ++ pkgs.lib.optional loadJSBuiltinsDynamically "--node-builtin-modules-path=${builtins.toString ./.}"
       ++ pkgs.lib.optional (useSeparateDerivationForV8 != false) "--without-bundled-v8"
       ++ builtins.map (name: "--shared-${name}") (

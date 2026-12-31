@@ -900,6 +900,11 @@ If `len` is negative then `0` will be used.
 <!-- YAML
 added: v10.0.0
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
@@ -1098,15 +1103,16 @@ added:
     performance. **Default:** `131072` (128 KB).
 * Returns: {Object}
   * `write(chunk[, options])` {Function} Returns {Promise}.
-    Accepts `Uint8Array`, `Buffer`, or string (UTF-8 encoded).
-    * `chunk` {Buffer|TypedArray|DataView|string}
+    Accepts any `ArrayBuffer`, `SharedArrayBuffer`, `TypedArray`, `DataView`,
+    or `Buffer`, or a string (UTF-8 encoded).
+    * `chunk` {Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer|string}
     * `options` {Object}
       * `signal` {AbortSignal} If the signal is already aborted, the write
         rejects with `AbortError` without performing I/O.
   * `writev(chunks[, options])` {Function} Returns {Promise}. Uses
     scatter/gather I/O via a single `writev()` syscall. Accepts mixed
-    `Uint8Array`/string arrays.
-    * `chunks` {Buffer\[]|TypedArray\[]|DataView\[]|string\[]}
+    arrays of the same chunk types as `write()`.
+    * `chunks` {Buffer\[]|TypedArray\[]|DataView\[]|ArrayBuffer\[]|SharedArrayBuffer\[]|string\[]}
     * `options` {Object}
       * `signal` {AbortSignal} If the signal is already aborted, the write
         rejects with `AbortError` without performing I/O.
@@ -1115,10 +1121,10 @@ added:
     should fall back to async `write()`. Returns `false` when: the writer
     is closed/errored, an async operation is in flight, the chunk exceeds
     `chunkSize`, or the write would exceed `limit`.
-    * `chunk` {Buffer|TypedArray|DataView|string}
+    * `chunk` {Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer|string}
   * `writevSync(chunks)` {Function} Returns {boolean}. Synchronous batch
     write. Same fallback semantics as `writeSync()`.
-    * `chunks` {Buffer\[]|TypedArray\[]|DataView\[]|string\[]}
+    * `chunks` {Buffer\[]|TypedArray\[]|DataView\[]|ArrayBuffer\[]|SharedArrayBuffer\[]|string\[]}
   * `end([options])` {Function} Returns {Promise}, fulfills with the total
     number of bytes written. Idempotent: returns `totalBytesWritten` if already
     closed, returns the pending promise if already closing. Rejects if the writer
@@ -1132,6 +1138,8 @@ added:
   * `fail(reason)` {Function} Puts the writer into a terminal error state.
     Synchronous. If the writer is already closed or errored, this is a
     no-op. If `autoClose` is true, closes the file handle synchronously.
+    Pending and later writes, and `end()`, reject with `reason`. If `reason`
+    is omitted or `undefined`, it is an `AbortError` {DOMException}.
 
 Return a [`node:stream/iter`][] writer backed by this file handle.
 
@@ -1545,6 +1553,11 @@ added:
   - v14.5.0
   - v12.19.0
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
@@ -2288,6 +2301,11 @@ documentation for more detail.
 <!-- YAML
 added: v10.0.0
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
@@ -2304,7 +2322,8 @@ Change the file system timestamps of the object referenced by `path`.
 The `atime` and `mtime` arguments follow these rules:
 
 * Values can be either numbers representing Unix epoch time, `Date`s, or a
-  numeric string like `'123456789.0'`.
+  numeric string like `'123456789.0'`. Negative values represent times before
+  the Unix epoch.
 * A value can also be one of the [file timestamp constants][]:
   `fs.constants.UTIME_NOW` sets the timestamp to the current time and
   `fs.constants.UTIME_OMIT` leaves the timestamp unchanged.
@@ -3700,6 +3719,11 @@ If `len` is negative then `0` will be used.
 <!-- YAML
 added: v0.4.2
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
@@ -3888,6 +3912,11 @@ added:
   - v14.5.0
   - v12.19.0
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
@@ -5425,6 +5454,11 @@ and `fs.unwatchFile()` when possible.
 <!-- YAML
 added: v0.4.2
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
@@ -5467,7 +5501,8 @@ Change the file system timestamps of the object referenced by `path`.
 The `atime` and `mtime` arguments follow these rules:
 
 * Values can be either numbers representing Unix epoch time in seconds,
-  `Date`s, or a numeric string like `'123456789.0'`.
+  `Date`s, or a numeric string like `'123456789.0'`. Negative values represent
+  times before the Unix epoch.
 * A value can also be one of the [file timestamp constants][]:
   `fs.constants.UTIME_NOW` sets the timestamp to the current time and
   `fs.constants.UTIME_OMIT` leaves the timestamp unchanged.
@@ -6332,6 +6367,10 @@ behavior is similar to `cp dir1/ dir2/`.
 <!-- YAML
 added: v0.1.21
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/67494
+    description: Passing an invalid argument type now throws an
+                 `ERR_INVALID_ARG_TYPE` error instead of returning `false`.
   - version: v7.6.0
     pr-url: https://github.com/nodejs/node/pull/10739
     description: The `path` parameter can be a WHATWG `URL` object using
@@ -6341,7 +6380,8 @@ changes:
 * `path` {string|Buffer|URL}
 * Returns: {boolean}
 
-Returns `true` if the path exists, `false` otherwise.
+Returns `true` if the path exists, `false` otherwise. Throws an
+`ERR_INVALID_ARG_TYPE` error if `path` is not a string, {Buffer}, or {URL}.
 
 For detailed information, see the documentation of the asynchronous version of
 this API: [`fs.exists()`][].
@@ -6448,6 +6488,11 @@ this API: [`fs.ftruncate()`][].
 <!-- YAML
 added: v0.4.2
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
@@ -6572,6 +6617,11 @@ added:
   - v14.5.0
   - v12.19.0
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
@@ -7306,6 +7356,11 @@ Synchronous unlink(2). Returns `undefined`.
 <!-- YAML
 added: v0.4.2
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: Negative numeric times are no longer replaced with the
+                 current time, and instead represent times before the Unix
+                 epoch.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68377
     description: The `atime` and `mtime` arguments can be
@@ -8060,6 +8115,17 @@ this property is `Infinity`.
 <!-- YAML
 added: v0.1.21
 changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/66634
+    description: On Windows, negative times are no longer reinterpreted as
+                 times after `2038-01-19T03:14:07Z`.
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/67716
+    description: Added `Stats.isStats` static method.
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/67491
+    description: Calling the constructor directly now throws an
+                 `ERR_ILLEGAL_CONSTRUCTOR` error.
   - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67716
     description: Added `Stats.isStats` static method.
@@ -8507,6 +8573,9 @@ The times in the stat object have the following semantics:
 
 Prior to Node.js 0.12, the `ctime` held the `birthtime` on Windows systems. As
 of 0.12, `ctime` is not "creation time", and on Unix systems, it never was.
+
+On Windows, times are limited to the range of a signed 32-bit number of seconds
+from the Unix epoch, so times after `2038-01-19T03:14:07Z` are not supported.
 
 ### Class: `fs.StatFs`
 

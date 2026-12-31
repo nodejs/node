@@ -57,6 +57,7 @@ namespace node {
 namespace Buffer {
 
 using v8::ArrayBuffer;
+using v8::ArrayBufferBase;
 using v8::ArrayBufferView;
 using v8::BackingStore;
 using v8::BackingStoreInitializationMode;
@@ -260,7 +261,7 @@ bool HasInstance(Local<Object> obj) {
 char* Data(Local<Value> val) {
   CHECK(val->IsArrayBufferView());
   Local<ArrayBufferView> ui = val.As<ArrayBufferView>();
-  return static_cast<char*>(ui->Buffer()->Data()) + ui->ByteOffset();
+  return static_cast<char*>(ui->GetBuffer()->Data()) + ui->ByteOffset();
 }
 
 
@@ -282,9 +283,8 @@ size_t Length(Local<Object> obj) {
   return ui->ByteLength();
 }
 
-
 MaybeLocal<Uint8Array> New(Environment* env,
-                           Local<ArrayBuffer> ab,
+                           Local<ArrayBufferBase> ab,
                            size_t byte_offset,
                            size_t length) {
   CHECK(!env->buffer_prototype_object().IsEmpty());
@@ -587,7 +587,7 @@ void StringSlice(const FunctionCallbackInfo<Value>& args) {
   size_t length = end - start;
 
   std::unique_ptr<char[]> data_copy;
-  if (view->Buffer()->IsSharedArrayBuffer()) {
+  if (view->HasBuffer() && view->GetBuffer()->IsSharedArrayBuffer()) {
     data_copy = std::make_unique_for_overwrite<char[]>(length);
     memcpy(data_copy.get(), data_ptr + start, length);
     data_ptr = data_copy.get();
@@ -612,8 +612,8 @@ size_t CopyImpl(Local<Value> source_obj,
   Local<ArrayBufferView> source = source_obj.As<ArrayBufferView>();
   Local<ArrayBufferView> target = target_obj.As<ArrayBufferView>();
 
-  Local<ArrayBuffer> source_ab = source->Buffer();
-  Local<ArrayBuffer> target_ab = target->Buffer();
+  Local<ArrayBufferBase> source_ab = source->GetBuffer();
+  Local<ArrayBufferBase> target_ab = target->GetBuffer();
 
   const size_t source_offset = source->ByteOffset() + source_start;
   const size_t target_offset = target->ByteOffset() + target_start;
@@ -771,6 +771,12 @@ start_fill:
   }
 }
 
+// Kept out of line so the string write paths stay small.
+void COLD_NOINLINE ThrowImmutableWriteError(Isolate* isolate) {
+  THROW_ERR_INVALID_ARG_VALUE(
+      isolate,
+      "The argument 'buffer' must not be backed by an immutable ArrayBuffer");
+}
 
 template <encoding encoding>
 void StringWrite(const FunctionCallbackInfo<Value>& args) {
@@ -800,6 +806,10 @@ void StringWrite(const FunctionCallbackInfo<Value>& args) {
 
   max_length = std::min(ts_obj_length - offset, max_length);
 
+  if (ts_obj_buffer->IsImmutable()) [[unlikely]] {
+    return ThrowImmutableWriteError(env->isolate());
+  }
+
   if (max_length == 0)
     return args.GetReturnValue().Set(0);
 
@@ -815,7 +825,7 @@ void SlowByteLengthUtf8(const FunctionCallbackInfo<Value>& args) {
 
   // Below ~512 units, or for one-byte, V8's Utf8LengthV2 is faster.
   if (str->Length() >= 512 && !str->IsOneByte()) {
-    String::ValueView view(isolate, str);
+    StringValueView view(isolate, str);
     if (!view.is_one_byte()) {
       // with_replacement matches Buffer.from's U+FFFD for lone surrogates.
       size_t result =
@@ -1441,7 +1451,7 @@ static bool FastIsLatin1(Local<Value> receiver, Local<Value> value) {
 static CFunction fast_is_latin1(CFunction::Make(FastIsLatin1));
 
 // Returns 0 if a two-byte string has lone surrogates.
-static size_t ConvertToUtf8(const String::ValueView& view, char* out) {
+static size_t ConvertToUtf8(const StringValueView& view, char* out) {
   return view.is_one_byte()
              ? simdutf::convert_latin1_to_utf8(
                    reinterpret_cast<const char*>(view.data8()),
@@ -1461,15 +1471,13 @@ template <typename Fn>
 static V8_NOINLINE uint64_t HashString(Isolate* isolate,
                                        Local<String> string,
                                        Fn&& fn) {
-  // A ValueView points into the string, which garbage collection can move.
-  // Creating the view flattens the string before taking the pointer, but
-  // nothing may allocate while the view is alive. That includes the UTF-8
-  // buffer: if malloc() fails, garbage collection runs before it is retried.
+  // The UTF-8 buffer is allocated between two views, as LowMemoryNotification()
+  // does nothing while a view is alive.
   MaybeStackBuffer<char> utf8;
   size_t max_utf8_length;
   size_t utf8_length = 0;
   {
-    String::ValueView view(isolate, string);
+    StringValueView view(isolate, string);
     const size_t length = view.length();
     if (view.is_one_byte()) {
       const char* data = reinterpret_cast<const char*>(view.data8());
@@ -1487,7 +1495,7 @@ static V8_NOINLINE uint64_t HashString(Isolate* isolate,
   }
   if (max_utf8_length > utf8.capacity()) {
     utf8.AllocateSufficientStorage(max_utf8_length);
-    String::ValueView view(isolate, string);
+    StringValueView view(isolate, string);
     utf8_length = ConvertToUtf8(view, utf8.out());
   }
   if (utf8_length == 0) {
@@ -1654,7 +1662,7 @@ static bool MaskArgs(Local<Value> source_obj,
                      uint32_t mask) {
   CHECK(destination_obj->IsArrayBufferView());
   Local<ArrayBufferView> destination = destination_obj.As<ArrayBufferView>();
-  Local<ArrayBuffer> destination_ab = destination->Buffer();
+  Local<ArrayBufferBase> destination_ab = destination->GetBuffer();
   if (destination_ab->IsImmutable()) return false;
   if (length == 0) return true;
   const size_t destination_length = destination->ByteLength();
@@ -2117,6 +2125,10 @@ void SlowWriteString(const FunctionCallbackInfo<Value>& args) {
 
   max_length = std::min(ts_obj_length - offset, max_length);
 
+  if (ts_obj_buffer->IsImmutable()) [[unlikely]] {
+    return ThrowImmutableWriteError(env->isolate());
+  }
+
   if (max_length == 0) return args.GetReturnValue().Set(0);
 
   uint32_t written = 0;
@@ -2155,6 +2167,12 @@ uint32_t FastWriteString(Local<Value> receiver,
   CHECK(offset <= dst_length);
   CHECK(dst_length - offset <= std::numeric_limits<uint32_t>::max());
   TRACK_V8_FAST_API_CALL("buffer.writeString");
+
+  // Throw before `src` is read, as creating the error may trigger a GC.
+  if (dst_buffer->IsImmutable()) [[unlikely]] {
+    ThrowImmutableWriteError(options.isolate);
+    return 0;
+  }
 
   return WriteOneByteString<encoding>(
       src.data,

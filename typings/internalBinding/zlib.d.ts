@@ -52,4 +52,6 @@ export interface ZlibBinding {
   crc32c(data: string | ArrayBufferView, value: number): number;
   crc32Buffer(data: ArrayBufferView, value: number): number;
   crc32cBuffer(data: ArrayBufferView, value: number): number;
+  crc64nvme(data: string | ArrayBufferView, value: bigint): bigint;
+  crc64nvmeBuffer(data: ArrayBufferView, value: bigint): bigint;
 }

@@ -8,6 +8,7 @@
 .\"======================================================================
 .Dd $Mdocdate$
 .Dt NODE 1
+.Os
 .
 .Sh NAME
 .Nm node
@@ -779,6 +780,8 @@ When using a transpiler, such as TypeScript, stack traces thrown by an
 application reference the transpiled code, not the original source position.
 \fB--enable-source-maps\fR enables caching of Source Maps and makes a best
 effort to report stack traces relative to the original source file.
+Source maps of files in \fBnode_modules\fR are skipped. Use
+\fBmodule.setSourceMapsSupport()\fR to enable source maps for them.
 Overriding \fBError.prepareStackTrace\fR may prevent \fB--enable-source-maps\fR from
 modifying the stack trace. Call and return the results of the original
 \fBError.prepareStackTrace\fR in the overriding function to modify the stack trace
@@ -889,10 +892,14 @@ Previously gated the entire \fBimport.meta.resolve\fR feature.
 .It Fl -experimental-inspector-network-resource
 Enable experimental support for inspector network resources.
 .
-.It Fl -experimental-loader Ns = Ns Ar module
-Specify the \fBmodule\fR containing exported asynchronous module customization hooks.
-\fBmodule\fR may be any string accepted as an \fBimport\fR specifier.
-This feature requires \fB--allow-worker\fR if used with the Permission Model.
+.It Fl -experimental-json5
+Enable the experimental \fBnode:formats/json5\fR module.
+.
+.It Fl -experimental-jsonc
+Enable the experimental \fBnode:formats/jsonc\fR module.
+.
+.It Fl -experimental-logger
+Enable the experimental \fBnode:logger\fR module.
 .
 .It Fl -experimental-network-inspection
 Enable experimental support for the network inspection with Chrome DevTools.
@@ -919,9 +926,6 @@ Enable experimental support for the QUIC protocol.
 Use this flag to generate a blob that can be injected into the Node.js
 binary to produce a single executable application. See the documentation
 about this configuration for details.
-.
-.It Fl -experimental-shadow-realm
-Use this flag to enable ShadowRealm support.
 .
 .It Fl -experimental-storage-inspection
 Enable experimental support for storage inspection
@@ -973,17 +977,20 @@ with AND, so a test must satisfy every expression to run.
 A malformed expression causes the test runner to exit with a non-zero status
 before running any tests.
 .
+.It Fl -experimental-toml
+Enable the experimental \fBnode:formats/toml\fR module.
+.
 .It Fl -experimental-vm-modules
 Enable experimental ES Module support in the \fBnode:vm\fR module.
 .
 .It Fl -experimental-wasi-unstable-preview1
 Enable experimental WebAssembly System Interface (WASI) support.
 .
-.It Fl -experimental-web-worker
-Enable experimental support for the Web Worker API.
-.
 .It Fl -experimental-worker-inspection
 Enable experimental support for the worker inspection with Chrome DevTools.
+.
+.It Fl -experimental-yaml
+Enable the experimental \fBnode:formats/yaml\fR module.
 .
 .It Fl -force-context-aware
 Disable loading native addons that are not context-aware.
@@ -1301,11 +1308,11 @@ Disable importing modules with \fBwith { type: 'text' }\fR.
 .It Fl -no-experimental-require-module
 Legacy alias for \fB--no-require-module\fR.
 .
-.It Fl -no-experimental-sqlite
-Disable the \fBnode:sqlite\fR module.
-.
 .It Fl -no-experimental-vfs
 Disable the experimental \fBnode:vfs\fR module and \fB--vfs-load\fR.
+.
+.It Fl -no-experimental-web-worker
+Disable support for the Web Worker API.
 .
 .It Fl -no-experimental-webstorage
 Disable \fBWeb Storage\fR support.
@@ -1378,7 +1385,6 @@ developers may leverage to detect deprecated API usage.
 .It Fl -permission
 Enable the Permission Model for current process. When enabled, the
 following permissions are restricted:
-
 .Bl -bullet
 .It
 File System - manageable through
@@ -2022,9 +2028,11 @@ Chromium's policy for locally trusted certificates, but with some differences:
 On macOS, the following settings are respected:
 .Bl -bullet
 .It
-Default and System Keychains.Bl -bullet
+Default and System Keychains
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Any certificate where the “When using this certificate” flag is set to “Always Trust” or
 .It
@@ -2037,9 +2045,11 @@ The certificate must also be valid, with "X.509 Basic Policy" set to  “Always 
 On Windows, the following settings are respected:
 .Bl -bullet
 .It
-Local Machine (accessed via \fBcertlm.msc\fR).Bl -bullet
+Local Machine (accessed via \fBcertlm.msc\fR)
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Trusted Root Certification Authorities
 .It
@@ -2055,9 +2065,11 @@ Enterprise Trust -> Group Policy -> Trusted People
 .El
 .El
 .It
-Current User (accessed via \fBcertmgr.msc\fR).Bl -bullet
+Current User (accessed via \fBcertmgr.msc\fR)
+.Bl -bullet
 .It
-Trust:.Bl -bullet
+Trust:
+.Bl -bullet
 .It
 Trusted Root Certification Authorities
 .It
@@ -2191,7 +2203,6 @@ node --watch --watch-preserve-output test.js
 .It Fl -zero-fill-buffers
 Automatically zero-fills all newly allocated \fBBuffer\fR instances.
 .
-
 .El
 .
 .Sh ENVIRONMENT
@@ -2234,7 +2245,6 @@ its directory: nothing is written to it and it is not created if missing.
 When set, colors will not be used in the REPL.
 .
 .It Ev NODE_DISABLE_COMPILE_CACHE Ar 1
-
 Disable the module compile cache for the Node.js instance. See the documentation of
 module compile cache for details.
 .
@@ -2376,7 +2386,11 @@ one is included in the list below.
 .It
 \fB--experimental-json-modules\fR
 .It
-\fB--experimental-loader\fR
+\fB--experimental-json5\fR
+.It
+\fB--experimental-jsonc\fR
+.It
+\fB--experimental-logger\fR
 .It
 \fB--experimental-modules\fR
 .It
@@ -2390,9 +2404,9 @@ one is included in the list below.
 .It
 \fB--experimental-require-module\fR
 .It
-\fB--experimental-shadow-realm\fR
-.It
 \fB--experimental-specifier-resolution\fR
+.It
+\fB--experimental-sqlite\fR
 .It
 \fB--experimental-stream-iter\fR
 .It
@@ -2400,15 +2414,17 @@ one is included in the list below.
 .It
 \fB--experimental-test-isolation\fR
 .It
+\fB--experimental-toml\fR
+.It
 \fB--experimental-top-level-await\fR
 .It
 \fB--experimental-vm-modules\fR
 .It
 \fB--experimental-wasi-unstable-preview1\fR
 .It
-\fB--experimental-web-worker\fR
-.It
 \fB--experimental-websocket\fR
+.It
+\fB--experimental-yaml\fR
 .It
 \fB--force-context-aware\fR
 .It
@@ -2470,11 +2486,11 @@ one is included in the list below.
 .It
 \fB--no-experimental-import-text\fR
 .It
-\fB--no-experimental-sqlite\fR
-.It
 \fB--no-experimental-strip-types\fR
 .It
 \fB--no-experimental-vfs\fR
+.It
+\fB--no-experimental-web-worker\fR
 .It
 \fB--no-experimental-webstorage\fR
 .It
@@ -2746,7 +2762,6 @@ This makes TLS, and HTTPS by extension, insecure. The use of this environment
 variable is strongly discouraged.
 .
 .It Ev NODE_USE_ENV_PROXY Ar 1
-
 When enabled, Node.js parses the \fBHTTP_PROXY\fR, \fBHTTPS_PROXY\fR and \fBNO_PROXY\fR
 environment variables during startup, and routes requests through the
 specified proxy.
@@ -2843,8 +2858,19 @@ the process using \fBprocess.env.UV_THREADPOOL_SIZE=size\fR is not guaranteed to
 as the threadpool would have been created as part of the runtime initialisation
 much before user code is run. For more information, see the libuv threadpool documentation.
 .
-
 .El
+.
+.Sh SEE ALSO
+Website:
+.Sy https://nodejs.org/
+.
+.Pp
+Documentation:
+.Sy https://nodejs.org/api/
+.
+.Pp
+GitHub repository and issue tracker:
+.Sy https://github.com/nodejs/node
 .
 .Sh BUGS
 Bugs are tracked in GitHub Issues:
@@ -2859,15 +2885,3 @@ Node.js also includes external libraries that are available under a variety of l
 See
 .Sy https://github.com/nodejs/node/blob/HEAD/LICENSE
 for the full license text.
-.
-.Sh SEE ALSO
-Website:
-.Sy https://nodejs.org/
-.
-.Pp
-Documentation:
-.Sy https://nodejs.org/api/
-.
-.Pp
-GitHub repository and issue tracker:
-.Sy https://github.com/nodejs/node

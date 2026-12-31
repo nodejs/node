@@ -388,6 +388,13 @@ struct PushParameter {
 
   turboshaft::OpIndex node;
   LinkageLocation location;
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+  // For Wasm return values in registers that need pointer decompression, `op`
+  // holds the temporary operand at the return location so `EmitPrepareResults`
+  // can decompress it into `node`'s virtual register.
+  InstructionOperand op;
+  bool needs_decompression = false;
+#endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
 };
 
 enum class FrameStateInputKind { kAny, kStackSlot };
@@ -537,12 +544,13 @@ class V8_EXPORT_PRIVATE InstructionSelector final
 
   // Used in pattern matching during code generation.
   // Check if {node} can be covered while generating code for the current
-  // instruction. A node can be covered if the {user} of the node has the only
-  // edge, the two are in the same basic block, and there are no side-effects
-  // in-between. The last check is crucial for soundness.
-  // For pure nodes, CanCover(a,b) is checked to avoid duplicated execution:
-  // If this is not the case, code for b must still be generated for other
-  // users, and fusing is unlikely to improve performance.
+  // instruction. A node can be covered if {user} holds its single use edge
+  // (directly or via an implicitly covered intermediate input), no previously
+  // selected instruction already requires {node}'s value in a register, the
+  // two are in the same basic block, and there are no side-effects in-between.
+  // The single-use, unused-register, and effect checks are crucial for
+  // soundness, even for pure nodes (since covering a pure node can in turn
+  // cover an effectful input).
   bool CanCover(turboshaft::OpIndex user, turboshaft::OpIndex node) const;
 
   bool CanCoverTrappingLoad(turboshaft::OpIndex user,
@@ -612,8 +620,6 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   // to the roots register.
   bool CanAddressRelativeToRootsRegister(
       const ExternalReference& reference) const;
-  // Check if we can use the roots register to access GC roots.
-  bool CanUseRootsRegister() const;
 
   Isolate* isolate() const { return sequence()->isolate(); }
 
@@ -783,6 +789,7 @@ class V8_EXPORT_PRIVATE InstructionSelector final
     }
     bool is_trapping() const { return kind().with_trap_handler; }
     bool is_atomic() const { return kind().is_atomic; }
+    bool has_shared_base() const { return kind().shared_base; }
 
     turboshaft::OpIndex base() const {
       if (load_) return load_->base();
@@ -899,8 +906,8 @@ class V8_EXPORT_PRIVATE InstructionSelector final
     turboshaft::OpIndex base() const { return op_->base(); }
     turboshaft::OptionalOpIndex index() const { return op_->index(); }
     turboshaft::OpIndex value() const { return op_->value(); }
-    IndirectPointerTag indirect_pointer_tag() const {
-      return static_cast<IndirectPointerTag>(op_->indirect_pointer_tag());
+    TrustedPointerTag trusted_pointer_tag() const {
+      return static_cast<TrustedPointerTag>(op_->trusted_pointer_tag());
     }
     int32_t displacement() const {
       static_assert(
@@ -1113,6 +1120,9 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   void VisitFloat64Ieee754Binop(turboshaft::OpIndex, InstructionCode code);
   void VisitFloat64Ieee754Unop(turboshaft::OpIndex, InstructionCode code);
 
+  void EmitDecompressTaggedParam(turboshaft::OpIndex node,
+                                 InstructionOperand temp_op);
+
 #define DECLARE_GENERATOR_T(x) void Visit##x(turboshaft::OpIndex node);
   DECLARE_GENERATOR_T(Word32And)
   DECLARE_GENERATOR_T(Word32Xor)
@@ -1220,7 +1230,6 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   DECLARE_GENERATOR_T(Float64Mul)
   DECLARE_GENERATOR_T(Float64Mod)
   DECLARE_GENERATOR_T(Float64Pow)
-  DECLARE_GENERATOR_T(BitcastWord32ToWord64)
   DECLARE_GENERATOR_T(BitcastFloat32ToInt32)
   DECLARE_GENERATOR_T(BitcastFloat64ToInt64)
   DECLARE_GENERATOR_T(BitcastInt32ToFloat32)
@@ -1616,6 +1625,11 @@ class V8_EXPORT_PRIVATE InstructionSelector final
   // for non-phi nodes.
   ZoneVector<Upper32BitsState> phi_states_;
 #endif
+
+#if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
+  ZoneVector<std::pair<turboshaft::OpIndex, int>> params_to_decompress_;
+  int param_instructions_start_ = -1;
+#endif  // V8_ENABLE_WEBASSEMBLY && V8_ENABLE_SANDBOX
 
 // CCMP branch-cascade fusion is compiled only where a ccmp emission path
 // exists: ARM64 (native) and x64 with APX (runtime-gated on APX availability).

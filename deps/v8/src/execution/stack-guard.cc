@@ -4,7 +4,10 @@
 
 #include "src/execution/stack-guard.h"
 
+#include <optional>
+
 #include "src/base/atomicops.h"
+#include "src/common/assert-scope.h"
 #include "src/compiler-dispatcher/optimizing-compile-dispatcher.h"
 #include "src/execution/interrupts-scope.h"
 #include "src/execution/isolate.h"
@@ -314,6 +317,14 @@ Tagged<Object> StackGuard::HandleInterrupts(InterruptLevel level) {
   // All interrupts should be fully processed when returning from this method.
   ShouldBeZeroOnReturnScope should_be_zero_on_return(&interrupt_flags);
 
+  // Temporary backmergeable fix until debugger/inspector reentrancy through
+  // restricted interrupts is addressed properly (at which point full
+  // DisallowJSObjectModification can be enforced here).
+  std::optional<DisallowSideEffectsInInterruptHandler> no_side_effects;
+  if (level != InterruptLevel::kAnyEffect) {
+    no_side_effects.emplace(isolate_);
+  }
+
   if (TestAndClear(&interrupt_flags, TERMINATE_EXECUTION)) {
     TRACE_EVENT("v8.execute", "V8.TerminateExecution");
     return isolate_->TerminateExecution();
@@ -350,12 +361,6 @@ Tagged<Object> StackGuard::HandleInterrupts(InterruptLevel level) {
   }
 #endif  // V8_ENABLE_WEBASSEMBLY
 
-  if (TestAndClear(&interrupt_flags, DEOPT_MARKED_ALLOCATION_SITES)) {
-    TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.gc"),
-                "V8.GCDeoptMarkedAllocationSites");
-    isolate_->heap()->DeoptMarkedAllocationSites();
-  }
-
   if (TestAndClear(&interrupt_flags, INSTALL_CODE)) {
     TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.compile"),
                 "V8.InstallOptimizedFunctions");
@@ -383,6 +388,9 @@ Tagged<Object> StackGuard::HandleInterrupts(InterruptLevel level) {
     TRACE_EVENT("v8.execute", "V8.InvokeApiInterruptCallbacks");
     // Callbacks must be invoked outside of ExecutionAccess lock.
     isolate_->InvokeApiInterruptCallbacks();
+    if (isolate_->debug()->IsRestartFrameScheduled()) {
+      return isolate_->TerminateExecution();
+    }
   }
 
 #ifdef V8_RUNTIME_CALL_STATS

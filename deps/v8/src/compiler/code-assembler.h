@@ -649,6 +649,9 @@ class V8_EXPORT_PRIVATE CodeAssembler {
   TNode<UintPtrT> UintPtrConstant(uintptr_t value) {
     return Unsigned(IntPtrConstant(base::bit_cast<intptr_t>(value)));
   }
+  TNode<UintPtrT> UniqueUintPtrConstant(uintptr_t value) {
+    return Unsigned(UniqueIntPtrConstant(base::bit_cast<intptr_t>(value)));
+  }
   TNode<TaggedIndex> TaggedIndexConstant(intptr_t value);
   TNode<RawPtrT> PointerConstant(void* value) {
     return ReinterpretCast<RawPtrT>(
@@ -726,6 +729,8 @@ class V8_EXPORT_PRIVATE CodeAssembler {
     return UncheckedCast<UintPtrT>(x);
   }
 
+  bool IsAtStart() const;
+
   // Support for code with a "dynamic" parameter count.
   //
   // Code assembled by our code assembler always has a "static" parameter count
@@ -735,9 +740,9 @@ class V8_EXPORT_PRIVATE CodeAssembler {
   // objects with different parameter counts. In that case, the actual
   // parameter count is only known at runtime. Examples of such builtins
   // include the CompileLazy builtin and the InterpreterEntryTrampoline, or the
-  // generic JSToWasm and JSToJS wrappers. These builtins then may have to
-  // obtain the "dynamic" parameter count, for example to correctly remove all
-  // function arguments (including padding arguments) from the stack.
+  // generic JSToWasm wrappers. These builtins then may have to obtain the
+  // "dynamic" parameter count, for example to correctly remove all function
+  // arguments (including padding arguments) from the stack.
   bool HasDynamicJSParameterCount();
   TNode<Uint16T> DynamicJSParameterCount();
   void SetDynamicJSParameterCount(TNode<Uint16T> parameter_count);
@@ -774,6 +779,9 @@ class V8_EXPORT_PRIVATE CodeAssembler {
   Node* UntypedParameter(int value);
 
   TNode<Context> GetJSContextParameter();
+#ifdef V8_JS_LINKAGE_INCLUDES_DISPATCH_HANDLE
+  TNode<JSDispatchHandleT> GetJSDispatchHandleParameter();
+#endif
   void Return(TNode<Object> value);
   void Return(TNode<Object> value1, TNode<Object> value2);
   void Return(TNode<Object> value1, TNode<Object> value2, TNode<Object> value3);
@@ -934,6 +942,17 @@ class V8_EXPORT_PRIVATE CodeAssembler {
   TNode<Type> Load(Node* base, TNode<WordT> offset) {
     return UncheckedCast<Type>(Load(MachineTypeOf<Type>::value, base, offset));
   }
+  Node* LoadImmutable(MachineType type, Node* base);
+  Node* LoadImmutable(MachineType type, Node* base, Node* offset);
+  template <class Type>
+  TNode<Type> LoadImmutable(Node* base) {
+    return UncheckedCast<Type>(LoadImmutable(MachineTypeOf<Type>::value, base));
+  }
+  template <class Type>
+  TNode<Type> LoadImmutable(Node* base, TNode<WordT> offset) {
+    return UncheckedCast<Type>(
+        LoadImmutable(MachineTypeOf<Type>::value, base, offset));
+  }
   template <class Type>
   TNode<Type> AtomicLoad(AtomicMemoryOrder order, TNode<RawPtrT> base,
                          TNode<WordT> offset) {
@@ -1011,11 +1030,12 @@ class V8_EXPORT_PRIVATE CodeAssembler {
                      StoreToObjectWriteBarrier write_barrier);
   void OptimizedStoreField(MachineRepresentation rep, TNode<HeapObject> object,
                            int offset, Node* value);
-  void OptimizedStoreIndirectPointerField(TNode<HeapObject> object, int offset,
-                                          IndirectPointerTag tag, Node* value);
-  void OptimizedStoreIndirectPointerFieldNoWriteBarrier(
-      TNode<HeapObject> object, int offset, IndirectPointerTag tag,
-      Node* value);
+  void OptimizedStoreTrustedPointerField(TNode<HeapObject> object, int offset,
+                                         TrustedPointerTag tag, Node* value);
+  void OptimizedStoreTrustedPointerFieldNoWriteBarrier(TNode<HeapObject> object,
+                                                       int offset,
+                                                       TrustedPointerTag tag,
+                                                       Node* value);
   void OptimizedStoreFieldAssertNoWriteBarrier(MachineRepresentation rep,
                                                TNode<HeapObject> object,
                                                int offset, Node* value);

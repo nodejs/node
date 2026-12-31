@@ -343,8 +343,14 @@ class Http3ApplicationImpl final : public Session::Application {
       Debug(&session(),
             "HTTP/3 application failed to read stream data: %s",
             nghttp3_strerror(nread));
-      session().SetApplicationError(
-          nghttp3_err_infer_quic_app_error_code(nread));
+      // JavaScript run from an nghttp3 callback can destroy the session
+      // (deferred); the callbacks that follow then fail. That is not a
+      // protocol error and must not replace the error the pending
+      // CONNECTION_CLOSE was chosen with.
+      if (!session().is_destroyed()) {
+        session().SetApplicationError(
+            nghttp3_err_infer_quic_app_error_code(nread));
+      }
       return false;
     }
 
@@ -367,7 +373,13 @@ class Http3ApplicationImpl final : public Session::Application {
     return true;
   }
 
+  // conn_ is null from EarlyDataRejected() until Start() recreates it at
+  // 1-RTT. JavaScript runs inside that window (stream close callbacks,
+  // the early-data-rejected event), so every entry point it can reach must
+  // tolerate a missing connection instead of passing null to nghttp3.
+
   bool AcknowledgeStreamData(stream_id id, size_t datalen) override {
+    if (!conn_) return true;
     Debug(&session(),
           "HTTP/3 application received acknowledgement for %zu bytes of data "
           "on stream %" PRIi64,
@@ -379,16 +391,17 @@ class Http3ApplicationImpl final : public Session::Application {
   bool stream_fin_managed_by_application() const override { return true; }
 
   void StreamWriteShut(stream_id id) override {
+    if (!conn_) return;
     nghttp3_conn_shutdown_stream_write(*this, id);
   }
 
   void BlockStream(stream_id id) override {
-    nghttp3_conn_block_stream(*this, id);
+    if (conn_) nghttp3_conn_block_stream(*this, id);
     Application::BlockStream(id);
   }
 
   void ResumeStream(stream_id id) override {
-    nghttp3_conn_resume_stream(*this, id);
+    if (conn_) nghttp3_conn_resume_stream(*this, id);
     Application::ResumeStream(id);
   }
 
@@ -403,6 +416,9 @@ class Http3ApplicationImpl final : public Session::Application {
           "HTTP/3 application extending max stream data to %" PRIu64,
           max_data);
     stream->UpdateWriteDesiredSize();  // the stream might be blocked on js side
+    // UpdateWriteDesiredSize() can emit drain; JavaScript run from there may
+    // destroy the stream (the caller keeps the object alive).
+    if (stream->is_destroyed() || !conn_) return;
     nghttp3_conn_unblock_stream(*this, stream->id());
   }
 
@@ -536,6 +552,7 @@ class Http3ApplicationImpl final : public Session::Application {
     Debug(&session(),
           "HTTP/3 application resetting stream %" PRIi64,
           stream->id());
+    if (!conn_) return stream->ReceiveStreamReset(final_size, std::move(error));
     int rv = nghttp3_conn_shutdown_stream_read(*this, stream->id());
     if (rv == 0) {
       stream->ReceiveStreamReset(final_size, std::move(error));
@@ -582,6 +599,7 @@ class Http3ApplicationImpl final : public Session::Application {
                    const Local<Array>& headers,
                    HeadersFlags flags = HeadersFlags::NONE) override {
     if (kind == HeadersKind::HINTS && !session().is_server()) return false;
+    if (!conn_ && !stream.is_pending()) return false;
 
     if (stream.is_pending()) {
       Debug(&session(), "Enqueuing headers for pending HTTP/3 stream");
@@ -607,6 +625,7 @@ class Http3ApplicationImpl final : public Session::Application {
   void SetStreamPriority(const Stream& stream,
                          StreamPriority priority,
                          StreamPriorityFlags flags) override {
+    if (!conn_) return;
     nghttp3_pri pri;
     pri.inc = (flags == StreamPriorityFlags::INCREMENTAL) ? 1 : 0;
     switch (priority) {
@@ -637,7 +656,7 @@ class Http3ApplicationImpl final : public Session::Application {
     // side, where it reflects the peer's requested priority (e.g., from
     // PRIORITY_UPDATE frames). Client-side priority is tracked by the
     // Stream itself and returned directly from GetPriority in streams.cc.
-    if (!session().is_server()) {
+    if (!session().is_server() || !conn_) {
       return {stream.priority(), stream.priority_flags()};
     }
     nghttp3_pri pri;

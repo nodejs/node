@@ -28,6 +28,7 @@
 #include "node_buffer.h"
 
 #include "async_wrap-inl.h"
+#include "crc64_nvme.h"
 #include "env-inl.h"
 #include "node_errors.h"
 #include "node_external_reference.h"
@@ -60,7 +61,8 @@
 
 namespace node {
 
-using v8::ArrayBuffer;
+using v8::ArrayBufferBase;
+using v8::BigInt;
 using v8::CFunction;
 using v8::Context;
 using v8::Function;
@@ -659,7 +661,7 @@ class CompressionStream : public AsyncWrap,
     if (!in_buf.IsEmpty()) {
       Local<v8::ArrayBufferView> in_view = in_buf.As<v8::ArrayBufferView>();
       std::shared_ptr<v8::BackingStore> in_store =
-          in_view->Buffer()->GetBackingStore();
+          in_view->GetBuffer()->GetBackingStore();
       if (in_store->IsResizableByUserJavaScript()) {
         input_copy_ = std::make_unique<char[]>(in_len);
         memcpy(input_copy_.get(), Buffer::Data(in_buf) + in_off, in_len);
@@ -671,7 +673,7 @@ class CompressionStream : public AsyncWrap,
 
     Local<v8::ArrayBufferView> out_view = out_buf.As<v8::ArrayBufferView>();
     std::shared_ptr<v8::BackingStore> out_store =
-        out_view->Buffer()->GetBackingStore();
+        out_view->GetBuffer()->GetBackingStore();
     if (out_store->IsResizableByUserJavaScript()) {
       output_copy_ = std::make_unique<char[]>(out_len);
       output_copy_len_ = out_len;
@@ -963,7 +965,7 @@ class ZlibStream final : public CompressionStream<ZlibContext> {
     CHECK(args[4]->IsUint32Array());
     Local<Uint32Array> array = args[4].As<Uint32Array>();
     CHECK_GE(array->Length(), 2);
-    Local<ArrayBuffer> ab = array->Buffer();
+    Local<ArrayBufferBase> ab = array->GetBuffer();
     uint32_t* write_result = static_cast<uint32_t*>(ab->Data());
 
     CHECK(args[5]->IsFunction());
@@ -2344,6 +2346,54 @@ static uint32_t FastCRC32C(v8::Local<v8::Value> receiver,
 
 static CFunction fast_crc32c_(CFunction::Make(FastCRC32C));
 
+static inline uint64_t CRC64NVMEImpl(Isolate* isolate,
+                                     Local<Value> data,
+                                     uint64_t value) {
+  return CallOnSequence<uint64_t>(
+      isolate, data, [&](const char* ptr, size_t size) -> uint64_t {
+        return crc64nvme::Extend(
+            value, reinterpret_cast<const uint8_t*>(ptr), size);
+      });
+}
+
+static void CRC64NVME(const FunctionCallbackInfo<Value>& args) {
+  Isolate* isolate = args.GetIsolate();
+  CHECK(args[0]->IsArrayBufferView() || args[0]->IsString());
+  CHECK(args[1]->IsBigInt());
+  bool lossless;
+  uint64_t value = args[1].As<BigInt>()->Uint64Value(&lossless);
+  CHECK(lossless);
+  args.GetReturnValue().Set(
+      BigInt::NewFromUnsigned(isolate, CRC64NVMEImpl(isolate, args[0], value)));
+}
+
+static void CRC64NVMEBuffer(const FunctionCallbackInfo<Value>& args) {
+  Isolate* isolate = args.GetIsolate();
+  CHECK(args[0]->IsArrayBufferView());
+  CHECK(args[1]->IsBigInt());
+  bool lossless;
+  uint64_t value = args[1].As<BigInt>()->Uint64Value(&lossless);
+  CHECK(lossless);
+  args.GetReturnValue().Set(
+      BigInt::NewFromUnsigned(isolate, CRC64NVMEImpl(isolate, args[0], value)));
+}
+
+static uint64_t FastCRC64NVME(v8::Local<v8::Value> receiver,
+                              v8::Local<v8::Value> data,
+                              uint64_t value,
+                              // NOLINTNEXTLINE(runtime/references)
+                              v8::FastApiCallbackOptions& options) {
+  TRACK_V8_FAST_API_CALL("zlib.crc64nvme");
+  v8::HandleScope handle_scope(options.isolate);
+  CHECK(data->IsArrayBufferView());
+  return CRC64NVMEImpl(options.isolate, data, value);
+}
+
+// The starting value and the checksum are 64-bit integers, which the fast
+// API call passes as BigInts.
+static CFunction fast_crc64nvme_(CFunction::Make(
+    FastCRC64NVME, v8::CFunctionInfo::Int64Representation::kBigInt));
+
 void Initialize(Local<Object> target,
                 Local<Value> unused,
                 Local<Context> context,
@@ -2368,6 +2418,9 @@ void Initialize(Local<Object> target,
       context, target, "crc32Buffer", CRC32Buffer, &fast_crc32_);
   SetFastMethodNoSideEffect(
       context, target, "crc32cBuffer", CRC32CBuffer, &fast_crc32c_);
+  SetMethodNoSideEffect(context, target, "crc64nvme", CRC64NVME);
+  SetFastMethodNoSideEffect(
+      context, target, "crc64nvmeBuffer", CRC64NVMEBuffer, &fast_crc64nvme_);
   target->Set(env->context(),
               FIXED_ONE_BYTE_STRING(env->isolate(), "ZLIB_VERSION"),
               FIXED_ONE_BYTE_STRING(env->isolate(), ZLIB_VERSION)).Check();
@@ -2385,6 +2438,9 @@ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(CRC32C);
   registry->Register(CRC32CBuffer);
   registry->Register(fast_crc32c_);
+  registry->Register(CRC64NVME);
+  registry->Register(CRC64NVMEBuffer);
+  registry->Register(fast_crc64nvme_);
 }
 
 }  // anonymous namespace

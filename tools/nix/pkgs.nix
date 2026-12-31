@@ -1,10 +1,10 @@
 arg:
 let
   repo = "https://github.com/NixOS/nixpkgs";
-  rev = "5845f98838c97f955775009bea141c8e442b692c";
+  rev = "ec2c7280665e330f8ad7d546560ce74f7c69ee8c";
   nixpkgs = import (builtins.fetchTarball {
     url = "${repo}/archive/${rev}.tar.gz";
-    sha256 = "09v3m97lgv508pqwvzviy2v2cx84chrqdjihpzxh98dpfh09jl7m";
+    sha256 = "15g83jizzqd8dl0xjnx7qxiaqq7d6idqkd5j1qa0lg0vavbnavrn";
   }) arg;
 in
 # Unstable channel no longer supports Intel architecture for macOS. We can use the 26.05 channel
@@ -38,4 +38,16 @@ else
           Cflags: -I${lib.getInclude boringssl}/include
         '';
       };
+  }
+  // nixpkgs.lib.optionalAttrs (builtins.currentSystem == "aarch64-darwin") {
+    # TODO: remove this hack once upstream test failure is fixed.
+    # https://github.com/NixOS/nixpkgs/issues/607838
+    ccache =
+      let
+        inherit (nixpkgs) buildPackages ccache;
+        ccacheWithLLVM22 = ccache.override {
+          stdenv = buildPackages.llvmPackages_22.libcxxStdenv;
+        };
+      in
+      ccacheWithLLVM22.overrideAttrs { doCheck = false; };
   }

@@ -13,6 +13,7 @@
 
 #include "src/base/doubly-threaded-list.h"
 #include "src/compiler/turboshaft/assembler.h"
+#include "src/compiler/turboshaft/builtin-call-descriptors.h"
 #include "src/compiler/turboshaft/graph.h"
 #include "src/compiler/turboshaft/phase.h"
 #include "src/compiler/turboshaft/snapshot-table-opindex.h"
@@ -139,21 +140,41 @@ class WasmMemoryContentTable
                                     module_->heap_type(type2), module_);
   }
 
-  void Invalidate(int offset, wasm::ModuleTypeIndex type_index) {
-    // This is like LateLoadElimination's {InvalidateAtOffset}, but based
-    // on Wasm types instead of tracked JS maps.
+  void Invalidate(OpIndex base, int offset, wasm::ModuleTypeIndex type_index) {
+    // This is like LateLoadElimination's {Invalidate} and {InvalidateAtOffset},
+    // but based on Wasm types instead of tracked JS maps.
+    base = ResolveBase(base);
+
+    if (non_aliasing_objects_.Get(base)) {
+      // Since {base} is non-aliasing, it's enough to just iterate the values at
+      // this base.
+      auto base_keys = base_keys_.find(base);
+      if (base_keys == base_keys_.end()) return;
+      for (auto it = base_keys->second.with_offsets.begin();
+           it != base_keys->second.with_offsets.end();) {
+        Key key = *it;
+        DCHECK_EQ(key.data().mem.base, base);
+        if (offset == key.data().mem.offset) {
+          it = base_keys->second.with_offsets.RemoveAt(it);
+          Set(key, OpIndex::Invalid());
+        } else {
+          ++it;
+        }
+      }
+      return;
+    }
+
     auto offset_keys = offset_keys_.find(offset);
     if (offset_keys == offset_keys_.end()) return;
     for (auto it = offset_keys->second.begin();
          it != offset_keys->second.end();) {
       Key key = *it;
       DCHECK_EQ(offset, key.data().mem.offset);
-      OpIndex base = key.data().mem.base;
+      OpIndex other_base = key.data().mem.base;
 
-      // If the base is guaranteed non-aliasing, we don't need to clear any
-      // other entries. Any existing entry for this base will be overwritten
-      // by {Insert(set)}.
-      if (non_aliasing_objects_.Get(base)) {
+      // If {other_base} is guaranteed non-aliasing, it cannot alias with
+      // {base}.
+      if (non_aliasing_objects_.Get(other_base)) {
         ++it;
         continue;
       }
@@ -169,11 +190,13 @@ class WasmMemoryContentTable
   }
 
   void Invalidate(const StructSetOp& set) {
-    Invalidate(field_offset(set.type, set.field_index), set.type_index);
+    Invalidate(set.object(), WasmStruct::FieldOffset(set.type, set.field_index),
+               set.type_index);
   }
 
   void Invalidate(const StructAtomicRMWOp& rmw_op) {
-    Invalidate(field_offset(rmw_op.type, rmw_op.field_index),
+    Invalidate(rmw_op.object(),
+               WasmStruct::FieldOffset(rmw_op.type, rmw_op.field_index),
                rmw_op.type_index);
   }
 
@@ -230,17 +253,12 @@ class WasmMemoryContentTable
     }
   }
 
-  // TODO(jkummerow): Move this to the WasmStruct class?
-  int field_offset(const wasm::StructType* type, int field_index) {
-    return WasmStruct::kHeaderSize + type->field_offset(field_index);
-  }
-
   OpIndex Find(const StructGetOp& get) {
     if (get.is_get_desc()) {
       return FindImpl(ResolveBase(get.object()), kGetDescIndex, get.type_index,
                       kTaggedSize, false);
     }
-    int32_t offset = field_offset(get.type, get.field_index);
+    int32_t offset = WasmStruct::FieldOffset(get.type, get.field_index);
     uint8_t size = get.type->field(get.field_index).value_kind_size();
     bool mutability = get.type->mutability(get.field_index);
     return FindImpl(ResolveBase(get.object()), offset, get.type_index, size,
@@ -248,7 +266,7 @@ class WasmMemoryContentTable
   }
 
   bool HasValueWithIncorrectMutability(const StructSetOp& set) {
-    int32_t offset = field_offset(set.type, set.field_index);
+    int32_t offset = WasmStruct::FieldOffset(set.type, set.field_index);
     uint8_t size = set.type->field(set.field_index).value_kind_size();
     bool mutability = set.type->mutability(set.field_index);
     WasmMemoryAddress mem{ResolveBase(set.object()), offset, set.type_index,
@@ -280,7 +298,7 @@ class WasmMemoryContentTable
 
   void Insert(const StructSetOp& set) {
     OpIndex base = ResolveBase(set.object());
-    int32_t offset = field_offset(set.type, set.field_index);
+    int32_t offset = WasmStruct::FieldOffset(set.type, set.field_index);
     uint8_t size = set.type->field(set.field_index).value_kind_size();
     bool mutability = set.type->mutability(set.field_index);
     Insert(base, offset, set.type_index, size, mutability, set.value());
@@ -293,7 +311,7 @@ class WasmMemoryContentTable
       return;
     }
     OpIndex base = ResolveBase(get.object());
-    int32_t offset = field_offset(get.type, get.field_index);
+    int32_t offset = WasmStruct::FieldOffset(get.type, get.field_index);
     uint8_t size = get.type->field(get.field_index).value_kind_size();
     bool mutability = get.type->mutability(get.field_index);
     Insert(base, offset, get.type_index, size, mutability, get_idx);
@@ -359,6 +377,10 @@ class WasmMemoryContentTable
       }
       if (WasmTypeCastOp* cast = op.TryCast<WasmTypeCastOp>()) {
         base = cast->object();
+        continue;
+      }
+      if (WasmTypeAnnotationOp* annot = op.TryCast<WasmTypeAnnotationOp>()) {
+        base = annot->value();
         continue;
       }
       break;  // Terminate if nothing happened.
@@ -452,12 +474,13 @@ class V8_EXPORT_PRIVATE WasmLoadEliminationAnalyzer {
   void ProcessArrayGet(OpIndex op_idx, const ArrayGetOp& op);
   void ProcessArraySet(OpIndex op_idx, const ArraySetOp& op);
   void ProcessWasmAllocateArray(OpIndex op_idx, const WasmAllocateArrayOp& op);
+  void ProcessWasmAllocateStruct(OpIndex op_idx,
+                                 const WasmAllocateStructOp& op);
   void ProcessStringAsWtf16(OpIndex op_idx, const StringAsWtf16Op& op);
   void ProcessStringPrepareForGetCodeUnit(
       OpIndex op_idx, const StringPrepareForGetCodeUnitOp& op);
   void ProcessAnyConvertExtern(OpIndex op_idx, const AnyConvertExternOp& op);
   void ProcessAssertNotNull(OpIndex op_idx, const AssertNotNullOp& op);
-  void ProcessAllocate(OpIndex op_idx, const AllocateOp& op);
   void ProcessCall(OpIndex op_idx, const CallOp& op);
   void ProcessPhi(OpIndex op_idx, const PhiOp& op);
   OpIndex MaybeReplacePhi(const PhiOp& phi);
@@ -590,13 +613,31 @@ class V8_EXPORT_PRIVATE WasmLoadEliminationReducer : public Next {
     VerifySingleReplacement(actual_idx, replacement);
   }
 
-#define VERIFY(Name, ig_index, op, replacement)                      \
-  if (v8_flags.turboshaft_verify_load_elimination) {                 \
-    OpIndex actual_idx = Next::ReduceInputGraph##Name(ig_index, op); \
-    VerifyReplacement(actual_idx, replacement);                      \
+  void VerifyStringAsWtf16(OpIndex actual_idx, OpIndex replacement) {
+    IF_NOT (__ Equal(actual_idx, replacement,
+                     RegisterRepresentation::Tagged())) {
+      V<Word32> is_equal = __ template WasmCallBuiltinThroughJumptable<
+          deprecated::BuiltinCallDescriptor::WasmStringEqual>(
+          {actual_idx, replacement});
+      IF_NOT (is_equal) {
+        EmitReportLoadEliminationError();
+      }
+    }
+  }
+
+#define VERIFY(Name, ig_index, op, replacement, condition)            \
+  if (v8_flags.turboshaft_verify_load_elimination && condition) {     \
+    OpIndex actual_idx = Next::ReduceInputGraph##Name(ig_index, op);  \
+    if (!actual_idx.valid()) {                                        \
+      DCHECK(__ generating_unreachable_operations());                 \
+    } else if constexpr (std::is_same_v<Name##Op, StringAsWtf16Op>) { \
+      VerifyStringAsWtf16(actual_idx, replacement);                   \
+    } else {                                                          \
+      VerifyReplacement(actual_idx, replacement);                     \
+    }                                                                 \
   }
 #else
-#define VERIFY(Name, ig_index, op, replacement)
+#define VERIFY(Name, ig_index, op, replacement, condition)
 #endif  // DEBUG
 
 #define EMIT_OP(Name) /*                                       force 80 cols*/ \
@@ -605,7 +646,7 @@ class V8_EXPORT_PRIVATE WasmLoadEliminationReducer : public Next {
       OpIndex ig_replacement_index = analyzer_.Replacement(ig_index);          \
       if (ig_replacement_index.valid()) {                                      \
         OpIndex replacement = Asm().MapToNewGraph(ig_replacement_index);       \
-        VERIFY(Name, ig_index, op, replacement)                                \
+        VERIFY(Name, ig_index, op, replacement, true)                          \
         return replacement;                                                    \
       }                                                                        \
     }                                                                          \
@@ -624,7 +665,9 @@ class V8_EXPORT_PRIVATE WasmLoadEliminationReducer : public Next {
       OpIndex ig_replacement_index = analyzer_.Replacement(ig_index);
       if (ig_replacement_index.valid()) {
         OpIndex replacement = Asm().MapToNewGraph(ig_replacement_index);
-        VERIFY(StructGet, ig_index, op, replacement)
+        // We do not verify an eliminated struct.get on a shared base as another
+        // thread might have modified the struct field in the meantime.
+        VERIFY(StructGet, ig_index, op, replacement, !op.type->is_shared());
         return replacement;
       }
     }

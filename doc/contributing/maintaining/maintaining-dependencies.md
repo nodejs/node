@@ -13,17 +13,19 @@ This a list of all the dependencies:
 * [amaro][]
 * [brotli][]
 * [c-ares][]
-* [merve][]
 * [corepack][]
 * [crates][]
 * [googletest][]
 * [histogram][]
 * [icu-small][]
+* [igname][]
 * [inspector\_protocol][inspector_protocol]
 * [libffi][]
 * [libuv][]
 * [LIEF][]
 * [llhttp][]
+* [logger][]
+* [merve][]
 * [nbytes][]
 * [ncrypto][]
 * [nghttp2][]
@@ -32,6 +34,7 @@ This a list of all the dependencies:
 * [npm][]
 * [openssl][]
 * [perfetto][]
+* [pomodoro][]
 * [postject][]
 * [simdjson][]
 * [sqlite][]
@@ -298,6 +301,13 @@ and Java libraries providing Unicode and Globalization
 support for software applications.
 See [maintaining-icu][] for more information.
 
+### igname
+
+The [igname](https://github.com/jasnell/igname) dependency is a C++ YAML 1.2
+parser and emitter. It is used by the `node:formats/yaml` module.
+It has no releases yet: `tools/dep_updaters/update-igname.sh` vendors the
+latest commit of its main branch.
+
 ### inspector\_protocol
 
 The [inspector\_protocol](https://chromium.googlesource.com/deps/inspector_protocol/)
@@ -325,6 +335,15 @@ generate single executable applications with `--build-sea`.
 The [llhttp](https://github.com/nodejs/llhttp) dependency is
 the http parser used by Node.js.
 See [maintaining-http][] for more information.
+
+### logger
+
+The [logger](https://github.com/nodejs/logger) dependency is a structured
+logging facade with pluggable providers. It is exposed as the `node:logger`
+module. Its source is vendored unchanged under `deps/logger/lib`, and every
+file there must be listed in `deps_files` in `node.gyp`.
+It has no releases yet: `tools/dep_updaters/update-logger.sh` vendors the
+latest commit of its main branch.
 
 ### nbytes
 
@@ -398,6 +417,11 @@ See [maintaining-openssl][] for more information.
 The [perfetto](https://github.com/google/perfetto) dependency is used to
 generate performance traces for Node.js and V8.
 
+### Pomodoro
+
+The [pomodoro](https://github.com/jasnell/pomodoro) dependency is
+a header-only C++ library for parsing and serializing TOML.
+
 ### postject
 
 The [postject](https://github.com/nodejs/postject) dependency is used for the
@@ -461,11 +485,13 @@ according to [RFC 8878](https://datatracker.ietf.org/doc/html/rfc8878).
 [googletest]: #googletest
 [histogram]: #histogram
 [icu-small]: #icu-small
+[igname]: #igname
 [inspector_protocol]: #inspector_protocol
 [libffi]: #libffi
 [libuv]: #libuv
 [lief]: #lief
 [llhttp]: #llhttp
+[logger]: #logger
 [maintaining-V8]: ./maintaining-V8.md
 [maintaining-http]: ./maintaining-http.md
 [maintaining-icu]: ./maintaining-icu.md
@@ -481,6 +507,7 @@ according to [RFC 8878](https://datatracker.ietf.org/doc/html/rfc8878).
 [npm]: #npm
 [openssl]: #openssl
 [perfetto]: #perfetto
+[pomodoro]: #pomodoro
 [postject]: #postject
 [simdjson]: #simdjson
 [sqlite]: #sqlite

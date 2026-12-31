@@ -201,6 +201,17 @@ TEST_F(SimplifiedOperatorReducerTest, ChangeFloat64ToTaggedWithConstant) {
   }
 }
 
+TEST_F(SimplifiedOperatorReducerTest,
+       ChangeFloat64ToTaggedWithChangeTaggedToFloat64) {
+  Node* param0 = Parameter(0);
+  TRACED_FOREACH(CheckForMinusZeroMode, mode, kCheckForMinusZeroModes) {
+    Reduction reduction = Reduce(graph()->NewNode(
+        simplified()->ChangeFloat64ToTagged(mode),
+        graph()->NewNode(simplified()->ChangeTaggedToFloat64(), param0)));
+    EXPECT_FALSE(reduction.Changed());
+  }
+}
+
 // -----------------------------------------------------------------------------
 // ChangeInt32ToTagged
 

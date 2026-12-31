@@ -20,6 +20,7 @@ namespace node {
 
 using v8::Array;
 using v8::ArrayBuffer;
+using v8::ArrayBufferBase;
 using v8::ArrayBufferView;
 using v8::BackingStore;
 using v8::BackingStoreInitializationMode;
@@ -30,6 +31,7 @@ using v8::Integer;
 using v8::Just;
 using v8::Local;
 using v8::Maybe;
+using v8::MaybeLocal;
 using v8::Nothing;
 using v8::Object;
 using v8::ObjectTemplate;
@@ -278,7 +280,10 @@ namespace {
 // QUIC API.
 // Returns nullptr on zero length or allocation failure.
 std::unique_ptr<DataQueue::Entry> CreateEntryFromBuffer(
-    Environment* env, Local<ArrayBuffer> buffer, size_t offset, size_t length) {
+    Environment* env,
+    Local<ArrayBufferBase> buffer,
+    size_t offset,
+    size_t length) {
   if (length == 0) return nullptr;
   JS_TRY_ALLOCATE_BACKING_OR_RETURN(env, copy, length, nullptr);
   memcpy(copy->Data(),
@@ -329,7 +334,8 @@ Maybe<std::shared_ptr<DataQueue>> Stream::GetDataQueueFromSource(
     auto offset = view->ByteOffset();
     auto length = view->ByteLength();
     if (length > 0) {
-      auto entry = CreateEntryFromBuffer(env, view->Buffer(), offset, length);
+      auto entry =
+          CreateEntryFromBuffer(env, view->GetBuffer(), offset, length);
       if (!entry) {
         return Nothing<std::shared_ptr<DataQueue>>();
       }
@@ -1394,33 +1400,64 @@ void Stream::WriteStreamData(const FunctionCallbackInfo<Value>& args) {
     return THROW_ERR_INVALID_STATE(env, "Stream is no longer writable");
   }
 
-  auto append_view = [&](Local<Value> value) -> bool {
-    if (!value->IsUint8Array()) {
-      THROW_ERR_INVALID_ARG_TYPE(env, "Expected Uint8Array");
-      return false;
-    }
-    auto view = value.As<Uint8Array>();
-    auto length = view->ByteLength();
-    if (length == 0) return true;
-    auto entry =
-        CreateEntryFromBuffer(env, view->Buffer(), view->ByteOffset(), length);
-    if (!entry) {
-      return false;
-    }
-    return outbound_->AppendEntry(std::move(entry));
-  };
-
   // There must always be exactly one argument to WriteStreamData.
   CHECK_EQ(args.Length(), 1);
 
   // The args[0] must always be an Array of Uint8Arrays
   CHECK(args[0]->IsArray());
 
-  auto array = args[0].As<Array>();
-  for (uint32_t i = 0; i < array->Length(); i++) {
-    Local<Value> item;
-    if (!array->Get(env->context(), i).ToLocal(&item)) return;
-    if (!append_view(item)) return;
+  // Copy each chunk into its own backing store while iterating. The visitor
+  // runs inside v8::Array::Iterate and must not throw or run JavaScript, so
+  // failures are recorded and reported afterwards, and the entries are only
+  // appended to the outbound queue once every chunk has been copied.
+  enum class ChunkError : uint8_t { NONE, NOT_UINT8ARRAY, ALLOCATION_FAILED };
+  ChunkError error = ChunkError::NONE;
+  std::vector<std::unique_ptr<DataQueue::Entry>> entries;
+  entries.reserve(args[0].As<Array>()->Length());
+  bool completed;
+  if (!ForEachOwnArrayElement(
+           env,
+           args[0].As<Array>(),
+           "chunks",
+           [&](uint32_t, Local<Value> value) {
+             if (!value->IsUint8Array()) {
+               error = ChunkError::NOT_UINT8ARRAY;
+               return false;
+             }
+             auto view = value.As<Uint8Array>();
+             size_t length = view->ByteLength();
+             if (length == 0) return true;
+             auto backing = ArrayBuffer::NewBackingStore(
+                 env->isolate(),
+                 length,
+                 BackingStoreInitializationMode::kUninitialized,
+                 v8::BackingStoreOnFailureMode::kReturnNull);
+             if (!backing) {
+               error = ChunkError::ALLOCATION_FAILED;
+               return false;
+             }
+             // CopyContents avoids materializing the view's ArrayBuffer.
+             view->CopyContents(backing->Data(), length);
+             entries.push_back(DataQueue::CreateInMemoryEntryFromBackingStore(
+                 std::move(backing), 0, length));
+             return true;
+           })
+           .To(&completed)) {
+    return;
+  }
+  if (!completed) {
+    if (error == ChunkError::NOT_UINT8ARRAY) {
+      THROW_ERR_INVALID_ARG_TYPE(env, "Expected Uint8Array");
+    } else {
+      THROW_ERR_MEMORY_ALLOCATION_FAILED(env);
+    }
+    return;
+  }
+
+  for (auto& entry : entries) {
+    // A rejected append leaves the return value undefined, which the
+    // JavaScript side treats as a failed write.
+    if (!outbound_->AppendEntry(std::move(entry))) return;
   }
 
   if (!is_pending()) session_->ResumeStream(id());
@@ -1911,7 +1948,11 @@ void Stream::EmitClose(const QuicError& error) {
   if (!env()->can_call_into_js()) return;
   CallbackScope<Stream> cb_scope(this);
   Local<Value> err;
-  if (!session().ToV8ErrorValue(error).ToLocal(&err)) return;
+  // session_ is weak, and Destroy() can run JavaScript (returning flow
+  // control credit flushes packets) that destroys the session first.
+  MaybeLocal<Value> maybe_err =
+      session_ ? session_->ToV8ErrorValue(error) : error.ToV8Value(env());
+  if (!maybe_err.ToLocal(&err)) return;
   MakeCallback(BindingData::Get(env()).stream_close_callback(), 1, &err);
 }
 

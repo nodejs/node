@@ -10,7 +10,7 @@
 #include "permission/env_permission.h"
 #include "uv.h"
 #if HAVE_OPENSSL
-#include "ncrypto.h"  // Defines OPENSSL_VERSION_PREREQ for BoringSSL.
+#include "ncrypto.h"
 #include "quic/guard.h"
 #endif
 
@@ -142,7 +142,7 @@ void PerProcessOptions::CheckOptions(std::vector<std::string>* errors,
         "invalid value for --force-fips; expected 'provider' or 'strict'");
   }
 
-#if defined(OPENSSL_IS_BORINGSSL) || !OPENSSL_VERSION_PREREQ(3, 4)
+#if !defined(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR)
   if (enable_fips_indicator_events) {
     errors->push_back(
         "--enable-fips-indicator-events requires OpenSSL 3.4 or later");
@@ -829,14 +829,10 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             "experimental Web Worker API",
             BOOL_FIELD(experimental_web_worker),
             kAllowedInEnvvar,
-            false);
+            true);
   AddOption("--experimental-websocket", "", NoOp{}, kAllowedInEnvvar);
   AddOption("--experimental-global-customevent", "", NoOp{}, kAllowedInEnvvar);
-  AddOption("--experimental-sqlite",
-            "experimental node:sqlite module",
-            BOOL_FIELD(experimental_sqlite),
-            kAllowedInEnvvar,
-            HAVE_SQLITE);
+  AddOption("--experimental-sqlite", "", NoOp{}, kAllowedInEnvvar);
   AddOption("--experimental-stream-iter",
             "experimental iterable streams API (node:stream/iter)",
             BOOL_FIELD(experimental_stream_iter),
@@ -855,6 +851,22 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             BOOL_FIELD(experimental_vfs),
             kAllowedInEnvvar,
             true);
+  AddOption("--experimental-json5",
+            "experimental node:formats/json5 module",
+            BOOL_FIELD(experimental_json5),
+            kAllowedInEnvvar);
+  AddOption("--experimental-jsonc",
+            "experimental node:formats/jsonc module",
+            BOOL_FIELD(experimental_jsonc),
+            kAllowedInEnvvar);
+  AddOption("--experimental-toml",
+            "experimental node:formats/toml module",
+            BOOL_FIELD(experimental_toml),
+            kAllowedInEnvvar);
+  AddOption("--experimental-yaml",
+            "experimental node:formats/yaml module",
+            BOOL_FIELD(experimental_yaml),
+            kAllowedInEnvvar);
   // Choosing the entry point is the command line's alone: an environment
   // variable must not be able to redirect what a `node <args>` invocation runs,
   // so this is rejected in NODE_OPTIONS. The source and whether to run from it
@@ -900,11 +912,6 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             true);
   AddOption("--experimental-global-webcrypto", "", NoOp{}, kAllowedInEnvvar);
   AddOption("--experimental-json-modules", "", NoOp{}, kAllowedInEnvvar);
-  AddOption("--experimental-loader",
-            "use the specified module as a custom loader",
-            &EnvironmentOptions::userland_loaders,
-            kAllowedInEnvvar);
-  AddAlias("--loader", "--experimental-loader");
   AddOption("--experimental-modules", "", NoOp{}, kAllowedInEnvvar);
   AddOption("--experimental-wasm-modules", "", NoOp{}, kAllowedInEnvvar);
   AddOption("--experimental-import-text",
@@ -913,6 +920,10 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             BOOL_FIELD(experimental_import_text),
             kAllowedInEnvvar,
             true);
+  AddOption("--experimental-logger",
+            "experimental node:logger module",
+            BOOL_FIELD(experimental_logger),
+            kAllowedInEnvvar);
   AddOption("--experimental-import-meta-resolve",
             "experimental ES Module import.meta.resolve() parentURL support",
             BOOL_FIELD(experimental_import_meta_resolve),
@@ -1683,14 +1694,6 @@ PerIsolateOptionsParser::PerIsolateOptionsParser(
 
   AddOption("--experimental-top-level-await", "", NoOp{}, kAllowedInEnvvar);
 
-  AddOption("--experimental-shadow-realm",
-            "",
-            BOOL_FIELD(experimental_shadow_realm),
-            kAllowedInEnvvar);
-  AddOption("--harmony-shadow-realm", "", V8Option{});
-  Implies("--experimental-shadow-realm", "--harmony-shadow-realm");
-  Implies("--harmony-shadow-realm", "--experimental-shadow-realm");
-  ImpliesNot("--no-harmony-shadow-realm", "--experimental-shadow-realm");
   AddOption("--build-snapshot",
             "Generate a snapshot blob when the process exits.",
             BOOL_FIELD(build_snapshot),

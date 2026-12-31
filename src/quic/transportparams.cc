@@ -78,7 +78,7 @@ Maybe<TransportParams::Options> TransportParams::Options::From(
   // Parse the preferred address options. These are SocketAddress objects
   // (or undefined to skip). Only meaningful for server sessions.
   Local<Value> preferred_ipv4;
-  if (!params->Get(env->context(), state.preferred_address_ipv4_string())
+  if (!GetOwnOption(env, params, state.preferred_address_ipv4_string())
            .ToLocal(&preferred_ipv4)) {
     return Nothing<Options>();
   }
@@ -99,7 +99,7 @@ Maybe<TransportParams::Options> TransportParams::Options::From(
   }
 
   Local<Value> preferred_ipv6;
-  if (!params->Get(env->context(), state.preferred_address_ipv6_string())
+  if (!GetOwnOption(env, params, state.preferred_address_ipv6_string())
            .ToLocal(&preferred_ipv6)) {
     return Nothing<Options>();
   }

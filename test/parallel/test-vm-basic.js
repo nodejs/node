@@ -365,7 +365,10 @@ const vm = require('vm');
     const result3 = vm.compileFunction('console.log("wrong source")', [], {
       cachedData: result.cachedData
     });
-    assert.strictEqual(result3.cachedDataRejected, true);
+    // V8 does not consume code caches while collecting coverage, so it does
+    // not reject them either.
+    assert.strictEqual(result3.cachedDataRejected,
+                       !process.env.NODE_V8_COVERAGE);
   }
 
   // Resetting value

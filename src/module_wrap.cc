@@ -16,6 +16,7 @@
 #include <sys/stat.h>  // S_IFDIR
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace node {
 namespace loader {
@@ -28,6 +29,7 @@ using v8::ArrayBufferView;
 using v8::Boolean;
 using v8::Context;
 using v8::Data;
+using v8::DictionaryTemplate;
 using v8::EscapableHandleScope;
 using v8::Exception;
 using v8::FixedArray;
@@ -358,7 +360,7 @@ void ModuleWrap::New(const FunctionCallbackInfo<Value>& args) {
         CHECK(!can_use_builtin_cache);  // We don't use this option internally.
         Local<ArrayBufferView> cached_data_buf = args[5].As<ArrayBufferView>();
         uint8_t* data =
-            static_cast<uint8_t*>(cached_data_buf->Buffer()->Data());
+            static_cast<uint8_t*>(cached_data_buf->GetBuffer()->Data());
         user_cached_data =
             new ScriptCompiler::CachedData(data + cached_data_buf->ByteOffset(),
                                            cached_data_buf->ByteLength());
@@ -564,6 +566,17 @@ ModulePhase to_phase_constant(ModuleImportPhase phase) {
   }
 }
 
+ModuleImportPhase to_module_import_phase(ModulePhase phase) {
+  switch (phase) {
+    case kEvaluationPhase:
+      return ModuleImportPhase::kEvaluation;
+    case kDeferPhase:
+      return ModuleImportPhase::kDefer;
+    default:
+      UNREACHABLE();
+  }
+}
+
 static Local<Object> createImportAttributesContainer(
     Realm* realm,
     Isolate* isolate,
@@ -599,6 +612,21 @@ static Local<Array> createModuleRequestsContainer(
   Local<Context> context = realm->context();
   LocalVector<Value> requests(isolate, raw_requests->Length());
 
+  // v8::Object::New() with names and values always creates the object in
+  // dictionary mode. Use a DictionaryTemplate instead so that the requests,
+  // which the loader reads for every import while linking, get a fast map.
+  Environment* env = realm->env();
+  Local<DictionaryTemplate> tmpl = env->module_request_template();
+  if (tmpl.IsEmpty()) {
+    static constexpr std::string_view names[] = {
+        "specifier",
+        "attributes",
+        "phase",
+    };
+    tmpl = DictionaryTemplate::New(isolate, names);
+    env->set_module_request_template(tmpl);
+  }
+
   for (int i = 0; i < raw_requests->Length(); i++) {
     DCHECK(raw_requests->Get(i)->IsModuleRequest());
     Local<ModuleRequest> module_request =
@@ -613,20 +641,14 @@ static Local<Array> createModuleRequestsContainer(
         createImportAttributesContainer(realm, isolate, raw_attributes, 3);
     ModuleImportPhase phase = module_request->GetPhase();
 
-    Local<Name> names[] = {
-        realm->isolate_data()->specifier_string(),
-        realm->isolate_data()->attributes_string(),
-        realm->isolate_data()->phase_string(),
-    };
-    Local<Value> values[] = {
+    MaybeLocal<Value> values[] = {
         specifier,
         attributes,
         Integer::New(isolate, to_phase_constant(phase)),
     };
-    DCHECK_EQ(arraysize(names), arraysize(values));
 
     Local<Object> request =
-        Object::New(isolate, Null(isolate), names, values, arraysize(names));
+        NewDictionaryInstanceNullProto(context, tmpl, values).ToLocalChecked();
     request->SetIntegrityLevel(context, v8::IntegrityLevel::kFrozen).Check();
 
     requests[i] = request;
@@ -746,8 +768,8 @@ void ModuleWrap::Instantiate(const FunctionCallbackInfo<Value>& args) {
 
   {
     TryCatchScope try_catch(env);
-    USE(module->InstantiateModule(
-        context, ResolveModuleCallback, ResolveSourceCallback));
+    Maybe<bool> instantiated = module->InstantiateModule(
+        context, ResolveModuleCallback, ResolveSourceCallback);
 
     if (try_catch.HasCaught() && !try_catch.HasTerminated()) {
       CHECK(!try_catch.Message().IsEmpty());
@@ -759,6 +781,58 @@ void ModuleWrap::Instantiate(const FunctionCallbackInfo<Value>& args) {
       try_catch.ReThrow();
       return;
     }
+
+    if (instantiated.IsNothing() || !instantiated.FromJust()) {
+      return;
+    }
+  }
+
+  // InstantiateModule() resolves the whole graph, but only the module
+  // instantiate() was called on would otherwise drop its link array.
+  // Dependencies keep kLinkedRequestsSlot, which pins their imports.
+  obj->ReleaseLinkedRequests();
+}
+
+void ModuleWrap::ReleaseLinkedRequests() {
+  Isolate* isolate = env()->isolate();
+  LocalVector<Object> objects(isolate);
+  std::vector<ModuleWrap*> released;
+  std::unordered_set<ModuleWrap*> seen;
+  std::vector<ModuleWrap*> stack;
+  stack.push_back(this);
+
+  while (!stack.empty()) {
+    ModuleWrap* wrap = stack.back();
+    stack.pop_back();
+    if (!seen.insert(wrap).second) {
+      continue;
+    }
+
+    Local<Value> slot =
+        wrap->object()->GetInternalField(kLinkedRequestsSlot).As<Value>();
+    // Once released, linked_module_wraps_ is cleared and must not be
+    // followed: the dependency wrappers may already have been collected.
+    if (!slot->IsArray()) {
+      continue;
+    }
+
+    if (wrap->module_.Get(isolate)->GetStatus() >= Module::kInstantiated) {
+      objects.push_back(wrap->object());
+      released.push_back(wrap);
+    }
+
+    for (ModuleWrap* dep : wrap->linked_module_wraps_) {
+      if (dep != nullptr) {
+        stack.push_back(dep);
+      }
+    }
+  }
+
+  for (Local<Object> obj : objects) {
+    obj->SetInternalField(kLinkedRequestsSlot, Undefined(isolate));
+  }
+  for (ModuleWrap* wrap : released) {
+    wrap->linked_module_wraps_.clear();
   }
 }
 
@@ -775,8 +849,8 @@ void ModuleWrap::Evaluate(const FunctionCallbackInfo<Value>& args) {
   if (contextify_context != nullptr)
       microtask_queue = contextify_context->microtask_queue();
 
-  // module.evaluate(timeout, breakOnSigint)
-  CHECK_EQ(args.Length(), 2);
+  // module.evaluate(timeout, breakOnSigint, phase)
+  CHECK_EQ(args.Length(), 3);
 
   CHECK(args[0]->IsNumber());
   int64_t timeout;
@@ -786,6 +860,9 @@ void ModuleWrap::Evaluate(const FunctionCallbackInfo<Value>& args) {
 
   CHECK(args[1]->IsBoolean());
   bool break_on_sigint = args[1]->IsTrue();
+
+  CHECK(args[2]->IsInt32());
+  ModulePhase phase = static_cast<ModulePhase>(args[2].As<Int32>()->Value());
 
   ShouldNotAbortOnUncaughtScope no_abort_scope(realm->env());
   TryCatchScope try_catch(realm->env());
@@ -801,7 +878,13 @@ void ModuleWrap::Evaluate(const FunctionCallbackInfo<Value>& args) {
                                      isolate, &received_signal)
                                : std::nullopt;
 
-    result = module->Evaluate(context);
+    CHECK_NE(phase, kSourcePhase);
+    if (phase == kDeferPhase) {
+      result = module->EvaluateForImportDefer(context);
+    } else {
+      CHECK_EQ(phase, kEvaluationPhase);
+      result = module->Evaluate(context);
+    }
 
     Local<Value> res;
     if (result.ToLocal(&res) && microtask_queue) {
@@ -922,10 +1005,26 @@ void ModuleWrap::EvaluateSync(const FunctionCallbackInfo<Value>& args) {
   Local<Module> module = obj->module_.Get(isolate);
   Environment* env = realm->env();
 
+  // module.evaluateSync([phase])
+  CHECK_LE(args.Length(), 1);
+  ModulePhase phase = kEvaluationPhase;
+  if (args.Length() > 0) {
+    CHECK(args[0]->IsInt32());
+    phase = static_cast<ModulePhase>(args[0].As<Int32>()->Value());
+  }
+
   Local<Value> result;
   {
+    MaybeLocal<Value> maybe_result;
     TryCatchScope try_catch(env);
-    if (!module->Evaluate(context).ToLocal(&result)) {
+    if (phase == kDeferPhase) {
+      maybe_result = module->EvaluateForImportDefer(context);
+    } else {
+      CHECK_EQ(phase, kEvaluationPhase);
+      maybe_result = module->Evaluate(context);
+    }
+
+    if (!maybe_result.ToLocal(&result)) {
       if (try_catch.HasCaught()) {
         if (!try_catch.HasTerminated()) {
           try_catch.ReThrow();
@@ -955,12 +1054,19 @@ void ModuleWrap::GetNamespace(const FunctionCallbackInfo<Value>& args) {
   ModuleWrap* obj;
   ASSIGN_OR_RETURN_UNWRAP(&obj, args.This());
 
+  ModulePhase phase = kEvaluationPhase;
+  if (args.Length() > 0) {
+    CHECK(args[0]->IsInt32());
+    phase = static_cast<ModulePhase>(args[0].As<Int32>()->Value());
+  }
+
   Local<Module> module = obj->module_.Get(isolate);
   if (module->GetStatus() < Module::kInstantiated) {
     return THROW_ERR_MODULE_NOT_INSTANTIATED(realm->env());
   }
 
-  Local<Value> result = module->GetModuleNamespace();
+  Local<Value> result =
+      module->GetModuleNamespace(to_module_import_phase(phase));
   args.GetReturnValue().Set(result);
 }
 
@@ -1269,7 +1375,7 @@ static void ImportMetaResolveLazyGetter(
 
   // This should be createImportMetaResolve(). The loader argument is already
   // bound at initialization time.
-  Local<Value> args[] = {info.Data()};
+  Local<Value> args[] = {info.DataV2().As<Value>()};
   Local<Value> ret;
   if (!initializer
            ->Call(context, Undefined(realm->isolate()), arraysize(args), args)
@@ -1288,7 +1394,7 @@ static void PathHelpersLazyGetter(Local<v8::Name> name,
   }
   Environment* env = Environment::GetCurrent(context);
 
-  node::Utf8Value url(isolate, info.Data());
+  node::Utf8Value url(isolate, info.DataV2().As<Value>());
   auto file_url = ada::parse(url.ToStringView());
   CHECK(file_url);
   auto file_path = url::FileURLToPath(env, *file_url);
@@ -1360,7 +1466,7 @@ static Maybe<void> DefaultImportMetaObjectInitializer(Realm* realm,
   }
 
   // Set a lazy getter of import.meta.resolve - only if the initializer is set,
-  // which is only the case when run on a non-loader-hook thread.
+  // which happens once the cascaded loader has been initialized.
   Local<Function> import_meta_resolve_initializer =
       realm->host_import_meta_resolve_initializer();
   if (!import_meta_resolve_initializer.IsEmpty() &&

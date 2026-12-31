@@ -136,6 +136,12 @@ Returns a new `AbortSignal` which will be aborted in `delay` milliseconds.
 added:
   - v20.3.0
   - v18.17.0
+changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/67920
+    description: Objects that implement `aborted`, `reason`,
+                 `addEventListener()` and `removeEventListener()` like an
+                 `AbortSignal`, such as `AbortSignal` polyfills, are accepted.
 -->
 
 * `signals` {Iterable} An iterable of {AbortSignal}s from which to compose a new
@@ -144,6 +150,12 @@ added:
 Returns a new `AbortSignal` which will be aborted if any of the provided
 signals are aborted. Its [`abortSignal.reason`][] will be set to whichever
 one of the `signals` caused it to be aborted.
+
+`signals` can also contain objects that are not `AbortSignal`s but implement
+its `aborted` and `reason` properties and its `addEventListener()` and
+`removeEventListener()` methods, such as `AbortSignal` polyfills. These are
+followed by adding an `'abort'` event listener, which is removed once the
+returned signal is aborted or garbage collected.
 
 ### Event: `'abort'`
 
@@ -1596,10 +1608,14 @@ A browser-compatible implementation of {WebSocket}.
 
 <!-- YAML
 added: v26.9.0
+changes:
+  - version: v27.0.0-alpha.1.0.0
+    pr-url: https://github.com/nodejs/node/pull/65323
+    description: This feature is now enabled by default.
 -->
 
-> Stability: 1 - Experimental. Enable this API with the
-> [`--experimental-web-worker`][] CLI flag.
+> Stability: 1 - Experimental. Disable this API with the
+> [`--no-experimental-web-worker`][] CLI flag.
 
 A mostly browser-compatible implementation of Web Workers of the [HTML Standard][],
 implemented on top of [`node:worker_threads`][]. Threads created with it
@@ -1763,8 +1779,8 @@ A browser-compatible implementation of [`WritableStreamDefaultWriter`][].
 [XMLHttpRequest Standard]: https://xhr.spec.whatwg.org/#interface-progressevent
 [`--experimental-eventsource`]: cli.md#--experimental-eventsource
 [`--experimental-fileapi`]: cli.md#--experimental-fileapi
-[`--experimental-web-worker`]: cli.md#--experimental-web-worker
 [`--localstorage-file`]: cli.md#--localstorage-filefile
+[`--no-experimental-web-worker`]: cli.md#--no-experimental-web-worker
 [`--no-experimental-webstorage`]: cli.md#--no-experimental-webstorage
 [`--no-global-navigator`]: cli.md#--no-global-navigator
 [`ByteLengthQueuingStrategy`]: webstreams.md#class-bytelengthqueuingstrategy

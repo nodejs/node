@@ -65,6 +65,10 @@ if (common.hasFFI) {
   expected_keys.push('libffi');
 }
 
+if (common.hasYAML) {
+  expected_keys.push('igname');
+}
+
 expected_keys.sort();
 expected_keys.unshift('node');
 
@@ -91,6 +95,10 @@ if (process.config.variables.node_use_lief) {
 
 if (common.hasFFI) {
   assert.match(process.versions.libffi, commonTemplate);
+}
+
+if (common.hasYAML) {
+  assert.match(process.versions.igname, commonTemplate);
 }
 
 if (hasUndici) {

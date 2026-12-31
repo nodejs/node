@@ -47,7 +47,9 @@
     'node_use_quic%': 'false',
     'node_use_dtls%': 'false',
     'node_use_sqlite%': 'true',
+    'node_use_toml%': 'false',
     'node_use_ffi%': 'false',
+    'node_use_yaml%': 'true',
     'node_use_v8_platform%': 'true',
     'node_enable_v8_vtunejit%': 'false',
     'node_v8_options%': '',
@@ -78,6 +80,18 @@
       'deps/v8/tools/tickprocessor-driver.mjs',
       'deps/acorn/acorn/dist/acorn.js',
       'deps/acorn/acorn-walk/dist/walk.js',
+      'deps/logger/lib/internal/errors.js',
+      'deps/logger/lib/internal/logger/dispatch.js',
+      'deps/logger/lib/internal/logger/objects.js',
+      'deps/logger/lib/internal/logger/providers/aggregate.js',
+      'deps/logger/lib/internal/logger/providers/console.js',
+      'deps/logger/lib/internal/logger/providers/event.js',
+      'deps/logger/lib/internal/logger/serializer.js',
+      'deps/logger/lib/internal/logger/stdio-lock.js',
+      'deps/logger/lib/internal/primordials.js',
+      'deps/logger/lib/internal/util.js',
+      'deps/logger/lib/internal/validators.js',
+      'deps/logger/lib/logger.js',
       '<@(node_builtin_shareable_builtins)',
     ],
     'node_sources': [
@@ -98,6 +112,7 @@
       'src/compile_cache.cc',
       'src/connect_wrap.cc',
       'src/connection_wrap.cc',
+      'src/crc64_nvme.cc',
       'src/dataqueue/queue.cc',
       'src/debug_utils.cc',
       'src/embedded_data.cc',
@@ -147,6 +162,7 @@
       'src/node_http2.cc',
       'src/node_i18n.cc',
       'src/node_ipc_serdes.cc',
+      'src/node_json5.cc',
       'src/node_locks.cc',
       'src/node_main_instance.cc',
       'src/node_messaging.cc',
@@ -169,7 +185,6 @@
       'src/node_sea.cc',
       'src/node_sea_bin.cc',
       'src/node_serdes.cc',
-      'src/node_shadow_realm.cc',
       'src/node_snapshotable.cc',
       'src/node_sockaddr.cc',
       'src/node_stat_watcher.cc',
@@ -232,6 +247,7 @@
       'src/connect_wrap.h',
       'src/connection_wrap.h',
       'src/cppgc_helpers.h',
+      'src/crc64_nvme.h',
       'src/cppgc_helpers.cc',
       'src/dataqueue/queue.h',
       'src/debug_utils.h',
@@ -245,6 +261,8 @@
       'src/histogram.h',
       'src/histogram-inl.h',
       'src/js_stream.h',
+      'src/json5_parser.h',
+      'src/json_strip_impl.h',
       'src/json_utils.h',
       'src/memory_tracker.h',
       'src/memory_tracker-inl.h',
@@ -307,7 +325,6 @@
       'src/node_revert.h',
       'src/node_root_certs.h',
       'src/node_sea.h',
-      'src/node_shadow_realm.h',
       'src/node_snapshotable.h',
       'src/node_snapshot_builder.h',
       'src/node_sockaddr.h',
@@ -356,6 +373,7 @@
       'src/quic/bindingdata.cc',
       'src/quic/cid.cc',
       'src/quic/data.cc',
+      'src/quic/defs.cc',
       'src/quic/packet.cc',
       'src/quic/preferredaddress.cc',
       'src/quic/sessionticket.cc',
@@ -484,6 +502,7 @@
     'node_cctest_openssl_sources': [
       'test/cctest/test_node_crypto.cc',
       'test/cctest/test_node_crypto_env.cc',
+      'test/cctest/test_node_crypto_params.cc',
     ],
     'node_cctest_quic_sources': [
       'test/cctest/test_quic_arena.cc',
@@ -508,6 +527,12 @@
       'src/node_sqlite.h',
       'src/node_sqlite_vfs.h',
       'src/node_webstorage.h',
+    ],
+    'node_yaml_sources': [
+      'src/node_yaml.cc',
+    ],
+    'node_toml_sources': [
+      'src/node_toml.cc',
     ],
     'node_ffi_sources': [
       'src/node_ffi.cc',
@@ -917,6 +942,14 @@
             '<@(node_sqlite_sources)',
           ],
         }],
+        [ 'node_use_toml=="true"', {
+          'sources': [
+            '<@(node_toml_sources)',
+          ],
+          'dependencies': [
+            'deps/pomodoro/pomodoro.gyp:pomodoro',
+          ],
+        }],
         [ 'node_use_ffi=="true"', {
           'sources': [
             '<@(node_ffi_sources)',
@@ -927,6 +960,14 @@
                 'deps/libffi/libffi.gyp:libffi',
               ],
             }],
+          ],
+        }],
+        [ 'node_use_yaml=="true"', {
+          'sources': [
+            '<@(node_yaml_sources)',
+          ],
+          'dependencies': [
+            'deps/igname/igname.gyp:igname',
           ],
         }],
         [ 'v8_use_perfetto==1', {

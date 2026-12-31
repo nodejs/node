@@ -10,7 +10,6 @@
 #include "crypto/crypto_util.h"
 #include "env.h"
 #include "memory_tracker.h"
-#include "node_internals.h"
 #include "v8.h"
 
 #include <string>
@@ -48,7 +47,6 @@ class ECDH final : public BaseObject {
   static void GetPrivateKey(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetPrivateKey(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetPublicKey(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void SetPublicKey(const v8::FunctionCallbackInfo<v8::Value>& args);
 
   void MaybeCacheValidKeyPair(uint64_t generation);
   bool IsKeyPairValid();
