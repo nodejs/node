@@ -1681,6 +1681,8 @@ added: v0.1.0
 
 Emitted each time there is a request. There may be multiple requests
 per connection (in the case of HTTP Keep-Alive connections).
+To refuse a connection and discard pending pipelined requests, see
+[`message.destroy()`][].
 
 ### Event: `'upgrade'`
 
@@ -2812,6 +2814,10 @@ changes:
 Calls `destroy()` on the socket that received the `IncomingMessage`. If `error`
 is provided, an `'error'` event is emitted on the socket and `error` is passed
 as an argument to any listeners on the event.
+
+To refuse a connection and discard any pipelined requests, call `req.destroy()`
+or `req.socket.destroy()` from the request handler rather than
+`req.socket.end()`, which only closes the writable side of the connection.
 
 ### `message.headers`
 
@@ -4467,6 +4473,7 @@ const agent2 = new http.Agent({ proxyEnv: process.env });
 [`http.get()`]: #httpgetoptions-callback
 [`http.globalAgent`]: #httpglobalagent
 [`http.request()`]: #httprequestoptions-callback
+[`message.destroy()`]: #messagedestroyerror
 [`message.headers`]: #messageheaders
 [`message.rawHeaders`]: #messagerawheaders
 [`message.socket`]: #messagesocket
