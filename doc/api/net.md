@@ -93,6 +93,7 @@ added:
 
 * `address` {string|net.SocketAddress} An IPv4 or IPv6 address.
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* Returns: {undefined}
 
 Adds a rule to block the given IP address.
 
@@ -107,6 +108,7 @@ added:
 * `addresses` {string\[]|net.SocketAddress\[]} An array of IPv4 or IPv6
   addresses.
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* Returns: {undefined}
 
 Adds multiple address rules to the block list in a single operation.
 This is more efficient than calling `blockList.addAddress()` repeatedly
@@ -123,6 +125,7 @@ added:
 
 * `cidr` {string} An IPv4 or IPv6 subnet in CIDR notation (e.g.
   `'10.0.0.0/8'` or `'2001:db8::/32'`).
+* Returns: {undefined}
 
 Adds a subnet rule using CIDR notation. The address family is automatically
 detected from the address (IPv6 if the address contains `':'`, IPv4
@@ -138,6 +141,7 @@ added:
 -->
 
 * `cidrs` {string\[]} An array of IPv4 or IPv6 subnets in CIDR notation.
+* Returns: {undefined}
 
 Adds multiple subnet rules using CIDR notation in a single call. The address
 family for each entry is automatically detected. This is equivalent to
@@ -155,6 +159,7 @@ added:
   range.
 * `end` {string|net.SocketAddress} The ending IPv4 or IPv6 address in the range.
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* Returns: {undefined}
 
 Adds a rule to block a range of IP addresses from `start` (inclusive) to
 `end` (inclusive).
@@ -172,6 +177,7 @@ added:
   must be a value between `0` and `32`. For IPv6, this must be between
   `0` and `128`.
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* Returns: {undefined}
 
 Adds a rule to block a range of IP addresses specified as a subnet mask.
 
@@ -213,6 +219,8 @@ added:
  - v24.21.0
 -->
 
+* Returns: {undefined}
+
 Clears all rules from the `BlockList`.
 
 ### `blockList.fromJSON(value)`
@@ -224,6 +232,9 @@ added:
  - v24.5.0
  - v22.19.0
 -->
+
+* `value` {string|string\[]} The rules as an array or a JSON string.
+* Returns: {undefined}
 
 ```js
 const blockList = new net.BlockList();
@@ -237,8 +248,6 @@ blockList.fromJSON(data);
 blockList.fromJSON(JSON.stringify(data));
 ```
 
-* `value` Blocklist.rules
-
 ### `BlockList.isBlockList(value)`
 
 <!-- YAML
@@ -248,7 +257,7 @@ added:
 -->
 
 * `value` {any} Any JS value
-* Returns {boolean} `true` if the `value` is a `net.BlockList`.
+* Returns: {boolean} `true` if the `value` is a `net.BlockList`.
 
 ### `BlockList.PRIVATE_RANGES`
 
@@ -298,6 +307,7 @@ added:
 
 * `address` {string|net.SocketAddress} An IPv4 or IPv6 address.
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* Returns: {undefined}
 
 Removes a rule that was previously added with `blockList.addAddress()`. The
 address must match exactly the value used when the rule was added. If the
@@ -313,6 +323,7 @@ added:
 
 * `cidr` {string} An IPv4 or IPv6 subnet in CIDR notation (e.g.
   `'10.0.0.0/8'` or `'2001:db8::/32'`).
+* Returns: {undefined}
 
 Removes a subnet rule using CIDR notation. The address family is automatically
 detected from the address. This is equivalent to calling
@@ -331,6 +342,7 @@ added:
   range.
 * `end` {string|net.SocketAddress} The ending IPv4 or IPv6 address in the range.
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* Returns: {undefined}
 
 Removes a rule that was previously added with `blockList.addRange()`. The `start`
 and `end` addresses must match exactly the values used when the rule was added.
@@ -349,6 +361,7 @@ added:
   must be a value between `0` and `32`. For IPv6, this must be between
   `0` and `128`.
 * `type` {string} Either `'ipv4'` or `'ipv6'`. **Default:** `'ipv4'`.
+* Returns: {undefined}
 
 Removes a rule that was previously added with `blockList.addSubnet()`. The
 network address and prefix must match exactly the values used when the rule was
@@ -389,7 +402,7 @@ added:
  - v22.19.0
 -->
 
-* Returns Blocklist.rules
+* Returns: {string\[]} The list of rules in the blocklist.
 
 ## Class: `net.SocketAddress`
 
@@ -466,8 +479,7 @@ added:
 
 * `input` {string} An input string containing an IP address and optional port,
   e.g. `123.1.2.3:1234` or `[1::1]:1234`.
-* Returns: {net.SocketAddress} Returns a `SocketAddress` if parsing was successful.
-  Otherwise returns `undefined`.
+* Returns: {net.SocketAddress|undefined} Returns `undefined` if parsing fails.
 
 ## Class: `net.Server`
 
@@ -488,7 +500,7 @@ accepting connections. See [Transferring TCP handles to other threads][].
 
 * `options` {Object} See
   [`net.createServer([options][, connectionListener])`][`net.createServer()`].
-* `connectionListener` {Function} Automatically set as a listener for the
+* `connectionListener` {(socket: net.Socket) => void} Automatically set as a listener for the
   [`'connection'`][] event.
 * Returns: {net.Server}
 
@@ -569,6 +581,9 @@ changes:
 -->
 
 * Returns: {Object|string|null}
+  * `address` {string} The bound IP address.
+  * `family` {string} The address family.
+  * `port` {number} The bound port.
 
 Returns the bound `address`, the address `family` name, and `port` of the server
 as reported by the operating system if listening on an IP socket
@@ -601,7 +616,7 @@ emitted or after calling `server.close()`.
 added: v0.1.90
 -->
 
-* `callback` {Function} Called when the server is closed.
+* `callback` {(err?: Error) => void} Called when the server is closed.
 * Returns: {net.Server}
 
 Stops the server from accepting new connections and keeps existing
@@ -623,6 +638,8 @@ changes:
    description: No longer experimental.
 -->
 
+* Returns: {Promise\<undefined>}
+
 Calls [`server.close()`][] and returns a promise that fulfills when the
 server has closed.
 
@@ -634,8 +651,7 @@ added: v27.0.0-alpha.0.0.0
 
 > Stability: 1 - Experimental
 
-* Returns: {AsyncIterator} An async iterator that yields each incoming
-  [`net.Socket`][].
+* Returns: {AsyncIterator\<net.Socket>} Yields each incoming socket.
 
 Returns an async iterator over the server's incoming connections, allowing them
 to be consumed with `for await...of` as an alternative to the [`'connection'`][]
@@ -674,13 +690,14 @@ consumer slower than the connection rate can buffer them without bound. Use
 added: v0.9.7
 -->
 
-* `callback` {Function}
+* `callback` {(err: Error|null, count: number|undefined) => void}
 * Returns: {net.Server}
 
 Asynchronously get the number of concurrent connections on the server. Works
 when sockets were sent to forks.
 
-Callback should take two arguments `err` and `count`.
+The callback receives `err` and `count`. If an error occurs while querying a
+worker, `count` is `undefined`.
 
 ### `server.listen()`
 
@@ -737,7 +754,7 @@ added: v0.5.10
 
 * `handle` {Object}
 * `backlog` {number} Common parameter of [`server.listen()`][] functions
-* `callback` {Function}
+* `callback` {() => void}
 * Returns: {net.Server}
 
 Start a server listening for connections on a given `handle` that has
@@ -798,7 +815,7 @@ changes:
     server.
   * `writableAll` {boolean} For IPC servers makes the pipe writable
     for all users. **Default:** `false`.
-* `callback` {Function}
+* `callback` {() => void}
   functions.
 * Returns: {net.Server}
 
@@ -859,7 +876,7 @@ added: v0.1.90
 * `path` {string} Path the server should listen to. See
   [Identifying paths for IPC connections][].
 * `backlog` {number} Common parameter of [`server.listen()`][] functions.
-* `callback` {Function}.
+* `callback` {() => void}.
 * Returns: {net.Server}
 
 Start an [IPC][] server listening for connections on the given `path`.
@@ -873,7 +890,7 @@ added: v0.1.90
 * `port` {number}
 * `host` {string}
 * `backlog` {number} Common parameter of [`server.listen()`][] functions.
-* `callback` {Function}.
+* `callback` {() => void}.
 * Returns: {net.Server}
 
 Start a TCP server listening for connections on the given `port` and `host`.
@@ -1258,10 +1275,16 @@ changes:
 -->
 
 * Returns: {Object}
+  * `address` {string|undefined} The IP address or bound pipe path.
+  * `family` {string|undefined} The address family, `'IPv4'` or `'IPv6'`.
+  * `port` {integer|undefined} The port number.
 
 Returns the bound `address`, the address `family` name and `port` of the
 socket as reported by the operating system:
 `{ port: 12346, family: 'IPv4', address: '127.0.0.1' }`
+
+For a socket that adopted a bound pipe, only `address` is set. If no local
+address is available, the method returns an empty object.
 
 ### `socket.autoSelectFamilyAttemptedAddresses`
 
@@ -1390,7 +1413,7 @@ changes:
 -->
 
 * `options` {Object}
-* `connectListener` {Function} Common parameter of [`socket.connect()`][]
+* `connectListener` {() => void} Common parameter of [`socket.connect()`][]
   methods. Will be added as a listener for the [`'connect'`][] event once.
 * Returns: {net.Socket} The socket itself.
 
@@ -1431,7 +1454,7 @@ For TCP connections, available `options` are:
 * `localAddress` {string} Local address the socket should connect from.
 * `localPort` {number} Local port the socket should connect from.
 * `lookup` {Function} Custom lookup function. **Default:** [`dns.lookup()`][].
-* `port` {number} Required. Port the socket should connect to.
+* `port` {number|string} Required. Port the socket should connect to.
 
 For [IPC][] connections, available `options` are:
 
@@ -1443,7 +1466,7 @@ For [IPC][] connections, available `options` are:
 
 * `path` {string} Path the client should connect to. See
   [Identifying paths for IPC connections][].
-* `connectListener` {Function} Common parameter of [`socket.connect()`][]
+* `connectListener` {() => void} Common parameter of [`socket.connect()`][]
   methods. Will be added as a listener for the [`'connect'`][] event once.
 * Returns: {net.Socket} The socket itself.
 
@@ -1459,9 +1482,9 @@ called with `{ path: path }` as `options`.
 added: v0.1.90
 -->
 
-* `port` {number} Port the client should connect to.
+* `port` {number|string} Port the client should connect to.
 * `host` {string} Host the client should connect to.
-* `connectListener` {Function} Common parameter of [`socket.connect()`][]
+* `connectListener` {() => void} Common parameter of [`socket.connect()`][]
   methods. Will be added as a listener for the [`'connect'`][] event once.
 * Returns: {net.Socket} The socket itself.
 
@@ -1514,6 +1537,8 @@ See [`writable.destroyed`][] for further details.
 added: v0.3.4
 -->
 
+* Returns: {undefined}
+
 Destroys the socket after all data is written. If the `'finish'` event was
 already emitted the socket is destroyed immediately. If the socket is still
 writable it implicitly calls `socket.end()`.
@@ -1526,7 +1551,7 @@ added: v0.1.90
 
 * `data` {string|Buffer|Uint8Array}
 * `encoding` {string} Only used when data is `string`. **Default:** `'utf8'`.
-* `callback` {Function} Optional callback for when the socket is finished.
+* `callback` {(err?: Error|null) => void} Optional callback for when the socket is finished.
 * Returns: {net.Socket} The socket itself.
 
 Half-closes the socket. i.e., it sends a FIN packet. It is possible the
@@ -1817,7 +1842,7 @@ changes:
 -->
 
 * `timeout` {number}
-* `callback` {Function}
+* `callback` {() => void}
 * Returns: {net.Socket} The socket itself.
 
 Sets the socket to timeout after `timeout` milliseconds of inactivity on
@@ -1913,8 +1938,8 @@ added: v0.1.90
 -->
 
 * `data` {string|Buffer|Uint8Array}
-* `encoding` {string} Only used when data is `string`. **Default:** `utf8`.
-* `callback` {Function}
+* `encoding` {string|null} Only used when data is `string`. **Default:** `utf8`.
+* `callback` {(err?: Error|null) => void}
 * Returns: {boolean}
 
 Sends data on the socket. The second parameter specifies the encoding in the
@@ -2045,6 +2070,9 @@ changes:
 * Returns: {Object|string} For a TCP bind, an object with `address`, `family`,
   and `port` properties, as [`server.address()`][] returns. For a pipe bind, the
   bound path string, as [`server.address()`][] returns for a pipe server.
+  * `address` {string} The IP address.
+  * `family` {string} The address family, `'IPv4'` or `'IPv6'`.
+  * `port` {integer} The port number.
 
 Returns the bound local address. When bound with `port: 0`, `port` is the
 OS-assigned ephemeral port.
@@ -2089,6 +2117,8 @@ added:
  - v24.19.0
 -->
 
+* Returns: {undefined}
+
 Releases the bound socket. Only needed when the handle is never adopted.
 
 ### `boundSocket[Symbol.dispose]()`
@@ -2098,6 +2128,8 @@ added:
  - v26.4.0
  - v24.19.0
 -->
+
+* Returns: {undefined}
 
 Closes the handle if it has not been adopted or closed; otherwise a no-op.
 
@@ -2121,7 +2153,7 @@ added: v0.7.0
 -->
 
 * `options` {Object}
-* `connectListener` {Function}
+* `connectListener` {() => void}
 * Returns: {net.Socket}
 
 Alias to
@@ -2134,7 +2166,7 @@ added: v0.1.90
 -->
 
 * `path` {string}
-* `connectListener` {Function}
+* `connectListener` {() => void}
 * Returns: {net.Socket}
 
 Alias to
@@ -2146,9 +2178,9 @@ Alias to
 added: v0.1.90
 -->
 
-* `port` {number}
+* `port` {number|string}
 * `host` {string}
-* `connectListener` {Function}
+* `connectListener` {() => void}
 * Returns: {net.Socket}
 
 Alias to
@@ -2184,7 +2216,7 @@ added: v0.1.90
   [`new net.Socket([options])`][`new net.Socket(options)`] call and the
   [`socket.connect(options[, connectListener])`][`socket.connect(options)`]
   method.
-* `connectListener` {Function} Common parameter of the
+* `connectListener` {() => void} Common parameter of the
   [`net.createConnection()`][] functions. If supplied, will be added as
   a listener for the [`'connect'`][] event on the returned socket once.
 * Returns: {net.Socket} The newly created socket used to start the connection.
@@ -2288,7 +2320,7 @@ added: v0.1.90
 * `path` {string} Path the socket should connect to. Will be passed to
   [`socket.connect(path[, connectListener])`][`socket.connect(path)`].
   See [Identifying paths for IPC connections][].
-* `connectListener` {Function} Common parameter of the
+* `connectListener` {() => void} Common parameter of the
   [`net.createConnection()`][] functions, an "once" listener for the
   `'connect'` event on the initiating socket. Will be passed to
   [`socket.connect(path[, connectListener])`][`socket.connect(path)`].
@@ -2307,12 +2339,12 @@ then returns the `net.Socket` that starts the connection.
 added: v0.1.90
 -->
 
-* `port` {number} Port the socket should connect to. Will be passed to
+* `port` {number|string} Port the socket should connect to. Passed to
   [`socket.connect(port[, host][, connectListener])`][`socket.connect(port)`].
 * `host` {string} Host the socket should connect to. Will be passed to
   [`socket.connect(port[, host][, connectListener])`][`socket.connect(port)`].
   **Default:** `'localhost'`.
-* `connectListener` {Function} Common parameter of the
+* `connectListener` {() => void} Common parameter of the
   [`net.createConnection()`][] functions, an "once" listener for the
   `'connect'` event on the initiating socket. Will be passed to
   [`socket.connect(port[, host][, connectListener])`][`socket.connect(port)`].
@@ -2370,6 +2402,7 @@ changes:
 
 * `connectionListener` {Function} Automatically set as a listener for the
   [`'connection'`][] event.
+  * `socket` {net.Socket} The new connection.
 
 * Returns: {net.Server}
 
@@ -2476,6 +2509,7 @@ Sets the default value of the `autoSelectFamily` option of [`socket.connect(opti
 * `value` {boolean} The new default value.
   The initial default value is `true`, unless the command line option
   `--no-network-family-autoselection` is provided.
+* Returns: {undefined}
 
 ## `net.getDefaultAutoSelectFamilyAttemptTimeout()`
 
@@ -2504,6 +2538,7 @@ Sets the default value of the `autoSelectFamilyAttemptTimeout` option of [`socke
 * `value` {number} The new default value, which must be a positive number. If the number is less than `10`,
   the value `10` is used instead. The initial default value is `250` or the value specified via the command line
   option `--network-family-autoselection-attempt-timeout`.
+* Returns: {undefined}
 
 ## `net.isIP(input)`
 
@@ -2589,7 +2624,10 @@ added: v27.0.0-alpha.0.0.0
 * `options` {Object} Accepts the same arguments as [`net.connect()`][]. May
   include a `signal` {AbortSignal} that can be used to abort an in-progress
   connection attempt.
-* Returns: {Promise} Fulfills with a connected [`net.Socket`][].
+* `path` {string} Path to the IPC endpoint.
+* `port` {number} Port of the TCP server.
+* `host` {string} Host of the TCP server.
+* Returns: {Promise\<net.Socket>} Fulfills once connected.
 
 A promise-based alternative to [`net.connect()`][]. The returned promise is
 fulfilled with the socket once its [`'connect'`][] event fires, and is rejected
@@ -2623,7 +2661,7 @@ added: v27.0.0-alpha.0.0.0
     server. Aborting before the server is listening rejects the returned
     promise with an `AbortError`; aborting at any later point closes the
     server, matching the `signal` option of [`server.listen()`][].
-* Returns: {Promise} Fulfills with a listening [`net.Server`][].
+* Returns: {Promise\<net.Server>} Fulfills once listening.
 
 Creates a [`net.Server`][] and begins listening. The returned promise is
 fulfilled with the server once its [`'listening'`][] event fires, and is

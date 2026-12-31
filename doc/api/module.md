@@ -91,6 +91,7 @@ added: REPLACEME
     either `'import'` or `'require'`.
   * `importAttributes` {Object} Optional import attributes. Only meaningful when
     `resolver` is `'import'`.
+* Returns: {undefined}
 
 Clears the module resolution and module caches for a module. This enables
 reload patterns similar to deleting from `require.cache` in CommonJS, and is
@@ -396,11 +397,11 @@ changes:
 * `options` {Object}
   * `load` {Function|undefined} See [load hook][]. **Default:** `undefined`.
   * `resolve` {Function|undefined} See [resolve hook][]. **Default:** `undefined`.
-* Returns: {Object} An object with the following property:
-  * `deregister()` {Function} Remove the registered hooks so that they are no
+* Returns: {Object}
+  * `deregister` {() => void} Remove the registered hooks so that they are no
     longer called. Hooks are otherwise retained for the lifetime of the running
     process.
-  * `[Symbol.dispose]` {Function} The same as `deregister`.
+  * `[Symbol.dispose]` {() => void} The same as `deregister`.
 
 Register [hooks][] that customize Node.js module resolution and loading behavior.
 See [Customization hooks][]. The returned object can be used to
@@ -479,6 +480,8 @@ console.log(strippedCode);
 <!-- YAML
 added: v12.12.0
 -->
+
+* Returns: {undefined}
 
 The `module.syncBuiltinESMExports()` method updates all the live bindings for
 builtin [ES Modules][] to match the properties of the [CommonJS][] exports. It
@@ -641,6 +644,8 @@ changes:
     description: This feature is no longer experimental.
 -->
 
+* Type: {Object}
+
 The following constants are returned as the `status` field in the object returned by
 [`module.enableCompileCache()`][] to indicate the result of the attempt to enable the
 [module compile cache][].
@@ -768,6 +773,8 @@ changes:
     pr-url: https://github.com/nodejs/node/pull/60971
     description: This feature is no longer experimental.
 -->
+
+* Returns: {undefined}
 
 Flush the [module compile cache][] accumulated from modules already loaded
 in the current Node.js instance to disk. This returns after all the flushing
@@ -1473,6 +1480,7 @@ added:
     `node_modules`. **Default:** `false`.
   * `generatedCode` {boolean} If enabling the support for generated code from
     `eval` or `new Function`. **Default:** `false`.
+* Returns: {undefined}
 
 This function enables or disables the [Source Map v3][Source Map] support for
 stack traces.
@@ -1530,7 +1538,7 @@ changes:
     description: The object is frozen.
 -->
 
-* Returns: {Object}
+* Type: {Object}
 
 Getter for the payload used to construct the [`SourceMap`][] instance.
 
@@ -1544,24 +1552,21 @@ reference is returned on every access. Do not mutate the returned object.
 * `columnOffset` {number} The zero-indexed column number offset
   in the generated source
 * Returns: {Object}
+  * `generatedLine` {number|undefined} The line offset of the start of the
+    range in the generated source
+  * `generatedColumn` {number|undefined} The column offset of start of the
+    range in the generated source
+  * `originalSource` {string|undefined} The file name of the original source,
+    as reported in the SourceMap
+  * `originalLine` {number|undefined} The line offset of the start of the
+    range in the original source
+  * `originalColumn` {number|undefined} The column offset of start of the
+    range in the original source
+  * `name` {string|undefined}
 
 Given a line offset and column offset in the generated source
 file, returns an object representing the SourceMap range in the
 original file if found, or an empty object if not.
-
-The object returned contains the following keys:
-
-* `generatedLine` {number} The line offset of the start of the
-  range in the generated source
-* `generatedColumn` {number} The column offset of start of the
-  range in the generated source
-* `originalSource` {string} The file name of the original source,
-  as reported in the SourceMap
-* `originalLine` {number} The line offset of the start of the
-  range in the original source
-* `originalColumn` {number} The column offset of start of the
-  range in the original source
-* `name` {string}
 
 The returned value represents the raw range as it appears in the
 SourceMap, based on zero-indexed offsets, _not_ 1-indexed line and
@@ -1586,23 +1591,21 @@ added:
 * `columnNumber` {number} The 1-indexed column number
   of the call site in the generated source
 * Returns: {Object}
+  * `name` {string|undefined} The name of the range in the
+    source map, if one was provided
+  * `fileName` {string|undefined} The file name of the original source, as
+    reported in the SourceMap
+  * `lineNumber` {number|undefined} The 1-indexed lineNumber of the
+    corresponding call site in the original source
+  * `columnNumber` {number|undefined} The 1-indexed columnNumber of the
+    corresponding call site in the original source
 
 Given a 1-indexed `lineNumber` and `columnNumber` from a call site in
 the generated source, find the corresponding call site location
 in the original source.
 
 If the `lineNumber` and `columnNumber` provided are not found in any
-source map, then an empty object is returned. Otherwise, the
-returned object contains the following keys:
-
-* `name` {string|undefined} The name of the range in the
-  source map, if one was provided
-* `fileName` {string} The file name of the original source, as
-  reported in the SourceMap
-* `lineNumber` {number} The 1-indexed lineNumber of the
-  corresponding call site in the original source
-* `columnNumber` {number} The 1-indexed columnNumber of the
-  corresponding call site in the original source
+source map, then an empty object is returned.
 
 [CommonJS]: modules.md
 [Conditional exports]: packages.md#conditional-exports

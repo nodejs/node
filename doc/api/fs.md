@@ -200,7 +200,7 @@ changes:
 * `options` {Object|string}
   * `encoding` {string|null} **Default:** `'utf8'`
   * `signal` {AbortSignal|undefined} allows aborting an in-progress writeFile. **Default:** `undefined`
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Alias of [`filehandle.writeFile()`][].
 
@@ -215,7 +215,7 @@ added: v10.0.0
 -->
 
 * `mode` {integer} the file mode bit mask.
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Modifies the permissions on the file. See chmod(2).
 
@@ -227,7 +227,7 @@ added: v10.0.0
 
 * `uid` {integer} The file's new owner's user id.
 * `gid` {integer} The file's new group's group id.
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Changes the ownership of the file. A wrapper for chown(2).
 
@@ -237,7 +237,7 @@ Changes the ownership of the file. A wrapper for chown(2).
 added: v10.0.0
 -->
 
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Closes the file handle after waiting for any pending operation on the handle to
 complete.
@@ -366,7 +366,7 @@ destroyed.  Set the `emitClose` option to `false` to change this behavior.
 added: v10.0.0
 -->
 
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Forces all currently queued I/O operations associated with the file to the
 operating system's synchronized I/O completion state. Refer to the POSIX
@@ -406,7 +406,7 @@ added:
     reached, whichever comes first. **Default:** read until EOF.
   * `chunkSize` {number} Size in bytes of the buffer allocated for each
     read operation. **Default:** `131072` (128 KB).
-* Returns: {AsyncIterable} whose chunks fulfill with {Uint8Array\[]}
+* Returns: {AsyncIterable\<Uint8Array\[]>}
 
 Return the file contents as an async iterable using the
 [`node:stream/iter`][] pull model. Reads are performed in `chunkSize`-byte
@@ -483,7 +483,7 @@ added:
     iterator. **Default:** read until EOF.
   * `chunkSize` {number} Size in bytes of the buffer allocated for each
     read operation. **Default:** `131072` (128 KB).
-* Returns: {Iterable} whose chunks return {Uint8Array\[]}
+* Returns: {Iterable\<Uint8Array\[]>}
 
 Synchronous counterpart of [`filehandle.pull()`][]. Returns a sync iterable
 that reads the file using synchronous I/O on the main thread. Reads are
@@ -556,7 +556,7 @@ changes:
   position, and the position will be updated. If `position` is a non-negative
   integer, the current file position will remain unchanged.
   **Default:** `null`
-* Returns: {Promise} Fulfills upon success with an object with two properties:
+* Returns: {Promise\<Object>}
   * `bytesRead` {integer} The number of bytes read
   * `buffer` {Buffer|TypedArray|DataView} A reference to the passed in `buffer`
     argument.
@@ -590,7 +590,7 @@ changes:
     position, and the position will be updated. If `position` is a non-negative
     integer, the current file position will remain unchanged.
     **Default:**: `null`
-* Returns: {Promise} Fulfills upon success with an object with two properties:
+* Returns: {Promise\<Object>}
   * `bytesRead` {integer} The number of bytes read
   * `buffer` {Buffer|TypedArray|DataView} A reference to the passed in `buffer`
     argument.
@@ -624,7 +624,7 @@ changes:
     position, and the position will be updated. If `position` is a non-negative
     integer, the current file position will remain unchanged.
     **Default:**: `null`
-* Returns: {Promise} Fulfills upon success with an object with two properties:
+* Returns: {Promise\<Object>}
   * `bytesRead` {integer} The number of bytes read
   * `buffer` {Buffer|TypedArray|DataView} A reference to the passed in `buffer`
     argument.
@@ -700,7 +700,7 @@ While the `ReadableStream` will read the file to completion, it will not
 close the `FileHandle` automatically. User code must still call the
 `fileHandle.close()` method unless the `autoClose` option is set to `true`.
 
-#### `filehandle.readFile(options)`
+#### `filehandle.readFile([options])`
 
 <!-- YAML
 added: v10.0.0
@@ -717,9 +717,8 @@ changes:
   * `signal` {AbortSignal} allows aborting an in-progress readFile
   * `buffer` {Buffer|TypedArray|DataView|Function} A buffer to read into, or a
     function called with the file size that returns the buffer.
-* Returns: {Promise} Fulfills upon a successful read with the contents of the
-  file. If no encoding is specified (using `options.encoding`), the data is
-  returned as a {Buffer} object. Otherwise, the data will be a string.
+* Returns: {Promise\<string|Buffer>} Fulfills with the file contents as a
+  `Buffer` unless `options.encoding` specifies a string encoding.
 
 Asynchronously reads the entire contents of a file.
 
@@ -823,7 +822,7 @@ added:
 * `position` {integer|null} The offset from the beginning of the file where
   the data should be read from. If `position` is not a `number`, the data will
   be read from the current position. **Default:** `null`
-* Returns: {Promise} Fulfills upon success an object containing two properties:
+* Returns: {Promise\<Object>}
   * `bytesRead` {integer} the number of bytes read
   * `buffers` {Buffer\[]|TypedArray\[]|DataView\[]} property containing
     a reference to the `buffers` input.
@@ -848,7 +847,7 @@ changes:
 * `options` {Object}
   * `bigint` {boolean} Whether the numeric values in the returned {fs.Stats} object should be `bigint`. **Default:** `false`.
   * `signal` {AbortSignal} An AbortSignal to cancel the operation. **Default:** `undefined`.
-* Returns: {Promise} Fulfills with an {fs.Stats} for the file.
+* Returns: {Promise\<fs.Stats>}
 
 #### `filehandle.sync()`
 
@@ -856,20 +855,20 @@ changes:
 added: v10.0.0
 -->
 
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Request that all data for the open file descriptor is flushed to the storage
 device. The specific implementation is operating system and device specific.
 Refer to the POSIX fsync(2) documentation for more detail.
 
-#### `filehandle.truncate(len)`
+#### `filehandle.truncate([len])`
 
 <!-- YAML
 added: v10.0.0
 -->
 
 * `len` {integer} **Default:** `0`
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Truncates the file.
 
@@ -913,7 +912,7 @@ changes:
 
 * `atime` {number|string|Date|symbol}
 * `mtime` {number|string|Date|symbol}
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Change the file system timestamps of the object referenced by the {FileHandle}
 then fulfills the promise with no arguments upon success.
@@ -938,15 +937,11 @@ changes:
   data from `buffer` should be written. If `position` is not a `number`,
   the data will be written at the current position. See the POSIX pwrite(2)
   documentation for more detail. **Default:** `null`
-* Returns: {Promise}
+* Returns: {Promise\<Object>}
+  * `bytesWritten` {integer} The number of bytes written.
+  * `buffer` {Buffer|TypedArray|DataView} A reference to the input `buffer`.
 
 Write `buffer` to the file.
-
-The promise is fulfilled with an object containing two properties:
-
-* `bytesWritten` {integer} the number of bytes written
-* `buffer` {Buffer|TypedArray|DataView} a reference to the
-  `buffer` written.
 
 It is unsafe to use `filehandle.write()` multiple times on the same file
 without waiting for the promise to be fulfilled (or rejected). For this
@@ -969,7 +964,9 @@ added:
   * `offset` {integer} **Default:** `0`
   * `length` {integer} **Default:** `buffer.byteLength - offset`
   * `position` {integer|null} **Default:** `null`
-* Returns: {Promise}
+* Returns: {Promise\<Object>}
+  * `bytesWritten` {integer} The number of bytes written.
+  * `buffer` {Buffer|TypedArray|DataView} A reference to the input `buffer`.
 
 Write `buffer` to the file.
 
@@ -994,15 +991,12 @@ changes:
   data will be written at the current position. See the POSIX pwrite(2)
   documentation for more detail. **Default:** `null`
 * `encoding` {string} The expected string encoding. **Default:** `'utf8'`
-* Returns: {Promise}
+* Returns: {Promise\<Object>}
+  * `bytesWritten` {integer} The number of bytes written.
+  * `buffer` {string} A reference to the input `string`.
 
 Write `string` to the file. If `string` is not a string, the promise is
 rejected with an error.
-
-The promise is fulfilled with an object containing two properties:
-
-* `bytesWritten` {integer} the number of bytes written
-* `buffer` {string} a reference to the `string` written.
 
 It is unsafe to use `filehandle.write()` multiple times on the same file
 without waiting for the promise to be fulfilled (or rejected). For this
@@ -1012,7 +1006,7 @@ On Linux, positional writes do not work when the file is opened in append mode.
 The kernel ignores the position argument and always appends the data to
 the end of the file.
 
-#### `filehandle.writeFile(data, options)`
+#### `filehandle.writeFile(data[, options])`
 
 <!-- YAML
 added: v10.0.0
@@ -1033,7 +1027,7 @@ changes:
   * `encoding` {string|null} The expected character encoding when `data` is a
     string. **Default:** `'utf8'`
   * `signal` {AbortSignal|undefined} allows aborting an in-progress writeFile. **Default:** `undefined`
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Asynchronously writes data to a file, replacing the file if it already exists.
 `data` can be a string, a buffer, an {AsyncIterable}, or an {Iterable} object.
@@ -1061,15 +1055,11 @@ added: v12.9.0
 * `position` {integer|null} The offset from the beginning of the file where the
   data from `buffers` should be written. If `position` is not a `number`,
   the data will be written at the current position. **Default:** `null`
-* Returns: {Promise}
+* Returns: {Promise\<Object>}
+  * `bytesWritten` {integer} The number of bytes written.
+  * `buffers` {Buffer\[]|TypedArray\[]|DataView\[]} A reference to the input `buffers`.
 
 Write an array of {ArrayBufferView}s to the file.
-
-The promise is fulfilled with an object containing a two properties:
-
-* `bytesWritten` {integer} the number of bytes written
-* `buffers` {Buffer\[]|TypedArray\[]|DataView\[]} a reference to the `buffers`
-  input.
 
 It is unsafe to call `writev()` multiple times on the same file without waiting
 for the promise to be fulfilled (or rejected).
@@ -1102,52 +1092,63 @@ added:
     Set this to match the reader's `chunkSize` for optimal `pipeTo()`
     performance. **Default:** `131072` (128 KB).
 * Returns: {Object}
-  * `write(chunk[, options])` {Function} Returns {Promise}.
-    Accepts any `ArrayBuffer`, `SharedArrayBuffer`, `TypedArray`, `DataView`,
-    or `Buffer`, or a string (UTF-8 encoded).
+  * `write` {Function} Accepts any `ArrayBuffer`,
+    `SharedArrayBuffer`, `TypedArray`, `DataView`, or `Buffer`, or a string
+    (UTF-8 encoded).
     * `chunk` {Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer|string}
-    * `options` {Object}
-      * `signal` {AbortSignal} If the signal is already aborted, the write
+    * `options` {Object} Optional.
+      * `signal` {AbortSignal} Optional. If already aborted, the write
         rejects with `AbortError` without performing I/O.
-  * `writev(chunks[, options])` {Function} Returns {Promise}. Uses
-    scatter/gather I/O via a single `writev()` syscall. Accepts mixed
-    arrays of the same chunk types as `write()`.
-    * `chunks` {Buffer\[]|TypedArray\[]|DataView\[]|ArrayBuffer\[]|SharedArrayBuffer\[]|string\[]}
-    * `options` {Object}
-      * `signal` {AbortSignal} If the signal is already aborted, the write
+    * Returns: {Promise\<undefined>}
+  * `writev` {Function} Uses scatter/gather I/O via a single
+    `writev()` syscall. Accepts mixed arrays of the same chunk types as
+    `write()`.
+    * `chunks` {Array\<Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer|string>}
+    * `options` {Object} Optional.
+      * `signal` {AbortSignal} Optional. If already aborted, the write
         rejects with `AbortError` without performing I/O.
-  * `writeSync(chunk)` {Function} Returns {boolean}. Attempts a synchronous
-    write. Returns `true` if the write succeeded, `false` if the caller
-    should fall back to async `write()`. Returns `false` when: the writer
-    is closed/errored, an async operation is in flight, the chunk exceeds
-    `chunkSize`, or the write would exceed `limit`.
+    * Returns: {Promise\<undefined>}
+  * `writeSync` {Function} Attempts a synchronous write. Returns `true`
+    if the write succeeded, `false` if the caller should fall back to async
+    `write()`. Returns `false` when: the writer is closed/errored, an async
+    operation is in flight, the chunk exceeds `chunkSize`, or the write would
+    exceed `limit`.
     * `chunk` {Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer|string}
-  * `writevSync(chunks)` {Function} Returns {boolean}. Synchronous batch
-    write. Same fallback semantics as `writeSync()`.
-    * `chunks` {Buffer\[]|TypedArray\[]|DataView\[]|ArrayBuffer\[]|SharedArrayBuffer\[]|string\[]}
-  * `end([options])` {Function} Returns {Promise}, fulfills with the total
-    number of bytes written. Idempotent: returns `totalBytesWritten` if already
-    closed, returns the pending promise if already closing. Rejects if the writer
-    is in an errored state.
-    * `options` {Object}
-      * `signal` {AbortSignal} If the signal is already aborted, `end()`
+    * Returns: {boolean}
+  * `writevSync` {Function} Synchronous batch write. Same fallback
+    semantics as `writeSync()`.
+    * `chunks` {Array\<Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer|string>}
+    * Returns: {boolean}
+  * `end` {Function} Fulfills with the total number of bytes written.
+    Idempotent: returns `totalBytesWritten` if already closed, returns the
+    pending promise if already closing. Rejects if the writer is in an errored
+    state.
+    * `options` {Object} Optional.
+      * `signal` {AbortSignal} Optional. If already aborted, `end()`
         rejects with `AbortError` and the writer remains open.
-  * `endSync()` {Function} Returns {number|number} total bytes written on
-    success, `-1` if the writer is errored or an async operation is in
-    flight. Idempotent when already closed.
-  * `fail(reason)` {Function} Puts the writer into a terminal error state.
-    Synchronous. If the writer is already closed or errored, this is a
-    no-op. If `autoClose` is true, closes the file handle synchronously.
-    Pending and later writes, and `end()`, reject with `reason`. If `reason`
-    is omitted or `undefined`, it is an `AbortError` {DOMException}.
+    * Returns: {Promise\<integer>}
+  * `endSync` {Function} Returns the total bytes written on success, `-1` if
+    the writer is errored or an async operation is in flight. Idempotent when
+    already closed.
+    * Returns: {integer}
+  * `fail` {Function} Puts the writer into a terminal error state.
+    Synchronous. If the writer is already closed or errored, this is a no-op. If
+    `autoClose` is true, closes the file handle synchronously. Pending and later
+    writes, and `end()`, reject with `reason`. If `reason` is omitted or
+    `undefined`, it is an `AbortError` {DOMException}.
+    * `reason` {any} Optional.
+    * Returns: {undefined}
+  * `[Symbol.asyncDispose]` {() => Promise\<integer|undefined>}
+  * `[Symbol.dispose]` {() => void}
 
 Return a [`node:stream/iter`][] writer backed by this file handle.
 
 The writer supports both `Symbol.asyncDispose` and `Symbol.dispose`:
 
 * `await using w = fh.writer()` — if the writer is still open (no `end()`
-  called), `asyncDispose` calls `fail()`. If `end()` is pending, it waits
-  for it to complete.
+  called), `asyncDispose` calls `fail()`. If `end()` is pending, the promise
+  fulfills with the total number of bytes written when `end()` succeeds.
+  Otherwise, it fulfills with `undefined`.
 * `using w = fh.writer()` — calls `fail()` unconditionally.
 
 Async writes (`write()` and `writev()`) that are started without awaiting the
@@ -1215,7 +1216,7 @@ changes:
    description: No longer experimental.
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Calls `filehandle.close()` and returns a promise that fulfills when the
 filehandle is closed.
@@ -1232,7 +1233,7 @@ added: v10.0.0
 
 * `path` {string|Buffer|URL}
 * `mode` {integer} **Default:** `fs.constants.F_OK`
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Tests a user's permissions for the file or directory specified by `path`.
 The `mode` argument is an optional integer that specifies the accessibility
@@ -1289,7 +1290,7 @@ changes:
   * `flag` {string} See [support of file system `flags`][]. **Default:** `'a'`.
   * `flush` {boolean} If `true`, the underlying file descriptor is flushed
     prior to closing it. **Default:** `false`.
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Asynchronously append data to a file, creating the file if it does not yet
 `data` can be a string, a buffer, an {AsyncIterable}, or an {Iterable} object.
@@ -1310,7 +1311,7 @@ added: v10.0.0
 
 * `path` {string|Buffer|URL}
 * `mode` {string|integer}
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Changes the permissions of a file.
 
@@ -1323,7 +1324,7 @@ added: v10.0.0
 * `path` {string|Buffer|URL}
 * `uid` {integer}
 * `gid` {integer}
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Changes the ownership of a file.
 
@@ -1353,7 +1354,7 @@ changes:
   * `fs.constants.COPYFILE_FICLONE_FORCE`: The copy operation will attempt to
     create a copy-on-write reflink. If the platform does not support
     copy-on-write, then the operation will fail.
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Asynchronously copies `src` to `dest`. By default, `dest` is overwritten if it
 already exists.
@@ -1419,8 +1420,7 @@ changes:
     that resolves to `true` or `false` **Default:** `undefined`.
     * `src` {string} source path to copy.
     * `dest` {string} destination path to copy to.
-    * Returns: {boolean|Promise} A value that is coercible to `boolean` or
-      a `Promise` that fulfils with such value.
+    * Returns: {boolean|Promise\<boolean>} The result is coerced to a boolean.
   * `force` {boolean} overwrite existing file or directory. The copy
     operation will ignore errors if you set this to false and the destination
     exists. Use the `errorOnExist` option to change this behavior.
@@ -1432,7 +1432,7 @@ changes:
   * `recursive` {boolean} copy directories recursively **Default:** `false`
   * `verbatimSymlinks` {boolean} When `true`, path resolution for symlinks will
     be skipped. **Default:** `false`
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Asynchronously copies the entire directory structure from `src` to `dest`,
 including subdirectories and files.
@@ -1488,8 +1488,8 @@ changes:
     The `cwd` directory has a depth of `0`. **Default:** `Infinity`.
   * `withFileTypes` {boolean} `true` if the glob should return paths as Dirents,
     `false` otherwise. **Default:** `false`.
-* Returns: {AsyncIterator} An AsyncIterator that yields the paths of files
-  that match the pattern.
+* Returns: {AsyncIterator\<string|fs.Dirent>} Yields each path that matches the
+  pattern.
 
 See [Glob patterns][] for the syntax `pattern` accepts.
 
@@ -1523,7 +1523,7 @@ deprecated: v10.0.0
 
 * `path` {string|Buffer|URL}
 * `mode` {integer}
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Changes the permissions on a symbolic link.
 
@@ -1542,7 +1542,7 @@ changes:
 * `path` {string|Buffer|URL}
 * `uid` {integer}
 * `gid` {integer}
-* Returns: {Promise}  Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Changes the ownership on a symbolic link.
 
@@ -1567,7 +1567,7 @@ changes:
 * `path` {string|Buffer|URL}
 * `atime` {number|string|Date|symbol}
 * `mtime` {number|string|Date|symbol}
-* Returns: {Promise}  Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Changes the access and modification times of a file in the same way as
 [`fsPromises.utimes()`][], with the difference that if the path refers to a
@@ -1582,7 +1582,7 @@ added: v10.0.0
 
 * `existingPath` {string|Buffer|URL}
 * `newPath` {string|Buffer|URL}
-* Returns: {Promise}  Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Creates a new link from the `existingPath` to the `newPath`. See the POSIX
 link(2) documentation for more detail.
@@ -1608,8 +1608,7 @@ changes:
     {fs.Stats} object should be `bigint`. **Default:** `false`.
   * `signal` {AbortSignal} An AbortSignal to cancel the operation.
     **Default:** `undefined`.
-* Returns: {Promise}  Fulfills with the {fs.Stats} object for the given
-  symbolic link `path`.
+* Returns: {Promise\<fs.Stats>}
 
 Equivalent to [`fsPromises.stat()`][] unless `path` refers to a symbolic link,
 in which case the link itself is stat-ed, not the file that it refers to.
@@ -1622,16 +1621,17 @@ added: v10.0.0
 -->
 
 * `path` {string|Buffer|URL}
-* `options` {Object|integer}
+* `options` {Object|integer|string}
   * `recursive` {boolean} **Default:** `false`
   * `mode` {string|integer} Not supported on Windows. See [File modes][]
     for more details. **Default:** `0o777`.
-* Returns: {Promise} Upon success, fulfills with `undefined` if `recursive`
-  is `false`, or the first directory path created if `recursive` is `true`.
+* Returns: {Promise\<string|undefined>} Fulfills with the first directory path
+  created in recursive mode, or `undefined` if `recursive` is `false` or no
+  directory was created.
 
 Asynchronously creates a directory.
 
-The optional `options` argument can be an integer specifying `mode` (permission
+The optional `options` argument can be an integer or octal string specifying `mode` (permission
 and sticky bits), or an object with a `mode` property and a `recursive`
 property indicating whether parent directories should be created. Calling
 `fsPromises.mkdir()` when `path` is a directory that exists results in a
@@ -1688,10 +1688,9 @@ changes:
 * `prefix` {string|Buffer|URL}
 * `options` {string|Object}
   * `encoding` {string} **Default:** `'utf8'` (or `'buffer'` if `prefix` is a `Buffer`)
-* Returns: {Promise} Fulfills with the created directory path.
-  If `encoding` is `'buffer'`, then the resulting directory
-  path is returned as a {Buffer}. Otherwise, the path is returned as a
-  {string} using the specified encoding.
+* Returns: {Promise\<string|Buffer>} Fulfills with the created directory path as
+  a `Buffer` when `encoding` is `'buffer'`, or as a string in the specified
+  encoding otherwise.
 
 Creates a unique temporary directory. A unique directory name is generated by
 appending six random characters to the end of the provided `prefix`. Due to
@@ -1733,10 +1732,10 @@ changes:
 * `prefix` {string|Buffer|URL}
 * `options` {string|Object}
   * `encoding` {string} **Default:** `'utf8'` (or `'buffer'` if `prefix` is a `Buffer`)
-* Returns: {Promise} Fulfills with a Promise for an async-disposable Object:
+* Returns: {Promise\<Object>} Fulfills with an async-disposable object.
   * `path` {string|Buffer} The path of the created directory.
-  * `remove` {AsyncFunction} A function which removes the created directory.
-  * `[Symbol.asyncDispose]` {AsyncFunction} The same as `remove`.
+  * `remove` {() => Promise\<undefined>} A function which removes the created directory.
+  * `[Symbol.asyncDispose]` {() => Promise\<undefined>} The same as `remove`.
 
 The resulting Promise holds an async-disposable object whose `path` property
 holds the created directory path. If `encoding` is `'buffer'`, the `path` will
@@ -1770,7 +1769,7 @@ added:
 * `prefix` {string|Buffer|URL}
 * `options` {string|Object}
   * `encoding` {string} **Default:** `'utf8'` (or `'buffer'` if `prefix` is a `Buffer`)
-* Returns: {Promise} Fulfills with an {Object}:
+* Returns: {Promise\<Object>}
   * `path` {string|Buffer} The path of the created file.
   * `handle` {FileHandle} The created file, opened for reading and writing.
 
@@ -1811,7 +1810,7 @@ to `prefix`. To create a file _within_ a directory, `prefix` must end with a
 trailing platform-specific path separator (`require('node:path').sep`) or
 include the beginning of the file name.
 
-### `fsPromises.open(path, flags[, mode])`
+### `fsPromises.open(path[, flags[, mode]])`
 
 <!-- YAML
 added: v10.0.0
@@ -1827,7 +1826,7 @@ changes:
 * `mode` {string|integer} Sets the file mode (permission and sticky bits)
   if the file is created. See [File modes][] for more details.
   **Default:** `0o666` (readable and writable)
-* Returns: {Promise} Fulfills with a {FileHandle} object.
+* Returns: {Promise\<FileHandle>}
 
 Opens a {FileHandle}.
 
@@ -1863,7 +1862,7 @@ changes:
     performance but higher memory usage. **Default:** `32`
   * `recursive` {boolean} Resolved `Dir` will be an {AsyncIterable}
     containing all sub files and directories. **Default:** `false`
-* Returns: {Promise}  Fulfills with an {fs.Dir}.
+* Returns: {Promise\<fs.Dir>}
 
 Asynchronously open a directory for iterative scanning. See the POSIX
 opendir(3) documentation for more detail.
@@ -1913,8 +1912,8 @@ changes:
   * `recursive` {boolean} If `true`, reads the contents of a directory
     recursively. In recursive mode, it will list all files, sub files, and
     directories. **Default:** `false`.
-* Returns: {Promise}  Fulfills with an array of the names of the files in
-  the directory excluding `'.'` and `'..'`.
+* Returns: {Promise\<string\[]|Buffer\[]|fs.Dirent\[]>} Fulfills with the names
+  or directory entries, excluding `'.'` and `'..'`.
 
 Reads the contents of a directory.
 
@@ -1963,7 +1962,7 @@ changes:
   * `signal` {AbortSignal} allows aborting an in-progress readFile
   * `buffer` {Buffer|TypedArray|DataView|Function} A buffer to read into, or a
     function called with the file size that returns the buffer.
-* Returns: {Promise}  Fulfills with the contents of the file.
+* Returns: {Promise\<string|Buffer>} Fulfills with the file contents.
 
 Asynchronously reads the entire contents of a file.
 
@@ -2069,7 +2068,7 @@ added: v10.0.0
 * `path` {string|Buffer|URL}
 * `options` {string|Object}
   * `encoding` {string} **Default:** `'utf8'`
-* Returns: {Promise} Fulfills with the `linkString` upon success.
+* Returns: {Promise\<string|Buffer>}
 
 Reads the contents of the symbolic link referred to by `path`. See the POSIX
 readlink(2) documentation for more detail. The promise is fulfilled with the
@@ -2089,7 +2088,7 @@ added: v10.0.0
 * `path` {string|Buffer|URL}
 * `options` {string|Object}
   * `encoding` {string} **Default:** `'utf8'`
-* Returns: {Promise}  Fulfills with the resolved path upon success.
+* Returns: {Promise\<string|Buffer>} Fulfills with the resolved path.
 
 Determines the actual location of `path` using the same semantics as the
 `fs.realpath.native()` function.
@@ -2113,7 +2112,7 @@ added: v10.0.0
 
 * `oldPath` {string|Buffer|URL}
 * `newPath` {string|Buffer|URL}
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Renames `oldPath` to `newPath`.
 
@@ -2162,7 +2161,7 @@ changes:
   be options for `recursive`, `maxBusyTries`, and `emfileWait` but they were
   deprecated and removed. The `options` argument is still accepted for
   backwards compatibility but it is not used.
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Removes the directory identified by `path`.
 
@@ -2193,7 +2192,7 @@ added: v14.14.0
   * `retryDelay` {integer} The amount of time in milliseconds to wait between
     retries. This option is ignored if the `recursive` option is not `true`.
     **Default:** `100`.
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Removes files and directories (modeled on the standard POSIX `rm` utility).
 
@@ -2225,8 +2224,7 @@ changes:
     **Default:** `true`.
   * `signal` {AbortSignal} An AbortSignal to cancel the operation.
     **Default:** `undefined`.
-* Returns: {Promise}  Fulfills with the {fs.Stats} object for the
-  given `path`.
+* Returns: {Promise\<fs.Stats>}
 
 ### `fsPromises.statfs(path[, options])`
 
@@ -2240,8 +2238,7 @@ added:
 * `options` {Object}
   * `bigint` {boolean} Whether the numeric values in the returned
     {fs.StatFs} object should be `bigint`. **Default:** `false`.
-* Returns: {Promise} Fulfills with the {fs.StatFs} object for the
-  given `path`.
+* Returns: {Promise\<fs.StatFs>}
 
 ### `fsPromises.symlink(target, path[, type])`
 
@@ -2259,7 +2256,7 @@ changes:
 * `target` {string|Buffer|URL}
 * `path` {string|Buffer|URL}
 * `type` {string|null} **Default:** `null`
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Creates a symbolic link.
 
@@ -2279,7 +2276,7 @@ added: v10.0.0
 
 * `path` {string|Buffer|URL}
 * `len` {integer} **Default:** `0`
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Truncates (shortens or extends the length) of the content at `path` to `len`
 bytes.
@@ -2291,7 +2288,7 @@ added: v10.0.0
 -->
 
 * `path` {string|Buffer|URL}
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 If `path` refers to a symbolic link, then the link is removed without affecting
 the file or directory to which that link refers. If the `path` refers to a file
@@ -2317,7 +2314,7 @@ changes:
 * `path` {string|Buffer|URL}
 * `atime` {number|string|Date|symbol}
 * `mtime` {number|string|Date|symbol}
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Change the file system timestamps of the object referenced by `path`.
 
@@ -2362,7 +2359,7 @@ added:
     file's basename; RegExp patterns are tested against the filename, and
     functions receive the filename and return `true` to ignore.
     **Default:** `undefined`.
-* Returns: {AsyncIterator} of objects with the properties:
+* Returns: {AsyncIterator\<Object>}
   * `eventType` {string} The type of change
   * `filename` {string|Buffer|null} The name of the file changed.
 
@@ -2431,7 +2428,7 @@ changes:
     `flush` is `true`, `filehandle.sync()` is used to flush the data.
     **Default:** `false`.
   * `signal` {AbortSignal} allows aborting an in-progress writeFile
-* Returns: {Promise} Fulfills with `undefined` upon success.
+* Returns: {Promise\<undefined>}
 
 Asynchronously writes data to a file, replacing the file if it already exists.
 `data` can be a string, a buffer, an {AsyncIterable}, or an {Iterable} object.
@@ -2540,6 +2537,7 @@ changes:
 * `mode` {integer} **Default:** `fs.constants.F_OK`
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Tests a user's permissions for the file or directory specified by `path`.
 The `mode` argument is an optional integer that specifies the accessibility
@@ -2743,6 +2741,7 @@ changes:
     prior to closing it. **Default:** `false`.
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Asynchronously append data to a file, creating the file if it does not yet
 exist. `data` can be a string or a {Buffer}.
@@ -2823,6 +2822,7 @@ changes:
 * `mode` {string|integer}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Asynchronously changes the permissions of a file. No arguments other than a
 possible exception are given to the completion callback.
@@ -2917,6 +2917,7 @@ changes:
 * `gid` {integer}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Asynchronously changes owner and group of a file. No arguments other than a
 possible exception are given to the completion callback.
@@ -2951,6 +2952,7 @@ changes:
 * `fd` {integer}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Closes the file descriptor. No arguments other than a possible exception are
 given to the completion callback.
@@ -2981,6 +2983,7 @@ changes:
 * `mode` {integer} modifiers for copy operation. **Default:** `0`.
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Asynchronously copies `src` to `dest`. By default, `dest` is overwritten if it
 already exists. No arguments other than a possible exception are given to the
@@ -3060,8 +3063,7 @@ changes:
     that fulfills with `true` or `false`. **Default:** `undefined`.
     * `src` {string} source path to copy.
     * `dest` {string} destination path to copy to.
-    * Returns: {boolean|Promise} A value that is coercible to `boolean` or
-      a `Promise` that fulfils with such value.
+    * Returns: {boolean|Promise\<boolean>} The result is coerced to a boolean.
   * `force` {boolean} overwrite existing file or directory. The copy
     operation will ignore errors if you set this to false and the destination
     exists. Use the `errorOnExist` option to change this behavior.
@@ -3075,6 +3077,7 @@ changes:
     be skipped. **Default:** `false`
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Asynchronously copies the entire directory structure from `src` to `dest`,
 including subdirectories and files.
@@ -3358,6 +3361,7 @@ changes:
 * `path` {string|Buffer|URL}
 * `callback` {Function}
   * `exists` {boolean}
+* Returns: {undefined}
 
 Test whether or not the element at the given `path` exists by checking with the file system.
 Then call the `callback` argument with either true or false:
@@ -3514,6 +3518,7 @@ changes:
 * `mode` {string|integer}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Sets the permissions on the file. No arguments other than a possible exception
 are given to the completion callback.
@@ -3545,6 +3550,7 @@ changes:
 * `gid` {integer}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Sets the owner of the file. No arguments other than a possible exception are
 given to the completion callback.
@@ -3574,6 +3580,7 @@ changes:
 * `fd` {integer}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Forces all currently queued I/O operations associated with the file to the
 operating system's synchronized I/O completion state. Refer to the POSIX
@@ -3617,6 +3624,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `stats` {fs.Stats}
+* Returns: {undefined}
 
 Invokes the callback with the {fs.Stats} for the file descriptor.
 
@@ -3645,6 +3653,7 @@ changes:
 * `fd` {integer}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Request that all data for the open file descriptor is flushed to the storage
 device. The specific implementation is operating system and device specific.
@@ -3675,6 +3684,7 @@ changes:
 * `len` {integer} **Default:** `0`
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Truncates the file descriptor. No arguments other than a possible exception are
 given to the completion callback.
@@ -3754,6 +3764,7 @@ changes:
 * `mtime` {number|string|Date|symbol}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Change the file system timestamps of the object referenced by the supplied file
 descriptor. See [`fs.utimes()`][].
@@ -3807,8 +3818,12 @@ changes:
 
 * `callback` {Function}
   * `err` {Error}
+  * `matches` {string\[]|fs.Dirent\[]} The matching paths, or directory
+    entries when `withFileTypes` is `true`.
 
-* Retrieves the files matching the specified pattern.
+* Returns: {undefined}
+
+Retrieves the files matching the specified pattern.
 
 See [Glob patterns][] for the syntax `pattern` accepts.
 
@@ -3864,6 +3879,7 @@ changes:
 * `mode` {integer}
 * `callback` {Function}
   * `err` {Error|AggregateError}
+* Returns: {undefined}
 
 Changes the permissions on a symbolic link. No arguments other than a possible
 exception are given to the completion callback.
@@ -3901,6 +3917,7 @@ changes:
 * `gid` {integer}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Set the owner of the symbolic link. No arguments other than a possible
 exception are given to the completion callback.
@@ -3935,6 +3952,7 @@ changes:
 * `mtime` {number|string|Date|symbol}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Changes the access and modification times of a file in the same way as
 [`fs.utimes()`][], with the difference that if the path refers to a symbolic
@@ -3973,6 +3991,7 @@ changes:
 * `newPath` {string|Buffer|URL}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Creates a new link from the `existingPath` to the `newPath`. See the POSIX
 link(2) documentation for more detail. No arguments other than a possible
@@ -4019,6 +4038,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `stats` {fs.Stats}
+* Returns: {undefined}
 
 Retrieves the {fs.Stats} for the symbolic link referred to by the path.
 The callback gets two arguments `(err, stats)` where `stats` is a {fs.Stats}
@@ -4062,7 +4082,7 @@ changes:
 -->
 
 * `path` {string|Buffer|URL}
-* `options` {Object|integer}
+* `options` {Object|integer|string}
   * `recursive` {boolean} **Default:** `false`
   * `mode` {string|integer} Not supported on Windows. See [File modes][]
     for more details. **Default:** `0o777`.
@@ -4070,6 +4090,7 @@ changes:
   * `err` {Error}
   * `path` {string|undefined} Present only if a directory is created with
     `recursive` set to `true`.
+* Returns: {undefined}
 
 Asynchronously creates a directory.
 
@@ -4078,7 +4099,7 @@ first directory path created, `(err[, path])`.
 `path` can still be `undefined` when `recursive` is `true`, if no directory was
 created (for instance, if it was previously created).
 
-The optional `options` argument can be an integer specifying `mode` (permission
+The optional `options` argument can be an integer or octal string specifying `mode` (permission
 and sticky bits), or an object with a `mode` property and a `recursive`
 property indicating whether parent directories should be created. Calling
 `fs.mkdir()` when `path` is a directory that exists results in an error only
@@ -4149,6 +4170,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `directory` {string|Buffer}
+* Returns: {undefined}
 
 Creates a unique temporary directory.
 
@@ -4230,6 +4252,7 @@ added:
     * `path` {string|Buffer} The path of the created file.
     * `fd` {integer} A file descriptor for the created file, opened for
       reading and writing.
+* Returns: {undefined}
 
 Creates and opens a unique temporary file.
 
@@ -4302,6 +4325,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `fd` {integer}
+* Returns: {undefined}
 
 Asynchronous file open. See the POSIX open(2) documentation for more details.
 
@@ -4334,7 +4358,7 @@ changes:
 * `path` {string|Buffer|URL}
 * `options` {Object}
   * `type` {string} An optional mime type for the blob.
-* Returns: {Promise} Fulfills with a {Blob} upon success.
+* Returns: {Promise\<Blob>}
 
 Returns a {Blob} whose data is backed by the given file.
 
@@ -4393,6 +4417,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `dir` {fs.Dir}
+* Returns: {undefined}
 
 Asynchronously open a directory. See the POSIX opendir(3) documentation for
 more details.
@@ -4438,6 +4463,7 @@ changes:
   * `err` {Error}
   * `bytesRead` {integer}
   * `buffer` {Buffer}
+* Returns: {undefined}
 
 Read data from the file specified by `fd`.
 
@@ -4505,6 +4531,7 @@ changes:
   * `err` {Error}
   * `bytesRead` {integer}
   * `buffer` {Buffer}
+* Returns: {undefined}
 
 Similar to the [`fs.read()`][] function, this version takes an optional
 `options` object. If no `options` object is specified, it will default with the
@@ -4529,6 +4556,7 @@ added:
   * `err` {Error}
   * `bytesRead` {integer}
   * `buffer` {Buffer}
+* Returns: {undefined}
 
 Similar to the [`fs.read()`][] function, this version takes an optional
 `options` object. If no `options` object is specified, it will default with the
@@ -4579,6 +4607,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `files` {string\[]|Buffer\[]|fs.Dirent\[]}
+* Returns: {undefined}
 
 Reads the contents of a directory. The callback gets two arguments `(err, files)`
 where `files` is an array of the names of the files in the directory excluding
@@ -4650,6 +4679,7 @@ changes:
 * `callback` {Function}
   * `err` {Error|AggregateError}
   * `data` {string|Buffer}
+* Returns: {undefined}
 
 Asynchronously reads the entire contents of a file.
 
@@ -4809,6 +4839,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `linkString` {string|Buffer}
+* Returns: {undefined}
 
 Reads the contents of the symbolic link referred to by `path`. The callback gets
 two arguments `(err, linkString)`.
@@ -4841,6 +4872,7 @@ changes:
   * `err` {Error}
   * `bytesRead` {integer}
   * `buffers` {ArrayBufferView\[]}
+* Returns: {undefined}
 
 Read from a file specified by `fd` and write to an array of `ArrayBufferView`s
 using `readv()`.
@@ -4895,6 +4927,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `resolvedPath` {string|Buffer}
+* Returns: {undefined}
 
 Asynchronously computes the canonical pathname by resolving `.`, `..`, and
 symbolic links.
@@ -4943,6 +4976,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `resolvedPath` {string|Buffer}
+* Returns: {undefined}
 
 Asynchronous realpath(3).
 
@@ -4988,6 +5022,7 @@ changes:
 * `newPath` {string|Buffer|URL}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Asynchronously rename file at `oldPath` to the pathname provided
 as `newPath`. In the case that `newPath` already exists, it will
@@ -5070,6 +5105,7 @@ changes:
   backwards compatibility but it is not used.
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Asynchronous rmdir(2). No arguments other than a possible exception are given
 to the completion callback.
@@ -5109,6 +5145,7 @@ changes:
     **Default:** `100`.
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Asynchronously removes files and directories (modeled on the standard POSIX `rm`
 utility). No arguments other than a possible exception are given to the
@@ -5156,6 +5193,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `stats` {fs.Stats}
+* Returns: {undefined}
 
 Asynchronous stat(2). The callback gets two arguments `(err, stats)` where
 `stats` is an {fs.Stats} object.
@@ -5266,6 +5304,7 @@ added:
 * `callback` {Function}
   * `err` {Error}
   * `stats` {fs.StatFs}
+* Returns: {undefined}
 
 Asynchronous statfs(2). Returns information about the mounted file system which
 contains `path`. The callback gets two arguments `(err, stats)` where `stats`
@@ -5299,6 +5338,7 @@ changes:
 * `type` {string|null} **Default:** `null`
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Creates the link called `path` pointing to `target`. No arguments other than a
 possible exception are given to the completion callback.
@@ -5359,6 +5399,7 @@ changes:
 * `len` {integer} **Default:** `0`
 * `callback` {Function}
   * `err` {Error|AggregateError}
+* Returns: {undefined}
 
 Truncates the file. No arguments other than a possible exception are
 given to the completion callback. A file descriptor can also be passed as the
@@ -5414,6 +5455,7 @@ changes:
 * `path` {string|Buffer|URL}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Asynchronously removes a file or symbolic link. No arguments other than a
 possible exception are given to the completion callback.
@@ -5441,6 +5483,7 @@ added: v0.1.31
 * `filename` {string|Buffer|URL}
 * `listener` {Function} Optional, a listener previously attached using
   `fs.watchFile()`
+* Returns: {undefined}
 
 Stop watching for changes on `filename`. If `listener` is specified, only that
 particular listener is removed. Otherwise, _all_ listeners are removed,
@@ -5499,6 +5542,7 @@ changes:
 * `mtime` {number|string|Date|symbol}
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Change the file system timestamps of the object referenced by `path`.
 
@@ -5773,6 +5817,7 @@ changes:
   * `err` {Error}
   * `bytesWritten` {integer}
   * `buffer` {Buffer|TypedArray|DataView}
+* Returns: {undefined}
 
 Write `buffer` to the file specified by `fd`.
 
@@ -5815,6 +5860,7 @@ added:
   * `err` {Error}
   * `bytesWritten` {integer}
   * `buffer` {Buffer|TypedArray|DataView}
+* Returns: {undefined}
 
 Write `buffer` to the file specified by `fd`.
 
@@ -5864,6 +5910,7 @@ changes:
   * `err` {Error}
   * `written` {integer}
   * `string` {string}
+* Returns: {undefined}
 
 Write `string` to the file specified by `fd`. If `string` is not a string,
 an exception is thrown.
@@ -5967,6 +6014,7 @@ changes:
   * `signal` {AbortSignal} allows aborting an in-progress writeFile
 * `callback` {Function}
   * `err` {Error|AggregateError}
+* Returns: {undefined}
 
 When `file` is a filename, asynchronously writes data to the file, replacing the
 file if it already exists. `data` can be a string or a buffer.
@@ -6076,6 +6124,7 @@ changes:
   * `err` {Error}
   * `bytesWritten` {integer}
   * `buffers` {ArrayBufferView\[]}
+* Returns: {undefined}
 
 Write an array of `ArrayBufferView`s to the file specified by `fd` using
 `writev()`.
@@ -6115,6 +6164,7 @@ changes:
 
 * `path` {string|Buffer|URL}
 * `mode` {integer} **Default:** `fs.constants.F_OK`
+* Returns: {undefined}
 
 Synchronously tests a user's permissions for the file or directory specified
 by `path`. The `mode` argument is an optional integer that specifies the
@@ -6164,6 +6214,7 @@ changes:
   * `flag` {string} See [support of file system `flags`][]. **Default:** `'a'`.
   * `flush` {boolean} If `true`, the underlying file descriptor is flushed
     prior to closing it. **Default:** `false`.
+* Returns: {undefined}
 
 Synchronously append data to a file, creating the file if it does not yet
 exist. `data` can be a string or a {Buffer}.
@@ -6223,6 +6274,7 @@ changes:
 
 * `path` {string|Buffer|URL}
 * `mode` {string|integer}
+* Returns: {undefined}
 
 For detailed information, see the documentation of the asynchronous version of
 this API: [`fs.chmod()`][].
@@ -6243,6 +6295,7 @@ changes:
 * `path` {string|Buffer|URL}
 * `uid` {integer}
 * `gid` {integer}
+* Returns: {undefined}
 
 Synchronously changes owner and group of a file. Returns `undefined`.
 This is the synchronous version of [`fs.chown()`][].
@@ -6256,6 +6309,7 @@ added: v0.1.21
 -->
 
 * `fd` {integer}
+* Returns: {undefined}
 
 Closes the file descriptor. Returns `undefined`.
 
@@ -6278,6 +6332,7 @@ changes:
 * `src` {string|Buffer|URL} source filename to copy
 * `dest` {string|Buffer|URL} destination filename of the copy operation
 * `mode` {integer} modifiers for copy operation. **Default:** `0`.
+* Returns: {undefined}
 
 Synchronously copies `src` to `dest`. By default, `dest` is overwritten if it
 already exists. Returns `undefined`. Node.js makes no guarantees about the
@@ -6359,6 +6414,7 @@ changes:
   * `recursive` {boolean} copy directories recursively **Default:** `false`
   * `verbatimSymlinks` {boolean} When `true`, path resolution for symlinks will
     be skipped. **Default:** `false`
+* Returns: {undefined}
 
 Synchronously copies the entire directory structure from `src` to `dest`,
 including subdirectories and files.
@@ -6409,6 +6465,7 @@ added: v0.4.7
 
 * `fd` {integer}
 * `mode` {string|integer}
+* Returns: {undefined}
 
 Sets the permissions on the file. Returns `undefined`.
 
@@ -6423,6 +6480,7 @@ added: v0.4.7
 * `fd` {integer}
 * `uid` {integer} The file's new owner's user id.
 * `gid` {integer} The file's new group's group id.
+* Returns: {undefined}
 
 Sets the owner of the file. Returns `undefined`.
 
@@ -6435,6 +6493,7 @@ added: v0.1.96
 -->
 
 * `fd` {integer}
+* Returns: {undefined}
 
 Forces all currently queued I/O operations associated with the file to the
 operating system's synchronized I/O completion state. Refer to the POSIX
@@ -6468,6 +6527,7 @@ added: v0.1.96
 -->
 
 * `fd` {integer}
+* Returns: {undefined}
 
 Request that all data for the open file descriptor is flushed to the storage
 device. The specific implementation is operating system and device specific.
@@ -6481,6 +6541,7 @@ added: v0.8.6
 
 * `fd` {integer}
 * `len` {integer} **Default:** `0`
+* Returns: {undefined}
 
 Truncates the file descriptor. Returns `undefined`.
 
@@ -6510,6 +6571,7 @@ changes:
 * `fd` {integer}
 * `atime` {number|string|Date|symbol}
 * `mtime` {number|string|Date|symbol}
+* Returns: {undefined}
 
 Synchronous version of [`fs.futimes()`][]. Returns `undefined`.
 
@@ -6558,7 +6620,8 @@ changes:
     The `cwd` directory has a depth of `0`. **Default:** `Infinity`.
   * `withFileTypes` {boolean} `true` if the glob should return paths as Dirents,
     `false` otherwise. **Default:** `false`.
-* Returns: {string\[]} paths of files that match the pattern.
+* Returns: {string\[]|fs.Dirent\[]} Paths or directory entries that match
+  the pattern.
 
 See [Glob patterns][] for the syntax `pattern` accepts.
 
@@ -6588,6 +6651,7 @@ deprecated: v0.5.0
 
 * `path` {string|Buffer|URL}
 * `mode` {integer}
+* Returns: {undefined}
 
 Changes the permissions on a symbolic link. Returns `undefined`.
 
@@ -6609,6 +6673,7 @@ changes:
 * `path` {string|Buffer|URL}
 * `uid` {integer} The file's new owner's user id.
 * `gid` {integer} The file's new group's group id.
+* Returns: {undefined}
 
 Set the owner for the path. Returns `undefined`.
 
@@ -6635,6 +6700,7 @@ changes:
 * `path` {string|Buffer|URL}
 * `atime` {number|string|Date|symbol}
 * `mtime` {number|string|Date|symbol}
+* Returns: {undefined}
 
 Change the file system timestamps of the symbolic link referenced by `path`.
 Returns `undefined`, or throws an exception when parameters are incorrect or
@@ -6654,6 +6720,7 @@ changes:
 
 * `existingPath` {string|Buffer|URL}
 * `newPath` {string|Buffer|URL}
+* Returns: {undefined}
 
 Creates a new link from the `existingPath` to the `newPath`. See the POSIX
 link(2) documentation for more detail. Returns `undefined`.
@@ -6713,7 +6780,7 @@ changes:
 -->
 
 * `path` {string|Buffer|URL}
-* `options` {Object|integer}
+* `options` {Object|integer|string}
   * `recursive` {boolean} **Default:** `false`
   * `mode` {string|integer} Not supported on Windows. **Default:** `0o777`.
 * Returns: {string|undefined}
@@ -6774,8 +6841,8 @@ changes:
   * `encoding` {string} **Default:** `'utf8'` (or `'buffer'` if `prefix` is a `Buffer`)
 * Returns: {Object} A disposable object:
   * `path` {string|Buffer} The path of the created directory.
-  * `remove` {Function} A function which removes the created directory.
-  * `[Symbol.dispose]` {Function} The same as `remove`.
+  * `remove` {() => void} A function which removes the created directory.
+  * `[Symbol.dispose]` {() => void} The same as `remove`.
 
 Returns a disposable object whose `path` property holds the created directory
 path. If `encoding` is `'buffer'`, the `path` will be a {Buffer}. When the
@@ -7158,6 +7225,7 @@ changes:
 
 * `oldPath` {string|Buffer|URL}
 * `newPath` {string|Buffer|URL}
+* Returns: {undefined}
 
 Renames the file from `oldPath` to `newPath`. Returns `undefined`.
 
@@ -7212,6 +7280,7 @@ changes:
   be options for `recursive`, `maxBusyTries`, and `emfileWait` but they were
   deprecated and removed. The `options` argument is still accepted for
   backwards compatibility but it is not used.
+* Returns: {undefined}
 
 Synchronous rmdir(2). Returns `undefined`.
 
@@ -7248,6 +7317,7 @@ changes:
   * `retryDelay` {integer} The amount of time in milliseconds to wait between
     retries. This option is ignored if the `recursive` option is not `true`.
     **Default:** `100`.
+* Returns: {undefined}
 
 Synchronously removes files and directories (modeled on the standard POSIX `rm`
 utility). Returns `undefined`.
@@ -7322,7 +7392,7 @@ changes:
 * `target` {string|Buffer|URL}
 * `path` {string|Buffer|URL}
 * `type` {string|null} **Default:** `null`
-* Returns: `undefined`.
+* Returns: {undefined}
 
 For detailed information, see the documentation of the asynchronous version of
 this API: [`fs.symlink()`][].
@@ -7335,6 +7405,7 @@ added: v0.8.6
 
 * `path` {string|Buffer|URL}
 * `len` {integer} **Default:** `0`
+* Returns: {undefined}
 
 Truncates the file. Returns `undefined`. A file descriptor can also be
 passed as the first argument. In this case, `fs.ftruncateSync()` is called.
@@ -7354,6 +7425,7 @@ changes:
 -->
 
 * `path` {string|Buffer|URL}
+* Returns: {undefined}
 
 Synchronous unlink(2). Returns `undefined`.
 
@@ -7388,7 +7460,7 @@ changes:
 * `path` {string|Buffer|URL}
 * `atime` {number|string|Date|symbol}
 * `mtime` {number|string|Date|symbol}
-* Returns: `undefined`.
+* Returns: {undefined}
 
 For detailed information, see the documentation of the asynchronous version of
 this API: [`fs.utimes()`][].
@@ -7439,7 +7511,7 @@ changes:
   * `flag` {string} See [support of file system `flags`][]. **Default:** `'w'`.
   * `flush` {boolean} If all data is successfully written to the file, and
     `flush` is `true`, `fs.fsyncSync()` is used to flush the data.
-* Returns: `undefined`.
+* Returns: {undefined}
 
 The `mode` option only affects the newly created file. See [`fs.open()`][]
 for more details.
@@ -7571,7 +7643,7 @@ closed after the iterator exits.
 added: v12.12.0
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Asynchronously close the directory's underlying resource handle.
 Subsequent reads will result in errors.
@@ -7593,6 +7665,7 @@ changes:
 
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Asynchronously close the directory's underlying resource handle.
 Subsequent reads will result in errors.
@@ -7604,6 +7677,8 @@ The `callback` will be called after the resource handle has been closed.
 <!-- YAML
 added: v12.12.0
 -->
+
+* Returns: {undefined}
 
 Synchronously close the directory's underlying resource handle.
 Subsequent reads will result in errors.
@@ -7625,7 +7700,7 @@ The read-only path of this directory as was provided to [`fs.opendir()`][],
 added: v12.12.0
 -->
 
-* Returns: {Promise} Fulfills with a {fs.Dirent|null}
+* Returns: {Promise\<fs.Dirent|null>}
 
 Asynchronously read the next directory entry via readdir(3) as an
 {fs.Dirent}.
@@ -7648,6 +7723,7 @@ added: v12.12.0
 * `callback` {Function}
   * `err` {Error}
   * `dirent` {fs.Dirent|null}
+* Returns: {undefined}
 
 Asynchronously read the next directory entry via readdir(3) as an
 {fs.Dirent}.
@@ -7684,7 +7760,7 @@ included in the iteration results.
 added: v12.12.0
 -->
 
-* Returns: {AsyncIterator} An AsyncIterator of {fs.Dirent}
+* Returns: {AsyncIterator\<fs.Dirent>}
 
 Asynchronously iterates over the directory until all entries have
 been read. Refer to the POSIX readdir(3) documentation for more detail.
@@ -7711,7 +7787,7 @@ changes:
    description: No longer experimental.
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Calls `dir.close()` if the directory handle is open, and returns a promise that
 fulfills when disposal is complete.
@@ -7731,6 +7807,8 @@ changes:
    pr-url: https://github.com/nodejs/node/pull/58467
    description: No longer experimental.
 -->
+
+* Returns: {undefined}
 
 Calls `dir.closeSync()` if the directory handle is open, and returns
 `undefined`.
@@ -7931,6 +8009,8 @@ Emitted when an error occurs while watching the file. The errored
 added: v0.5.8
 -->
 
+* Returns: {undefined}
+
 Stop watching for changes on the given {fs.FSWatcher}. Once stopped, the
 {fs.FSWatcher} object is no longer usable.
 
@@ -8063,6 +8143,19 @@ added: v6.4.0
 * Type: {number}
 
 The number of bytes that have been read so far.
+
+#### `readStream.close([callback])`
+
+<!-- YAML
+added: v0.9.4
+-->
+
+* `callback` {(err?: Error) => void} Called without arguments on success.
+  Closing the stream before the `'end'` event can cause the callback to
+  receive an `ERR_STREAM_PREMATURE_CLOSE` error.
+* Returns: {undefined}
+
+Destroys the stream and closes its underlying file descriptor.
 
 #### `readStream.path`
 
@@ -8788,6 +8881,8 @@ platforms.
 added: v24.6.0
 -->
 
+* Extends: {EventEmitter}
+
 > Stability: 1 - Experimental
 
 An optimized UTF-8 stream writer that allows for flushing all the internal
@@ -8877,9 +8972,13 @@ of bytes written is passed as the first argument to the event handler.
 
 #### `utf8Stream.destroy()`
 
+* Returns: {undefined}
+
 Close the stream immediately, without flushing the internal buffer.
 
 #### `utf8Stream.end()`
+
+* Returns: {undefined}
 
 Close the stream gracefully, flushing the internal buffer before closing.
 
@@ -8895,6 +8994,7 @@ Close the stream gracefully, flushing the internal buffer before closing.
 
 * `callback` {Function}
   * `err` {Error|null} An error if the flush failed, otherwise `null`.
+* Returns: {undefined}
 
 Writes the current buffer to the file. The callback is invoked after pending
 writes complete and, unless the `fsync` option is enabled, after the data has
@@ -8903,6 +9003,8 @@ descriptor does not support synchronization (for example, a pipe or a TTY)
 are ignored.
 
 #### `utf8Stream.flushSync()`
+
+* Returns: {undefined}
 
 Flushes the buffered data synchronously. This is a costly operation.
 
@@ -8943,8 +9045,9 @@ of the in-flight write.
 
 #### `utf8Stream.reopen(file)`
 
-* `file`: {string|Buffer|URL} A path to a file to be written to (mode
+* `file` {string|Buffer|URL} A path to a file to be written to (mode
   controlled by the append option).
+* Returns: {undefined}
 
 Reopen the file in place, useful for log rotation.
 
@@ -8955,7 +9058,7 @@ Reopen the file in place, useful for log rotation.
 #### `utf8Stream.write(data)`
 
 * `data` {string|Buffer|TypedArray|DataView} The data to write.
-* Returns {boolean}
+* Returns: {boolean}
 
 When the `options.contentMode` is set to `'utf8'` when the stream is created,
 the `data` argument must be a string. If the `contentMode` is set to `'buffer'`,
@@ -8966,6 +9069,8 @@ the `data` argument must be a {Buffer}, {TypedArray}, or {DataView}.
 * {boolean} Whether the stream is currently writing data to the file.
 
 #### `utf8Stream[Symbol.dispose]()`
+
+* Returns: {undefined}
 
 Calls `utf8Stream.destroy()`.
 
@@ -9018,6 +9123,8 @@ Fires immediately after `'open'`.
 added: v0.4.7
 -->
 
+* Type: {number}
+
 The number of bytes written so far. Does not include data that is still queued
 for writing.
 
@@ -9029,6 +9136,7 @@ added: v0.9.4
 
 * `callback` {Function}
   * `err` {Error}
+* Returns: {undefined}
 
 Closes `writeStream`. Optionally accepts a
 callback that will be executed once the `writeStream`
@@ -9039,6 +9147,8 @@ is closed.
 <!-- YAML
 added: v0.1.93
 -->
+
+* Type: {string|Buffer|undefined}
 
 The path to the file the stream is writing to as specified in the first
 argument to [`fs.createWriteStream()`][]. If `path` is passed as a string, then

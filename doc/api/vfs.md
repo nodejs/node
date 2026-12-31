@@ -106,6 +106,7 @@ added: v26.10.0
     [`fs.Stats`][]. Returns `true` if this provider should back the source.
   * `create` {Function} Called with the resolved path and its [`fs.Stats`][].
     Returns the {VirtualProvider} backing the source.
+* Returns: {undefined}
 
 Registers a provider that [`--vfs-load`][] can select for a source it
 recognizes, so a file format Node.js has no built-in provider for can still be
@@ -265,6 +266,8 @@ fs.existsSync(`${mountPoint}/data.txt`); // false
 <!-- YAML
 added: v26.9.0
 -->
+
+* Returns: {undefined}
 
 Unmounts the virtual file system. After unmounting, virtual files
 are no longer reachable through `node:fs`, `require()`, or `import`.
@@ -633,6 +636,8 @@ provider with `EROFS`.
 added: v26.4.0
 -->
 
+* Extends: {VirtualProvider}
+
 The default in-memory provider. Stores files, directories, and symbolic
 links in a `Map`-backed tree, supports symlinks (`supportsSymlinks ===
 true`), and supports watching (`supportsWatch === true`).
@@ -642,6 +647,8 @@ true`), and supports watching (`supportsWatch === true`).
 <!-- YAML
 added: v26.4.0
 -->
+
+* Returns: {undefined}
 
 Locks the provider into read-only mode. Subsequent writes through any
 [`VirtualFileSystem`][] using this provider throw `EROFS`. There is no
@@ -664,6 +671,8 @@ myVfs.writeFileSync('/x.txt', 'fail'); // throws EROFS
 <!-- YAML
 added: v26.12.0
 -->
+
+* Extends: {VirtualProvider}
 
 [`ComposableProvider`][] combines one or more providers in priority order. The first
 provider is the writable layer; reads search from first to last. Directories
@@ -715,6 +724,8 @@ when invoked through the asynchronous VFS API.
 added: v26.4.0
 -->
 
+* Extends: {VirtualProvider}
+
 A provider that wraps a directory (i.e. one on the actual file system) and
 exposes its contents through the VFS API. All VFS paths are resolved relative to
 the root and verified to stay inside it; symbolic links resolving outside the
@@ -752,6 +763,8 @@ The resolved absolute path used as the root.
 <!-- YAML
 added: v26.9.0
 -->
+
+* Extends: {VirtualProvider}
 
 A provider that exposes the entries of a ZIP archive - either a
 [`zlib.ZipBuffer`][] (in memory) or a [`zlib.ZipFile`][] (on disk) - through

@@ -336,6 +336,7 @@ Registers a new aggregate function with the SQLite database. This method is a wr
   * `inverse` {Function} When this function is provided, the `aggregate` method will work as a window function.
     The function receives the current state and the dropped row value. The return value of this function should be the
     new state.
+* Returns: {undefined}
 
 When used as a window function, the `result` function will be called multiple times.
 
@@ -389,6 +390,8 @@ query.get(); // { total: 21 }
 added: v22.5.0
 -->
 
+* Returns: {undefined}
+
 Closes the database connection. An exception is thrown if the database is not
 open. An [`ERR_INVALID_STATE`][] error is thrown if the method is called while
 a statement is executing, such as inside a user-defined function, an aggregate
@@ -407,6 +410,7 @@ added:
 * `entryPoint` {string} The name of the extension's entry-point function. When
   omitted, SQLite derives the entry point from the shared library's filename;
   pass this argument explicitly when the derived name does not match.
+* Returns: {undefined}
 
 Loads a shared library into the database connection. This method is a wrapper
 around [`sqlite3_load_extension()`][]. It is required to enable the
@@ -443,6 +447,7 @@ added:
 -->
 
 * `allow` {boolean} Whether to allow loading extensions.
+* Returns: {undefined}
 
 Enables or disables the `loadExtension` SQL function, and the `loadExtension()`
 method. When `allowExtension` is `false` when constructing, you cannot enable
@@ -457,6 +462,7 @@ added:
 -->
 
 * `active` {boolean} Whether to set the defensive flag.
+* Returns: {undefined}
 
 Enables or disables the defensive flag. When the defensive flag is active,
 language features that allow ordinary SQL to deliberately corrupt the database file are disabled.
@@ -484,6 +490,7 @@ added: v22.5.0
 -->
 
 * `sql` {string} A SQL string to execute.
+* Returns: {undefined}
 
 This method allows one or more SQL statements to be executed without returning
 any results. This method is useful when executing SQL statements read from a
@@ -516,6 +523,7 @@ added:
   invoked. The return value of this function should be a valid SQLite data type:
   see [Type conversion between JavaScript and SQLite][]. The result defaults to
   `NULL` if the return value is `undefined`.
+* Returns: {undefined}
 
 This method is used to create SQLite user-defined functions. This method is a
 wrapper around [`sqlite3_create_function_v2()`][].
@@ -535,6 +543,7 @@ changes:
 
 * `callback` {Function|null} The authorizer function to set, or `null` to
   clear the current authorizer.
+* Returns: {undefined}
 
 Sets an authorizer callback that SQLite will invoke whenever it attempts to
 access data or modify the database schema through prepared statements.
@@ -692,6 +701,8 @@ Setting a property to `Infinity` resets the limit to its compile-time maximum va
 added: v22.5.0
 -->
 
+* Returns: {undefined}
+
 Opens the database specified in the `path` argument of the `Database`
 constructor. This method should only be used when the database is not opened via
 the constructor. An exception is thrown if the database is already open.
@@ -746,6 +757,7 @@ added:
 * `options` {Object} Optional configuration for the deserialization.
   * `dbName` {string} Name of the database to deserialize into.
     **Default:** `'main'`.
+* Returns: {undefined}
 
 Loads a serialized database into this connection, replacing the current
 database. The deserialized database is writable. Existing prepared statements
@@ -976,6 +988,7 @@ added: v26.11.0
     **Default:** `false`.
   * `useBigIntArguments` {boolean} If `true`, integer parameters passed to
     `rows` are converted to `BigInt`s. **Default:** `false`.
+* Returns: {undefined}
 
 Registers a virtual table module with the database. This method is a wrapper
 around [`sqlite3_create_module_v2()`][]. Virtual tables allow JavaScript code
@@ -1169,6 +1182,8 @@ changes:
    description: No longer experimental.
 -->
 
+* Returns: {undefined}
+
 Closes the database connection. If the database connection is already closed
 then this is a no-op.
 
@@ -1209,6 +1224,8 @@ wrapper around [`sqlite3session_patchset()`][].
 
 ### `session.close()`
 
+* Returns: {undefined}
+
 Closes the session. An exception is thrown if the database or the session is not open,
 or if the session is currently generating a changeset or patchset. An
 [`ERR_INVALID_STATE`][] error is thrown if the method is called from a callback that
@@ -1221,6 +1238,8 @@ This method is a wrapper around [`sqlite3session_delete()`][].
 <!-- YAML
 added: v24.9.0
 -->
+
+* Returns: {undefined}
 
 Closes the session. If the session is already closed, then this is a no-op. An
 [`ERR_INVALID_STATE`][] error is thrown if the session is currently generating
@@ -1327,15 +1346,16 @@ changes:
 * `...anonymousParameters`
   {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Zero or more values to bind to anonymous parameters.
-* Returns: {Array} An array of objects. Each object corresponds to a row
-  returned by executing the prepared statement. The keys and values of each
-  object correspond to the column names and values of the row.
+* Returns: {Record\<string, unknown>\[]|unknown\[]\[]} An empty array if the
+  statement returns no rows.
 
-This method executes a prepared statement and returns all results as an array of
-objects. If the prepared statement does not return any results, this method
-returns an empty array. The prepared statement [parameters are bound][] using
-the values in `namedParameters` and `anonymousParameters`. See
-[Binding parameters][].
+Executes the prepared statement. By default, each row is an object whose
+keys are column names. If `returnArrays` is enabled on the database or
+statement, each row is an array of values in column order. Use
+`statement.setReturnArrays()` to change the row format for this statement.
+
+The prepared statement [parameters are bound][] using the values in
+`namedParameters` and `anonymousParameters`. See [Binding parameters][].
 
 ### `statement.close()`
 
@@ -1344,6 +1364,8 @@ added:
   - v26.8.0
   - v24.22.0
 -->
+
+* Returns: {undefined}
 
 Finalizes the prepared statement. An exception is thrown if the statement is
 already finalized. An [`ERR_INVALID_STATE`][] error is thrown if this statement
@@ -1374,8 +1396,7 @@ added:
   - v22.16.0
 -->
 
-* Returns: {Array} An array of objects. Each object corresponds to a column
-  in the prepared statement, and contains the following properties:
+* Returns: {Object\[]} One object for each column in the prepared statement.
   * `column` {string|null} The unaliased name of the column in the origin
     table, or `null` if the column is the result of an expression or subquery.
     This property is the result of [`sqlite3_column_origin_name()`][].
@@ -1438,16 +1459,13 @@ changes:
 * `...anonymousParameters`
   {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Zero or more values to bind to anonymous parameters.
-* Returns: {Object|undefined} An object corresponding to the first row returned
-  by executing the prepared statement. The keys and values of the object
-  correspond to the column names and values of the row. If no rows were returned
-  from the database then this method returns `undefined`.
+* Returns: {Record\<string, unknown>|unknown\[]|undefined}
 
-This method executes a prepared statement and returns the first result as an
-object. If the prepared statement does not return any results, this method
-returns `undefined`. The prepared statement [parameters are bound][] using the
-values in `namedParameters` and `anonymousParameters`. See
-[Binding parameters][].
+This method returns the first row, or `undefined` if there are no results.
+By default, the row is an object keyed by column name. When `returnArrays` is
+enabled, the row is an array of column values. The prepared statement
+[parameters are bound][] using the values in `namedParameters` and
+`anonymousParameters`. See [Binding parameters][].
 
 ### `statement.iterate([namedParameters][, ...anonymousParameters])`
 
@@ -1481,13 +1499,12 @@ changes:
 * `...anonymousParameters`
   {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Zero or more values to bind to anonymous parameters.
-* Returns: {Iterator} An iterable iterator of objects. Each object corresponds to a row
-  returned by executing the prepared statement. The keys and values of each
-  object correspond to the column names and values of the row.
+* Returns: {Iterator\<Record\<string, unknown>|unknown\[]>}
 
-This method executes a prepared statement and returns an iterator of
-objects. If the prepared statement does not return any results, this method
-returns an empty iterator. The prepared statement [parameters are bound][] using
+This method returns an iterator over the result rows. Each row is an object
+keyed by column name, or an array of column values when `returnArrays` is
+enabled. If there are no results, the iterator is empty.
+The prepared statement [parameters are bound][] using
 the values in `namedParameters` and `anonymousParameters`. See
 [Binding parameters][].
 
@@ -1496,6 +1513,8 @@ the values in `namedParameters` and `anonymousParameters`. See
 <!-- YAML
 added: v26.8.0
 -->
+
+* Returns: {undefined}
 
 Resets every counter reported by [`statement.stat()`][] back to zero, except
 `memused`, which reports current memory usage and cannot be reset. This
@@ -1557,6 +1576,7 @@ added: v22.5.0
 
 * `enabled` {boolean} Enables or disables support for binding named parameters
   without the prefix character.
+* Returns: {undefined}
 
 The names of SQLite parameters begin with a prefix character. However, with the
 exception of the dollar sign character, these prefix characters also require
@@ -1584,6 +1604,7 @@ added:
 -->
 
 * `enabled` {boolean} Enables or disables support for unknown named parameters.
+* Returns: {undefined}
 
 By default, if an unknown name is encountered while binding parameters, an
 exception is thrown. This method allows unknown named parameters to be ignored.
@@ -1597,6 +1618,7 @@ added:
 -->
 
 * `enabled` {boolean} Enables or disables the return of query results as arrays.
+* Returns: {undefined}
 
 When enabled, query results returned by the `all()`, `get()`, and `iterate()` methods will be returned as arrays instead
 of objects.
@@ -1609,6 +1631,7 @@ added: v22.5.0
 
 * `enabled` {boolean} Enables or disables the use of `BigInt`s when reading
   `INTEGER` fields from the database.
+* Returns: {undefined}
 
 When reading from the database, SQLite `INTEGER`s are mapped to JavaScript
 numbers by default. However, SQLite `INTEGER`s can store values larger than
@@ -1635,6 +1658,8 @@ added:
   - v26.8.0
   - v24.22.0
 -->
+
+* Returns: {undefined}
 
 Finalizes the prepared statement. If the prepared statement is already
 finalized, then this is a no-op. An [`ERR_INVALID_STATE`][] error is thrown if
@@ -1722,10 +1747,11 @@ changes:
 * `...boundParameters`
   {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Parameter values to be bound to placeholders in the template string.
-* Returns: {Array} An array of objects representing the rows returned by the query.
+* Returns: {Record\<string, unknown>\[]|unknown\[]\[]} The result rows.
 
-Executes the given SQL query and returns all resulting rows as an array of
-objects.
+Executes the given SQL query. By default, each row is an object whose keys
+are column names. If `returnArrays` is enabled on the database, each row is
+an array of values in column order.
 
 This function is intended to be used as a template literal tag, not to be
 called directly.
@@ -1755,10 +1781,11 @@ changes:
 * `...boundParameters`
   {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Parameter values to be bound to placeholders in the template string.
-* Returns: {Object | undefined} An object representing the first row returned by
-  the query, or `undefined` if no rows are returned.
+* Returns: {Record\<string, unknown>|unknown\[]|undefined}
 
-Executes the given SQL query and returns the first resulting row as an object.
+Returns the first row, or `undefined` if there are no results. The row is an
+object keyed by column name, or an array of column values when `returnArrays`
+is enabled on the database.
 
 This function is intended to be used as a template literal tag, not to be
 called directly.
@@ -1788,9 +1815,11 @@ changes:
 * `...boundParameters`
   {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Parameter values to be bound to placeholders in the template string.
-* Returns: {Iterator} An iterator that yields objects representing the rows returned by the query.
+* Returns: {Iterator\<Record\<string, unknown>|unknown\[]>}
 
 Executes the given SQL query and returns an iterator over the resulting rows.
+Each row is an object keyed by column name, or an array of column values when
+`returnArrays` is enabled on the database.
 
 This function is intended to be used as a template literal tag, not to be
 called directly.
@@ -1820,7 +1849,9 @@ changes:
 * `...boundParameters`
   {undefined|null|number|bigint|boolean|string|Buffer|TypedArray|DataView|ArrayBuffer|SharedArrayBuffer}
   Parameter values to be bound to placeholders in the template string.
-* Returns: {Object} An object containing information about the execution, including `changes` and `lastInsertRowid`.
+* Returns: {Object}
+  * `changes` {number|bigint} The number of rows modified.
+  * `lastInsertRowid` {number|bigint} The row ID of the most recent insert.
 
 Executes the given SQL query, which is expected to not return any rows (e.g., INSERT, UPDATE, DELETE).
 
@@ -1869,6 +1900,8 @@ A read-only property that returns the `Database` object associated with this `SQ
 added: v24.9.0
 -->
 
+* Returns: {undefined}
+
 Resets the LRU cache, clearing all stored prepared statements.
 
 ## `sqlite.backup(sourceDb, path[, options])`
@@ -1897,8 +1930,7 @@ changes:
   * `progress` {Function} An optional callback function that will be called after each backup step. The argument passed
     to this callback is an {Object} with `remainingPages` and `totalPages` properties, describing the current progress
     of the backup operation.
-* Returns: {Promise} A promise that fulfills with the total number of backed-up pages upon completion, or rejects if an
-  error occurs.
+* Returns: {Promise\<integer>} Fulfills with the total number of backed-up pages or rejects if an error occurs.
 
 This method makes a database backup. This method abstracts the [`sqlite3_backup_init()`][], [`sqlite3_backup_step()`][]
 and [`sqlite3_backup_finish()`][] functions.

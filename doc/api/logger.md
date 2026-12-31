@@ -68,6 +68,14 @@ added: REPLACEME
 -->
 
 * Returns: {Object}
+  * `log` {Function}
+    * `event` {Object}
+    * `context` {Object}
+    * Returns: {void} The return value is ignored.
+  * `isEnabled` {Function|undefined}
+    * `level` {Object}
+    * `context` {Object}
+    * Returns: {any} Only `false` disables the event.
 
 Returns the provider used when a logger is created without an explicit provider.
 Until set, the first call or logger creation lazily creates a
@@ -86,6 +94,7 @@ added: REPLACEME
 -->
 
 * `provider` {Object} The provider to use by default.
+* Returns: {undefined}
 
 Sets the provider used when a logger is created without an explicit provider.
 Existing loggers retain their provider.
@@ -255,6 +264,7 @@ added: REPLACEME
 
 * `message` {any} The log message value.
 * `attributes` {Object} Attributes associated with this event. **Default:** `{}`.
+* Returns: {undefined}
 
 Creates a structured event at the corresponding level and passes it to the
 provider if the provider enables that level.
@@ -296,6 +306,7 @@ added: REPLACEME
   `name` {string} and integer `value` {number}.
 * `message` {any} The log message value.
 * `attributes` {Object} Attributes associated with this event. **Default:** `{}`.
+* Returns: {undefined}
 
 Creates an event at a built-in or custom level.
 
@@ -562,6 +573,7 @@ added: REPLACEME
 
 * `callback` {Function} Called with `null`, or the write error, once buffered
   records are written.
+* Returns: {undefined}
 
 Writes buffered records synchronously, then calls `callback` asynchronously.
 Without `callback`, a write error is emitted as an `'error'` event on
@@ -572,6 +584,8 @@ Without `callback`, a write error is emitted as an `'error'` event on
 <!-- YAML
 added: REPLACEME
 -->
+
+* Returns: {undefined}
 
 Writes buffered records synchronously. Throws write errors.
 

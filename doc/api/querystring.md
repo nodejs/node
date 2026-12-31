@@ -24,7 +24,9 @@ instead.
 added: v0.1.99
 -->
 
-The `querystring.decode()` function is an alias for `querystring.parse()`.
+* Returns: {Record\<string, string|string\[]>}
+
+The `querystring.decode()` function is an alias for [`querystring.parse()`][].
 
 ## `querystring.encode()`
 
@@ -32,7 +34,9 @@ The `querystring.decode()` function is an alias for `querystring.parse()`.
 added: v0.1.99
 -->
 
-The `querystring.encode()` function is an alias for `querystring.stringify()`.
+* Returns: {string}
+
+The `querystring.encode()` function is an alias for [`querystring.stringify()`][].
 
 ## `querystring.escape(str)`
 
@@ -41,6 +45,7 @@ added: v0.1.25
 -->
 
 * `str` {string}
+* Returns: {string}
 
 The `querystring.escape()` method performs URL percent-encoding on the given
 `str` in a manner that is optimized for the specific requirements of URL
@@ -80,6 +85,7 @@ changes:
     `querystring.unescape()`.
   * `maxKeys` {number} Specifies the maximum number of keys to parse.
     Specify `0` to remove key counting limitations. **Default:** `1000`.
+* Returns: {Record\<string, string|string\[]>}
 
 The `querystring.parse()` method parses a URL query string (`str`) into a
 collection of key and value pairs.
@@ -109,7 +115,7 @@ querystring.parse('w=%D6%D0%CE%C4&foo=bar', null, null,
                   { decodeURIComponent: gbkDecodeURIComponent });
 ```
 
-## `querystring.stringify(obj[, sep[, eq[, options]]])`
+## `querystring.stringify([obj[, sep[, eq[, options]]]])`
 
 <!-- YAML
 added: v0.1.25
@@ -120,10 +126,11 @@ added: v0.1.25
   query string. **Default:** `'&'`.
 * `eq` {string}. The substring used to delimit keys and values in the
   query string. **Default:** `'='`.
-* `options`
+* `options` {Object}
   * `encodeURIComponent` {Function} The function to use when converting
     URL-unsafe characters to percent-encoding in the query string. **Default:**
     `querystring.escape()`.
+* Returns: {string}
 
 The `querystring.stringify()` method produces a URL query string from a
 given `obj` by iterating through the object's "own properties".
@@ -159,6 +166,7 @@ added: v0.1.25
 -->
 
 * `str` {string}
+* Returns: {string}
 
 The `querystring.unescape()` method performs decoding of URL percent-encoded
 characters on the given `str`.
@@ -171,3 +179,6 @@ necessary by assigning `querystring.unescape` to an alternative function.
 By default, the `querystring.unescape()` method will attempt to use the
 JavaScript built-in `decodeURIComponent()` method to decode. If that fails,
 a safer equivalent that does not throw on malformed URLs will be used.
+
+[`querystring.parse()`]: #querystringparsestr-sep-eq-options
+[`querystring.stringify()`]: #querystringstringifyobj-sep-eq-options

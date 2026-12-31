@@ -222,6 +222,8 @@ added:
 
 > Stability: 1 - Experimental
 
+* Returns: {undefined}
+
 Disables the instance of `AsyncLocalStorage`. All subsequent calls
 to `asyncLocalStorage.getStore()` will return `undefined` until
 `asyncLocalStorage.run()` or `asyncLocalStorage.enterWith()` is called again.
@@ -263,6 +265,7 @@ added:
 > Stability: 1 - Experimental
 
 * `store` {any}
+* Returns: {undefined}
 
 Transitions into the context for the remainder of the current
 synchronous execution and then persists the store through any following
@@ -323,6 +326,7 @@ added:
 * `store` {any}
 * `callback` {Function}
 * `...args` {any}
+* Returns: {any}
 
 Runs a function synchronously within a context and returns its
 return value. The store is not accessible outside of the callback function.
@@ -364,6 +368,7 @@ added:
 
 * `callback` {Function}
 * `...args` {any}
+* Returns: {any}
 
 Runs a function synchronously outside of a context and returns its
 return value. The store is not accessible within the callback function or
@@ -557,6 +562,8 @@ added:
  - v24.20.0
 -->
 
+* Returns: {undefined}
+
 Explicitly ends the scope and restores the previous store value. This method
 is idempotent: calling it multiple times has the same effect as calling it once.
 
@@ -729,6 +736,7 @@ changes:
 * `type` {string} An optional name to associate with the underlying
   `AsyncResource`.
 * `thisArg` {any}
+* Returns: {Function}
 
 Binds the given function to the current execution context.
 
@@ -757,6 +765,7 @@ changes:
 
 * `fn` {Function} The function to bind to the current `AsyncResource`.
 * `thisArg` {any}
+* Returns: {Function}
 
 Binds the given function to execute to this `AsyncResource`'s scope.
 
@@ -770,6 +779,7 @@ added: v9.6.0
   resource.
 * `thisArg` {any} The receiver to be used for the function call.
 * `...args` {any} Optional arguments to pass to the function.
+* Returns: {any}
 
 Call the provided function with the provided arguments in the execution context
 of the async resource. This will establish the context, trigger the AsyncHooks

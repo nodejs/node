@@ -321,6 +321,7 @@ instance is destroyed.
   execution context this async resource was created.
 * `resource` {Object} Reference to the resource representing the async
   operation, needs to be released during _destroy_.
+* Returns: {void} The return value is ignored.
 
 Called when a class is constructed that has the _possibility_ to emit an
 asynchronous event. This _does not_ mean the instance must call
@@ -597,6 +598,7 @@ TCPSERVERWRAP(5)
 #### `before(asyncId)`
 
 * `asyncId` {number}
+* Returns: {void} The return value is ignored.
 
 When an asynchronous operation is initiated (such as a TCP server receiving a
 new connection) or completes (such as writing data to disk) a callback is
@@ -614,6 +616,7 @@ it only once.
 #### `after(asyncId)`
 
 * `asyncId` {number}
+* Returns: {void} The return value is ignored.
 
 Called immediately after the callback specified in `before` is completed.
 
@@ -624,6 +627,7 @@ handler runs.
 #### `destroy(asyncId)`
 
 * `asyncId` {number}
+* Returns: {void} The return value is ignored.
 
 Called after the resource corresponding to `asyncId` is destroyed. It is also
 called asynchronously from the embedder API `emitDestroy()`.
@@ -643,6 +647,7 @@ added: v8.6.0
 -->
 
 * `asyncId` {number}
+* Returns: {void} The return value is ignored.
 
 Called when the `resolve` function passed to the `Promise` constructor is
 invoked (either directly or through other means of resolving a promise).
@@ -846,7 +851,7 @@ added:
   - v16.14.0
 -->
 
-* Returns: A map of provider types to the corresponding numeric id.
+* Type: {Object} A map of provider types to the corresponding numeric id.
   This map contains all the event types that might be emitted by the `async_hooks.init()` event.
 
 This feature suppresses the deprecated usage of `process.binding('async_wrap').Providers`.

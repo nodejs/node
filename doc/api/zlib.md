@@ -921,7 +921,7 @@ added:
  - v10.16.0
 -->
 
-* Extends: [`ZlibBase`][]
+* Extends: {zlib.ZlibBase}
 
 Compress data using the Brotli algorithm.
 
@@ -933,7 +933,7 @@ added:
  - v10.16.0
 -->
 
-* Extends: [`ZlibBase`][]
+* Extends: {zlib.ZlibBase}
 
 Decompress data using the Brotli algorithm.
 
@@ -943,7 +943,7 @@ Decompress data using the Brotli algorithm.
 added: v0.5.8
 -->
 
-* Extends: [`ZlibBase`][]
+* Extends: {zlib.ZlibBase}
 
 Compress data using deflate.
 
@@ -953,7 +953,7 @@ Compress data using deflate.
 added: v0.5.8
 -->
 
-* Extends: [`ZlibBase`][]
+* Extends: {zlib.ZlibBase}
 
 Compress data using deflate, and do not append a `zlib` header.
 
@@ -974,7 +974,7 @@ changes:
     description: A truncated input stream will now result in an `'error'` event.
 -->
 
-* Extends: [`ZlibBase`][]
+* Extends: {zlib.ZlibBase}
 
 Decompress a gzip stream.
 
@@ -984,7 +984,7 @@ Decompress a gzip stream.
 added: v0.5.8
 -->
 
-* Extends: [`ZlibBase`][]
+* Extends: {zlib.ZlibBase}
 
 Compress data using gzip.
 
@@ -998,7 +998,7 @@ changes:
     description: A truncated input stream will now result in an `'error'` event.
 -->
 
-* Extends: [`ZlibBase`][]
+* Extends: {zlib.ZlibBase}
 
 Decompress a deflate stream.
 
@@ -1015,7 +1015,7 @@ changes:
     description: A truncated input stream will now result in an `'error'` event.
 -->
 
-* Extends: [`ZlibBase`][]
+* Extends: {zlib.ZlibBase}
 
 Decompress a raw deflate stream.
 
@@ -1025,7 +1025,7 @@ Decompress a raw deflate stream.
 added: v0.5.8
 -->
 
-* Extends: [`ZlibBase`][]
+* Extends: {zlib.ZlibBase}
 
 Decompress either a Gzip- or Deflate-compressed stream by auto-detecting
 the header.
@@ -1128,7 +1128,7 @@ added: v26.8.0
 * `data` {Buffer|TypedArray|DataView|ArrayBuffer} The entry's complete,
   uncompressed content.
 * `options` {Object} See [`zlib.ZipEntry.create()`][].
-* Returns: {Promise} Fulfilled with the created {ZipEntry}.
+* Returns: {Promise\<ZipEntry>}
 
 Equivalent to `zipBuffer.addEntry(await zlib.ZipEntry.create(filename, data,
 options))`.
@@ -1167,6 +1167,8 @@ any existing entry of that name.
 added: v26.8.0
 -->
 
+* Returns: {undefined}
+
 Removes every entry.
 
 ### `zipBuffer.comment`
@@ -1197,8 +1199,7 @@ added: v26.8.0
 added: v26.8.0
 -->
 
-* Returns: {Iterator} of `[name, entry]` pairs, where `entry` is a
-  [`ZipEntry`][].
+* Returns: {Iterator<\[string, ZipEntry]>} Yields `[name, entry]` pairs.
 
 ### `zipBuffer.forEach(callback[, thisArg])`
 
@@ -1206,8 +1207,9 @@ added: v26.8.0
 added: v26.8.0
 -->
 
-* `callback` {Function}
+* `callback` {(entry: ZipEntry, name: string, archive: ZipBuffer) => void}
 * `thisArg` {any}
+* Returns: {undefined}
 
 Calls `callback` once for each entry, in the order the archive lists them.
 
@@ -1237,7 +1239,7 @@ added: v26.8.0
 added: v26.8.0
 -->
 
-* Returns: {Iterator} of entry names.
+* Returns: {Iterator\<string>} Yields entry names.
 
 ### `zipBuffer.size`
 
@@ -1263,8 +1265,7 @@ added: v26.8.0
     written somewhere other than the start of its eventual file - for example,
     after `baseOffset` bytes of other content already written to the same
     output. **Default:** `0`.
-* Returns: {Promise} Fulfilled with a {Buffer} containing the serialized
-  archive.
+* Returns: {Promise\<Buffer>} Fulfills with the serialized archive.
 
 Serializes the current set of entries - in the order they were added or
 read - into a fresh archive, switching to Zip64 structures automatically as
@@ -1288,7 +1289,7 @@ The synchronous version of [`zipBuffer.toBuffer()`][] (see
 added: v26.8.0
 -->
 
-* Returns: {Iterator} of [`ZipEntry`][].
+* Returns: {Iterator\<ZipEntry>}
 
 ### `zipBuffer.writable`
 
@@ -1343,7 +1344,7 @@ added: v26.8.0
   * `method` {string} One of `'deflate'`, `'store'`, or `'zstd'`. **Default:**
     `'deflate'`, except for directories and empty content, which are always
     stored.
-* Returns: {Promise} Fulfilled with a {ZipEntry}.
+* Returns: {Promise\<ZipEntry>}
 
 Compresses `data` (unless `method` is `'store'`, or compression would not
 reduce its size) and computes its CRC-32.
@@ -1448,7 +1449,7 @@ added: v26.8.0
 -->
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer} A complete ZIP archive.
-* Returns: {Iterator} of {ZipEntry}.
+* Returns: {Iterator\<ZipEntry>}
 
 Parses every entry out of `buffer` directly, without indexing it into a
 [`ZipBuffer`][]. Like [`ZipBuffer`][], the yielded entries hold zero-copy views
@@ -1494,9 +1495,9 @@ added: v26.8.0
   * `maxSize` {number} Reject content declaring more than this many
     uncompressed bytes, before allocating anything. **Default:**
     [`zlib.getMaxZipContentSize()`][].
-* Returns: {Promise} Fulfilled with a {Buffer} containing the entry's
-  decompressed content. The buffer is a fresh copy that shares no memory
-  with the archive or with data the entry was created from.
+* Returns: {Promise\<Buffer>} Fulfills with the entry's decompressed content.
+  The buffer is a fresh copy that shares no memory with the archive or with data
+  the entry was created from.
 
 Throws an [`ERR_ZIP_ENTRY_TOO_LARGE`][] error if the entry's declared size
 exceeds `maxSize`, an [`ERR_ZIP_ENTRY_CORRUPT`][] error if the content fails
@@ -1526,7 +1527,7 @@ added: v26.8.0
   * `verify` {boolean} Verify the entry's CRC-32 checksum. **Default:** `true`.
   * `maxSize` {number} Reject content declaring more than this many
     uncompressed bytes, before decompressing anything. **Default:** no limit.
-* Returns: {AsyncIterator} of {Buffer} chunks of the entry's decompressed
+* Returns: {AsyncIterator\<Buffer>} Yields chunks of the entry's decompressed
   content.
 
 Unlike [`zipEntry.content()`][], this does not buffer the whole member in
@@ -1694,10 +1695,10 @@ added: v26.8.0
   * `maxSize` {number} Reject content with more than this many compressed
     bytes, before allocating anything. **Default:**
     [`zlib.getMaxZipContentSize()`][].
-* Returns: {Promise} Fulfilled with a {Buffer} containing the entry's raw
-  content: the bytes as stored in the archive, still compressed if
-  [`zipEntry.compressed`][] is `true`. The buffer is a fresh copy that shares
-  no memory with the archive or with data the entry was created from.
+* Returns: {Promise\<Buffer>} Fulfills with the bytes as stored in the archive,
+  still compressed if [`zipEntry.compressed`][] is `true`. The buffer is a fresh
+  copy that shares no memory with the archive or with data the entry was created
+  from.
 
 The content is neither decompressed nor checked against
 [`zipEntry.crc32`][], which covers the uncompressed bytes.
@@ -1730,7 +1731,7 @@ added:
 * `options` {Object}
   * `maxSize` {number} Reject content with more than this many compressed
     bytes, before reading anything. **Default:** no limit.
-* Returns: {AsyncIterator} of {Buffer} chunks of the entry's raw content.
+* Returns: {AsyncIterator\<Buffer>} Yields chunks of the entry's raw content.
 
 Unlike [`zipEntry.rawContent()`][], this does not buffer the whole member in
 memory. For a file-backed entry (one returned by [`zipFile.get()`][]) the
@@ -1840,7 +1841,7 @@ added: v26.8.0
   * `writable` {boolean} Open the underlying file for both reading and
     writing (`'r+'`), enabling [`zipFile.addEntry()`][]/[`zipFile.add()`][]/
     [`zipFile.delete()`][]. **Default:** `false`.
-* Returns: {Promise} Fulfilled with a {ZipFile}.
+* Returns: {Promise\<ZipFile>}
 
 Throws an [`ERR_ZIP_ARCHIVE_TOO_LARGE`][] error if the archive's central
 directory is too large to buffer in memory.
@@ -1868,7 +1869,7 @@ added: v26.8.0
 * `data` {Buffer|TypedArray|DataView|ArrayBuffer} The entry's complete,
   uncompressed content.
 * `options` {Object} See [`zlib.ZipEntry.create()`][].
-* Returns: {Promise} Fulfilled with the created {ZipEntry}.
+* Returns: {Promise\<ZipEntry>}
 
 Equivalent to `zipFile.addEntry(await zlib.ZipEntry.create(filename, data,
 options))`.
@@ -1880,7 +1881,7 @@ added: v26.8.0
 -->
 
 * `entry` {ZipEntry}
-* Returns: {Promise} Fulfilled with `entry`.
+* Returns: {Promise\<ZipEntry>} Fulfills with the entry passed in.
 
 Writes `entry` where the central directory currently starts, then rewrites
 the central directory to include it, replacing any existing entry of the
@@ -1929,7 +1930,7 @@ The synchronous version of [`zipFile.add()`][]. Equivalent to
 added: v26.8.0
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Closes the underlying file handle.
 
@@ -1943,6 +1944,8 @@ dedicated Node.js error code. The same applies to [`zipFile.closeSync()`][].
 <!-- YAML
 added: v26.8.0
 -->
+
+* Returns: {undefined}
 
 The synchronous version of [`zipFile.close()`][].
 
@@ -1998,7 +2001,7 @@ added: v26.8.0
 -->
 
 * `name` {string}
-* Returns: {Promise} Fulfilled with `true` if an entry named `name` existed
+* Returns: {Promise\<boolean>} Fulfilled with `true` if an entry named `name` existed
   and was removed, `false` otherwise.
 
 Rewrites the central directory without writing any new content - the
@@ -2023,8 +2026,8 @@ The synchronous version of [`zipFile.delete()`][].
 added: v26.8.0
 -->
 
-* Returns: {Iterator} of `[name, entry]` pairs, where `entry` is a
-  {Promise} fulfilled with a [`ZipEntry`][].
+* Returns: {Iterator<\[string, Promise\<ZipEntry>]>} Yields `[name, entry]`
+  pairs.
 
 ### `zipFile.entriesSync()`
 
@@ -2032,8 +2035,7 @@ added: v26.8.0
 added: v26.8.0
 -->
 
-* Returns: {Iterator} of `[name, entry]` pairs, where `entry` is a resolved
-  [`ZipEntry`][] (not a `Promise`).
+* Returns: {Iterator<\[string, ZipEntry]>} Yields `[name, entry]` pairs.
 
 The synchronous version of [`zipFile.entries()`][].
 
@@ -2043,8 +2045,9 @@ The synchronous version of [`zipFile.entries()`][].
 added: v26.8.0
 -->
 
-* `callback` {Function}
+* `callback` {(entry: Promise\<ZipEntry>, name: string, archive: ZipFile) => void}
 * `thisArg` {any}
+* Returns: {undefined}
 
 ### `zipFile.forEachSync(callback[, thisArg])`
 
@@ -2052,8 +2055,9 @@ added: v26.8.0
 added: v26.8.0
 -->
 
-* `callback` {Function}
+* `callback` {(entry: ZipEntry, name: string, archive: ZipFile) => void}
 * `thisArg` {any}
+* Returns: {undefined}
 
 The synchronous version of [`zipFile.forEach()`][]: `callback` is invoked
 with a resolved [`ZipEntry`][] instead of a `Promise`.
@@ -2065,7 +2069,7 @@ added: v26.8.0
 -->
 
 * `name` {string}
-* Returns: {Promise} Fulfilled with a {ZipEntry}.
+* Returns: {Promise\<ZipEntry>}
 
 Returns a lazy, file-backed [`ZipEntry`][] for `name`. Nothing is read from
 disk here and no content is buffered: the returned entry reads (and, for
@@ -2106,7 +2110,7 @@ added: v26.8.0
 added: v26.8.0
 -->
 
-* Returns: {Iterator} of entry names.
+* Returns: {Iterator\<string>} Yields entry names.
 
 ### `zipFile.size`
 
@@ -2129,7 +2133,7 @@ added: v26.8.0
   * `verify` {boolean} Verify the entry's CRC-32 checksum. **Default:** `true`.
   * `maxSize` {number} Reject content declaring more than this many
     uncompressed bytes. **Default:** no limit.
-* Returns: {Promise} Fulfilled with a {stream.Readable} of the member's
+* Returns: {Promise\<stream.Readable>} Fulfills with a stream of the member's
   decompressed content, without buffering the whole member in memory.
 
 Convenience wrapper that resolves to a `Readable` over
@@ -2144,8 +2148,7 @@ named `name`.
 added: v26.8.0
 -->
 
-* Returns: {Iterator} of {Promise} objects, each fulfilled with a
-  [`ZipEntry`][].
+* Returns: {Iterator\<Promise\<ZipEntry>>}
 
 ### `zipFile.valuesSync()`
 
@@ -2153,7 +2156,7 @@ added: v26.8.0
 added: v26.8.0
 -->
 
-* Returns: {Iterator} of resolved [`ZipEntry`][] values (not `Promise`s).
+* Returns: {Iterator\<ZipEntry>}
 
 The synchronous version of [`zipFile.values()`][].
 
@@ -2205,20 +2208,22 @@ as appropriate for the derived class).
 added: v0.9.4
 -->
 
-* `callback` {Function}
+* `callback` {(err?: Error|null) => void}
+* Returns: {undefined}
 
 Close the underlying handle.
 
-### `zlib.flush([kind, ]callback)`
+### `zlib.flush([kind][, callback])`
 
 <!-- YAML
 added: v0.5.8
 -->
 
-* `kind` **Default:** `zlib.constants.Z_FULL_FLUSH` for zlib-based streams,
+* `kind` {integer} **Default:** `zlib.constants.Z_FULL_FLUSH` for zlib-based streams,
   `zlib.constants.BROTLI_OPERATION_FLUSH` for Brotli-based streams, and
   `zlib.constants.ZSTD_e_flush` for Zstd-based streams.
-* `callback` {Function}
+* `callback` {(err?: Error|null) => void}
+* Returns: {undefined}
 
 Flush pending data. Don't call this frivolously, premature flushes negatively
 impact the effectiveness of the compression algorithm.
@@ -2236,7 +2241,8 @@ added: v0.11.4
 
 * `level` {integer}
 * `strategy` {integer}
-* `callback` {Function}
+* `callback` {(err?: Error|null) => void}
+* Returns: {undefined}
 
 This function is only available for zlib-based streams, i.e. not Brotli.
 
@@ -2254,6 +2260,8 @@ changes:
     pr-url: https://github.com/nodejs/node/pull/66157
     description: Brotli streams preserve parameters and dictionary on reset.
 -->
+
+* Returns: {undefined}
 
 For inflate and deflate streams, reset the compressor/decompressor to factory
 defaults.
@@ -2349,6 +2357,8 @@ added:
   - v22.15.0
 -->
 
+* Extends: {zlib.ZlibBase}
+
 Compress data using the Zstd algorithm.
 
 ## Class: `zlib.ZstdDecompress`
@@ -2361,6 +2371,8 @@ added:
   - v22.15.0
 -->
 
+* Extends: {zlib.ZlibBase}
+
 Decompress data using the Zstd algorithm. Concatenated Zstd and skippable frames
 are decoded as a single stream.
 
@@ -2369,6 +2381,8 @@ are decoded as a single stream.
 <!-- YAML
 added: v7.0.0
 -->
+
+* Type: {Object}
 
 Provides an object enumerating Zlib-related constants.
 
@@ -2557,6 +2571,7 @@ added:
 -->
 
 * `options` {brotli options}
+* Returns: {zlib.BrotliCompress}
 
 Creates and returns a new [`BrotliCompress`][] object.
 
@@ -2569,6 +2584,7 @@ added:
 -->
 
 * `options` {brotli options}
+* Returns: {zlib.BrotliDecompress}
 
 Creates and returns a new [`BrotliDecompress`][] object.
 
@@ -2579,6 +2595,7 @@ added: v0.5.8
 -->
 
 * `options` {zlib options}
+* Returns: {zlib.Deflate}
 
 Creates and returns a new [`Deflate`][] object.
 
@@ -2589,6 +2606,7 @@ added: v0.5.8
 -->
 
 * `options` {zlib options}
+* Returns: {zlib.DeflateRaw}
 
 Creates and returns a new [`DeflateRaw`][] object.
 
@@ -2606,6 +2624,7 @@ added: v0.5.8
 -->
 
 * `options` {zlib options}
+* Returns: {zlib.Gunzip}
 
 Creates and returns a new [`Gunzip`][] object.
 
@@ -2616,6 +2635,7 @@ added: v0.5.8
 -->
 
 * `options` {zlib options}
+* Returns: {zlib.Gzip}
 
 Creates and returns a new [`Gzip`][] object.
 See [example][zlib.createGzip example].
@@ -2627,6 +2647,7 @@ added: v0.5.8
 -->
 
 * `options` {zlib options}
+* Returns: {zlib.Inflate}
 
 Creates and returns a new [`Inflate`][] object.
 
@@ -2637,6 +2658,7 @@ added: v0.5.8
 -->
 
 * `options` {zlib options}
+* Returns: {zlib.InflateRaw}
 
 Creates and returns a new [`InflateRaw`][] object.
 
@@ -2647,6 +2669,7 @@ added: v0.5.8
 -->
 
 * `options` {zlib options}
+* Returns: {zlib.Unzip}
 
 Creates and returns a new [`Unzip`][] object.
 
@@ -2763,7 +2786,7 @@ them) emits an experimental warning the first time; merely importing
 
 * `entries` {Iterable} of [`ZipEntry`][].
 * `options` {string|Object} See [`zlib.createZipArchive()`][].
-* Returns: {Iterator} of {Buffer} chunks making up the serialized archive.
+* Returns: {Iterator\<Buffer>} Yields chunks of the serialized archive.
 
 The synchronous version of [`zlib.createZipArchive()`][]. Blocks the
 Node.js event loop and further JavaScript execution until the whole
@@ -2839,6 +2862,7 @@ added:
 -->
 
 * `options` {zstd options}
+* Returns: {zlib.ZstdCompress}
 
 Creates and returns a new [`ZstdCompress`][] object.
 
@@ -2853,6 +2877,7 @@ added:
 -->
 
 * `options` {zstd options}
+* Returns: {zlib.ZstdDecompress}
 
 Creates and returns a new [`ZstdDecompress`][] object.
 
@@ -2886,6 +2911,7 @@ them) emits an experimental warning the first time; merely importing
 `node:zlib` does not.
 
 * `size` {number}
+* Returns: {undefined}
 
 Sets the default ceiling used by [`zipEntry.content()`][] when no explicit
 `maxSize` option is given. This is a guard against zip bombs: an archive
@@ -2986,6 +3012,12 @@ added:
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {brotli options}
 * `callback` {Function}
+  * `error` {Error|null}
+  * `result` {Buffer|Object} On success, a buffer or, when `info` is `true`,
+    an object. Omitted on error.
+    * `buffer` {Buffer}
+    * `engine` {zlib.BrotliCompress}
+* Returns: {undefined}
 
 ### `zlib.brotliCompressSync(buffer[, options])`
 
@@ -2997,6 +3029,9 @@ added:
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {brotli options}
+* Returns: {Buffer|Object} A buffer, or an object when `info` is `true`.
+  * `buffer` {Buffer}
+  * `engine` {zlib.BrotliCompress}
 
 Compress a chunk of data with [`BrotliCompress`][].
 
@@ -3011,6 +3046,12 @@ added:
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {brotli options}
 * `callback` {Function}
+  * `error` {Error|null}
+  * `result` {Buffer|Object} On success, a buffer or, when `info` is `true`,
+    an object. Omitted on error.
+    * `buffer` {Buffer}
+    * `engine` {zlib.BrotliDecompress}
+* Returns: {undefined}
 
 ### `zlib.brotliDecompressSync(buffer[, options])`
 
@@ -3022,6 +3063,9 @@ added:
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {brotli options}
+* Returns: {Buffer|Object} A buffer, or an object when `info` is `true`.
+  * `buffer` {Buffer}
+  * `engine` {zlib.BrotliDecompress}
 
 Decompress a chunk of data with [`BrotliDecompress`][].
 
@@ -3044,6 +3088,12 @@ changes:
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
 * `callback` {Function}
+  * `error` {Error|null}
+  * `result` {Buffer|Object} On success, a buffer or, when `info` is `true`,
+    an object. Omitted on error.
+    * `buffer` {Buffer}
+    * `engine` {zlib.Deflate}
+* Returns: {undefined}
 
 ### `zlib.deflateSync(buffer[, options])`
 
@@ -3063,6 +3113,9 @@ changes:
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
+* Returns: {Buffer|Object} A buffer, or an object when `info` is `true`.
+  * `buffer` {Buffer}
+  * `engine` {zlib.Deflate}
 
 Compress a chunk of data with [`Deflate`][].
 
@@ -3082,6 +3135,12 @@ changes:
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
 * `callback` {Function}
+  * `error` {Error|null}
+  * `result` {Buffer|Object} On success, a buffer or, when `info` is `true`,
+    an object. Omitted on error.
+    * `buffer` {Buffer}
+    * `engine` {zlib.DeflateRaw}
+* Returns: {undefined}
 
 ### `zlib.deflateRawSync(buffer[, options])`
 
@@ -3101,6 +3160,9 @@ changes:
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
+* Returns: {Buffer|Object} A buffer, or an object when `info` is `true`.
+  * `buffer` {Buffer}
+  * `engine` {zlib.DeflateRaw}
 
 Compress a chunk of data with [`DeflateRaw`][].
 
@@ -3123,6 +3185,12 @@ changes:
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
 * `callback` {Function}
+  * `error` {Error|null}
+  * `result` {Buffer|Object} On success, a buffer or, when `info` is `true`,
+    an object. Omitted on error.
+    * `buffer` {Buffer}
+    * `engine` {zlib.Gunzip}
+* Returns: {undefined}
 
 ### `zlib.gunzipSync(buffer[, options])`
 
@@ -3142,6 +3210,9 @@ changes:
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
+* Returns: {Buffer|Object} A buffer, or an object when `info` is `true`.
+  * `buffer` {Buffer}
+  * `engine` {zlib.Gunzip}
 
 Decompress a chunk of data with [`Gunzip`][].
 
@@ -3164,6 +3235,12 @@ changes:
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
 * `callback` {Function}
+  * `error` {Error|null}
+  * `result` {Buffer|Object} On success, a buffer or, when `info` is `true`,
+    an object. Omitted on error.
+    * `buffer` {Buffer}
+    * `engine` {zlib.Gzip}
+* Returns: {undefined}
 
 ### `zlib.gzipSync(buffer[, options])`
 
@@ -3183,6 +3260,9 @@ changes:
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
+* Returns: {Buffer|Object} A buffer, or an object when `info` is `true`.
+  * `buffer` {Buffer}
+  * `engine` {zlib.Gzip}
 
 Compress a chunk of data with [`Gzip`][].
 
@@ -3205,6 +3285,12 @@ changes:
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
 * `callback` {Function}
+  * `error` {Error|null}
+  * `result` {Buffer|Object} On success, a buffer or, when `info` is `true`,
+    an object. Omitted on error.
+    * `buffer` {Buffer}
+    * `engine` {zlib.Inflate}
+* Returns: {undefined}
 
 ### `zlib.inflateSync(buffer[, options])`
 
@@ -3224,6 +3310,9 @@ changes:
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
+* Returns: {Buffer|Object} A buffer, or an object when `info` is `true`.
+  * `buffer` {Buffer}
+  * `engine` {zlib.Inflate}
 
 Decompress a chunk of data with [`Inflate`][].
 
@@ -3246,6 +3335,12 @@ changes:
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
 * `callback` {Function}
+  * `error` {Error|null}
+  * `result` {Buffer|Object} On success, a buffer or, when `info` is `true`,
+    an object. Omitted on error.
+    * `buffer` {Buffer}
+    * `engine` {zlib.InflateRaw}
+* Returns: {undefined}
 
 ### `zlib.inflateRawSync(buffer[, options])`
 
@@ -3265,6 +3360,9 @@ changes:
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
+* Returns: {Buffer|Object} A buffer, or an object when `info` is `true`.
+  * `buffer` {Buffer}
+  * `engine` {zlib.InflateRaw}
 
 Decompress a chunk of data with [`InflateRaw`][].
 
@@ -3287,6 +3385,12 @@ changes:
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
 * `callback` {Function}
+  * `error` {Error|null}
+  * `result` {Buffer|Object} On success, a buffer or, when `info` is `true`,
+    an object. Omitted on error.
+    * `buffer` {Buffer}
+    * `engine` {zlib.Unzip}
+* Returns: {undefined}
 
 ### `zlib.unzipSync(buffer[, options])`
 
@@ -3306,6 +3410,9 @@ changes:
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zlib options}
+* Returns: {Buffer|Object} A buffer, or an object when `info` is `true`.
+  * `buffer` {Buffer}
+  * `engine` {zlib.Unzip}
 
 Decompress a chunk of data with [`Unzip`][].
 
@@ -3327,6 +3434,12 @@ changes:
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zstd options}
 * `callback` {Function}
+  * `error` {Error|null}
+  * `result` {Buffer|Object} On success, a buffer or, when `info` is `true`,
+    an object. Omitted on error.
+    * `buffer` {Buffer}
+    * `engine` {zlib.ZstdCompress}
+* Returns: {undefined}
 
 ### `zlib.zstdCompressSync(buffer[, options])`
 
@@ -3340,6 +3453,9 @@ added:
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zstd options}
+* Returns: {Buffer|Object} A buffer, or an object when `info` is `true`.
+  * `buffer` {Buffer}
+  * `engine` {zlib.ZstdCompress}
 
 Compress a chunk of data with [`ZstdCompress`][].
 
@@ -3356,6 +3472,12 @@ added:
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zstd options}
 * `callback` {Function}
+  * `error` {Error|null}
+  * `result` {Buffer|Object} On success, a buffer or, when `info` is `true`,
+    an object. Omitted on error.
+    * `buffer` {Buffer}
+    * `engine` {zlib.ZstdDecompress}
+* Returns: {undefined}
 
 ### `zlib.zstdDecompressSync(buffer[, options])`
 
@@ -3369,6 +3491,9 @@ added:
 
 * `buffer` {Buffer|TypedArray|DataView|ArrayBuffer|string}
 * `options` {zstd options}
+* Returns: {Buffer|Object} A buffer, or an object when `info` is `true`.
+  * `buffer` {Buffer}
+  * `engine` {zlib.ZstdDecompress}
 
 Decompress a chunk of data with [`ZstdDecompress`][].
 
@@ -3654,7 +3779,6 @@ Create a Zstandard decompression transform.
 [`ZipBuffer`]: #class-zlibzipbuffer
 [`ZipEntry`]: #class-zlibzipentry
 [`ZipFile`]: #class-zlibzipfile
-[`ZlibBase`]: #class-zlibzlibbase
 [`ZstdCompress`]: #class-zlibzstdcompress
 [`ZstdDecompress`]: #class-zlibzstddecompress
 [`buffer.kMaxLength`]: buffer.md#bufferkmaxlength

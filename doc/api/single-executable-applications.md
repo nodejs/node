@@ -642,7 +642,7 @@ added:
   - v22.20.0
 -->
 
-* Returns {string\[]} An array containing all the keys of the assets
+* Returns: {string\[]} An array containing all the keys of the assets
   embedded in the executable. If no assets are embedded, returns an empty array.
 
 This method can be used to retrieve an array of all the keys of assets

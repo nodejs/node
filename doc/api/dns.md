@@ -166,6 +166,8 @@ Create a new resolver.
 added: v8.3.0
 -->
 
+* Returns: {undefined}
+
 Cancel all outstanding DNS queries made by this resolver. The corresponding
 callbacks will be called with an error with code `ECANCELLED`.
 
@@ -181,6 +183,7 @@ added:
   **Default:** `'0.0.0.0'`
 * `ipv6` {string} A string representation of an IPv6 address.
   **Default:** `'::0'`
+* Returns: {undefined}
 
 The resolver instance will send its requests from the specified IP address.
 This allows programs to specify outbound interfaces when used on multi-homed
@@ -284,6 +287,7 @@ changes:
     `true`. Each object has the following properties:
     * `address` {string} A string representation of an IPv4 or IPv6 address.
     * `family` {integer} `4` or `6`, denoting the family of `address`.
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Resolves a host name (e.g. `'nodejs.org'`) into the first found A (IPv4) or
 AAAA (IPv6) record. All `option` properties are optional. If `options` is an
@@ -386,6 +390,7 @@ changes:
   * `err` {Error}
   * `hostname` {string} e.g. `example.com`
   * `service` {string} e.g. `http`
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Resolves the given `address` and `port` into a host name and service using
 the operating system's underlying `getnameinfo` implementation.
@@ -432,6 +437,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `records` {string\[] | Object\[] | Object}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve a host name (e.g. `'nodejs.org'`) into an array
 of the resource records. The `callback` function has arguments
@@ -482,6 +488,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `addresses` {string\[] | Object\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve an IPv4 addresses (`A` records) for the
 `hostname`. The `addresses` argument passed to the `callback` function
@@ -513,6 +520,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `addresses` {string\[] | Object\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve IPv6 addresses (`AAAA` records) for the
 `hostname`. The `addresses` argument passed to the `callback` function
@@ -533,6 +541,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `ret` {Object\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve all records (also known as `ANY` or `*` query).
 The `ret` argument passed to the `callback` function will be an array containing
@@ -593,6 +602,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `addresses` {string\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve `CNAME` records for the `hostname`. The
 `addresses` argument passed to the `callback` function
@@ -617,6 +627,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `records` {Object\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve `CAA` records for the `hostname`. The
 `addresses` argument passed to the `callback` function
@@ -640,6 +651,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `addresses` {Object\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve mail exchange records (`MX` records) for the
 `hostname`. The `addresses` argument passed to the `callback` function will
@@ -662,6 +674,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `addresses` {Object\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve regular expression-based records (`NAPTR`
 records) for the `hostname`. The `addresses` argument passed to the `callback`
@@ -701,6 +714,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `addresses` {string\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve name server records (`NS` records) for the
 `hostname`. The `addresses` argument passed to the `callback` function will
@@ -723,6 +737,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `addresses` {string\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve pointer records (`PTR` records) for the
 `hostname`. The `addresses` argument passed to the `callback` function will
@@ -744,6 +759,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `address` {Object}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve a start of authority record (`SOA` record) for
 the `hostname`. The `address` argument passed to the `callback` function will
@@ -785,6 +801,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `addresses` {Object\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve service records (`SRV` records) for the
 `hostname`. The `addresses` argument passed to the `callback` function will
@@ -818,6 +835,7 @@ added:
 * `callback` {Function}
   * `err` {Error}
   * `records` {Object\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 <!--lint enable no-undefined-references list-item-bullet-indent-->
 
@@ -855,6 +873,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `records` {string\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Uses the DNS protocol to resolve text queries (`TXT` records) for the
 `hostname`. The `records` argument passed to the `callback` function is a
@@ -877,6 +896,7 @@ changes:
 * `callback` {Function}
   * `err` {Error}
   * `hostnames` {string\[]}
+* Returns: {Object} An opaque request object. The callback receives the result.
 
 Performs a reverse DNS query that resolves an IPv4 or IPv6 address to an
 array of host names.
@@ -902,6 +922,7 @@ changes:
 -->
 
 * `order` {string} must be `'ipv4first'`, `'ipv6first'` or `'verbatim'`.
+* Returns: {undefined}
 
 Set the default value of `order` in [`dns.lookup()`][] and
 [`dnsPromises.lookup()`][]. The value could be:
@@ -929,6 +950,8 @@ changes:
     description: The `ipv6first` value is supported now.
 -->
 
+* Returns: {string}
+
 Get the default value for `order` in [`dns.lookup()`][] and
 [`dnsPromises.lookup()`][]. The value could be:
 
@@ -943,6 +966,7 @@ added: v0.11.3
 -->
 
 * `servers` {string\[]} array of [RFC 5952][] formatted addresses
+* Returns: {undefined}
 
 Sets the IP address and port of servers to be used when performing DNS
 resolution. The `servers` argument is an array of [RFC 5952][] formatted
@@ -1050,6 +1074,9 @@ The following methods from the `dnsPromises` API are available:
 * [`resolver.reverse()`][`dnsPromises.reverse()`]
 * [`resolver.setServers()`][`dnsPromises.setServers()`]
 
+The resolver also supports [`resolver.setLocalAddress()`](#resolversetlocaladdressipv4-ipv6)
+to select the source addresses for its queries.
+
 ### `resolver.cancel()`
 
 <!-- YAML
@@ -1057,6 +1084,8 @@ added:
   - v15.3.0
   - v14.17.0
 -->
+
+* Returns: {undefined}
 
 Cancel all outstanding DNS queries made by this resolver. The corresponding
 promises will be rejected with an error with the code `ECANCELLED`.
@@ -1120,14 +1149,15 @@ changes:
     **Default:** `true` (addresses are not reordered). Default value is
     configurable using [`dns.setDefaultResultOrder()`][] or
     [`--dns-result-order`][].
+* Returns: {Promise\<Object|Object\[]>} Fulfills with one address or, when `all`
+  is `true`, an array of addresses. Each address has the following properties:
+  * `address` {string} The IP address.
+  * `family` {integer} The address family, either `4` or `6`.
 
 Resolves a host name (e.g. `'nodejs.org'`) into the first found A (IPv4) or
 AAAA (IPv6) record. All `option` properties are optional. If `options` is an
 integer, then it must be `4` or `6` – if `options` is not provided, then
 either IPv4 or IPv6 addresses, or both, are returned if found.
-
-With the `all` option set to `true`, the `Promise` is resolved with `addresses`
-being an array of objects with the properties `address` and `family`.
 
 On error, the `Promise` is rejected with an [`Error`][] object, where `err.code`
 is the error code.
@@ -1194,6 +1224,9 @@ added: v10.6.0
 
 * `address` {string}
 * `port` {number}
+* Returns: {Promise\<Object>}
+  * `hostname` {string}
+  * `service` {string}
 
 Resolves the given `address` and `port` into a host name and service using
 the operating system's underlying `getnameinfo` implementation.
@@ -1228,6 +1261,7 @@ added: v10.6.0
 
 * `hostname` {string} Host name to resolve.
 * `rrtype` {string} Resource record type. **Default:** `'A'`.
+* Returns: {Promise\<string\[]|string\[]\[]|Object\[]|Object>}
 
 Uses the DNS protocol to resolve a host name (e.g. `'nodejs.org'`) into an array
 of the resource records. When successful, the `Promise` is resolved with an
@@ -1265,6 +1299,9 @@ added: v10.6.0
     When `true`, the `Promise` is resolved with an array of
     `{ address: '1.2.3.4', ttl: 60 }` objects rather than an array of strings,
     with the TTL expressed in seconds.
+* Returns: {Promise\<string\[]|Object\[]>}
+  * `address` {string}
+  * `ttl` {integer}
 
 Uses the DNS protocol to resolve IPv4 addresses (`A` records) for the
 `hostname`. On success, the `Promise` is resolved with an array of IPv4
@@ -1282,6 +1319,9 @@ added: v10.6.0
     When `true`, the `Promise` is resolved with an array of
     `{ address: '0:1:2:3:4:5:6:7', ttl: 60 }` objects rather than an array of
     strings, with the TTL expressed in seconds.
+* Returns: {Promise\<string\[]|Object\[]>}
+  * `address` {string}
+  * `ttl` {integer}
 
 Uses the DNS protocol to resolve IPv6 addresses (`AAAA` records) for the
 `hostname`. On success, the `Promise` is resolved with an array of IPv6
@@ -1294,6 +1334,7 @@ added: v10.6.0
 -->
 
 * `hostname` {string}
+* Returns: {Promise\<Object\[]>}
 
 Uses the DNS protocol to resolve all records (also known as `ANY` or `*` query).
 On success, the `Promise` is resolved with an array containing various types of
@@ -1343,6 +1384,7 @@ added:
 -->
 
 * `hostname` {string}
+* Returns: {Promise\<Object\[]>}
 
 Uses the DNS protocol to resolve `CAA` records for the `hostname`. On success,
 the `Promise` is resolved with an array of objects containing available
@@ -1357,6 +1399,7 @@ added: v10.6.0
 -->
 
 * `hostname` {string}
+* Returns: {Promise\<string\[]>}
 
 Uses the DNS protocol to resolve `CNAME` records for the `hostname`. On success,
 the `Promise` is resolved with an array of canonical name records available for
@@ -1369,6 +1412,9 @@ added: v10.6.0
 -->
 
 * `hostname` {string}
+* Returns: {Promise\<Object\[]>}
+  * `priority` {integer}
+  * `exchange` {string}
 
 Uses the DNS protocol to resolve mail exchange records (`MX` records) for the
 `hostname`. On success, the `Promise` is resolved with an array of objects
@@ -1382,17 +1428,18 @@ added: v10.6.0
 -->
 
 * `hostname` {string}
+* Returns: {Promise\<Object\[]>}
+  * `flags` {string}
+  * `service` {string}
+  * `regexp` {string}
+  * `replacement` {string}
+  * `order` {integer}
+  * `preference` {integer}
 
 Uses the DNS protocol to resolve regular expression-based records (`NAPTR`
-records) for the `hostname`. On success, the `Promise` is resolved with an array
-of objects with the following properties:
+records) for the `hostname`.
 
-* `flags`
-* `service`
-* `regexp`
-* `replacement`
-* `order`
-* `preference`
+For example, the result can contain the following object.
 
 ```js
 ({
@@ -1412,6 +1459,7 @@ added: v10.6.0
 -->
 
 * `hostname` {string}
+* Returns: {Promise\<string\[]>}
 
 Uses the DNS protocol to resolve name server records (`NS` records) for the
 `hostname`. On success, the `Promise` is resolved with an array of name server
@@ -1425,6 +1473,7 @@ added: v10.6.0
 -->
 
 * `hostname` {string}
+* Returns: {Promise\<string\[]>}
 
 Uses the DNS protocol to resolve pointer records (`PTR` records) for the
 `hostname`. On success, the `Promise` is resolved with an array of strings
@@ -1437,18 +1486,19 @@ added: v10.6.0
 -->
 
 * `hostname` {string}
+* Returns: {Promise\<Object>}
+  * `nsname` {string}
+  * `hostmaster` {string}
+  * `serial` {integer}
+  * `refresh` {integer}
+  * `retry` {integer}
+  * `expire` {integer}
+  * `minttl` {integer}
 
 Uses the DNS protocol to resolve a start of authority record (`SOA` record) for
-the `hostname`. On success, the `Promise` is resolved with an object with the
-following properties:
+the `hostname`.
 
-* `nsname`
-* `hostmaster`
-* `serial`
-* `refresh`
-* `retry`
-* `expire`
-* `minttl`
+For example, the result can be the following object.
 
 ```js
 ({
@@ -1469,15 +1519,16 @@ added: v10.6.0
 -->
 
 * `hostname` {string}
+* Returns: {Promise\<Object\[]>}
+  * `priority` {integer}
+  * `weight` {integer}
+  * `port` {integer}
+  * `name` {string}
 
 Uses the DNS protocol to resolve service records (`SRV` records) for the
-`hostname`. On success, the `Promise` is resolved with an array of objects with
-the following properties:
+`hostname`.
 
-* `priority`
-* `weight`
-* `port`
-* `name`
+For example, the result can contain the following object.
 
 ```js
 ({
@@ -1497,15 +1548,16 @@ added:
 -->
 
 * `hostname` {string}
+* Returns: {Promise\<Object\[]>}
+  * `certUsage` {integer}
+  * `selector` {integer}
+  * `match` {integer}
+  * `data` {ArrayBuffer}
 
 Uses the DNS protocol to resolve certificate associations (`TLSA` records) for
-the `hostname`. On success, the `Promise` is resolved with an array of objects
-with these properties:
+the `hostname`.
 
-* `certUsage`
-* `selector`
-* `match`
-* `data`
+For example, the result can contain the following object.
 
 ```js
 ({
@@ -1523,6 +1575,7 @@ added: v10.6.0
 -->
 
 * `hostname` {string}
+* Returns: {Promise\<string\[]\[]>}
 
 Uses the DNS protocol to resolve text queries (`TXT` records) for the
 `hostname`. On success, the `Promise` is resolved with a two-dimensional array
@@ -1538,6 +1591,7 @@ added: v10.6.0
 -->
 
 * `ip` {string}
+* Returns: {Promise\<string\[]>}
 
 Performs a reverse DNS query that resolves an IPv4 or IPv6 address to an
 array of host names.
@@ -1563,6 +1617,7 @@ changes:
 -->
 
 * `order` {string} must be `'ipv4first'`, `'ipv6first'` or `'verbatim'`.
+* Returns: {undefined}
 
 Set the default value of `order` in [`dns.lookup()`][] and
 [`dnsPromises.lookup()`][]. The value could be:
@@ -1584,6 +1639,8 @@ added:
   - v18.17.0
 -->
 
+* Returns: {string}
+
 Get the value of `dnsOrder`.
 
 ### `dnsPromises.setServers(servers)`
@@ -1593,6 +1650,7 @@ added: v10.6.0
 -->
 
 * `servers` {string\[]} array of [RFC 5952][] formatted addresses
+* Returns: {undefined}
 
 Sets the IP address and port of servers to be used when performing DNS
 resolution. The `servers` argument is an array of [RFC 5952][] formatted

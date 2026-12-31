@@ -512,6 +512,7 @@ added: v0.1.26
 
 * `eventName` {string|symbol}
 * `listener` {Function}
+* Returns: {EventEmitter}
 
 Alias for `emitter.on(eventName, listener)`.
 
@@ -1102,6 +1103,7 @@ changes:
 * `err` {Error}
 * `eventName` {string|symbol}
 * `...args` {any}
+* Returns: {void} The return value is ignored.
 
 The `Symbol.for('nodejs.rejection')` method is called in case a
 promise rejection happens when emitting an event and
@@ -1152,6 +1154,8 @@ class MyClass extends EventEmitter {
 <!-- YAML
 added: v0.11.2
 -->
+
+* Type: {number}
 
 By default, a maximum of `10` listeners can be registered for any single
 event. This limit can be changed for individual `EventEmitter` instances
@@ -1211,6 +1215,8 @@ added:
  - v13.6.0
  - v12.17.0
 -->
+
+* Type: {symbol}
 
 This symbol shall be used to install a listener for only monitoring `'error'`
 events. Listeners installed using this symbol are called before the regular
@@ -1340,16 +1346,14 @@ changes:
     description: The `signal` option is supported now.
 -->
 
-* `emitter` {EventEmitter}
+* `emitter` {EventEmitter|EventTarget}
 * `name` {string|symbol}
 * `options` {Object}
   * `signal` {AbortSignal} Can be used to cancel waiting for the event.
-* Returns: {Promise}
+* Returns: {Promise\<any\[]>} Fulfills with the arguments emitted for the event.
 
 Creates a `Promise` that is fulfilled when the `EventEmitter` emits the given
 event or that is rejected if the `EventEmitter` emits `'error'` while waiting.
-The `Promise` will resolve with an array of all the arguments emitted to the
-given event.
 
 This method is intentionally generic and works with the web platform
 [EventTarget][WHATWG-EventTarget] interface, which has no special
@@ -1725,7 +1729,7 @@ changes:
                  options are supported now.
 -->
 
-* `emitter` {EventEmitter}
+* `emitter` {EventEmitter|EventTarget}
 * `eventName` {string|symbol} The name of the event being listened for
 * `options` {Object}
   * `signal` {AbortSignal} Can be used to cancel awaiting events.
@@ -1738,7 +1742,8 @@ changes:
     The low watermark. The emitter is resumed every time the size of events
     being buffered is lower than it. Supported only on emitters implementing
     `pause()` and `resume()` methods.
-* Returns: {AsyncIterator} that iterates `eventName` events emitted by the `emitter`
+* Returns: {AsyncIterator\<any\[]>} Yields the arguments of each `eventName`
+  event emitted by `emitter`.
 
 ```mjs
 import { on, EventEmitter } from 'node:events';
@@ -1851,9 +1856,10 @@ added: v15.4.0
 
 * `n` {number} A non-negative number. The maximum number of listeners per
   `EventTarget` event.
-* `...eventsTargets` {EventTarget\[]|EventEmitter\[]} Zero or more {EventTarget}
+* `...eventTargets` {EventTarget|EventEmitter} Zero or more {EventTarget}
   or {EventEmitter} instances. If none are specified, `n` is set as the default
   max for all newly created {EventTarget} and {EventEmitter} objects.
+* Returns: {undefined}
 
 ```mjs
 import { setMaxListeners, EventEmitter } from 'node:events';
@@ -2043,6 +2049,8 @@ The returned `AsyncResource` object has an additional `eventEmitter` property
 that provides a reference to this `EventEmitterAsyncResource`.
 
 ### `eventemitterasyncresource.emitDestroy()`
+
+* Returns: {undefined}
 
 Call all `destroy` hooks. This should only ever be called once. An error will
 be thrown if it is called more than once. This **must** be manually called. If
@@ -2249,6 +2257,8 @@ This is not used in Node.js and is provided purely for completeness.
 added: v14.5.0
 -->
 
+* Returns: {EventTarget\[]}
+
 Returns an array containing the current `EventTarget` as the only entry or
 empty if the event is not being dispatched. This is not used in
 Node.js and is provided purely for completeness.
@@ -2297,6 +2307,7 @@ added: v19.5.0
 * `type` {string}
 * `bubbles` {boolean}
 * `cancelable` {boolean}
+* Returns: {undefined}
 
 Redundant with event constructors and incapable of setting `composed`.
 This is not used in Node.js and is provided purely for completeness.
@@ -2317,6 +2328,8 @@ value is `false` in all other cases.
 <!-- YAML
 added: v14.5.0
 -->
+
+* Returns: {undefined}
 
 Sets the `defaultPrevented` property to `true` if `cancelable` is `true`.
 
@@ -2351,6 +2364,8 @@ Alias for `event.target`.
 added: v14.5.0
 -->
 
+* Returns: {undefined}
+
 Stops the invocation of event listeners after the current one completes.
 
 #### `event.stopPropagation()`
@@ -2358,6 +2373,8 @@ Stops the invocation of event listeners after the current one completes.
 <!-- YAML
 added: v14.5.0
 -->
+
+* Returns: {undefined}
 
 This is not used in Node.js and is provided purely for completeness.
 
@@ -2422,6 +2439,7 @@ changes:
     completeness. **Default:** `false`.
   * `signal` {AbortSignal} The listener will be removed when the given
     AbortSignal object's `abort()` method is called.
+* Returns: {undefined}
 
 Adds a new handler for the `type` event. Any given `listener` is added
 only once per `type` and per `capture` option value.
@@ -2482,6 +2500,7 @@ added: v14.5.0
 * `listener` {Function|EventListener}
 * `options` {Object}
   * `capture` {boolean}
+* Returns: {undefined}
 
 Removes the `listener` from the list of handlers for event `type`.
 
@@ -2601,6 +2620,7 @@ added: v14.5.0
 -->
 
 * `n` {number}
+* Returns: {undefined}
 
 Node.js-specific extension to the `EventTarget` class that sets the number
 of max event listeners as `n`.

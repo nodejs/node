@@ -437,18 +437,15 @@ added: v0.11.15
 
 * `path` {string}
 * Returns: {Object}
+  * `dir` {string}
+  * `root` {string}
+  * `base` {string}
+  * `name` {string}
+  * `ext` {string}
 
 The `path.parse()` method returns an object whose properties represent
 significant elements of the `path`. Trailing directory separators are ignored,
 see [`path.sep`][].
-
-The returned object will have the following properties:
-
-* `dir` {string}
-* `root` {string}
-* `base` {string}
-* `name` {string}
-* `ext` {string}
 
 For example, on POSIX:
 

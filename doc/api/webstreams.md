@@ -120,7 +120,7 @@ added:
 * `cloneForBranch2` {boolean} When `true`, chunks enqueued into the second
   branch are cloned from chunks enqueued into the first branch. **Default:**
   `false`.
-* Returns: {ReadableStream\[]} Two {ReadableStream} branches.
+* Returns: {\[ReadableStream, ReadableStream]}
 
 Runs the WHATWG `ReadableStreamTee` abstract operation on `stream`.
 
@@ -152,17 +152,17 @@ added: v16.5.0
   * `start` {Function} A user-defined function that is invoked immediately when
     the `ReadableStream` is created.
     * `controller` {ReadableStreamDefaultController|ReadableByteStreamController}
-    * Returns: `undefined` or a promise fulfilled with `undefined`.
+    * Returns: {undefined|Promise\<undefined>}
   * `pull` {Function} A user-defined function that is called repeatedly when the
     `ReadableStream` internal queue is not full. The operation may be sync or
     async. If async, the function will not be called again until the previously
     returned promise is fulfilled.
     * `controller` {ReadableStreamDefaultController|ReadableByteStreamController}
-    * Returns: A promise fulfilled with `undefined`.
+    * Returns: {undefined|Promise\<undefined>}
   * `cancel` {Function} A user-defined function that is called when the
     `ReadableStream` is canceled.
     * `reason` {any}
-    * Returns: A promise fulfilled with `undefined`.
+    * Returns: {undefined|Promise\<undefined>}
   * `type` {string} Must be `'bytes'` or `undefined`.
   * `autoAllocateChunkSize` {number} Used only when `type` is equal to
     `'bytes'`. When set to a non-zero value a view buffer is automatically
@@ -199,8 +199,7 @@ added: v16.5.0
 -->
 
 * `reason` {any}
-* Returns: A promise fulfilled with `undefined` once cancelation has
-  been completed.
+* Returns: {Promise\<undefined>} Fulfills once cancellation has completed.
 
 #### `readableStream.getReader([options])`
 
@@ -336,7 +335,7 @@ added: v16.5.0
     does not cause `destination` to be closed.
   * `signal` {AbortSignal} Allows the transfer of data to be canceled
     using an {AbortController}.
-* Returns: A promise fulfilled with `undefined`
+* Returns: {Promise\<undefined>}
 
 Causes the `readableStream.locked` to be `true` while the pipe operation
 is active.
@@ -353,7 +352,7 @@ changes:
     description: Support teeing a readable byte stream.
 -->
 
-* Returns: {ReadableStream\[]}
+* Returns: {\[ReadableStream, ReadableStream]}
 
 Returns a pair of new {ReadableStream} instances to which this
 `ReadableStream`'s data will be forwarded. Each will receive the
@@ -371,6 +370,7 @@ added: v16.5.0
   * `preventCancel` {boolean} When `true`, prevents the {ReadableStream}
     from being closed when the async iterator abruptly terminates.
     **Default**: `false`.
+* Returns: {AsyncIterator\<any>}
 
 Creates and returns an async iterator usable for consuming this
 `ReadableStream`'s data.
@@ -389,6 +389,18 @@ for await (const chunk of stream.values({ preventCancel: true }))
 
 #### Async Iteration
 
+##### `readableStream[Symbol.asyncIterator]([options])`
+
+<!-- YAML
+added: v16.5.0
+-->
+
+* `options` {Object}
+  * `preventCancel` {boolean} Prevents cancellation when iteration ends
+    early. **Default:** `false`.
+* Returns: {AsyncIterator\<any>}
+
+This method is an alias for [`readableStream.values()`][].
 The {ReadableStream} object supports the async iterator protocol using
 `for await` syntax.
 
@@ -436,8 +448,9 @@ port2.postMessage(stream, [stream]);
 added: v20.6.0
 -->
 
-* `iterable` {Iterable} Object implementing the `Symbol.asyncIterator` or
+* `iterable` {Iterable|AsyncIterable} Object implementing the `Symbol.asyncIterator` or
   `Symbol.iterator` iterable protocol.
+* Returns: {ReadableStream}
 
 A utility method that creates a new {ReadableStream} from an iterable.
 
@@ -542,7 +555,7 @@ added: v16.5.0
 -->
 
 * `reason` {any}
-* Returns: A promise fulfilled with `undefined`.
+* Returns: {Promise\<undefined>}
 
 Cancels the {ReadableStream} and returns a promise that is fulfilled
 when the underlying stream has been canceled.
@@ -553,9 +566,9 @@ when the underlying stream has been canceled.
 added: v16.5.0
 -->
 
-* Type: {Promise} Fulfilled with `undefined` when the associated
-  {ReadableStream} is closed or rejected if the stream errors or the reader's
-  lock is released before the stream finishes closing.
+* Type: {Promise\<undefined>} Fulfills when the associated {ReadableStream} is
+  closed and rejects if the stream errors or the reader's lock is released
+  before the stream finishes closing.
 
 #### `readableStreamDefaultReader.read()`
 
@@ -563,7 +576,7 @@ added: v16.5.0
 added: v16.5.0
 -->
 
-* Returns: A promise fulfilled with an object:
+* Returns: {Promise\<Object>}
   * `value` {any}
   * `done` {boolean}
 
@@ -576,6 +589,8 @@ available.
 <!-- YAML
 added: v16.5.0
 -->
+
+* Returns: {undefined}
 
 Releases this reader's lock on the underlying {ReadableStream}.
 
@@ -674,7 +689,7 @@ added: v16.5.0
 -->
 
 * `reason` {any}
-* Returns: A promise fulfilled with `undefined`.
+* Returns: {Promise\<undefined>}
 
 Cancels the {ReadableStream} and returns a promise that is fulfilled
 when the underlying stream has been canceled.
@@ -685,9 +700,9 @@ when the underlying stream has been canceled.
 added: v16.5.0
 -->
 
-* Type: {Promise} Fulfilled with `undefined` when the associated
-  {ReadableStream} is closed or rejected if the stream errors or the reader's
-  lock is released before the stream finishes closing.
+* Type: {Promise\<undefined>} Fulfills when the associated {ReadableStream} is
+  closed and rejects if the stream errors or the reader's lock is released
+  before the stream finishes closing.
 
 #### `readableStreamBYOBReader.read(view[, options])`
 
@@ -707,7 +722,7 @@ changes:
     fulfilled as soon as `min` number of elements are available.
     When not set, the promise fulfills when at least one element
     is available.
-* Returns: A promise fulfilled with an object:
+* Returns: {Promise\<Object>}
   * `value` {TypedArray|DataView}
   * `done` {boolean}
 
@@ -732,6 +747,8 @@ can have disastrous consequences for your application.
 added: v16.5.0
 -->
 
+* Returns: {undefined}
+
 Releases this reader's lock on the underlying {ReadableStream}.
 
 ### Class: `ReadableStreamDefaultController`
@@ -750,6 +767,8 @@ implementation for `ReadableStream`s that are not byte-oriented.
 <!-- YAML
 added: v16.5.0
 -->
+
+* Returns: {undefined}
 
 Closes the {ReadableStream} to which this controller is associated.
 
@@ -771,6 +790,7 @@ added: v16.5.0
 -->
 
 * `chunk` {any}
+* Returns: {undefined}
 
 Appends a new chunk of data to the {ReadableStream}'s queue.
 
@@ -781,6 +801,7 @@ added: v16.5.0
 -->
 
 * `error` {any}
+* Returns: {undefined}
 
 Signals an error that causes the {ReadableStream} to error and close.
 
@@ -812,6 +833,8 @@ added: v16.5.0
 added: v16.5.0
 -->
 
+* Returns: {undefined}
+
 Closes the {ReadableStream} to which this controller is associated.
 
 #### `readableByteStreamController.desiredSize`
@@ -832,6 +855,7 @@ added: v16.5.0
 -->
 
 * `chunk` {Buffer|TypedArray|DataView}
+* Returns: {undefined}
 
 Appends a new chunk of data to the {ReadableStream}'s queue.
 
@@ -842,6 +866,7 @@ added: v16.5.0
 -->
 
 * `error` {any}
+* Returns: {undefined}
 
 Signals an error that causes the {ReadableStream} to error and close.
 
@@ -872,6 +897,7 @@ added: v16.5.0
 -->
 
 * `bytesWritten` {number}
+* Returns: {undefined}
 
 Signals that a `bytesWritten` number of bytes have been written
 to `readableStreamBYOBRequest.view`.
@@ -883,6 +909,7 @@ added: v16.5.0
 -->
 
 * `view` {Buffer|TypedArray|DataView}
+* Returns: {undefined}
 
 Signals that the request has been fulfilled with bytes written
 to a new `Buffer`, `TypedArray`, or `DataView`.
@@ -931,19 +958,19 @@ added: v16.5.0
   * `start` {Function} A user-defined function that is invoked immediately when
     the `WritableStream` is created.
     * `controller` {WritableStreamDefaultController}
-    * Returns: `undefined` or a promise fulfilled with `undefined`.
+    * Returns: {undefined|Promise\<undefined>}
   * `write` {Function} A user-defined function that is invoked when a chunk of
     data has been written to the `WritableStream`.
     * `chunk` {any}
     * `controller` {WritableStreamDefaultController}
-    * Returns: A promise fulfilled with `undefined`.
+    * Returns: {undefined|Promise\<undefined>}
   * `close` {Function} A user-defined function that is called when the
     `WritableStream` is closed.
-    * Returns: A promise fulfilled with `undefined`.
+    * Returns: {undefined|Promise\<undefined>}
   * `abort` {Function} A user-defined function that is called to abruptly close
     the `WritableStream`.
     * `reason` {any}
-    * Returns: A promise fulfilled with `undefined`.
+    * Returns: {undefined|Promise\<undefined>}
   * `type` {any} The `type` option is reserved for future use and _must_ be
     undefined.
 * `strategy` {Object}
@@ -961,7 +988,7 @@ added: v16.5.0
 -->
 
 * `reason` {any}
-* Returns: A promise fulfilled with `undefined`.
+* Returns: {Promise\<undefined>}
 
 Abruptly terminates the `WritableStream`. All queued writes will be
 canceled with their associated promises rejected.
@@ -972,7 +999,7 @@ canceled with their associated promises rejected.
 added: v16.5.0
 -->
 
-* Returns: A promise fulfilled with `undefined`.
+* Returns: {Promise\<undefined>}
 
 Closes the `WritableStream` when no additional writes are expected.
 
@@ -1043,7 +1070,7 @@ added: v16.5.0
 -->
 
 * `reason` {any}
-* Returns: A promise fulfilled with `undefined`.
+* Returns: {Promise\<undefined>}
 
 Abruptly terminates the `WritableStream`. All queued writes will be
 canceled with their associated promises rejected.
@@ -1054,7 +1081,7 @@ canceled with their associated promises rejected.
 added: v16.5.0
 -->
 
-* Returns: A promise fulfilled with `undefined`.
+* Returns: {Promise\<undefined>}
 
 Closes the `WritableStream` when no additional writes are expected.
 
@@ -1064,9 +1091,9 @@ Closes the `WritableStream` when no additional writes are expected.
 added: v16.5.0
 -->
 
-* Type: {Promise} Fulfilled with `undefined` when the associated
-  {WritableStream} is closed or rejected if the stream errors or the writer's
-  lock is released before the stream finishes closing.
+* Type: {Promise\<undefined>} Fulfills when the associated {WritableStream} is
+  closed and rejects if the stream errors or the writer's lock is released
+  before the stream finishes closing.
 
 #### `writableStreamDefaultWriter.desiredSize`
 
@@ -1084,14 +1111,15 @@ The amount of data required to fill the {WritableStream}'s queue.
 added: v16.5.0
 -->
 
-* Type: {Promise} Fulfilled with `undefined` when the writer is ready
-  to be used.
+* Type: {Promise\<undefined>} Fulfills when the writer is ready to be used.
 
 #### `writableStreamDefaultWriter.releaseLock()`
 
 <!-- YAML
 added: v16.5.0
 -->
+
+* Returns: {undefined}
 
 Releases this writer's lock on the underlying {ReadableStream}.
 
@@ -1102,7 +1130,7 @@ added: v16.5.0
 -->
 
 * `chunk` {any}
-* Returns: A promise fulfilled with `undefined`.
+* Returns: {Promise\<undefined>}
 
 Appends a new chunk of data to the {WritableStream}'s queue.
 
@@ -1126,6 +1154,7 @@ added: v16.5.0
 -->
 
 * `error` {any}
+* Returns: {undefined}
 
 Called by user-code to signal that an error has occurred while processing
 the `WritableStream` data. When called, the {WritableStream} will be aborted,
@@ -1184,23 +1213,23 @@ changes:
   * `start` {Function} A user-defined function that is invoked immediately when
     the `TransformStream` is created.
     * `controller` {TransformStreamDefaultController}
-    * Returns: `undefined` or a promise fulfilled with `undefined`
+    * Returns: {undefined|Promise\<undefined>}
   * `transform` {Function} A user-defined function that receives, and
     potentially modifies, a chunk of data written to `transformStream.writable`,
     before forwarding that on to `transformStream.readable`.
     * `chunk` {any}
     * `controller` {TransformStreamDefaultController}
-    * Returns: A promise fulfilled with `undefined`.
+    * Returns: {undefined|Promise\<undefined>}
   * `flush` {Function} A user-defined function that is called immediately before
     the writable side of the `TransformStream` is closed, signaling the end of
     the transformation process.
     * `controller` {TransformStreamDefaultController}
-    * Returns: A promise fulfilled with `undefined`.
+    * Returns: {undefined|Promise\<undefined>}
   * `cancel` {Function} A user-defined function that is called when either the
     readable side of the `TransformStream` is canceled or the writable side is
     aborted.
     * `reason` {any}
-    * Returns: A promise fulfilled with `undefined`.
+    * Returns: {undefined|Promise\<undefined>}
   * `readableType` {any} the `readableType` option is reserved for future use
     and _must_ be `undefined`.
   * `writableType` {any} the `writableType` option is reserved for future use
@@ -1283,6 +1312,7 @@ added: v16.5.0
 -->
 
 * `chunk` {any}
+* Returns: {undefined}
 
 Appends a chunk of data to the readable side's queue.
 
@@ -1293,6 +1323,7 @@ added: v16.5.0
 -->
 
 * `reason` {any}
+* Returns: {undefined}
 
 Signals to both the readable and writable side that an error has occurred
 while processing the transform data, causing both sides to be abruptly
@@ -1303,6 +1334,8 @@ closed.
 <!-- YAML
 added: v16.5.0
 -->
+
+* Returns: {undefined}
 
 Closes the readable side of the transport and causes the writable side
 to be abruptly closed with an error.
@@ -1377,9 +1410,9 @@ added: v16.5.0
 added: v16.5.0
 -->
 
-* Type: {Function}
-  * `chunk` {any}
-  * Returns: {number}
+* Type: {(chunk?: any) => number}
+
+Returns `1` regardless of the supplied chunk.
 
 ### Class: `TextEncoderStream`
 
@@ -1628,8 +1661,8 @@ added: v16.7.0
 -->
 
 * `stream` {ReadableStream|stream.Readable|AsyncIterator}
-* Returns: {Promise} Fulfills with an `ArrayBuffer` containing the full
-  contents of the stream.
+* Returns: {Promise\<ArrayBuffer>} Fulfills with the full contents of the
+  stream.
 
 ```mjs
 import { arrayBuffer } from 'node:stream/consumers';
@@ -1664,8 +1697,7 @@ added: v16.7.0
 -->
 
 * `stream` {ReadableStream|stream.Readable|AsyncIterator}
-* Returns: {Promise} Fulfills with a {Blob} containing the full contents
-  of the stream.
+* Returns: {Promise\<Blob>} Fulfills with the full contents of the stream.
 
 ```mjs
 import { blob } from 'node:stream/consumers';
@@ -1697,8 +1729,7 @@ added: v16.7.0
 -->
 
 * `stream` {ReadableStream|stream.Readable|AsyncIterator}
-* Returns: {Promise} Fulfills with a {Buffer} containing the full
-  contents of the stream.
+* Returns: {Promise\<Buffer>} Fulfills with the full contents of the stream.
 
 ```mjs
 import { buffer } from 'node:stream/consumers';
@@ -1736,8 +1767,7 @@ added:
 -->
 
 * `stream` {ReadableStream|stream.Readable|AsyncIterator}
-* Returns: {Promise} Fulfills with a {Uint8Array} containing the full
-  contents of the stream.
+* Returns: {Promise\<Uint8Array>} Fulfills with the full contents of the stream.
 
 ```mjs
 import { bytes } from 'node:stream/consumers';
@@ -1773,7 +1803,7 @@ added: v16.7.0
 -->
 
 * `stream` {ReadableStream|stream.Readable|AsyncIterator}
-* Returns: {Promise} Fulfills with the contents of the stream parsed as a
+* Returns: {Promise\<any>} Fulfills with the contents of the stream parsed as a
   UTF-8 encoded string that is then passed through `JSON.parse()`.
 
 ```mjs
@@ -1822,8 +1852,8 @@ added: v16.7.0
 -->
 
 * `stream` {ReadableStream|stream.Readable|AsyncIterator}
-* Returns: {Promise} Fulfills with the contents of the stream parsed as a
-  UTF-8 encoded string.
+* Returns: {Promise\<string>} Fulfills with the stream contents decoded as
+  UTF-8.
 
 ```mjs
 import { text } from 'node:stream/consumers';
@@ -1848,6 +1878,7 @@ text(readable).then((data) => {
 
 [Streams]: stream.md
 [WHATWG Streams Standard]: https://streams.spec.whatwg.org/
+[`readableStream.values()`]: #readablestreamvaluesoptions
 [`stream.Duplex.fromWeb`]: stream.md#streamduplexfromwebpair-options
 [`stream.Duplex.toWeb`]: stream.md#streamduplextowebstreamduplex-options
 [`stream.Duplex`]: stream.md#class-streamduplex

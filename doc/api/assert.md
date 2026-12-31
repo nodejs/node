@@ -334,6 +334,7 @@ changes:
 
 * `value` {any} The input that is checked for being truthy.
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 An alias of [`assert.ok()`][].
 
@@ -404,6 +405,7 @@ changes:
 * `actual` {any}
 * `expected` {any}
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 **Strict assertion mode**
 
@@ -600,6 +602,7 @@ changes:
 * `actual` {any}
 * `expected` {any}
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 Tests for deep equality between the `actual` and `expected` parameters.
 "Deep" equality means that the enumerable "own" properties of child objects
@@ -873,6 +876,7 @@ changes:
 * `string` {string}
 * `regexp` {RegExp}
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 Expects the `string` input not to match the regular expression.
 
@@ -918,7 +922,7 @@ added: v10.0.0
 * `asyncFn` {Function|Promise}
 * `error` {RegExp|Function}
 * `message` {string}
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Awaits the `asyncFn` promise or, if `asyncFn` is a function, immediately
 calls the function and awaits the returned promise to complete. It will then
@@ -1001,6 +1005,7 @@ changes:
 * `fn` {Function}
 * `error` {RegExp|Function}
 * `message` {string}
+* Returns: {undefined}
 
 Asserts that the function `fn` does not throw an error.
 
@@ -1123,6 +1128,7 @@ changes:
 * `actual` {any}
 * `expected` {any}
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 **Strict assertion mode**
 
@@ -1181,6 +1187,7 @@ added: v0.1.21
 -->
 
 * `message` {string|Error} **Default:** `'Failed'`
+* Returns: {never}
 
 Throws an [`AssertionError`][] with the provided error message or a default
 error message. If the `message` parameter is an instance of {Error} then
@@ -1228,6 +1235,7 @@ changes:
 -->
 
 * `value` {any}
+* Returns: {undefined}
 
 Throws `value` if `value` is not `undefined` or `null`. This is useful when
 testing the `error` argument in callbacks. The stack trace contains all frames
@@ -1304,6 +1312,7 @@ changes:
 * `string` {string}
 * `regexp` {RegExp}
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 Expects the `string` input to match the regular expression.
 
@@ -1384,6 +1393,7 @@ changes:
 * `actual` {any}
 * `expected` {any}
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 **Strict assertion mode**
 
@@ -1507,6 +1517,7 @@ changes:
 * `actual` {any}
 * `expected` {any}
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 Tests for deep strict inequality. Opposite of [`assert.deepStrictEqual()`][].
 
@@ -1553,6 +1564,7 @@ changes:
 * `actual` {any}
 * `expected` {any}
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 **Strict assertion mode**
 
@@ -1613,6 +1625,7 @@ changes:
 * `actual` {any}
 * `expected` {any}
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 Tests strict inequality between the `actual` and `expected` parameters as
 determined by [`Object.is()`][].
@@ -1669,6 +1682,7 @@ changes:
 
 * `value` {any}
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 Tests if `value` is truthy. It is equivalent to
 `assert.equal(!!value, true, message)`.
@@ -1787,7 +1801,7 @@ added: v10.0.0
 * `asyncFn` {Function|Promise}
 * `error` {RegExp|Function|Object|Error}
 * `message` {string}
-* Returns: {Promise}
+* Returns: {Promise\<undefined>}
 
 Awaits the `asyncFn` promise or, if `asyncFn` is a function, immediately
 calls the function and awaits the returned promise to complete. It will then
@@ -1900,7 +1914,9 @@ argument, then `error` is assumed to be omitted and the string will be used for
 example in [`assert.throws()`][] carefully if using a string as the second
 argument gets considered.
 
-## `assert.strictEqual(actual, expected[, message])`
+<a id="assertstrictequalactual-expected-message"></a>
+
+## `assert.strictEqual(actual, expected[, message, ...args])`
 
 <!-- YAML
 added: v0.1.21
@@ -1923,6 +1939,8 @@ changes:
   `printf`-like format strings and functions are beneficial for performance
   reasons in case arguments are passed through. In addition, it allows nice
   formatting with ease.
+* `...args` {any} Arguments for the format string.
+* Returns: {undefined}
 
 Tests strict equality between the `actual` and `expected` parameters as
 determined by [`Object.is()`][].
@@ -2027,6 +2045,7 @@ changes:
 * `fn` {Function}
 * `error` {RegExp|Function|Object|Error}
 * `message` {string}
+* Returns: {undefined}
 
 Expects the function `fn` to throw an error.
 
@@ -2385,6 +2404,7 @@ changes:
 * `actual` {any}
 * `expected` {any}
 * `message` {string|Error|Function}
+* Returns: {undefined}
 
 Tests for partial deep equality between the `actual` and `expected` parameters.
 "Deep" equality means that the enumerable "own" properties of child objects
@@ -2546,7 +2566,7 @@ assert.partialDeepStrictEqual(
 [`assert.notEqual()`]: #assertnotequalactual-expected-message
 [`assert.notStrictEqual()`]: #assertnotstrictequalactual-expected-message
 [`assert.ok()`]: #assertokvalue-message
-[`assert.strictEqual()`]: #assertstrictequalactual-expected-message
+[`assert.strictEqual()`]: #assertstrictequalactual-expected-message-args
 [`assert.throws()`]: #assertthrowsfn-error-message
 [`getColorDepth()`]: tty.md#writestreamgetcolordepthenv
 [`util.format()`]: util.md#utilformatformat-args

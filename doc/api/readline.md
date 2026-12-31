@@ -276,6 +276,8 @@ The `'SIGTSTP'` event is _not_ supported on Windows.
 added: v0.1.98
 -->
 
+* Returns: {undefined}
+
 The `rl.close()` method closes the `InterfaceConstructor` instance and
 relinquishes control over the `input` and `output` streams. When called,
 the `'close'` event will be emitted.
@@ -291,6 +293,8 @@ added:
   - v22.15.0
 -->
 
+* Returns: {undefined}
+
 Alias for `rl.close()`.
 
 ### `rl.pause()`
@@ -298,6 +302,8 @@ Alias for `rl.close()`.
 <!-- YAML
 added: v0.3.4
 -->
+
+* Returns: {this}
 
 The `rl.pause()` method pauses the `input` stream, allowing it to be resumed
 later if necessary.
@@ -313,6 +319,7 @@ added: v0.1.98
 
 * `preserveCursor` {boolean} If `true`, prevents the cursor placement from
   being reset to `0`.
+* Returns: {undefined}
 
 The `rl.prompt()` method writes the `InterfaceConstructor` instances configured
 `prompt` to a new line in `output` in order to provide a user with a new
@@ -330,6 +337,8 @@ If the `InterfaceConstructor` was created with `output` set to `null` or
 added: v0.3.4
 -->
 
+* Returns: {this}
+
 The `rl.resume()` method resumes the `input` stream if it has been paused.
 
 ### `rl.setPrompt(prompt)`
@@ -339,6 +348,7 @@ added: v0.1.98
 -->
 
 * `prompt` {string}
+* Returns: {undefined}
 
 The `rl.setPrompt()` method sets the prompt that will be written to `output`
 whenever `rl.prompt()` is called.
@@ -361,12 +371,13 @@ The `rl.getPrompt()` method returns the current prompt used by `rl.prompt()`.
 added: v0.1.98
 -->
 
-* `data` {string}
+* `data` {string|null} Can be `null` when `key` is specified.
 * `key` {Object}
   * `ctrl` {boolean} `true` to indicate the <kbd>Ctrl</kbd> key.
   * `meta` {boolean} `true` to indicate the <kbd>Meta</kbd> key.
   * `shift` {boolean} `true` to indicate the <kbd>Shift</kbd> key.
-  * `name` {string} The name of the a key.
+  * `name` {string} The name of the key.
+* Returns: {undefined}
 
 The `rl.write()` method will write either `data` or a key sequence identified
 by `key` to the `output`. The `key` argument is supported only if `output` is
@@ -404,7 +415,7 @@ changes:
     description: Symbol.asyncIterator support is no longer experimental.
 -->
 
-* Returns: {AsyncIterator}
+* Returns: {AsyncIterator\<string>}
 
 Create an `AsyncIterator` object that iterates through each line in the input
 stream as a string. This method allows asynchronous iteration of
@@ -422,7 +433,7 @@ instead for performance-sensitive applications.
 ```js
 async function processLineByLine() {
   const rl = readline.createInterface({
-    // ...
+    input: process.stdin,
   });
 
   for await (const line of rl) {
@@ -546,8 +557,7 @@ added: v17.0.0
 * `options` {Object}
   * `signal` {AbortSignal} Optionally allows the `question()` to be canceled
     using an `AbortSignal`.
-* Returns: {Promise} A promise that is fulfilled with the user's
-  input in response to the `query`.
+* Returns: {Promise\<string>} Fulfills with the user's response to `query`.
 
 The `rl.question()` method displays the `query` by writing it to the `output`,
 waits for user input to be provided on `input`, then invokes the `callback`
@@ -607,7 +617,7 @@ added: v17.0.0
   * `-1`: to the left from cursor
   * `1`: to the right from cursor
   * `0`: the entire line
-* Returns: this
+* Returns: {this}
 
 The `rl.clearLine()` method adds to the internal list of pending action an
 action that clears current line of the associated `stream` in a specified
@@ -621,7 +631,7 @@ was passed to the constructor.
 added: v17.0.0
 -->
 
-* Returns: this
+* Returns: {this}
 
 The `rl.clearScreenDown()` method adds to the internal list of pending action an
 action that clears the associated stream from the current position of the
@@ -635,7 +645,8 @@ was passed to the constructor.
 added: v17.0.0
 -->
 
-* Returns: {Promise}
+* Returns: {Promise\<Error|null|undefined>} Fulfills with the argument passed to
+  the stream's write callback.
 
 The `rl.commit()` method sends all the pending actions to the associated
 `stream` and clears the internal list of pending actions.
@@ -648,7 +659,7 @@ added: v17.0.0
 
 * `x` {integer}
 * `y` {integer}
-* Returns: this
+* Returns: {this}
 
 The `rl.cursorTo()` method adds to the internal list of pending action an action
 that moves cursor to the specified position in the associated `stream`.
@@ -663,7 +674,7 @@ added: v17.0.0
 
 * `dx` {integer}
 * `dy` {integer}
-* Returns: this
+* Returns: {this}
 
 The `rl.moveCursor()` method adds to the internal list of pending action an
 action that moves the cursor _relative_ to its current position in the
@@ -677,7 +688,7 @@ was passed to the constructor.
 added: v17.0.0
 -->
 
-* Returns: this
+* Returns: {this}
 
 The `rl.rollback` methods clears the internal list of pending actions without
 sending it to the associated `stream`.
@@ -693,8 +704,7 @@ changes:
 -->
 
 * `options` {Object}
-  * `input` {stream.Readable} The [Readable][] stream to listen to. This option
-    is _required_.
+  * `input` {stream.Readable} Required. The [Readable][] stream to listen to.
   * `output` {stream.Writable} The [Writable][] stream to write readline data
     to.
   * `completer` {Function} An optional function used for Tab autocompletion.
@@ -798,6 +808,21 @@ async function completer(linePartial) {
 }
 ```
 
+### `readlinePromises.createInterface(input[, output[, completer[, terminal]]])`
+
+<!-- YAML
+added: v17.0.0
+-->
+
+* `input` {stream.Readable} The stream to listen to.
+* `output` {stream.Writable} The stream to write readline data to.
+* `completer` {Function} A function for Tab autocompletion.
+* `terminal` {boolean} Whether to treat the streams as a TTY.
+* Returns: {readlinePromises.Interface}
+
+The arguments correspond to the options of the same names in
+[`readlinePromises.createInterface(options)`][].
+
 ## Callback API
 
 <!-- YAML
@@ -833,8 +858,9 @@ added: v0.3.3
 * `options` {Object}
   * `signal` {AbortSignal} Optionally allows the `question()` to be canceled
     using an `AbortController`.
-* `callback` {Function} A callback function that is invoked with the user's
+* `callback` {(answer: string) => void} A callback function that is invoked with the user's
   input in response to the `query`.
+* Returns: {undefined}
 
 The `rl.question()` method displays the `query` by writing it to the `output`,
 waits for user input to be provided on `input`, then invokes the `callback`
@@ -897,7 +923,7 @@ changes:
   * `-1`: to the left from cursor
   * `1`: to the right from cursor
   * `0`: the entire line
-* `callback` {Function} Invoked once the operation completes.
+* `callback` {(err?: Error|null) => void} Invoked once the operation completes.
 * Returns: {boolean} `false` if `stream` wishes for the calling code to wait for
   the `'drain'` event to be emitted before continuing to write additional data;
   otherwise `true`.
@@ -921,7 +947,7 @@ changes:
 -->
 
 * `stream` {stream.Writable}
-* `callback` {Function} Invoked once the operation completes.
+* `callback` {(err?: Error|null) => void} Invoked once the operation completes.
 * Returns: {boolean} `false` if `stream` wishes for the calling code to wait for
   the `'drain'` event to be emitted before continuing to write additional data;
   otherwise `true`.
@@ -967,8 +993,7 @@ changes:
 -->
 
 * `options` {Object}
-  * `input` {stream.Readable} The [Readable][] stream to listen to. This option
-    is _required_.
+  * `input` {stream.Readable} Required. The [Readable][] stream to listen to.
   * `output` {stream.Writable} The [Writable][] stream to write readline data
     to.
   * `completer` {Function} An optional function used for Tab autocompletion.
@@ -1077,6 +1102,25 @@ function completer(linePartial, callback) {
 }
 ```
 
+### `readline.createInterface(input[, output[, completer[, terminal]]])`
+
+<!-- YAML
+added: v0.3.6
+changes:
+  - version: v0.7.7
+    commit: aad12d0b265c9b06ae029d6ee168849260a91dd6
+    description: Added the `terminal` argument.
+-->
+
+* `input` {stream.Readable} The stream to listen to.
+* `output` {stream.Writable} The stream to write readline data to.
+* `completer` {Function} A function for Tab autocompletion.
+* `terminal` {boolean} Whether to treat the streams as a TTY.
+* Returns: {readline.Interface}
+
+The arguments correspond to the options of the same names in
+[`readline.createInterface(options)`][].
+
 ### `readline.cursorTo(stream, x[, y][, callback])`
 
 <!-- YAML
@@ -1095,7 +1139,7 @@ changes:
 * `stream` {stream.Writable}
 * `x` {number}
 * `y` {number}
-* `callback` {Function} Invoked once the operation completes.
+* `callback` {(err?: Error|null) => void} Invoked once the operation completes.
 * Returns: {boolean} `false` if `stream` wishes for the calling code to wait for
   the `'drain'` event to be emitted before continuing to write additional data;
   otherwise `true`.
@@ -1121,7 +1165,7 @@ changes:
 * `stream` {stream.Writable}
 * `dx` {number}
 * `dy` {number}
-* `callback` {Function} Invoked once the operation completes.
+* `callback` {(err?: Error|null) => void} Invoked once the operation completes.
 * Returns: {boolean} `false` if `stream` wishes for the calling code to wait for
   the `'drain'` event to be emitted before continuing to write additional data;
   otherwise `true`.
@@ -1137,6 +1181,7 @@ added: v0.7.7
 
 * `stream` {stream.Readable}
 * `interface` {readline.InterfaceConstructor}
+* Returns: {undefined}
 
 The `readline.emitKeypressEvents()` method causes the given [Readable][]
 stream to begin emitting `'keypress'` events corresponding to received input.
@@ -1510,5 +1555,7 @@ const { createInterface } = require('node:readline');
 [`fs.ReadStream`]: fs.md#class-fsreadstream
 [`process.stdin`]: process.md#processstdin
 [`process.stdout`]: process.md#processstdout
+[`readline.createInterface(options)`]: #readlinecreateinterfaceoptions
+[`readlinePromises.createInterface(options)`]: #readlinepromisescreateinterfaceoptions
 [`rl.close()`]: #rlclose
 [reading files]: #example-read-file-stream-line-by-line

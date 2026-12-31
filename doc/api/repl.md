@@ -532,6 +532,13 @@ Clearing context...
 >
 ```
 
+### `replServer.context`
+
+* Type: {Object}
+
+The global object in which the REPL evaluates input. Properties assigned
+to this object are available as variables in the REPL.
+
 ### `replServer.defineCommand(keyword, cmd)`
 
 <!-- YAML
@@ -540,6 +547,7 @@ added: v0.3.0
 
 * `keyword` {string} The command keyword (_without_ a leading `.` character).
 * `cmd` {Object|Function} The function to invoke when the command is processed.
+* Returns: {undefined}
 
 The `replServer.defineCommand()` method is used to add new `.`-prefixed commands
 to the REPL instance. Such commands are invoked by typing a `.` followed by the
@@ -604,6 +612,7 @@ added: v0.1.91
 -->
 
 * `preserveCursor` {boolean}
+* Returns: {undefined}
 
 The `replServer.displayPrompt()` method readies the REPL instance for input
 from the user, printing the configured `prompt` to a new line in the `output`
@@ -624,12 +633,14 @@ within the action function for commands registered using the
 added: v9.0.0
 -->
 
+* Returns: {undefined}
+
 The `replServer.clearBufferedCommand()` method clears any command that has been
 buffered but not yet executed. This method is primarily intended to be
 called from within the action function for commands registered using the
 `replServer.defineCommand()` method.
 
-### `replServer.setupHistory(historyConfig, callback)`
+### `replServer.setupHistory([historyConfig[, callback]])`
 
 <!-- YAML
 added: v11.10.0
@@ -660,6 +671,7 @@ changes:
   (Optional if provided as `onHistoryFileLoaded` in `historyConfig`)
   * `err` {Error}
   * `repl` {repl.REPLServer}
+* Returns: {undefined}
 
 Initializes a history log file for the REPL instance. When executing the
 Node.js binary and using the command-line REPL, a history file is initialized
@@ -737,7 +749,7 @@ changes:
     (with a trailing space).
   * `input` {stream.Readable} The `Readable` stream from which REPL input will
     be read. **Default:** `process.stdin`.
-  * `output` {stream.Writable} The `Writable` stream to which REPL output will
+  * `output` {stream.Writable|http.ServerResponse} The `Writable` stream to which REPL output will
     be written. **Default:** `process.stdout`.
   * `terminal` {boolean} If `true`, specifies that the `output` should be
     treated as a TTY terminal.
