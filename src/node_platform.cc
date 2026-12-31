@@ -549,6 +549,17 @@ void NodePlatform::AddIsolateFinishedCallback(Isolate* isolate,
   it->second.second->AddShutdownCallback(cb, data);
 }
 
+// Only as much as is needed to pass V8's check after a GC, with a bit of room
+// for the tasks that waited for it. This does not reserve any memory. If there
+// is none left, or if V8 cannot raise its limit, then the process still aborts.
+static size_t RaiseHeapLimitForExit(void* data,
+                                    size_t current_heap_limit,
+                                    size_t initial_heap_limit) {
+  constexpr size_t kHeadroom = 8 * 1024 * 1024;
+  const size_t heap_size = *static_cast<size_t*>(data);
+  return std::max(current_heap_limit, heap_size) + kHeadroom;
+}
+
 void NodePlatform::Shutdown(Isolate* isolate) {
   if (has_shut_down_) return;
   has_shut_down_ = true;
@@ -564,7 +575,14 @@ void NodePlatform::Shutdown(Isolate* isolate) {
        * the isolate will not run its tasks or be torn down anymore, so do the
        * GC here. Discarding the tasks lets the next request be told apart. */
       if (per_isolate->DiscardForegroundTasks()) {
+        // This GC only has to release the workers. Do not let it abort the
+        // process if the heap is still at its limit afterwards.
+        v8::HeapStatistics stats;
+        isolate->GetHeapStatistics(&stats);
+        size_t heap_size = stats.total_heap_size();
+        isolate->AddNearHeapLimitCallback(RaiseHeapLimitForExit, &heap_size);
         isolate->LowMemoryNotification();
+        isolate->RemoveNearHeapLimitCallback(RaiseHeapLimitForExit, 0);
       }
     });
   } else {
