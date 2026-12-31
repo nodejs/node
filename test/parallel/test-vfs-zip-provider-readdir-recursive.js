@@ -80,4 +80,19 @@ async function buildArchive(entries) {
     assert.deepStrictEqual(fs.readdirSync(mountPoint, { recursive: true }).sort(), all);
     archiveVfs.unmount();
   }
+
+  // Entry names that are not clean relative paths never surface in listings:
+  // a listed '..' would be joined back onto the directory by callers and
+  // walk out of the archive namespace.
+  {
+    const unclean = new vfs.ZipProvider(new zlib.ZipBuffer(await buildArchive([
+      await zlib.ZipEntry.create('../evil.txt', Buffer.from('evil')),
+      await zlib.ZipEntry.create('/abs.txt', Buffer.from('abs')),
+      await zlib.ZipEntry.create('./dot.txt', Buffer.from('dot')),
+      await zlib.ZipEntry.create('a/../../evil2.txt', Buffer.from('evil2')),
+      await zlib.ZipEntry.create('ok.txt', Buffer.from('ok')),
+    ])));
+    assert.deepStrictEqual(unclean.readdirSync('/'), ['ok.txt']);
+    assert.deepStrictEqual(unclean.readdirSync('/', { recursive: true }), ['ok.txt']);
+  }
 })().then(common.mustCall());
