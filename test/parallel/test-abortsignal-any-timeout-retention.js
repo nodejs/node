@@ -62,6 +62,17 @@ function createComposites(delay, count, addAndRemoveListener = false) {
   }
 
   {
+    // An aborted composite releases its timeout even if the composite stays alive.
+    const controller = new AbortController();
+    const ref = new WeakRef(AbortSignal.timeout(common.platformTimeout(3_600_000)));
+    const composite = AbortSignal.any([controller.signal, ref.deref()]);
+    controller.abort();
+    await collectGarbage();
+    assert.strictEqual(ref.deref(), undefined);
+    assert.strictEqual(composite.reason, controller.signal.reason);
+  }
+
+  {
     // An unobserved composite signal still aborts when its timeout fires,
     // directly or through an inner composite signal.
     const composite = AbortSignal.any([AbortSignal.timeout(common.platformTimeout(50))]);
