@@ -192,7 +192,7 @@ const PosixClassDef kPosixClasses[] = {
     {u"[:digit:]", kDigit, {}, true, false},
     {u"[:graph:]", kGraph, {}, true, true},
     {u"[:lower:]", kLower, {}, true, false},
-    {u"[:print:]", kPrint, {}, true, false},
+    {u"[:print:]", kPrint, {}, true, true},
     {u"[:punct:]", kPunct, {}, true, false},
     {u"[:space:]", kSpace, kSpaceExtras, true, false},
     {u"[:upper:]", kUpper, {}, true, false},
