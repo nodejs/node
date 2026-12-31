@@ -2627,10 +2627,21 @@ added:
 Returns an array containing the CA certificates from various sources, depending on `type`:
 
 * `"default"`: return the CA certificates that will be used by the Node.js TLS clients by default.
-  * When [`--use-bundled-ca`][] is enabled (default), or [`--use-openssl-ca`][] is not enabled,
-    this would include CA certificates from the bundled Mozilla CA store.
-  * When [`--use-system-ca`][] is enabled, this would also include certificates from the system's
-    trusted store.
+  Node.js uses one of two CA stores. It uses the bundled CA store by default, and the OpenSSL CA
+  store with [`--use-openssl-ca`][]. If Node.js was built to use the OpenSSL CA store, it uses that
+  store by default instead, and [`--use-bundled-ca`][] selects the bundled CA store.
+  * With the bundled CA store, this would include CA certificates from the bundled Mozilla CA
+    store. When [`--use-system-ca`][] is also enabled, this would also include certificates from
+    the system's trusted store.
+  * With the OpenSSL CA store, this would include the certificates that OpenSSL may load from its
+    default certificate file and directory, instead of the bundled CA store, and
+    [`--use-system-ca`][] has no effect. The `SSL_CERT_FILE` and `SSL_CERT_DIR` environment
+    variables can override those locations. Certificates whose OpenSSL trust settings reject TLS
+    server authentication are left out. This function reads those locations only once, when it is
+    first called: certificates added to or removed from them later are not reflected in the
+    returned array, even though TLS clients may pick them up.
+  * When Node.js was built with a system CA path (the `--openssl-system-ca-path` configure option),
+    this would also include the certificates from that file.
   * When [`NODE_EXTRA_CA_CERTS`][] is used, this would also include certificates loaded from the specified
     file.
 * `"system"`: return the CA certificates that are loaded from the system's trusted store, according

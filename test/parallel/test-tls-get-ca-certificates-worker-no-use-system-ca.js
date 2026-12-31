@@ -1,8 +1,10 @@
 'use strict';
-// Flags: --no-use-system-ca
+// Flags: --no-use-system-ca --use-bundled-ca --expose-internals
 
 // This tests that NODE_USE_SYSTEM_CA can be
-// overridden by --no-use-system-ca.
+// overridden by --no-use-system-ca. --use-bundled-ca is needed in builds
+// configured with --openssl-use-def-ca-store, which otherwise use the OpenSSL
+// store and ignore --use-system-ca.
 
 const common = require('../common');
 if (!common.hasCrypto) common.skip('missing crypto');
@@ -12,10 +14,14 @@ const tls = require('tls');
 const { once } = require('events');
 const { Worker } = require('worker_threads');
 const fixtures = require('../common/fixtures');
+const { getSystemCertPathCerts } = require('../common/tls');
 
 const systemCerts = tls.getCACertificates('system');
 // NODE_EXTRA_CA_CERTS, if set in the environment, is appended to 'default'.
 const extraCerts = tls.getCACertificates('extra');
+// So are the certificates from --openssl-system-ca-path, if Node.js was built
+// with it.
+const systemPathLen = getSystemCertPathCerts().length;
 if (systemCerts.length === 0) {
   common.skip('No trusted system certificates installed. Skip.');
 }
@@ -38,7 +44,7 @@ async function runWorker({ execArgv, env }) {
   // with --no-use-system-ca.
   assert.strictEqual(
     tls.getCACertificates('default').length,
-    tls.getCACertificates('bundled').length + extraCerts.length,
+    tls.getCACertificates('bundled').length + extraCerts.length + systemPathLen,
   );
 
   const envEnabled = await runWorker({
@@ -49,7 +55,8 @@ async function runWorker({ execArgv, env }) {
   assert.strictEqual(envEnabled.systemLen, systemCerts.length);
   assert.strictEqual(
     envEnabled.defaultLen,
-    envEnabled.bundledLen + envEnabled.systemLen + envEnabled.extraLen,
+    envEnabled.bundledLen + envEnabled.systemLen + envEnabled.extraLen +
+      systemPathLen,
   );
 
   const flagDisabled = await runWorker({
@@ -59,5 +66,6 @@ async function runWorker({ execArgv, env }) {
 
   assert.strictEqual(flagDisabled.systemLen, systemCerts.length);
   assert.strictEqual(flagDisabled.defaultLen,
-                     flagDisabled.bundledLen + flagDisabled.extraLen);
+                     flagDisabled.bundledLen + flagDisabled.extraLen +
+                     systemPathLen);
 })().then(common.mustCall());

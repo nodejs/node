@@ -1,7 +1,9 @@
 'use strict';
-// Flags: --use-system-ca
+// Flags: --use-system-ca --use-bundled-ca
 // This tests that tls.getCACertificates() returns the system
-// certificates correctly.
+// certificates correctly. --use-bundled-ca is needed in builds configured
+// with --openssl-use-def-ca-store, which otherwise use the OpenSSL store and
+// ignore --use-system-ca.
 
 const common = require('../common');
 if (!common.hasCrypto) common.skip('missing crypto');

@@ -269,13 +269,17 @@ int SSL_CTX_use_certificate_chain(SSL_CTX* ctx,
                                        issuer);
 }
 
+// If `trusted_form` is true, certificates in the "TRUSTED CERTIFICATE" PEM
+// form are read too (as by PEM_read_bio_X509_AUX()), as OpenSSL's
+// directory lookup does.
 static unsigned long LoadCertsFromBIO(  // NOLINT(runtime/int)
     std::vector<ncrypto::X509Pointer>* certs,
-    BIOPointer bio) {
+    BIOPointer bio,
+    bool trusted_form = false) {
   MarkPopErrorOnReturn mark_pop_error_on_return;
 
-  while (X509* x509 = PEM_read_bio_X509(
-             bio.get(), nullptr, NoPasswordCallback, nullptr)) {
+  auto read = trusted_form ? PEM_read_bio_X509_AUX : PEM_read_bio_X509;
+  while (X509* x509 = read(bio.get(), nullptr, NoPasswordCallback, nullptr)) {
     certs->emplace_back(x509);
   }
 
@@ -291,13 +295,14 @@ static unsigned long LoadCertsFromBIO(  // NOLINT(runtime/int)
 
 static unsigned long LoadCertsFromFile(  // NOLINT(runtime/int)
     std::vector<ncrypto::X509Pointer>* certs,
-    const char* file) {
+    const char* file,
+    bool trusted_form = false) {
   MarkPopErrorOnReturn mark_pop_error_on_return;
 
   auto bio = BIOPointer::NewFile(file, "r");
   if (!bio) return ERR_get_error();
 
-  return LoadCertsFromBIO(certs, std::move(bio));
+  return LoadCertsFromBIO(certs, std::move(bio), trusted_form);
 }
 
 // Indicates the trust status of a certificate.
@@ -796,15 +801,22 @@ void ReadWindowsCertificates(
 }
 #endif
 
+// Loads the certificates in every regular file in `cert_dir`. Unless `quiet`
+// is true, failures to read the directory are reported on stderr. See
+// LoadCertsFromBIO() for `trusted_form`.
 static void LoadCertsFromDir(std::vector<ncrypto::X509Pointer>* certs,
-                             std::string_view cert_dir) {
+                             std::string_view cert_dir,
+                             bool quiet = false,
+                             bool trusted_form = false) {
   uv_fs_t dir_req;
   auto cleanup = OnScopeLeave([&dir_req]() { uv_fs_req_cleanup(&dir_req); });
   int err = uv_fs_scandir(nullptr, &dir_req, cert_dir.data(), 0, nullptr);
   if (err < 0) {
-    fprintf(stderr,
-            "Cannot open directory %s to load OpenSSL certificates.\n",
-            cert_dir.data());
+    if (!quiet) {
+      fprintf(stderr,
+              "Cannot open directory %s to load OpenSSL certificates.\n",
+              cert_dir.data());
+    }
     return;
   }
 
@@ -816,11 +828,13 @@ static void LoadCertsFromDir(std::vector<ncrypto::X509Pointer>* certs,
       break;
     }
     if (r < 0) {
-      char message[64];
-      uv_strerror_r(r, message, sizeof(message));
-      fprintf(stderr,
-              "Cannot scan directory %s to load OpenSSL certificates.\n",
-              cert_dir.data());
+      if (!quiet) {
+        char message[64];
+        uv_strerror_r(r, message, sizeof(message));
+        fprintf(stderr,
+                "Cannot scan directory %s to load OpenSSL certificates.\n",
+                cert_dir.data());
+      }
       return;
     }
 
@@ -829,7 +843,7 @@ static void LoadCertsFromDir(std::vector<ncrypto::X509Pointer>* certs,
     int stats_r = uv_fs_stat(nullptr, &stats_req, file_path.c_str(), nullptr);
     if (stats_r == 0 &&
         (static_cast<uv_stat_t*>(stats_req.ptr)->st_mode & S_IFREG)) {
-      LoadCertsFromFile(certs, file_path.c_str());
+      LoadCertsFromFile(certs, file_path.c_str(), trusted_form);
     }
     uv_fs_req_cleanup(&stats_req);
   }
@@ -862,6 +876,121 @@ void GetOpenSSLSystemCertificates(
   if (!cert_dir.empty()) {
     LoadCertsFromDir(system_store_certs, cert_dir.c_str());
   }
+}
+
+// Loads the file configured with --openssl-system-ca-path, which the root
+// cert store always includes, into `store`.
+static void LoadOpenSSLSystemCertPath(X509_STORE* store) {
+#ifdef NODE_OPENSSL_SYSTEM_CERT_PATH
+  if constexpr (sizeof(NODE_OPENSSL_SYSTEM_CERT_PATH) > 1) {
+    ERR_set_mark();
+    X509_STORE_load_locations(store, NODE_OPENSSL_SYSTEM_CERT_PATH, nullptr);
+    ERR_pop_to_mark();
+  }
+#endif
+}
+
+// Returns the certificates currently held by `store`, apart from those whose
+// OpenSSL trust settings (from the "TRUSTED CERTIFICATE" PEM form) rule out
+// TLS server authentication: verification rejects any chain that uses them,
+// and the plain PEM that is returned would not carry those settings.
+static X509Set GetCertsInStore(X509_STORE* store) {
+  X509Set result;
+  // `store` is private, so it needs no locking.
+#ifdef OPENSSL_IS_BORINGSSL
+  STACK_OF(X509_OBJECT)* objs = X509_STORE_get0_objects(store);
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+#if OPENSSL_VERSION_PREREQ(3, 3)
+  // X509_STORE_get0_objects() is deprecated as of OpenSSL 3.3.
+  STACK_OF(X509_OBJECT)* objs = X509_STORE_get1_objects(store);
+  CHECK_NOT_NULL(objs);
+  auto free_objs = OnScopeLeave(
+      [objs]() { sk_X509_OBJECT_pop_free(objs, X509_OBJECT_free); });
+#else
+  STACK_OF(X509_OBJECT)* objs = X509_STORE_get0_objects(store);
+#endif  // OPENSSL_VERSION_PREREQ(3, 3)
+#else
+#error "Unsupported crypto backend"
+#endif  // OPENSSL_IS_BORINGSSL
+  for (OPENSSL_SIZE_T i = 0; i < sk_X509_OBJECT_num(objs); i++) {
+    X509_OBJECT* obj = sk_X509_OBJECT_value(objs, i);
+    if (X509_OBJECT_get_type(obj) != X509_LU_X509) continue;
+    X509* cert = X509_OBJECT_get0_X509(obj);
+    if (X509_check_trust(cert, X509_TRUST_SSL_SERVER, 0) ==
+        X509_TRUST_REJECTED) {
+      continue;
+    }
+    X509_up_ref(cert);
+    result.emplace(cert);
+  }
+  return result;
+}
+
+// Returns the certificates that the root store may load from OpenSSL's
+// default file and directories when ssl_openssl_cert_store is set (excluding
+// NODE_EXTRA_CA_CERTS).
+//
+// OpenSSL only reads a file in those directories when verification looks up
+// a name that hashes to the file's name, so the store's contents can't simply
+// be listed. Instead, this builds a store like NewRootCertStore() does, looks
+// up the subject of every certificate found in the directories, and returns
+// what OpenSSL loaded.
+static X509Set GetOpenSSLStoreCertificates() {
+  MarkPopErrorOnReturn mark_pop_error_on_return;
+  DeleteFnPtr<X509_STORE, X509_STORE_free> store(X509_STORE_new());
+  CHECK(store);
+  LoadOpenSSLSystemCertPath(store.get());
+  CHECK_EQ(1, X509_STORE_set_default_paths(store.get()));
+
+  // In BoringSSL builds, only the certificates that
+  // X509_STORE_set_default_paths() loads eagerly (from the default file) are
+  // reported.
+#ifndef OPENSSL_IS_BORINGSSL
+
+  std::string cert_dirs;
+  if (!credentials::SafeGetenv(X509_get_default_cert_dir_env(), &cert_dirs)) {
+    cert_dirs = X509_get_default_cert_dir();
+  }
+  std::vector<ncrypto::X509Pointer> candidates;
+  // Like X509_LOOKUP_hash_dir, accept a list of directories.
+#ifdef _WIN32
+  constexpr char kListSeparator = ';';
+#else
+  constexpr char kListSeparator = ':';
+#endif  // _WIN32
+  std::string_view remaining = cert_dirs;
+  while (!remaining.empty()) {
+    size_t sep = remaining.find(kListSeparator);
+    std::string_view dir = remaining.substr(0, sep);
+    if (!dir.empty()) {
+      LoadCertsFromDir(&candidates,
+                       std::string(dir),
+                       /* quiet */ true,
+                       /* trusted_form */ true);
+    }
+    if (sep == std::string_view::npos) break;
+    remaining.remove_prefix(sep + 1);
+  }
+
+  DeleteFnPtr<X509_STORE_CTX, X509_STORE_CTX_free> ctx(X509_STORE_CTX_new());
+  CHECK(ctx);
+  CHECK_EQ(1, X509_STORE_CTX_init(ctx.get(), store.get(), nullptr, nullptr));
+  for (const auto& candidate : candidates) {
+    STACK_OF(X509)* found = X509_STORE_CTX_get1_certs(
+        ctx.get(), X509_get_subject_name(candidate.get()));
+    sk_X509_pop_free(found, X509_free);
+  }
+#endif  // !OPENSSL_IS_BORINGSSL
+
+  return GetCertsInStore(store.get());
+}
+
+// Returns the certificates loaded from the --openssl-system-ca-path file.
+static X509Set GetOpenSSLSystemCertPathCertificates() {
+  DeleteFnPtr<X509_STORE, X509_STORE_free> store(X509_STORE_new());
+  CHECK(store);
+  LoadOpenSSLSystemCertPath(store.get());
+  return GetCertsInStore(store.get());
 }
 
 static std::vector<ncrypto::X509Pointer> InitializeBundledRootCertificates() {
@@ -1074,13 +1203,7 @@ X509_STORE* NewRootCertStore(Environment* env) {
     return store;
   }
 
-#ifdef NODE_OPENSSL_SYSTEM_CERT_PATH
-  if constexpr (sizeof(NODE_OPENSSL_SYSTEM_CERT_PATH) > 1) {
-    ERR_set_mark();
-    X509_STORE_load_locations(store, NODE_OPENSSL_SYSTEM_CERT_PATH, nullptr);
-    ERR_pop_to_mark();
-  }
-#endif
+  LoadOpenSSLSystemCertPath(store);
 
   bool use_system_ca = false;
   bool ssl_openssl_cert_store = false;
@@ -1291,6 +1414,33 @@ void GetSystemCACertificates(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   Local<Array> results;
   auto& certs = GetSystemStoreCACertificates();
+  if (X509sToArrayOfStrings(env, certs.begin(), certs.end(), certs.size())
+          .ToLocal(&results)) {
+    args.GetReturnValue().Set(results);
+  }
+}
+
+// Returns the certificates that the root store may trust when
+// ssl_openssl_cert_store is set, apart from NODE_EXTRA_CA_CERTS; see
+// GetOpenSSLStoreCertificates(). Per rule 7 above NewRootCertStore(), these
+// are not cached.
+void GetOpenSSLStoreCACertificates(const FunctionCallbackInfo<Value>& args) {
+  Environment* env = Environment::GetCurrent(args);
+  X509Set certs = GetOpenSSLStoreCertificates();
+  Local<Array> results;
+  if (X509sToArrayOfStrings(env, certs.begin(), certs.end(), certs.size())
+          .ToLocal(&results)) {
+    args.GetReturnValue().Set(results);
+  }
+}
+
+// Returns the certificates from the file configured with
+// --openssl-system-ca-path, which the root store includes in every mode.
+void GetOpenSSLSystemCertPathCACertificates(
+    const FunctionCallbackInfo<Value>& args) {
+  Environment* env = Environment::GetCurrent(args);
+  X509Set certs = GetOpenSSLSystemCertPathCertificates();
+  Local<Array> results;
   if (X509sToArrayOfStrings(env, certs.begin(), certs.end(), certs.size())
           .ToLocal(&results)) {
     args.GetReturnValue().Set(results);
@@ -1685,6 +1835,14 @@ void SecureContext::Initialize(Environment* env, Local<Object> target) {
                         GetBundledRootCertificates);
   SetMethodNoSideEffect(
       context, target, "getSystemCACertificates", GetSystemCACertificates);
+  SetMethodNoSideEffect(context,
+                        target,
+                        "getOpenSSLStoreCACertificates",
+                        GetOpenSSLStoreCACertificates);
+  SetMethodNoSideEffect(context,
+                        target,
+                        "getOpenSSLSystemCertPathCACertificates",
+                        GetOpenSSLSystemCertPathCACertificates);
   SetMethodNoSideEffect(
       context, target, "getExtraCACertificates", GetExtraCACertificates);
   SetMethod(context, target, "resetRootCertStore", ResetRootCertStore);
@@ -1736,6 +1894,8 @@ void SecureContext::RegisterExternalReferences(
 
   registry->Register(GetBundledRootCertificates);
   registry->Register(GetSystemCACertificates);
+  registry->Register(GetOpenSSLStoreCACertificates);
+  registry->Register(GetOpenSSLSystemCertPathCACertificates);
   registry->Register(GetExtraCACertificates);
   registry->Register(ResetRootCertStore);
   registry->Register(GetUserRootCertificates);
