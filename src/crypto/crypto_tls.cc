@@ -2047,7 +2047,8 @@ void TLSWrap::HasPendingRead(const FunctionCallbackInfo<Value>& args) {
 }
 
 bool TLSWrap::HasPendingRead() {
-  if (ssl_ == nullptr || IsClosing() || flags_.eof) {
+  // IsClosing() can call into JS and destroy the SSL context.
+  if (IsClosing() || ssl_ == nullptr || flags_.eof) {
     return false;
   }
 
@@ -2629,7 +2630,7 @@ void TLSWrap::Initialize(
       isolate, t, "getPeerX509Certificate", GetPeerX509Certificate);
   SetProtoMethodNoSideEffect(
       isolate, t, "hasPeerCertificate", HasPeerCertificate);
-  SetProtoMethodNoSideEffect(isolate, t, "hasPendingRead", HasPendingRead);
+  SetProtoMethod(isolate, t, "hasPendingRead", HasPendingRead);
   SetProtoMethodNoSideEffect(isolate, t, "getPeerFinished", GetPeerFinished);
   SetProtoMethodNoSideEffect(isolate, t, "getProtocol", GetProtocol);
   SetProtoMethodNoSideEffect(isolate, t, "getSession", GetSession);
