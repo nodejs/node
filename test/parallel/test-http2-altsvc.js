@@ -76,6 +76,17 @@ server.on('session', common.mustCall((session) => {
     );
   });
 
+  // The origin or stream id is required
+  assert.throws(
+    () => session.altsvc('h2=":8000"'),
+    {
+      code: 'ERR_INVALID_ARG_TYPE',
+      name: 'TypeError',
+      message: 'The "originOrStream" argument must be one of type string or ' +
+               'number or an instance of URL or Object. Received undefined'
+    }
+  );
+
   [
     'abc:',
     new URL('abc:'),
