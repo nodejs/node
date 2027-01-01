@@ -1050,9 +1050,10 @@ changes:
     connection's source binding (honoring the bound local address and port).
     Adoption consumes the bound socket (see
     [ownership transfer][`BoundSocket`]).
-  * `keepAlive` {boolean} If set to `true`, it enables keep-alive functionality on
-    the socket immediately after the connection is established, similarly on what
-    is done in [`socket.setKeepAlive()`][]. **Default:** `false`.
+  * `keepAlive` {boolean} If set to `true`, TCP keepalive is enabled on the
+    socket immediately after the connection is established, similarly to calling
+    [`socket.setKeepAlive()`][]. If set to `false`, TCP keepalive is not enabled
+    automatically. **Default:** `false`.
   * `keepAliveInitialDelay` {number} If set to a positive number, it sets the
     initial delay before the first keepalive probe is sent on an idle socket. **Default:** `0`.
   * `noDelay` {boolean} If set to `true`, it disables the use of Nagle's algorithm
@@ -2350,10 +2351,10 @@ changes:
   * `highWaterMark` {number} Optionally overrides all [`net.Socket`][]s'
     `readableHighWaterMark` and `writableHighWaterMark`.
     **Default:** See [`stream.getDefaultHighWaterMark()`][].
-  * `keepAlive` {boolean} If set to `true`, it enables keep-alive functionality
-    on the socket immediately after a new incoming connection is received,
-    similarly on what is done in [`socket.setKeepAlive()`][]. **Default:**
-    `false`.
+  * `keepAlive` {boolean} If set to `true`, TCP keepalive is enabled on the
+    socket immediately after a new incoming connection is received, similarly to
+    calling [`socket.setKeepAlive()`][]. If set to `false`, TCP keepalive is not
+    enabled automatically. **Default:** `false`.
   * `keepAliveInitialDelay` {number} If set to a positive number, it sets the
     initial delay before the first keepalive probe is sent on an idle socket.
     **Default:** `0`.
