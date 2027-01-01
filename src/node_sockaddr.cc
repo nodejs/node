@@ -1047,6 +1047,8 @@ bool SocketAddressBlockListWrap::FastCheckString(
     int32_t family,
     // NOLINTNEXTLINE(runtime/references) This is V8 api.
     FastApiCallbackOptions& options) {
+  TRACK_V8_FAST_API_CALL("blocklist.checkString");
+
   // FastOneByteString is not NUL-terminated. Copy onto the stack
   // before any other work: a GC would invalidate `address`.
   //
@@ -1069,7 +1071,6 @@ bool SocketAddressBlockListWrap::FastCheckString(
   }
   USE(options);
 
-  TRACK_V8_FAST_API_CALL("blocklist.checkString");
   SocketAddressBlockListWrap* wrap =
       FromJSObject<SocketAddressBlockListWrap>(receiver);
   SocketAddress addr;
