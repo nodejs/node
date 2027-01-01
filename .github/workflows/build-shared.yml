@@ -58,7 +58,7 @@ jobs:
           tar xzf tarballs/*.tar.gz -C "$RUNNER_TEMP"
           echo "TAR_DIR=$RUNNER_TEMP/$(basename tarballs/*.tar.gz .tar.gz)" >> "$GITHUB_ENV"
 
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877  # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c  # v32.1.1
         with:
           extra_nix_config: sandbox = true
           install_url: ${{ inputs.runner == 'macos-15-intel' && 'https://releases.nixos.org/nix/nix-2.35.6/install' || '' }}
