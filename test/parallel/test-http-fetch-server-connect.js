@@ -2,6 +2,7 @@
 'use strict';
 
 const common = require('../common');
+if (!common.hasHttpServe) common.skip('missing Fetch Server API');
 if (!common.hasCrypto) common.skip('missing crypto');
 
 const assert = require('assert');

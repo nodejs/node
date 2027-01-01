@@ -78,6 +78,7 @@ const hasYAML = Boolean(process.versions.igname);
 
 const hasDtls = hasCrypto && !!process.features.dtls;
 const hasQuic = hasCrypto && !!process.features.quic;
+const hasHttpServe = Boolean(process.config.variables.node_use_http_serve);
 
 const hasLocalStorage = (() => {
   // Check enumerable property to avoid triggering the getter which emits a warning.
@@ -1033,6 +1034,7 @@ const common = {
   hasCrypto,
   hasDtls,
   hasQuic,
+  hasHttpServe,
   hasInspector,
   hasSQLite,
   hasFFI,

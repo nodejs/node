@@ -1,7 +1,9 @@
 // Flags: --experimental-http-serve --no-warnings
 'use strict';
 
-require('../common');
+const common = require('../common');
+if (!common.hasHttpServe) common.skip('missing Fetch Server API');
+
 const assert = require('assert');
 const { test } = require('node:test');
 const { ServerResponse } = require('http').fetchServer;

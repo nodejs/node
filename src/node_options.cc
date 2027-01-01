@@ -835,8 +835,13 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
   AddOption("--experimental-global-customevent", "", NoOp{}, kAllowedInEnvvar);
   AddOption("--experimental-sqlite", "", NoOp{}, kAllowedInEnvvar);
   AddOption("--experimental-http-serve",
+#if HAVE_HTTP_SERVE
             "experimental Fetch Server API (http.fetchServer)",
             BOOL_FIELD(experimental_http_serve),
+#else
+            "" /* undocumented when no-op */,
+            NoOp{},
+#endif
             kAllowedInEnvvar);
   AddOption("--experimental-stream-iter",
             "experimental iterable streams API (node:stream/iter)",

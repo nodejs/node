@@ -5,6 +5,11 @@
 
 const common = require('../common.js');
 
+if (!process.config.variables.node_use_http_serve) {
+  console.log('Fetch Server API not available, skipping test');
+  process.exit(0);
+}
+
 const bench = common.createBenchmark(main, {
   tls: [0, 1],
   len: [4, 1024, 102400],

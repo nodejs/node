@@ -363,10 +363,6 @@
               "type": "boolean",
               "description": "alias for --global-navigator"
             },
-            "experimental-http-serve": {
-              "type": "boolean",
-              "description": "experimental Fetch Server API (http.fetchServer)"
-            },
             "experimental-import-meta-resolve": {
               "type": "boolean",
               "description": "experimental ES Module import.meta.resolve() parentURL support"

@@ -4,7 +4,9 @@
 // HTTP/1.x connection handling of the Fetch Server API, exercised with raw
 // sockets.
 
-require('../common');
+const common = require('../common');
+if (!common.hasHttpServe) common.skip('missing Fetch Server API');
+
 const assert = require('assert');
 const net = require('net');
 const { once } = require('events');

@@ -129,6 +129,20 @@ bool SearchFiles(const std::string& dir,
   return !errored;
 }
 
+// Removes the files in the directory from file_map. Returns false if there are
+// none, so that an exclusion cannot silently become stale.
+bool ExcludeDirectory(std::string dir, FileMap* file_map) {
+  // GYP may turn slashes into backslashes on Windows.
+  std::replace(dir.begin(), dir.end(), '\\', '/');
+  if (!dir.ends_with('/')) dir += '/';
+  size_t count = 0;
+  for (auto& [extension, files] : *file_map) {
+    count += std::erase_if(
+        files, [&](const std::string& path) { return path.starts_with(dir); });
+  }
+  return count != 0;
+}
+
 constexpr std::string_view kMjsSuffix = ".mjs";
 constexpr std::string_view kJsSuffix = ".js";
 constexpr std::string_view kGypiSuffix = ".gypi";
@@ -861,6 +875,7 @@ int JS2C(const FileList& js_files,
 int PrintUsage(const char* argv0) {
   fprintf(stderr,
           "Usage: %s [--verbose] [--root /path/to/project/root] "
+          "[--exclude path/to/subdirectory] "
           "path/to/output.cc path/to/directory "
           "[extra-files ...]\n",
           argv0);
@@ -875,6 +890,7 @@ int Main(int argc, char* argv[]) {
   std::vector<std::string> args;
   args.reserve(argc);
   std::string root_dir;
+  std::vector<std::string> excluded_dirs;
   for (int i = 1; i < argc; ++i) {
     std::string arg(argv[i]);
     if (arg == "--verbose") {
@@ -885,6 +901,12 @@ int Main(int argc, char* argv[]) {
         return 1;
       }
       root_dir = argv[++i];
+    } else if (arg == "--exclude") {
+      if (i == argc - 1) {
+        fprintf(stderr, "--exclude must be followed by a path\n");
+        return 1;
+      }
+      excluded_dirs.emplace_back(argv[++i]);
     } else {
       args.emplace_back(argv[i]);
     }
@@ -924,6 +946,13 @@ int Main(int argc, char* argv[]) {
         fprintf(stderr, "Unsupported file: %s\n", file.c_str());
         return 1;
       }
+    }
+  }
+
+  for (const std::string& dir : excluded_dirs) {
+    if (!ExcludeDirectory(dir, &file_map)) {
+      fprintf(stderr, "No files to exclude in %s\n", dir.c_str());
+      return 1;
     }
   }
 

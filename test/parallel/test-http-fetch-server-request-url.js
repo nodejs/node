@@ -5,7 +5,9 @@
 // when it would be serialized as received. Check that the result is always
 // the one of the URL parser.
 
-require('../common');
+const common = require('../common');
+if (!common.hasHttpServe) common.skip('missing Fetch Server API');
+
 const assert = require('assert');
 const { requestUrl } = require('internal/http/serve/util');
 
