@@ -6,6 +6,8 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "simdutf.h"
@@ -547,6 +549,17 @@ std::vector<PatternString> BraceExpand(PatternView pattern,
     str[0] = esc.open;
     str[1] = esc.close;
   }
+  // brace-expansion does not know about [...] classes. In
+  // windowsPathsNoEscape mode (always on here), escape() writes a
+  // literal brace as '[{]' or '[}]'. Shield those braces from
+  // brace-expansion with the same sentinels used for a leading '{}'.
+  for (size_t i = 0; i + 2 < str.size(); i++) {
+    if (str[i] == u'[' && (str[i + 1] == u'{' || str[i + 1] == u'}') &&
+        str[i + 2] == u']') {
+      str[i + 1] = str[i + 1] == u'{' ? esc.open : esc.close;
+      i += 2;
+    }
+  }
   bool too_deep = false;
   std::vector<PatternString> out =
       ExpandInner(std::move(str), true, esc, 0, &too_deep);
@@ -587,13 +600,27 @@ ptrdiff_t IndexOfPart(const std::vector<std::basic_string<Char>>& parts,
   return found == parts.end() ? kNone : found - parts.begin();
 }
 
+// On Windows, true for the `.` in a `//./` device path
+template <typename Char>
+bool IsDeviceDot(const std::vector<std::basic_string<Char>>& parts,
+                 size_t i,
+                 bool windows) {
+  return windows && i == 2 && PartIs(parts[i], ".") && parts[0].empty() &&
+         parts[1].empty();
+}
+
 // <pre>/<e>/<rest> -> <pre>/<rest> and the './.'-tail rule
 template <typename Char>
-bool SqueezeEmptiesAndDots(std::vector<std::basic_string<Char>>* parts) {
+bool SqueezeEmptiesAndDots(std::vector<std::basic_string<Char>>* parts,
+                           bool windows) {
   bool did_something = false;
   for (size_t i = 1; i + 1 < parts->size(); i++) {
     const std::basic_string<Char>& p = (*parts)[i];
-    if (i == 1 && p.empty() && (*parts)[0].empty()) continue;  // UNC
+    // don't squeeze out UNC patterns
+    if (i == 1 && p.empty() && (*parts)[0].empty()) continue;
+    // keep the `.` of a Windows `//./` device path, so that it
+    // does not turn into a UNC `//host/share` root
+    if (IsDeviceDot(*parts, i, windows)) continue;
     if (PartIs(p, ".") || p.empty()) {
       did_something = true;
       parts->erase(parts->begin() + i);
@@ -623,18 +650,18 @@ void LevelTwoFileOptimize(std::vector<std::basic_string<Char>>* parts,
                           const CompileFlags& flags) {
   bool did_something;
   do {
-    did_something = SqueezeEmptiesAndDots(parts);
+    did_something = SqueezeEmptiesAndDots(parts, flags.windows);
     // <pre>/<p>/../<rest> -> <pre>/<rest>
-    ptrdiff_t dd = 0;
+    // .. can not remove the root of a Windows path
+    // in a path, ** is a plain directory name, so .. removes it
+    const ptrdiff_t root = RootIndex(*parts, flags.windows) + 1;
+    ptrdiff_t dd = root;
     while (kNone != (dd = IndexOfPart(*parts, "..", dd + 1))) {
-      if (dd == 0) continue;  // parts[-1] is undefined (falsy) in the JS
       const std::basic_string<Char>& p = (*parts)[dd - 1];
-      if (!p.empty() && !PartIs(p, ".") && !PartIs(p, "..") &&
-          !PartIs(p, "**") &&
-          !(flags.windows && IsWindowsDrive(std::basic_string_view<Char>(p)))) {
+      if (!p.empty() && !PartIs(p, ".") && !PartIs(p, "..")) {
         did_something = true;
         parts->erase(parts->begin() + (dd - 1), parts->begin() + (dd + 1));
-        dd -= 2;
+        dd = std::max(dd - 2, root);
       }
     }
   } while (did_something);
@@ -648,7 +675,14 @@ template void LevelTwoFileOptimize<char8_t>(
 
 namespace {
 
-void FirstPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts) {
+CompileError FirstPhasePreProcess(
+    std::vector<std::vector<PatternString>>* glob_parts,
+    const CompileFlags& flags) {
+  // each **/.. split doubles the patterns, and adds a copy of the
+  // whole pattern. Throw if either gets too large. A partial split
+  // would match some paths and not others, depending on which rows
+  // the pass reached first.
+  size_t split_cells = 0;
   bool did_something;
   do {
     did_something = false;
@@ -679,22 +713,32 @@ void FirstPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts) {
                            !(*parts)[gs + 3].empty() &&
                            (*parts)[gs + 3] != u"." &&
                            (*parts)[gs + 3] != u"..";
-        if (!p_ok || !p2_ok) continue;
+        if (!p_ok || !p2_ok) {
+          continue;
+        }
+        // Check before changing parts or allocating the new row.
+        const size_t added_cells = parts->size() - 1;
+        if (glob_parts->size() >= kBraceExpansionMax ||
+            split_cells + added_cells > kMaxSplitCells) {
+          return CompileError::kOptimizationTooLarge;
+        }
         did_something = true;
         // <pre>/**/../<p>/<p>/<rest>
         //   -> {<pre>/../<p>/<p>/<rest>, <pre>/**/<p>/<p>/<rest>}
         parts->erase(parts->begin() + gs);
         std::vector<PatternString> other = *parts;
         other[gs] = u"**";
+        split_cells += added_cells;
         glob_parts->push_back(std::move(other));
         parts = &(*glob_parts)[row];
         gs--;
       }
-      if (SqueezeEmptiesAndDots(parts)) did_something = true;
+      if (SqueezeEmptiesAndDots(parts, flags.windows)) did_something = true;
       // <pre>/<p>/../<rest> -> <pre>/<rest>
-      ptrdiff_t dd = 0;
+      // .. can not remove the root of a Windows path
+      const ptrdiff_t root = RootIndex(*parts, flags.windows) + 1;
+      ptrdiff_t dd = root;
       while (kNone != (dd = IndexOfPart(*parts, "..", dd + 1))) {
-        if (dd == 0) continue;  // parts[-1] is undefined (falsy) in the JS
         const PatternString& p = (*parts)[dd - 1];
         if (!p.empty() && p != u"." && p != u".." && p != u"**") {
           did_something = true;
@@ -706,86 +750,108 @@ void FirstPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts) {
             parts->insert(parts->begin() + (dd - 1), PatternString(u"."));
           }
           if (parts->empty()) parts->emplace_back();
-          dd -= 2;
+          dd = std::max(dd - 2, root);
         }
       }
     }
   } while (did_something);
+  return CompileError::kNone;
 }
 
-// partsMatch(a, b, emptyGSMatch=true)
-bool PartsMatch(const std::vector<PatternString>& a,
-                const std::vector<PatternString>& b,
-                bool dot,
-                std::vector<PatternString>* result) {
-  size_t ai = 0;
-  size_t bi = 0;
-  result->clear();
-  char which = 0;
-  while (ai < a.size() && bi < b.size()) {
-    if (a[ai] == b[bi]) {
-      result->push_back(which == 'b' ? b[bi] : a[ai]);
-      ai++;
-      bi++;
-    } else if (a[ai] == u"**" && bi < b.size() && ai + 1 < a.size() &&
-               b[bi] == a[ai + 1]) {
-      result->push_back(a[ai]);
-      ai++;
-    } else if (b[bi] == u"**" && ai < a.size() && bi + 1 < b.size() &&
-               a[ai] == b[bi + 1]) {
-      result->push_back(b[bi]);
-      bi++;
-    } else if (a[ai] == u"*" && !b[bi].empty() && (dot || b[bi][0] != u'.') &&
-               b[bi] != u"**") {
-      if (which == 'b') return false;
-      which = 'a';
-      result->push_back(a[ai]);
-      ai++;
-      bi++;
-    } else if (b[bi] == u"*" && !a[ai].empty() && (dot || a[ai][0] != u'.') &&
-               a[ai] != u"**") {
-      if (which == 'a') return false;
-      which = 'b';
-      result->push_back(b[bi]);
-      ai++;
-      bi++;
-    } else {
-      return false;
-    }
+// Join path portions with '/' for use as a dedupe key.
+PatternString JoinPartsKey(const std::vector<PatternString>& parts) {
+  PatternString key;
+  size_t n = parts.empty() ? 0 : parts.size() - 1;
+  for (const PatternString& p : parts) n += p.size();
+  key.reserve(n);
+  for (size_t i = 0; i < parts.size(); i++) {
+    if (i != 0) key.push_back(u'/');
+    key.append(parts[i]);
   }
-  return a.size() == b.size();
+  return key;
 }
 
-void MergeIntoLaterRow(std::vector<std::vector<PatternString>>* glob_parts,
-                       size_t i,
-                       bool dot,
-                       std::vector<PatternString>* matched) {
-  for (size_t j = i + 1; j < glob_parts->size(); j++) {
-    if (PartsMatch((*glob_parts)[i], (*glob_parts)[j], dot, matched)) {
-      (*glob_parts)[i].clear();
-      (*glob_parts)[j] = *matched;
-      return;
-    }
-  }
-}
-
+// second phase: multi-pattern dedupes
+// {<pre>/<rest>,<pre>/<rest>} -> <pre>/<rest>
+// {<pre>/*/<rest>,<pre>/<p>/<rest>} -> <pre>/*/<rest>
 void SecondPhasePreProcess(std::vector<std::vector<PatternString>>* glob_parts,
                            const CompileFlags& flags) {
-  std::vector<PatternString> matched;
-  for (size_t i = 0; i + 1 < glob_parts->size(); i++) {
-    MergeIntoLaterRow(glob_parts, i, flags.dot, &matched);
+  std::unordered_set<PatternString> keys;
+  std::vector<std::vector<PatternString>> rows;
+  rows.reserve(glob_parts->size());
+  for (std::vector<PatternString>& parts : *glob_parts) {
+    PatternString key = JoinPartsKey(parts);
+    if (keys.contains(key)) continue;
+    keys.insert(std::move(key));
+    rows.push_back(std::move(parts));
   }
-  std::erase_if(*glob_parts, [](const std::vector<PatternString>& gs) {
-    return gs.empty();
-  });
+
+  // A row is covered by another row that has `*` at some positions,
+  // and is the same at all others. Collect each distinct set of `*`
+  // positions, then look up each row with `*` put at those positions.
+  std::unordered_map<std::string, std::vector<size_t>> stars;
+  for (const std::vector<PatternString>& parts : rows) {
+    std::vector<size_t> s;
+    for (size_t i = 0; i < parts.size(); i++) {
+      if (parts[i] == u"*") s.push_back(i);
+    }
+    if (s.empty()) continue;
+    std::string sk;
+    for (size_t i = 0; i < s.size(); i++) {
+      if (i != 0) sk.push_back(',');
+      sk.append(std::to_string(s[i]));
+    }
+    stars.emplace(std::move(sk), std::move(s));
+  }
+  // Each row is checked against each set of `*` positions, so skip
+  // this if there are too many. The patterns match the same paths
+  // either way.
+  if (stars.empty() || rows.size() * stars.size() > 100'000) {
+    *glob_parts = std::move(rows);
+    return;
+  }
+
+  const bool dot = flags.dot;
+  std::vector<std::vector<PatternString>> kept;
+  kept.reserve(rows.size());
+  for (std::vector<PatternString>& parts : rows) {
+    bool covered = false;
+    for (const auto& [_, s] : stars) {
+      if (s.back() >= parts.size()) continue;
+      std::vector<PatternString> c = parts;
+      bool ok = true;
+      bool changed = false;
+      for (size_t i : s) {
+        const PatternString& p = parts[i];
+        if (p == u"*") continue;
+        // `*` never matches `.` or `..`, even with `dot`
+        if (p.empty() || p == u"**" || p == u"." || p == u".." ||
+            (!dot && p.starts_with(u'.'))) {
+          ok = false;
+          break;
+        }
+        c[i] = u"*";
+        changed = true;
+      }
+      if (ok && changed && keys.contains(JoinPartsKey(c))) {
+        covered = true;
+        break;
+      }
+    }
+    if (!covered) kept.push_back(std::move(parts));
+  }
+  *glob_parts = std::move(kept);
 }
 
 }  // namespace
 
-void PreprocessLevel2(std::vector<std::vector<PatternString>>* glob_parts,
-                      const CompileFlags& flags) {
-  FirstPhasePreProcess(glob_parts);
+CompileError PreprocessLevel2(
+    std::vector<std::vector<PatternString>>* glob_parts,
+    const CompileFlags& flags) {
+  const CompileError err = FirstPhasePreProcess(glob_parts, flags);
+  if (err != CompileError::kNone) return err;
   SecondPhasePreProcess(glob_parts, flags);
+  return CompileError::kNone;
 }
 
 namespace {
@@ -1274,13 +1340,16 @@ ParseResult ParsePattern(PatternView raw, const CompileFlags& flags) {
   for (const PatternString& s : glob_set) {
     glob_parts.push_back(SlashSplit(s, flags));
   }
-  PreprocessLevel2(&glob_parts, flags);
+  result.error = PreprocessLevel2(&glob_parts, flags);
+  if (result.error != CompileError::kNone) return result;
 
   // windowsNoMagicRoot = isWindows && nocase
   const bool windows_no_magic_root = flags.windows && flags.nocase;
 
   // '//server/share/' splits into ['', '', 'server', 'share'].
+  // '//?/UNC/host/share/' uses 6 portions for the root.
   constexpr size_t kUncRootParts = 4;
+  constexpr size_t kLongUncRootParts = 6;
 
   auto magic_at = [](const std::vector<PatternString>& s, size_t i) {
     return i < s.size() ? HasGlobMagic(s[i]) : false;
@@ -1290,13 +1359,25 @@ ParseResult ParsePattern(PatternView raw, const CompileFlags& flags) {
     ParsedPattern::Row row;
     size_t literal_prefix = 0;
     if (windows_no_magic_root) {
+      // The root of a long UNC path, //?/UNC/host/share, is 6 portions.
+      const size_t n =
+          s.size() > 3 && s[2] == u"?" && IsLongUnc(PatternView(s[3]))
+              ? kLongUncRootParts
+              : kUncRootParts;
+      bool unc_tail_ok = true;
+      for (size_t i = 3; i < n; i++) {
+        if (magic_at(s, i)) {
+          unc_tail_ok = false;
+          break;
+        }
+      }
       const bool is_unc = s.size() >= 2 && s[0].empty() && s[1].empty() &&
                           ((s.size() > 2 && s[2] == u"?") || !magic_at(s, 2)) &&
-                          !magic_at(s, 3);
+                          unc_tail_ok;
       const bool is_drive =
           !s.empty() && StartsWithWindowsDrive(PatternView(s[0]));
       if (is_unc) {
-        literal_prefix = std::min(kUncRootParts, s.size());
+        literal_prefix = std::min(n, s.size());
       } else if (is_drive) {
         literal_prefix = 1;
       }
@@ -1326,11 +1407,16 @@ ParseResult ParsePattern(PatternView raw, const CompileFlags& flags) {
       }
       row.parts.push_back(std::move(part));
     }
-    // The UNC '?' restore quirk: //?/c:/... keeps its '?' literal even when
-    // the root was not literalized wholesale.
+    // The UNC '?' restore quirk: //?/c:/... and //?/UNC/... keep their '?'
+    // literal even when the root was not literalized wholesale. Long UNC
+    // also normalizes the UNC portion to uppercase.
     if (row.parts.size() >= kUncRootParts && row.parts[0].source.empty() &&
         row.parts[1].source.empty() && row.parts[2].source == u"?" &&
-        IsWindowsDrive(PatternView(row.parts[3].source))) {
+        (IsWindowsDrive(PatternView(row.parts[3].source)) ||
+         IsLongUnc(PatternView(row.parts[3].source)))) {
+      if (IsLongUnc(PatternView(row.parts[3].source))) {
+        row.parts[3].source = u"UNC";
+      }
       row.parts[2].segment = SegmentTree();  // literal '?'
       row.parts[2].kind = PathPart::Kind::kSegment;
     }
