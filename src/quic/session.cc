@@ -2994,6 +2994,17 @@ bool Session::IsNoError(const QuicError& error) const {
 }
 
 MaybeLocal<Value> Session::ToV8ErrorValue(const QuicError& error) const {
+  // A stateless reset carries no CONNECTION_CLOSE error code.
+  if (!is_destroyed() && impl_->state()->stateless_reset) {
+    auto* isolate = env()->isolate();
+    Local<Value> argv[] = {
+        FIXED_ONE_BYTE_STRING(isolate, "stateless_reset"),
+        Undefined(isolate),
+        Undefined(isolate),
+        Undefined(isolate),
+    };
+    return Array::New(isolate, argv, arraysize(argv)).As<Value>();
+  }
   if (IsNoError(error)) return Undefined(env()->isolate());
   return error.ToV8Value(env());
 }
@@ -3126,7 +3137,6 @@ bool Session::AfterNgtcp2Read(int err) {
       if (!is_destroyed()) [[likely]] {
         if (impl_->state()->stateless_reset) {
           Debug(this, "Session received stateless reset, closing");
-          SetLastError(QuicError::ForNgtcp2Error(NGTCP2_ERR_DRAINING));
           Close(CloseMethod::SILENT);
         } else {
           Debug(this, "Session is draining, starting draining timer");

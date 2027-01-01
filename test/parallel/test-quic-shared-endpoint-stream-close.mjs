@@ -70,7 +70,7 @@ await serverDone1.promise;
 const s1b = client1.createBidirectionalStream({
   body: encoder.encode('trigger'),
 });
-await assert.rejects(client1.closed, { code: 'ERR_QUIC_TRANSPORT_ERROR' });
+await assert.rejects(client1.closed, { code: 'ERR_QUIC_STATELESS_RESET' });
 
 // Session 2: uses the same endpoint as session 1. The bug manifests
 // as serverDone2 never resolving because the server's stream.closed

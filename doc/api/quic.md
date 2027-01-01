@@ -2149,7 +2149,8 @@ A promise that is fulfilled when the stream is fully closed. It resolves
 when the stream closes without a QUIC error, including idle timeout and a
 `RESET_STREAM` whose application code represents no error. It rejects with
 an `ERR_QUIC_APPLICATION_ERROR` or `ERR_QUIC_TRANSPORT_ERROR` when the
-stream is closed due to a QUIC error.
+stream is closed due to a QUIC error. If the peer resets the entire connection
+with a stateless reset, it rejects with `ERR_QUIC_STATELESS_RESET`.
 
 ### `stream.destroy([error[, options]])`
 
