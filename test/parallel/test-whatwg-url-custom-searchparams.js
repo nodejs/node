@@ -192,3 +192,76 @@ for (const [input, expected, parsed] of tests) {
   u.host = 'other.org:8080';
   assert.strictEqual(u.href, 'https://other.org:8080/new#new');
 }
+
+// Argument conversion mutating the associated URL must be observed by
+// URLSearchParams methods (nodejs/node#68768).
+{
+  const url = new URL('https://example.org/?a=1');
+  assert.strictEqual(url.searchParams.get({
+    toString() {
+      url.search = '?a=2&b=3';
+      return 'a';
+    },
+  }), '2');
+  assert.strictEqual(url.search, '?a=2&b=3');
+
+  const urlAll = new URL('https://example.org/?a=1');
+  assert.deepStrictEqual(urlAll.searchParams.getAll({
+    toString() {
+      urlAll.search = '?a=2&a=3';
+      return 'a';
+    },
+  }), ['2', '3']);
+
+  const urlHas = new URL('https://example.org/?a=1');
+  assert.strictEqual(urlHas.searchParams.has({
+    toString() {
+      urlHas.search = '?a=2&b=3';
+      return 'b';
+    },
+  }), true);
+
+  const urlHasVal = new URL('https://example.org/?a=1');
+  assert.strictEqual(urlHasVal.searchParams.has('a', {
+    toString() {
+      urlHasVal.search = '?a=2';
+      return '2';
+    },
+  }), true);
+
+  const urlDel = new URL('https://example.org/?a=1');
+  urlDel.searchParams.delete({
+    toString() {
+      urlDel.search = '?a=2&b=3';
+      return 'a';
+    },
+  });
+  assert.strictEqual(urlDel.search, '?b=3');
+
+  const urlDelVal = new URL('https://example.org/?a=1');
+  urlDelVal.searchParams.delete('a', {
+    toString() {
+      urlDelVal.search = '?a=2&b=3';
+      return '2';
+    },
+  });
+  assert.strictEqual(urlDelVal.search, '?b=3');
+
+  const urlSet = new URL('https://example.org/?a=1');
+  urlSet.searchParams.set({
+    toString() {
+      urlSet.search = '?a=2&b=3';
+      return 'a';
+    },
+  }, '9');
+  assert.strictEqual(urlSet.search, '?a=9&b=3');
+
+  const urlSetVal = new URL('https://example.org/?a=1');
+  urlSetVal.searchParams.set('a', {
+    toString() {
+      urlSetVal.search = '?b=3';
+      return '9';
+    },
+  });
+  assert.strictEqual(urlSetVal.search, '?b=3&a=9');
+}
