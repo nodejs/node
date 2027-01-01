@@ -35,7 +35,6 @@ using v8::Float64Array;
 using v8::FunctionCallbackInfo;
 using v8::FunctionTemplate;
 using v8::HandleScope;
-using v8::HeapProfiler;
 using v8::HeapStatistics;
 using v8::Integer;
 using v8::Isolate;
@@ -1169,9 +1168,7 @@ void Worker::StartHeapProfile(const FunctionCallbackInfo<Value>& args) {
 
   bool scheduled = w->RequestInterrupt([taker = std::move(taker), env, options](
                                            Environment* worker_env) mutable {
-    HeapProfiler* profiler = worker_env->isolate()->GetHeapProfiler();
-    bool success = profiler->StartSamplingHeapProfiler(
-        options.sample_interval, options.stack_depth, options.flags);
+    bool success = worker_env->StartHeapProfile(options);
     env->SetImmediateThreadsafe(
         [taker = std::move(taker),
          success = success](Environment* env) mutable {
@@ -1217,7 +1214,7 @@ void Worker::StopHeapProfile(const FunctionCallbackInfo<Value>& args) {
     std::string profile;
     bool success = node::SerializeHeapProfile(worker_env->isolate(), profile);
     if (success) {
-      worker_env->isolate()->GetHeapProfiler()->StopSamplingHeapProfiler();
+      worker_env->StopHeapProfile();
     }
     env->SetImmediateThreadsafe(
         [taker = std::move(taker),

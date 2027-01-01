@@ -1289,6 +1289,8 @@ class Environment final : public MemoryRetainer {
 
   v8::CpuProfilingResult StartCpuProfile(const CpuProfileOptions& options);
   v8::CpuProfile* StopCpuProfile(v8::ProfilerId profile_id);
+  bool StartHeapProfile(const HeapProfileOptions& options);
+  void StopHeapProfile();
 
   // Field identifiers for exit_info_
   enum ExitInfoField {
@@ -1514,6 +1516,7 @@ class Environment final : public MemoryRetainer {
 
   v8::CpuProfiler* cpu_profiler_ = nullptr;
   std::vector<v8::ProfilerId> pending_profiles_;
+  bool heap_profile_started_ = false;
 };
 
 }  // namespace node

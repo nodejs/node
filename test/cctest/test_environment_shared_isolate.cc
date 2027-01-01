@@ -10,6 +10,7 @@
 #include "node_test_fixture.h"
 #include "quic/guard.h"
 #include "v8-cppgc.h"
+#include "v8-profiler.h"
 #if HAVE_OPENSSL
 #include "crypto/crypto_context.h"
 #endif
@@ -457,6 +458,28 @@ TEST_P(SharedIsolateTest, FreeIsolateDataBeforeItsEnvironmentAsserts) {
                             "environment_count_");
   node::Stop(instance->env, node::StopFlags::kDoNotTerminateIsolate);
   FreeInstance(std::move(instance));
+}
+
+TEST_P(SharedIsolateTest, HeapProfileStopsWithTheEnvironmentThatStartedIt) {
+  const HandleScope handle_scope(isolate_);
+  std::unique_ptr<Instance> first =
+      CreateInstance(0, EnvironmentFlags::kNoCreateInspector);
+  std::unique_ptr<Instance> second =
+      CreateInstance(1, EnvironmentFlags::kNoCreateInspector);
+  auto is_sampling = [this]() {
+    std::unique_ptr<v8::AllocationProfile> profile(
+        isolate_->GetHeapProfiler()->GetAllocationProfile());
+    return profile != nullptr;
+  };
+
+  Evaluate(first.get(),
+           "process.getBuiltinModule('v8').startHeapProfile().stop()");
+  Evaluate(second.get(), "process.getBuiltinModule('v8').startHeapProfile()");
+
+  FreeInstance(std::move(first));
+  EXPECT_TRUE(is_sampling());
+  FreeInstance(std::move(second));
+  EXPECT_FALSE(is_sampling());
 }
 
 #if HAVE_OPENSSL
