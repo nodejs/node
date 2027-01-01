@@ -861,8 +861,9 @@ bool CipherBase::Final(std::unique_ptr<BackingStore>* out) {
     return false;
   }
 
-  // OCB and SIV must not finalize a decipher without a user-provided tag.
-  if (kind_ == kDecipher && (ctx_.isOcbMode() || ctx_.isSivMode()) &&
+  // OCB, SIV, and ChaCha20-Poly1305 require a user-provided tag.
+  if (kind_ == kDecipher &&
+      (ctx_.isOcbMode() || ctx_.isSivMode() || ctx_.isChaCha20Poly1305()) &&
       auth_tag_state_ != kAuthTagSetByUser) {
     ctx_.reset();
     return false;
@@ -872,15 +873,6 @@ bool CipherBase::Final(std::unique_ptr<BackingStore>* out) {
       env()->isolate(),
       static_cast<size_t>(ctx_.getBlockSize()),
       BackingStoreInitializationMode::kUninitialized);
-
-#ifdef OPENSSL_IS_BORINGSSL
-  // BoringSSL doesn't verify the presence of the auth tag so do
-  // it ourselves, see https://github.com/nodejs/node/issues/45874.
-  if (kind_ == kDecipher && ctx_.isChaCha20Poly1305() &&
-      auth_tag_state_ != kAuthTagSetByUser) {
-    return false;
-  }
-#endif
 
   // In CCM mode, final() only checks whether authentication failed in update().
   // EVP_CipherFinal_ex must not be called and will fail.

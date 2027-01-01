@@ -1027,7 +1027,30 @@ if (!fips3 && !isBoringSSL) {
 
   assert.throws(() => {
     decipher.final();
-  }, errMessages.badDecrypt);
+  }, /Unsupported state or unable to authenticate data/);
+} else {
+  common.printSkipMessage('Skipping unsupported chacha20-poly1305 test');
+}
+
+// A default-length ChaCha20-Poly1305 decipher must receive a tag.
+if (ciphers.includes('chacha20-poly1305')) {
+  const key = Buffer.alloc(32);
+  const iv = Buffer.alloc(12);
+  const cipher = crypto.createCipheriv('chacha20-poly1305', key, iv);
+  const ciphertext = Buffer.concat([cipher.update('foo'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+
+  const withoutTag = crypto.createDecipheriv('chacha20-poly1305', key, iv);
+  withoutTag.update(ciphertext);
+  assert.throws(() => withoutTag.final(),
+                /Unsupported state or unable to authenticate data/);
+
+  const withTag = crypto.createDecipheriv('chacha20-poly1305', key, iv);
+  const plaintext = Buffer.concat([
+    withTag.update(ciphertext),
+    withTag.setAuthTag(tag).final(),
+  ]);
+  assert.strictEqual(plaintext.toString(), 'foo');
 } else {
   common.printSkipMessage('Skipping unsupported chacha20-poly1305 test');
 }
