@@ -1638,6 +1638,9 @@ Emitted each time a client requests an HTTP `CONNECT` method. If this event is
 not listened for, then clients requesting a `CONNECT` method will have their
 connections closed.
 
+If responses to earlier requests on the same connection are still pending, the
+event is emitted once all of them have been sent.
+
 This event is guaranteed to be passed an instance of the {net.Socket} class,
 a subclass of {stream.Duplex}, unless the user specifies a socket
 type other than {net.Socket}.
@@ -1746,6 +1749,9 @@ change.
 If an upgrade is accepted by `shouldUpgradeCallback` but no event handler
 is registered then the socket will be destroyed, resulting in an immediate
 connection closure for the client.
+
+If responses to earlier requests on the same connection are still pending, the
+event is emitted once all of them have been sent.
 
 In the uncommon case that the incoming request has a body, this body will be
 parsed as normal, separate to the upgrade stream, and the raw stream data will

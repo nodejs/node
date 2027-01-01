@@ -121,8 +121,9 @@ for (const body of ['', 'body']) {
       if (observe) socket.on('data', () => {});
     }));
 
-    server.on('upgrade', common.mustCall((req, stream) => {
+    server.on('upgrade', common.mustCall((req, stream, head) => {
       upgradeStream = stream;
+      if (head.length > 0) stream.unshift(head);
       let received = '';
       stream.on('data', common.mustCallAtLeast((chunk) => {
         received += chunk.latin1Slice();
@@ -141,7 +142,8 @@ for (const body of ['', 'body']) {
         'POST / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: b\r\n' +
         `Content-Length: ${body.length}\r\n\r\n${body.slice(0, 2)}`);
       setTimeout(common.mustCall(() => {
-        assert(upgradeStream);
+        // The first response is still pending.
+        assert(!upgradeStream);
         client.write(`${body.slice(2)}upgraded`);
       }), common.platformTimeout(200));
     }));
