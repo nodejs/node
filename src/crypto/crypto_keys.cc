@@ -344,10 +344,33 @@ bool GetAsymmetricKeyDetail(Environment* env,
   return false;
 }
 
+#if !NCRYPTO_USE_BORINGSSL
+bool HasPemHeader(const ncrypto::Buffer<const unsigned char>& buffer) {
+  static constexpr std::string_view kPemBegin = "-----BEGIN ";
+  if (buffer.len < kPemBegin.size() || buffer.data == nullptr) return false;
+  return std::string_view(reinterpret_cast<const char*>(buffer.data),
+                          buffer.len)
+             .find(kPemBegin) != std::string_view::npos;
+}
+
+void ThrowUnsupportedPemError(Environment* env) {
+  if (ERR_peek_error() != 0) ERR_clear_error();
+  ERR_raise(ERR_LIB_OSSL_DECODER, ERR_R_UNSUPPORTED);
+  ThrowCryptoError(env, ERR_peek_error(), "Failed to read private key");
+}
+#endif
+
 KeyObjectData TryParsePrivateKey(
     Environment* env,
     const EVPKeyPointer::PrivateKeyEncodingConfig& config,
     const ncrypto::Buffer<const unsigned char>& buffer) {
+#if !NCRYPTO_USE_BORINGSSL
+  if (config.format == EVPKeyPointer::PKFormatType::PEM &&
+      !HasPemHeader(buffer)) {
+    ThrowUnsupportedPemError(env);
+    return {};
+  }
+#endif
   auto res = EVPKeyPointer::TryParsePrivateKey(config, buffer);
   if (res) {
     return KeyObjectData::CreateAsymmetric(KeyType::kKeyTypePrivate,
@@ -972,6 +995,12 @@ KeyObjectData KeyObjectData::GetPublicOrPrivateKeyFromJs(
     };
 
     if (config.format == EVPKeyPointer::PKFormatType::PEM) {
+#if !NCRYPTO_USE_BORINGSSL
+      if (!HasPemHeader(buffer)) {
+        ThrowUnsupportedPemError(env);
+        return {};
+      }
+#endif
       // For PEM, we can easily determine whether it is a public or private key
       // by looking for the respective PEM tags.
       auto res = EVPKeyPointer::TryParsePublicKeyPEM(buffer);
