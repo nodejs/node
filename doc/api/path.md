@@ -337,11 +337,15 @@ path.isAbsolute('qux/');       // false
 path.isAbsolute('.');          // false
 ```
 
-On Windows:
+On Windows, a path beginning with a single separator is considered absolute:
+it starts at the root of the current drive. In contrast, `C:foo` is relative
+to the working directory on drive `C:`.
 
 ```js
 path.isAbsolute('//server');    // true
 path.isAbsolute('\\\\server');  // true
+path.isAbsolute('\\foo');       // true
+path.isAbsolute('C:foo');       // false
 path.isAbsolute('C:/foo/..');   // true
 path.isAbsolute('C:\\foo\\..'); // true
 path.isAbsolute('bar\\baz');    // false
