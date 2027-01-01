@@ -48,8 +48,8 @@ bool IsHeapStatsUpdate(const StringView& message) {
       "{\"method\":\"HeapProfiler.heapStatsUpdate\"";
   if (message.length() < prefix.size()) return false;
   for (size_t i = 0; i < prefix.size(); i++) {
-    const uint16_t c = message.is8Bit() ? message.characters8()[i]
-                                        : message.characters16()[i];
+    const uint16_t c =
+        message.is8Bit() ? message.characters8()[i] : message.characters16()[i];
     if (c != static_cast<uint8_t>(prefix[i])) return false;
   }
   return true;
