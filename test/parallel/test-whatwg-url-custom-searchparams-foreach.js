@@ -2,7 +2,7 @@
 
 // Tests below are not from WPT.
 
-require('../common');
+const common = require('../common');
 const assert = require('assert');
 
 {
@@ -16,7 +16,12 @@ const assert = require('assert');
   });
 }
 
-{
+// forEach should invoke the callback without accessing its call property.
+for (const descriptor of [
+  { value: null },
+  { value: common.mustNotCall() },
+  { get: common.mustNotCall() },
+]) {
   const params = new URLSearchParams('a=1&b=2');
   const receiver = {};
   const entries = [];
@@ -27,8 +32,7 @@ const assert = require('assert');
     entries.push([key, value]);
   }
 
-  // forEach should invoke the callback without accessing its call property.
-  visit.call = null;
+  Object.defineProperty(visit, 'call', descriptor);
   params.forEach(visit, receiver);
   assert.deepStrictEqual(entries, [['a', '1'], ['b', '2']]);
 }
