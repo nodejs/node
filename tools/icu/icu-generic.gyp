@@ -7,6 +7,7 @@
 
 {
   'variables': {
+    'icu_full_canned%': 0,
     'icu_src_derb': [
       '<(icu_path)/source/tools/genrb/derb.c',
       '<(icu_path)/source/tools/genrb/derb.cpp'
@@ -384,7 +385,7 @@
         ],
       },
     },
-    # tools library. This builds all of ICU together.
+    # The host tools use stub data because they generate the real ICU data.
     {
       'target_name': 'icutools',
       'type': '<(library)',
@@ -418,7 +419,14 @@
       'conditions': [
         ['OS == "solaris"', {
           'defines': [ '_XOPEN_SOURCE_EXTENDED=0' ]
-        }]
+        }],
+        ['(OS == "mac" or OS == "linux") and host_arch == target_arch and '
+         '_toolset == "target" and icu_full_canned and icu_small == "false"', {
+          # GYP uses the target toolset for native tools in a single-toolset
+          # build. Link icuucx directly because icuuc depends on icudata.
+          'sources!': [ '<@(icu_src_common)', '<@(icu_src_i18n)' ],
+          'dependencies': [ 'icui18n#target', 'icuucx#target' ],
+        }],
       ],
       'direct_dependent_settings': {
         'include_dirs': [
