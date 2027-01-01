@@ -523,6 +523,27 @@ function re(literals, ...values) {
   );
 }
 
+// opendir
+{
+  const validateError = common.mustCall((err) => {
+    assert.strictEqual(nonexistentFile, err.path);
+    assert.strictEqual(
+      err.message,
+      `ENOENT: no such file or directory, opendir '${nonexistentFile}'`);
+    assert.strictEqual(err.errno, UV_ENOENT);
+    assert.strictEqual(err.code, 'ENOENT');
+    assert.strictEqual(err.syscall, 'opendir');
+    return true;
+  }, 2);
+
+  fs.opendir(nonexistentFile, common.mustCall(validateError));
+
+  assert.throws(
+    () => fs.opendirSync(nonexistentFile),
+    validateError
+  );
+}
+
 // ftruncate
 {
   const validateError = common.mustCall((err) => {

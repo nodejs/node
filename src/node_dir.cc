@@ -404,7 +404,7 @@ static void OpenDirSync(const FunctionCallbackInfo<Value>& args) {
     err = uv_fs_opendir(nullptr, &req, *path, nullptr);
   }
   if (err < 0) {
-    return env->ThrowUVException(err, "opendir");
+    return env->ThrowUVException(err, "opendir", nullptr, *path);
   }
 
   uv_dir_t* dir = static_cast<uv_dir_t*>(req.ptr);
