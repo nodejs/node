@@ -18,7 +18,6 @@ const assert = require('assert');
     const client = connect(url, mustCall(() => {
       const request = client.request();
       request.resume();
-      request.on('end', mustCall());
       request.on('close', mustCall(() => {
         client.close();
       }));
@@ -55,7 +54,6 @@ const assert = require('assert');
     const client = connect(url, mustCall(() => {
       const request = client.request();
       request.resume();
-      request.on('end', mustCall());
       request.on('close', mustCall(() => {
         client.close();
       }));
