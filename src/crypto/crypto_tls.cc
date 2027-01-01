@@ -994,8 +994,7 @@ void TLSWrap::ClearOut() {
             const std::string message =
                 "DH parameter size " + std::to_string(rejected_dh_size_) +
                 " is greater than " + std::to_string(max_dh_size_);
-            error =
-                Exception::Error(OneByteString(env()->isolate(), message));
+            error = Exception::Error(OneByteString(env()->isolate(), message));
             if (error.IsEmpty() ||
                 !DefineErrorProperty(env(),
                                      error.As<Object>(),
