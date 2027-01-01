@@ -99,6 +99,14 @@ function testCompileStreamingRejectionUsingFetch(responseCallback, rejection) {
     res.end(simpleWasmBytes);
   });
 
+  // The MIME type is matched case-insensitively.
+  for (const contentType of ['APPLICATION/wasm', 'APPLICATION/WASM']) {
+    await testCompileStreamingSuccessUsingFetch((res) => {
+      res.setHeader('Content-Type', contentType);
+      res.end(simpleWasmBytes);
+    });
+  }
+
   // The same valid WebAssembly file with the same MIME type, but using a
   // Response whose body is a Buffer instead of calling fetch().
   await testCompileStreamingSuccess(() => {
@@ -168,6 +176,15 @@ function testCompileStreamingRejectionUsingFetch(responseCallback, rejection) {
     code: 'ERR_WEBASSEMBLY_RESPONSE',
     message: 'WebAssembly response has unsupported MIME type ' +
              "'application/wasm;'",
+  });
+
+  // A valid WebAssembly file without a MIME type.
+  await testCompileStreamingRejectionUsingFetch((res) => {
+    res.end(simpleWasmBytes);
+  }, {
+    name: 'TypeError',
+    code: 'ERR_WEBASSEMBLY_RESPONSE',
+    message: "WebAssembly response has unsupported MIME type 'null'",
   });
 
   // A valid WebAssembly file with an invalid MIME type.
