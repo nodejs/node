@@ -99,8 +99,7 @@ class TLSWrap : public AsyncWrap,
     return flags_.resumption_disabled;
   }
   bool BindSessionsToServerName(std::string_view servername);
-  bool PinServerName(std::string_view servername,
-                     std::string_view alpn_offer);
+  bool PinServerName(std::string_view servername, std::string_view alpn_offer);
   inline bool is_server() const { return kind_ == Kind::kServer; }
   inline bool is_client() const { return kind_ == Kind::kClient; }
   inline bool is_awaiting_new_session() const {
