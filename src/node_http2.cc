@@ -1069,6 +1069,8 @@ void Http2Session::ConsumeHTTP2Data() {
   }
 
   if (ret < 0) [[unlikely]] {
+    // After a fatal error nghttp2 must never be handed any further input.
+    receive_aborted_ = true;
     Isolate* isolate = env()->isolate();
     Debug(this,
         "fatal error receiving data: %d (%s)",
@@ -2079,7 +2081,8 @@ void Http2Session::ClearOutgoing(int status) {
 
   // Now that we've finished sending queued data, if there are any pending
   // RstStreams we should try sending again and then flush them one by one.
-  if (status == 0 && !pending_rst_streams_.empty()) {
+  // Not while a close is pending: FinishClose() sends the GOAWAY, nothing else.
+  if (status == 0 && !is_close_pending() && !pending_rst_streams_.empty()) {
     std::vector<int32_t> current_pending_rst_streams;
     pending_rst_streams_.swap(current_pending_rst_streams);
 
@@ -2356,7 +2359,10 @@ void Http2Session::OnStreamRead(ssize_t nread, const uv_buf_t& buf_) {
 
   CHECK_LE(static_cast<size_t>(nread), bs->ByteLength());
 
-  if (receive_aborted_ || underlying_stream()->IsClosing()) return;
+  // The socket may still be read after the session started closing, e.g. when
+  // the close is waiting for a write to finish. Drain it and drop the data.
+  if (receive_aborted_ || is_closing() || underlying_stream()->IsClosing())
+    return;
 
   statistics_.data_received += nread;
 
