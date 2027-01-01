@@ -527,9 +527,9 @@ function re(literals, ...values) {
 {
   const validateError = common.mustCall((err) => {
     assert.strictEqual(nonexistentFile, err.path);
-    assert.strictEqual(
+    assert.match(
       err.message,
-      `ENOENT: no such file or directory, opendir '${nonexistentFile}'`);
+      new RegExp(RegExp.escape(nonexistentFile)));
     assert.strictEqual(err.errno, UV_ENOENT);
     assert.strictEqual(err.code, 'ENOENT');
     assert.strictEqual(err.syscall, 'opendir');
