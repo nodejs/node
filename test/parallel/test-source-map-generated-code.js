@@ -3,6 +3,7 @@ const common = require('../common');
 const assert = require('node:assert');
 const { findSourceMap, setSourceMapsSupport } = require('node:module');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 // Coverage caches source maps regardless of the support settings.
 if (process.env.NODE_V8_COVERAGE) {
@@ -18,7 +19,7 @@ const map = Buffer.from(JSON.stringify({
 
 let counter = 0;
 function nextName() {
-  return path.join(__dirname, `generated-${counter++}.js`);
+  return pathToFileURL(path.join(__dirname, `generated-${counter++}.js`)).href;
 }
 
 function comments(name, separator = '\n') {
@@ -110,7 +111,7 @@ setSourceMapsSupport(true, { generatedCode: true });
   const name = nextName();
   // Created with the Function constructor so that the generator is not
   // strict. This Node.js rejects yield in direct eval.
-  const gen = Function('comments', 'name', 'return function* () { return eval(`yield 1;\\n' + comments(name) + '`); }');
+  const gen = Function('comments', 'name', 'return function* () { return eval("yield 1;\\n" + comments(name)); }');
   assert.throws(() => gen(comments, name)().next(), SyntaxError);
   assert(findSourceMap(name), 'yield in generator direct eval');
 }
