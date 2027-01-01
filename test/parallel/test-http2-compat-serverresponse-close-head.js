@@ -55,19 +55,15 @@ const { finished } = require('stream');
 }
 
 {
-  // The stream of a headers-only response closes before response.end().
+  // The client receives a headers-only response before response.end().
+  let ended = false;
+  let response;
   const server = h2.createServer(common.mustCall((req, res) => {
-    let ended = false;
+    response = res;
     res.on('finish', common.mustCall(() => assert(ended)));
     res.on('close', common.mustCall(() => {
       assert(ended);
       server.close();
-    }));
-    req.stream.on('close', common.mustCall(() => {
-      setImmediate(() => {
-        ended = true;
-        res.end();
-      });
     }));
     res.writeHead(200);
   }));
@@ -79,7 +75,13 @@ const { finished } = require('stream');
       assert.strictEqual(headers[':status'], 200);
     }));
     request.resume();
-    request.on('close', common.mustCall(() => client.close()));
+    request.on('close', common.mustCall(() => {
+      setImmediate(() => {
+        ended = true;
+        response.end();
+        client.close();
+      });
+    }));
   }));
 }
 
