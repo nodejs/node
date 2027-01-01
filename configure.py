@@ -1337,10 +1337,19 @@ def configure_library(lib, output, pkgname=None):
     (pkg_libs, pkg_cflags, pkg_libpath, _) = pkg_config(pkgname or lib)
 
     if options.__dict__[shared_lib + '_includes']:
-      output['include_dirs'] += [options.__dict__[shared_lib + '_includes']]
+      if flavor == 'win':
+        output['include_dirs'] += [options.__dict__[shared_lib + '_includes']]
+      else:
+        output['cflags'] += [
+            '-idirafter', options.__dict__[shared_lib + '_includes']]
     elif pkg_cflags:
       stripped_flags = [flag.strip() for flag in pkg_cflags.split('-I')]
-      output['include_dirs'] += [flag for flag in stripped_flags if flag]
+      if flavor == 'win':
+        output['include_dirs'] += [flag for flag in stripped_flags if flag]
+      else:
+        for flag in stripped_flags:
+          if flag:
+            output['cflags'] += ['-idirafter', flag]
 
     # libpath needs to be provided ahead libraries
     if options.__dict__[shared_lib + '_libpath']:
