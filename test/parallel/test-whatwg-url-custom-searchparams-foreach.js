@@ -15,3 +15,20 @@ const assert = require('assert');
     message: 'Value of "this" must be of type URLSearchParams'
   });
 }
+
+{
+  const params = new URLSearchParams('a=1&b=2');
+  const receiver = {};
+  const entries = [];
+
+  function visit(value, key, list) {
+    assert.strictEqual(this, receiver);
+    assert.strictEqual(list, params);
+    entries.push([key, value]);
+  }
+
+  // forEach should invoke the callback without accessing its call property.
+  visit.call = null;
+  params.forEach(visit, receiver);
+  assert.deepStrictEqual(entries, [['a', '1'], ['b', '2']]);
+}
