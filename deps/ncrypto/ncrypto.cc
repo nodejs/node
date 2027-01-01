@@ -1990,19 +1990,42 @@ X509Pointer X509View::clone() const {
   return X509Pointer(X509_dup(const_cast<X509*>(cert_)));
 }
 
+bool IsBinaryX509(Buffer<const unsigned char> buffer) {
+  // A SEQUENCE tag comes first, in its low or its high tag number form.
+  if (buffer.len == 0 || (buffer.data[0] != 0x30 && buffer.data[0] != 0x3f)) {
+    return false;
+  }
+  // Text can start with those two as well. The first field is an INTEGER,
+  // whose tag is ahead of all content and is a control character, unlike text.
+  std::string_view data(reinterpret_cast<const char*>(buffer.data), buffer.len);
+  return data.substr(0, data.find("-----BEGIN ")).find('\x02') !=
+         std::string_view::npos;
+}
+
 Result<X509Pointer, int> X509Pointer::Parse(
     Buffer<const unsigned char> buffer) {
   ClearErrorOnReturn clearErrorOnReturn;
   auto bio = BIOPointer::New(buffer);
   if (!bio) return Result<X509Pointer, int>(ERR_get_error());
 
+  // Binary input gives the PEM reader nothing to read. It still runs, to queue
+  // the error that is reported whenever the input is not a certificate.
+  const bool binary = IsBinaryX509(buffer);
+  auto text = BIOPointer::New(buffer.data, binary ? 0 : buffer.len);
+  if (!text) return Result<X509Pointer, int>(ERR_get_error());
+
   X509Pointer pem(
-      PEM_read_bio_X509_AUX(bio.get(), nullptr, NoPasswordCallback, nullptr));
+      PEM_read_bio_X509_AUX(text.get(), nullptr, NoPasswordCallback, nullptr));
   if (pem) return Result<X509Pointer, int>(std::move(pem));
-  BIO_reset(bio.get());
+  if (!binary) return Result<X509Pointer, int>(ERR_get_error());
 
   X509Pointer der(d2i_X509_bio(bio.get(), nullptr));
-  if (der) return Result<X509Pointer, int>(std::move(der));
+  // With a PEM certificate behind it, the input does not name one certificate.
+  std::string_view rest(reinterpret_cast<const char*>(buffer.data), buffer.len);
+  rest.remove_prefix(buffer.len - BIO_ctrl_pending(bio.get()));
+  if (der && rest.find(PEM_STRING_X509 "-----") == std::string_view::npos) {
+    return Result<X509Pointer, int>(std::move(der));
+  }
 
   return Result<X509Pointer, int>(ERR_get_error());
 }

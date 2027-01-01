@@ -168,6 +168,15 @@ X509RequestPointer ParseRequest(ncrypto::Buffer<const unsigned char> input,
   if (encoded == nullptr) return {};
   if (input.data == nullptr || input.len == 0 || input.len > INT_MAX) return {};
 
+  if (ncrypto::IsBinaryX509(input)) {
+    // Of two requests, whoever vetted the input may have seen the other one.
+    std::string_view data(reinterpret_cast<const char*>(input.data), input.len);
+    if (data.find(PEM_STRING_X509_REQ "-----") != std::string_view::npos) {
+      return {};
+    }
+    return ParseDerRequest(input, encoded);
+  }
+
   BIOPointer bio = BIOPointer::New(input.data, input.len);
   unsigned char* der = nullptr;
   long der_length = 0;  // NOLINT(runtime/int)
@@ -189,7 +198,7 @@ X509RequestPointer ParseRequest(ncrypto::Buffer<const unsigned char> input,
         encoded);
   }
   OPENSSL_free(der);
-  return ParseDerRequest(input, encoded);
+  return {};
 }
 
 bool IsValidRequest(X509_REQ* request) {
