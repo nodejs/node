@@ -20,6 +20,7 @@ enum class HeadersKind : uint8_t {
 enum class HeadersFlags : uint8_t {
   NONE,
   TERMINAL,
+  WEBTRANSPORT,
 };
 
 // An Application implements the protocol-specific semantics on behalf
@@ -198,6 +199,32 @@ class Session::Application : public MemoryRetainer {
   virtual void SetHeadersInterest(Stream& stream,
                                   bool wants_headers,
                                   bool wants_trailers) {}
+  // Updates JavaScript callback interest concerning new webtransport sessions
+  // Applications without Webtransport support ignore this
+  virtual void SetWebtransportInterest(Stream& stream,
+                                       bool wants_sessionid,
+                                       bool wants_wtsessionclose) {}
+
+  // connects the webtransport session stream to stream object,
+  // it also sends some initial bytes to the wire to signal
+  // the other side, that this is a webtransport stream
+  // it is a noop, if we can not send on this stream incoming
+  // unidirectional stream
+  virtual bool MakeWebtransportStream(Stream& stream,
+     int64_t sessionid)  {
+      return false;
+  }
+
+  // closes the webtransort session stream,
+  // and also closes connect webtransport data streams
+  virtual bool CloseWebtransportSessionStream(
+      const Stream& stream,
+      uint32_t wt_error_code,
+      const uint8_t* msg,
+      size_t msglen
+    ) {
+      return false;
+  }
 
   // Returns true if the application protocol supports sending and
   // receiving headers on streams (e.g. HTTP/3). Applications that

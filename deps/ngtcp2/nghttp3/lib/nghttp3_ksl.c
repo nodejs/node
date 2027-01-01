@@ -368,6 +368,23 @@ int nghttp3_ksl_insert(nghttp3_ksl *ksl, nghttp3_ksl_it *it,
   }
 }
 
+int nghttp3_ksl_insert_front(nghttp3_ksl *ksl, nghttp3_ksl_it *it,
+                             const nghttp3_ksl_key *key, void *data) {
+  if (!ksl->front || ksl->front->n == 0 ||
+      ksl->front->n == NGHTTP3_KSL_MAX_NBLK) {
+    return nghttp3_ksl_insert(ksl, it, key, data);
+  }
+
+  ksl_insert_node(ksl, ksl->front, 0, key, data);
+  ++ksl->n;
+
+  if (it) {
+    nghttp3_ksl_it_init(it, ksl->front, 0);
+  }
+
+  return 0;
+}
+
 /*
  * ksl_remove_node removes the node included in |blk| at the index of
  * |i|.
@@ -723,6 +740,18 @@ void nghttp3_ksl_update_key(nghttp3_ksl *ksl, const nghttp3_ksl_key *old_key,
 
     blk = node->blk;
   }
+}
+
+void nghttp3_ksl_update_key_hint(nghttp3_ksl *ksl, const nghttp3_ksl_it *hint,
+                                 const nghttp3_ksl_key *new_key) {
+  assert(ksl->root);
+
+  if (hint->blk == ksl->root || hint->i + 1 < hint->blk->n) {
+    ksl_set_nth_key(ksl, hint->blk, hint->i, new_key);
+    return;
+  }
+
+  nghttp3_ksl_update_key(ksl, nghttp3_ksl_it_key(hint), new_key);
 }
 
 size_t nghttp3_ksl_len(const nghttp3_ksl *ksl) { return ksl->n; }

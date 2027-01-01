@@ -86,7 +86,7 @@ int nghttp3_gaptr_push(nghttp3_gaptr *gaptr, uint64_t offset,
     nghttp3_range_cut(&l, &r, &k, &m);
 
     if (nghttp3_range_len(&l)) {
-      nghttp3_ksl_update_key(&gaptr->gap, &k, &l);
+      nghttp3_ksl_update_key_hint(&gaptr->gap, &it, &l);
 
       if (nghttp3_range_len(&r)) {
         rv = nghttp3_ksl_insert(&gaptr->gap, &it, &r, NULL);
@@ -95,7 +95,7 @@ int nghttp3_gaptr_push(nghttp3_gaptr *gaptr, uint64_t offset,
         }
       }
     } else if (nghttp3_range_len(&r)) {
-      nghttp3_ksl_update_key(&gaptr->gap, &k, &r);
+      nghttp3_ksl_update_key_hint(&gaptr->gap, &it, &r);
     }
 
     nghttp3_ksl_it_next(&it);

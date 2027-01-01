@@ -137,8 +137,8 @@ function failOnConsumerWarning(warning) {
 // invoked for every incoming h3 request stream; the others are conditional
 // (`ontrailers`, `oninfo`) or outbound-only (`onwanttrailers`) and do not
 // expose the stream, so registering only those is not a consumer.
-const kConsumerCallbacks = ['onheaders'];
-const kNonConsumerCallbacks = ['oninfo', 'ontrailers', 'onwanttrailers'];
+const kConsumerCallbacks = ['onheaders', 'onsessionid'];
+const kNonConsumerCallbacks = ['oninfo', 'ontrailers', 'onwanttrailers', 'onwtsessionclose'];
 
 // --- Every session-level stream callback is classified ---
 // Guard: discover the callbacks the session attaches to an incoming stream
