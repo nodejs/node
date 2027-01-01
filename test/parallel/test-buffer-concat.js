@@ -55,22 +55,46 @@ assert.strictEqual(flatLongLen.toString(), check);
   });
 });
 
-[[42], ['hello', Buffer.from('world')]].forEach((value) => {
+assert.throws(() => {
+  Buffer.concat([3]);
+}, {
+  code: 'ERR_INVALID_ARG_TYPE',
+  message: 'The "list[0]" argument must be an instance of Buffer ' +
+           'or Uint8Array. Received type number (3)'
+});
+
+const invalidElements = [
+  42,
+  'hello',
+  new Int8Array([42]),
+  new Uint16Array([42]),
+];
+invalidElements.forEach((value) => {
+  const description = common.invalidArgTypeHelper(value);
+
   assert.throws(() => {
-    Buffer.concat(value);
+    Buffer.concat([value]);
   }, {
     code: 'ERR_INVALID_ARG_TYPE',
     message: 'The "list[0]" argument must be an instance of Buffer ' +
-             `or Uint8Array.${common.invalidArgTypeHelper(value[0])}`
+             `or Uint8Array.${description}`
   });
-});
 
-assert.throws(() => {
-  Buffer.concat([Buffer.from('hello'), 3]);
-}, {
-  code: 'ERR_INVALID_ARG_TYPE',
-  message: 'The "list[1]" argument must be an instance of Buffer ' +
-           'or Uint8Array. Received type number (3)'
+  assert.throws(() => {
+    Buffer.concat([value, Buffer.from('world')]);
+  }, {
+    code: 'ERR_INVALID_ARG_TYPE',
+    message: 'The "list[0]" argument must be an instance of Buffer ' +
+             `or Uint8Array.${description}`
+  });
+
+  assert.throws(() => {
+    Buffer.concat([Buffer.from('hello'), value]);
+  }, {
+    code: 'ERR_INVALID_ARG_TYPE',
+    message: 'The "list[1]" argument must be an instance of Buffer ' +
+             `or Uint8Array.${description}`
+  });
 });
 
 assert.throws(() => {
