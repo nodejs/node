@@ -1,55 +1,85 @@
+// Flags: --expose-internals
 'use strict';
 
 const common = require('../common');
 if (!common.hasCrypto)
   common.skip('missing crypto');
+
 const assert = require('assert');
 const http2 = require('http2');
+const { duplexPair } = require('stream');
+const { kHandle } = require('internal/stream_base_commons');
+const { internalBinding } = require('internal/test/binding');
+const {
+  kSessionPriorityListenerCount,
+  kSessionFrameErrorListenerCount,
+} = internalBinding('http2');
 
-// Http2Stream counts its 'priority' and 'frameError' listeners per session.
-// removeAllListeners() has to remove the same listeners as on any other
-// EventEmitter, and must not affect the other streams of the session.
+const client = http2.connect('http://localhost', {
+  createConnection: () => duplexPair()[0],
+});
+const { fields } = client[kHandle];
+const req = client.request();
+const other = client.request();
 
-const server = http2.createServer();
-server.on('stream', common.mustCall((stream) => {
-  stream.respond();
-  stream.end();
-}));
+for (const [name, index] of [
+  ['priority', kSessionPriorityListenerCount],
+  ['frameError', kSessionFrameErrorListenerCount],
+]) {
+  const listener = common.mustNotCall();
+  const replacement = common.mustNotCall();
+  other.on(name, listener);
+  req.on(name, listener);
+  req.on('foo', listener);
 
-server.listen(0, common.mustCall(() => {
-  // Headers that are larger than this fail with a 'frameError'.
-  const client = http2.connect(`http://localhost:${server.address().port}`, {
-    maxSendHeaderBlockLength: 200,
-  });
-  client.on('error', () => {});
-
-  const req = client.request();
-  req.on('foo', common.mustNotCall());
-  req.on('frameError', common.mustNotCall());
+  // Only an omitted argument clears all events.
   req.removeAllListeners('foo');
   assert.strictEqual(req.listenerCount('foo'), 0);
-  assert.strictEqual(req.listenerCount('frameError'), 1);
-
-  req.on('foo', common.mustNotCall());
+  req.removeAllListeners(undefined);
+  assert.strictEqual(req.listenerCount(name), 1);
+  assert.strictEqual(fields[index], 2);
+  req.on('foo', listener);
   req.removeAllListeners();
   assert.strictEqual(req.listenerCount('foo'), 0);
-  assert.strictEqual(req.listenerCount('frameError'), 0);
+  assert.strictEqual(req.listenerCount(name), 0);
+  assert.strictEqual(fields[index], 1);
 
-  const failing = client.request({ 'x-large': 'a'.repeat(1000) });
-  failing.on('error', common.mustCall());
-  failing.on('frameError', common.mustCall((type, code) => {
-    assert.strictEqual(code, http2.constants.NGHTTP2_FRAME_SIZE_ERROR);
-  }));
+  // A named removal leaves the replacement and the other stream's listener.
+  req.once(name, listener);
+  req.once('removeListener', common.mustCall(() => req.on(name, replacement)));
+  req.removeAllListeners(name);
+  assert.deepStrictEqual(req.listeners(name), [replacement]);
+  assert.strictEqual(fields[index], 2);
+  req.off(name, replacement);
+  assert.strictEqual(fields[index], 1);
 
-  // With a 'removeListener' listener, the listeners are removed one by one.
-  req.on('frameError', common.mustNotCall());
-  req.on('removeListener', common.mustCall());
-  req.removeAllListeners('frameError');
-  assert.strictEqual(req.listenerCount('frameError'), 0);
-  req.removeAllListeners('removeListener');
+  // Removing all events also clears listeners added by a removal callback.
+  req.on(name, listener);
+  req.once('removeListener', common.mustCall(() => req.on(name, replacement)));
+  req.removeAllListeners();
+  assert.strictEqual(req.listenerCount(name), 0);
+  assert.strictEqual(fields[index], 1);
 
-  failing.on('close', common.mustCall(() => {
-    client.close();
-    server.close();
-  }));
+  // The removal takes effect even if its callback throws.
+  req.on(name, listener);
+  const error = new Error('test');
+  req.once('removeListener', () => { throw error; });
+  assert.throws(() => req.removeListener(name, listener), error);
+  assert.strictEqual(fields[index], 1);
+
+  // EventEmitter removes each listener individually in this case.
+  other.once('removeListener', common.mustCall());
+  other.removeAllListeners(name);
+  assert.strictEqual(fields[index], 0);
+}
+
+// Listeners added after destruction no longer belong to the session.
+req.on('priority', common.mustNotCall());
+req.once('removeListener', common.mustCall(() => {
+  req.destroy();
+  req.on('priority', common.mustNotCall());
 }));
+req.removeAllListeners('priority');
+assert.strictEqual(fields[kSessionPriorityListenerCount], 0);
+
+client.destroy();
