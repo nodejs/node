@@ -356,8 +356,13 @@ void EnvironmentOptions::CheckOptions(std::vector<std::string>* errors,
 
 #if HAVE_OPENSSL
   if (use_system_ca && per_process::cli_options->use_openssl_ca) {
-    errors->push_back("either --use-openssl-ca or --use-system-ca can be "
-                      "used, not both");
+    if (has_use_system_ca_flag) {
+      errors->push_back("either --use-openssl-ca or --use-system-ca can be "
+                        "used, not both");
+    } else {
+      // Set by NODE_USE_SYSTEM_CA=1, --use-openssl-ca takes precedence.
+      use_system_ca = false;
+    }
   }
 #endif  // HAVE_OPENSSL
 
@@ -1477,6 +1482,9 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             "use system's CA store",
             BOOL_FIELD(use_system_ca),
             kAllowedInEnvvar);
+  // Distinguishes the flag from NODE_USE_SYSTEM_CA=1 for option validation.
+  AddOption("[has_use_system_ca_flag]", "", BOOL_FIELD(has_use_system_ca_flag));
+  Implies("--use-system-ca", "[has_use_system_ca_flag]");
 #endif  // HAVE_OPENSSL
 
   AddOption(

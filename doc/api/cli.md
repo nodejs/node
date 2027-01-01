@@ -4831,6 +4831,8 @@ the `--use-bundled-ca` option and the `NODE_EXTRA_CA_CERTS` environment variable
 This can also be enabled using the [`--use-system-ca`][] command-line flag.
 When both are set, `--use-system-ca` takes precedence.
 
+This environment variable is ignored when `--use-openssl-ca` is used.
+
 ### `NODE_V8_COVERAGE=dir`
 
 When set, Node.js will begin outputting [V8 JavaScript code coverage][] and

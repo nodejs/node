@@ -30,6 +30,25 @@ assert.strictEqual(useSystemCA.stderr, `${process.execPath
 );
 assert.strictEqual(useSystemCA.status, 9);
 
+// NODE_USE_SYSTEM_CA=1 does not hide the conflict between the two flags.
+const bothFlagsWithEnv = childProcess.spawnSync(
+  process.execPath,
+  [ '--use-openssl-ca', '--use-system-ca', '-p', 'process.version' ],
+  { env: { ...process.env, NODE_USE_SYSTEM_CA: '1' } }
+);
+assert.strictEqual(bothFlagsWithEnv.status, 9);
+
+// --use-openssl-ca takes precedence over NODE_USE_SYSTEM_CA=1.
+const openSSLCAWithEnv = childProcess.spawnSync(
+  process.execPath,
+  [ '--use-openssl-ca', '--expose-internals', '-p',
+    'require("internal/options").getOptionValue("--use-system-ca")' ],
+  { encoding: 'utf8', env: { ...process.env, NODE_USE_SYSTEM_CA: '1' } }
+);
+assert.strictEqual(openSSLCAWithEnv.stderr, '');
+assert.strictEqual(openSSLCAWithEnv.stdout.trim(), 'false');
+assert.strictEqual(openSSLCAWithEnv.status, 0);
+
 const useBundledCA = childProcess.spawnSync(process.execPath, [
   '--use-bundled-ca',
   '-p', 'process.version']);
