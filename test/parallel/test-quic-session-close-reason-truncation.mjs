@@ -4,6 +4,7 @@
 
 import { hasQuic, skip, mustCall } from '../common/index.mjs';
 import assert from 'node:assert';
+import { setImmediate } from 'node:timers/promises';
 
 if (!hasQuic) {
   skip('QUIC is not enabled');
@@ -96,6 +97,13 @@ const kMaxReasonLength = 256;
   });
   await clientSession.opened;
   const serverSession = await serverSessionReady.promise;
+
+  // Wait for HANDSHAKE_DONE so the client sees the 1-RTT application
+  // close, not a Handshake-level transport close without a reason.
+  while (clientSession.stats.handshakeConfirmedAt === 0n) {
+    await setImmediate();
+  }
+
   await serverSession.close({
     code: 3n,
     type: 'application',
