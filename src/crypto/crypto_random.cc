@@ -24,6 +24,7 @@ using v8::Local;
 using v8::Maybe;
 using v8::MaybeLocal;
 using v8::Nothing;
+using v8::Number;
 using v8::Object;
 using v8::Uint32;
 using v8::Undefined;
@@ -58,7 +59,9 @@ Maybe<void> RandomBytesTraits::AdditionalConfig(
     RandomBytesConfig* params) {
   CHECK(IsAnyBufferSource(args[offset]));  // Buffer to fill
   CHECK(args[offset + 1]->IsUint32());  // Offset
-  CHECK(args[offset + 2]->IsUint32());  // Size
+  // Size can exceed the Uint32 range when it defaults to the remaining
+  // byte length of a buffer larger than 4 GiB.
+  CHECK(args[offset + 2]->IsNumber());  // Size
 
   if (IsImmutableBufferSource(args[offset])) {
     THROW_ERR_INVALID_ARG_VALUE(
@@ -70,9 +73,10 @@ Maybe<void> RandomBytesTraits::AdditionalConfig(
   ArrayBufferOrViewContents<unsigned char> in(args[offset]);
 
   const uint32_t byte_offset = args[offset + 1].As<Uint32>()->Value();
-  const uint32_t size = args[offset + 2].As<Uint32>()->Value();
-  CHECK_GE(byte_offset + size, byte_offset);  // Overflow check.
-  CHECK_LE(byte_offset + size, in.size());  // Bounds check.
+  const size_t size =
+      static_cast<size_t>(args[offset + 2].As<Number>()->Value());
+  CHECK_LE(byte_offset, in.size());         // Bounds check.
+  CHECK_LE(size, in.size() - byte_offset);  // Bounds check.
 
   params->buffer = in.data() + byte_offset;
   params->size = size;
@@ -235,7 +239,9 @@ static void RandomFillSync(const FunctionCallbackInfo<Value>& args) {
   Environment* env = Environment::GetCurrent(args);
   CHECK(IsAnyBufferSource(args[0]));  // Buffer to fill
   CHECK(args[1]->IsUint32());         // Offset
-  CHECK(args[2]->IsUint32());         // Size
+  // Size can exceed the Uint32 range when it defaults to the remaining
+  // byte length of a buffer larger than 4 GiB.
+  CHECK(args[2]->IsNumber());         // Size
 
   if (IsImmutableBufferSource(args[0])) {
     return THROW_ERR_INVALID_ARG_VALUE(
@@ -246,9 +252,9 @@ static void RandomFillSync(const FunctionCallbackInfo<Value>& args) {
   ArrayBufferOrViewContents<unsigned char> in(args[0]);
 
   const uint32_t byte_offset = args[1].As<Uint32>()->Value();
-  const uint32_t size = args[2].As<Uint32>()->Value();
-  CHECK_GE(byte_offset + size, byte_offset);  // Overflow check.
-  CHECK_LE(byte_offset + size, in.size());    // Bounds check.
+  const size_t size = static_cast<size_t>(args[2].As<Number>()->Value());
+  CHECK_LE(byte_offset, in.size());           // Bounds check.
+  CHECK_LE(size, in.size() - byte_offset);    // Bounds check.
 
   env->PrintSyncTrace();
   if (ERR_peek_error() != 0) ERR_clear_error();
