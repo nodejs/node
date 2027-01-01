@@ -182,3 +182,48 @@ it('should not print when is disabled and found duplicated labels (GH-54265)', (
     stderr: '',
   });
 });
+
+it('should print timing and emit module.require events when both are enabled', () => {
+  const jsScript = `
+    const assert = require('node:assert');
+    const dc = require('node:diagnostics_channel');
+    const events = [];
+    dc.tracingChannel('module.require').subscribe({
+      start(msg) { events.push('start:' + msg.id); },
+      end(msg) { events.push('end:' + msg.id); },
+      error(msg) { events.push('error:' + msg.id); },
+    });
+    require('url');
+    assert.throws(() => require('does-not-exist'), { code: 'MODULE_NOT_FOUND' });
+    assert.deepStrictEqual(events, [
+      'start:url',
+      'end:url',
+      'start:does-not-exist',
+      'error:does-not-exist',
+      'end:does-not-exist',
+    ]);
+  `;
+
+  const result = spawnSyncAndAssert(process.execPath, ['--eval', jsScript], {
+    cwd: tmpdir.path,
+    env: {
+      ...process.env,
+      NODE_DEBUG: 'module_timer',
+    },
+  }, {
+    stdout: '',
+    stderr: /MODULE_TIMER/g,
+  });
+
+  const lines = result.stderr.split('\n');
+  const urlLine = lines.find((line) => line.includes('[url]:'));
+  const missingLine = lines.find((line) => line.includes('[does-not-exist]:'));
+
+  assert.notStrictEqual(urlLine, undefined);
+  assert.ok(urlLine.includes('MODULE_TIMER'), `Not found MODULE_TIMER on ${urlLine}`);
+  assert.ok(urlLine.endsWith('ms'), `Not found ms on ${urlLine}`);
+
+  assert.notStrictEqual(missingLine, undefined);
+  assert.ok(missingLine.includes('MODULE_TIMER'), `Not found MODULE_TIMER on ${missingLine}`);
+  assert.ok(missingLine.endsWith('ms'), `Not found ms on ${missingLine}`);
+});
