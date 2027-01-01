@@ -341,6 +341,7 @@ class StreamBase : public StreamResource {
   virtual bool IsClosing() = 0;
   virtual bool IsIPCPipe();
   virtual int GetFD();
+  virtual bool HasPendingRead() { return false; }
 
   enum StreamBaseJSChecks { DONT_SKIP_NREAD_CHECKS, SKIP_NREAD_CHECKS };
 

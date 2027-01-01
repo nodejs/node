@@ -2043,34 +2043,36 @@ void TLSWrap::HasPeerCertificate(const FunctionCallbackInfo<Value>& args) {
 void TLSWrap::HasPendingRead(const FunctionCallbackInfo<Value>& args) {
   TLSWrap* wrap;
   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
-  args.GetReturnValue().Set(false);
+  args.GetReturnValue().Set(wrap->HasPendingRead());
+}
 
-  if (wrap->ssl_ == nullptr || wrap->IsClosing() || wrap->flags_.eof) return;
-
-  if (wrap->flags_.has_pending_clear_out) {
-    args.GetReturnValue().Set(true);
-    return;
+bool TLSWrap::HasPendingRead() {
+  if (ssl_ == nullptr || IsClosing() || flags_.eof) {
+    return false;
   }
 
-  if (wrap->enc_in_ != nullptr &&
-      NodeBIO::FromBIO(wrap->enc_in_)->Length() > 0) {
-    args.GetReturnValue().Set(true);
-    return;
+  if (flags_.has_pending_clear_out) {
+    return true;
+  }
+
+  if (enc_in_ != nullptr && NodeBIO::FromBIO(enc_in_)->Length() > 0) {
+    return true;
   }
 
 #ifdef OPENSSL_IS_BORINGSSL
-  if (SSL_pending(wrap->ssl_.get()) > 0) {
-    args.GetReturnValue().Set(true);
-    return;
+  if (SSL_pending(ssl_.get()) > 0) {
+    return true;
   }
 #elif NCRYPTO_USE_OPENSSL_PROVIDER
-  if (SSL_has_pending(wrap->ssl_.get()) != 0) {
-    args.GetReturnValue().Set(true);
-    return;
+  if (SSL_has_pending(ssl_.get()) != 0) {
+    return true;
   }
 #else
 #error "Unsupported crypto backend"
 #endif
+
+  // TLS may wrap another TLS stream with its own buffered records.
+  return underlying_stream()->HasPendingRead();
 }
 
 void TLSWrap::GetCertificate(const FunctionCallbackInfo<Value>& args) {

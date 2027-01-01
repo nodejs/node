@@ -111,6 +111,7 @@ class TLSWrap : public AsyncWrap,
   bool IsClosing() override;
   bool IsIPCPipe() override;
   int GetFD() override;
+  bool HasPendingRead() override;
   ShutdownWrap* CreateShutdownWrap(
       v8::Local<v8::Object> req_wrap_object) override;
   AsyncWrap* GetAsyncWrap() override;
