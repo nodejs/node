@@ -698,6 +698,8 @@ int FileHandle::ReadStart() {
         auto& freelist = handle->binding_data_->file_handle_read_wrap_freelist;
         if (freelist.size() < kWantedFreelistFill) {
           read_wrap->Reset();
+          // The handle may be destroyed while the read wrap is in the freelist.
+          read_wrap->file_handle_ = nullptr;
           freelist.emplace_back(std::move(read_wrap));
         }
 
