@@ -258,6 +258,14 @@ int32_t BindingData::FastEncodeInto(Local<Object> receiver,
   EncodeIntoResult result;
   if (dest->HasBuffer()) {
     Local<ArrayBufferBase> buf = dest->GetBuffer();
+    // Throw before `source` is read, as creating the error may trigger a GC.
+    if (buf->IsImmutable()) [[unlikely]] {
+      THROW_ERR_INVALID_ARG_VALUE(
+          options.isolate,
+          "The 'dest' argument must not be backed by an immutable "
+          "ArrayBuffer");
+      return 0;
+    }
     void* ab_data = buf->Data();
     if (ab_data == nullptr) return 0;
     char* write_result = static_cast<char*>(ab_data) + dest->ByteOffset();
@@ -312,6 +320,12 @@ void BindingData::EncodeInto(const FunctionCallbackInfo<Value>& args) {
   }
 
   Local<ArrayBufferBase> buf = dest->GetBuffer();
+  if (buf->IsImmutable()) [[unlikely]] {
+    THROW_ERR_INVALID_ARG_VALUE(
+        isolate,
+        "The 'dest' argument must not be backed by an immutable ArrayBuffer");
+    return;
+  }
   void* ab_data = buf->Data();
   if (ab_data == nullptr) {
     args.GetReturnValue().Set(0);
