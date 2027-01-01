@@ -29,9 +29,9 @@ try {
 const outdir = new URL('../../out/doc/api/', import.meta.url);
 const files = await fs.readdir(outdir);
 
-// Explicitly check for `index.html`, `all.html` and `all.json` as there are no
-// corresponding Markdown files in `doc/api`.
-const expectedExtras = ['index.html', 'all.html', 'all.json'];
+// Explicitly check for `index.html`, `all.html`, `all.json` and `orama-db.json`
+// as there are no corresponding Markdown files in `doc/api`.
+const expectedExtras = ['index.html', 'all.html', 'all.json', 'orama-db.json'];
 for (const name of expectedExtras) {
   assert(files.includes(name), `${name} was not generated (checked ${files})`);
 }
