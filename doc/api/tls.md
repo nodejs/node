@@ -1019,7 +1019,8 @@ changes:
     certificate. Clients always request a server certificate. Servers
     (`isServer` is true) may set `requestCert` to true to request a client
     certificate.
-  * `rejectUnauthorized`: See [`tls.createServer()`][]
+  * `rejectUnauthorized`: See [`tls.createServer()`][]. Only has an effect if
+    `isServer` is `true`. **Default:** `false`.
   * `ALPNProtocols`: See [`tls.createServer()`][]
   * `SNICallback`: See [`tls.createServer()`][]
   * `ALPNCallback`: See [`tls.createServer()`][]
@@ -1088,7 +1089,8 @@ The `'secure'` event is emitted after the TLS handshake has successfully
 completed and a secure connection has been established.
 
 This event is emitted on both client and server {tls.TLSSocket} instances,
-including sockets created using the `new tls.TLSSocket()` constructor.
+including sockets created using the `new tls.TLSSocket()` constructor. It is
+not emitted if the socket is destroyed because the client was not authorized.
 
 ### Event: `'secureConnect'`
 

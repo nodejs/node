@@ -14,7 +14,7 @@ if (!common.hasCrypto)
 //
 // The missing-certificate case is special on TLS 1.3: ncrypto reports X509_V_OK
 // for the resumed PSK handshake even though no certificate was presented, so
-// the absence has to be detected explicitly (see onServerSocketSecure() in
+// the absence has to be detected explicitly (see authorizeClient() in
 // lib/internal/tls/wrap.js). The final case checks that such a certificate-less
 // resumed session is rejected outright when rejectUnauthorized is set.
 
