@@ -144,3 +144,19 @@ assert.strictEqual(url.searchParams, oldParams);
 ].forEach((test) => {
   assert.strictEqual(new URL(test.url).origin, test.expected);
 });
+
+// Own pathname property must not affect blob URL origin (nodejs/node#68769).
+{
+  const blobUrl = new URL('blob:https://a.example/id');
+  Object.defineProperty(blobUrl, 'pathname', {
+    value: 'https://b.example/id',
+    configurable: true,
+  });
+  assert.strictEqual(blobUrl.origin, 'https://a.example');
+
+  Object.defineProperty(blobUrl, 'pathname', {
+    value: null,
+    configurable: true,
+  });
+  assert.strictEqual(blobUrl.origin, 'https://a.example');
+}
