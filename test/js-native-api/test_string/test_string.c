@@ -119,6 +119,38 @@ static napi_status create_external_latin1(napi_env env,
   return napi_ok;
 }
 
+static int32_t external_finalize_count = 0;
+
+static void count_free_string(node_api_basic_env env, void* data, void* hint) {
+  free(data);
+  external_finalize_count++;
+}
+
+// Creates an external latin1 string of the given length, large enough that
+// the garbage collector has work to do when it is freed.
+static napi_value CreateExternalLatin1(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1];
+  int32_t length;
+  NODE_API_CALL(env, napi_get_cb_info(env, info, &argc, argv, NULL, NULL));
+  NODE_API_CALL(env, napi_get_value_int32(env, argv[0], &length));
+
+  char* data = malloc(length);
+  memset(data, 'a', length);
+  napi_value result;
+  NODE_API_CALL(env,
+                node_api_create_external_string_latin1(
+                    env, data, length, count_free_string, NULL, &result, NULL));
+  return result;
+}
+
+static napi_value GetExternalFinalizeCount(napi_env env,
+                                           napi_callback_info info) {
+  napi_value result;
+  NODE_API_CALL(env, napi_create_int32(env, external_finalize_count, &result));
+  return result;
+}
+
 // strlen for char16_t. Needed in case we're copying a string of length
 // NAPI_AUTO_LENGTH.
 static size_t strlen16(const char16_t* string) {
@@ -475,6 +507,9 @@ napi_value Init(napi_env env, napi_value exports) {
       DECLARE_NODE_API_PROPERTY("TestLargeLatin1", TestLargeLatin1),
       DECLARE_NODE_API_PROPERTY("TestLargeUtf16", TestLargeUtf16),
       DECLARE_NODE_API_PROPERTY("TestMemoryCorruption", TestMemoryCorruption),
+      DECLARE_NODE_API_PROPERTY("CreateExternalLatin1", CreateExternalLatin1),
+      DECLARE_NODE_API_PROPERTY("GetExternalFinalizeCount",
+                                GetExternalFinalizeCount),
       DECLARE_NODE_API_PROPERTY("TestPropertyKeyLatin1", TestPropertyKeyLatin1),
       DECLARE_NODE_API_PROPERTY("TestPropertyKeyLatin1AutoLength",
                                 TestPropertyKeyLatin1AutoLength),
