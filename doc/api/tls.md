@@ -1957,6 +1957,11 @@ changes:
     automatically end the writable side when the readable side ends. If the
     `socket` option is set, this option has no effect. See the `allowHalfOpen`
     option of [`net.Socket`][] for details. **Default:** `false`.
+  * `blockList` {net.BlockList} `blockList` can be used for disabling outbound
+    access to specific IP addresses, IP ranges, or IP subnets. Connections to
+    blocked addresses are refused with an `ERR_IP_BLOCKED` error. If the
+    `socket` option is set, this option has no effect; whether a connection is
+    blocked is then determined by the supplied socket.
   * `rejectUnauthorized` {boolean} If not `false`, the server certificate is
     verified against the list of supplied CAs. An `'error'` event is emitted if
     verification fails; `err.code` contains the OpenSSL error code. **Default:**
