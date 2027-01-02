@@ -701,11 +701,14 @@ will contain the following properties:
   `Http2Stream`.
 * `id` {number} The identifier of the associated `Http2Stream`
 * `timeToFirstByte` {number} The number of milliseconds elapsed between the
-  `PerformanceEntry` `startTime` and the reception of the first `DATA` frame.
+  `PerformanceEntry` `startTime` and the reception of the first `DATA` frame,
+  or `0` if none was received.
 * `timeToFirstByteSent` {number} The number of milliseconds elapsed between
-  the `PerformanceEntry` `startTime` and sending of the first `DATA` frame.
+  the `PerformanceEntry` `startTime` and sending of the first `DATA` frame, or `0`
+  if none was sent.
 * `timeToFirstHeader` {number} The number of milliseconds elapsed between the
-  `PerformanceEntry` `startTime` and the reception of the first header.
+  `PerformanceEntry` `startTime` and the reception of the first header, or `0` if
+  none was received.
 
 If `performanceEntry.name` is equal to `Http2Session`, the `detail` will
 contain the following properties:
@@ -718,10 +721,10 @@ contain the following properties:
 * `maxConcurrentStreams` {number} The maximum number of streams concurrently
   open during the lifetime of the `Http2Session`.
 * `pingRTT` {number} The number of milliseconds elapsed since the transmission
-  of a `PING` frame and the reception of its acknowledgment. Only present if
-  a `PING` frame has been sent on the `Http2Session`.
+  of a `PING` frame and the reception of its acknowledgment, for the most
+  recent `PING` that was acknowledged, or `0` if there is none.
 * `streamAverageDuration` {number} The average duration (in milliseconds) for
-  all `Http2Stream` instances.
+  all `Http2Stream` instances that are closed.
 * `streamCount` {number} The number of `Http2Stream` instances processed by
   the `Http2Session`.
 * `type` {string} Either `'server'` or `'client'` to identify the type of

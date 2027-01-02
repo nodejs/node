@@ -47,6 +47,11 @@ constexpr uint64_t kDefaultMaxSessionMemory = 10000000;
 // session retain an unbounded amount of memory.
 constexpr size_t kHttp2SessionDataChunkOverhead = 128;
 
+// A chunk of received data that is not copied keeps the whole buffer that was
+// read from the socket alive. Copy the chunk if that buffer is larger than the
+// memory that is charged for the chunk by more than this factor.
+constexpr size_t kHttp2MaxRetainedReadBufferFactor = 4;
+
 // Default connection-level flow control window (32MB) to improve throughput
 // on high-latency connections. See https://github.com/nodejs/node/issues/38426
 constexpr int32_t kDefaultConnectionWindowSize = 33554432;
@@ -287,13 +292,6 @@ class Http2Options {
   size_t max_outstanding_settings_ = kDefaultMaxSettings;
 };
 
-struct Http2Priority : public nghttp2_priority_spec {
-  Http2Priority(Environment* env,
-                v8::Local<v8::Value> parent,
-                v8::Local<v8::Value> weight,
-                v8::Local<v8::Value> exclusive);
-};
-
 class Http2StreamListener : public StreamListener {
  public:
   uv_buf_t OnStreamAlloc(size_t suggested_size) override;
@@ -361,9 +359,6 @@ class Http2Stream : public AsyncWrap,
   void OnTrailers();
   void EmitWantTrailers();
 
-  // Submit a PRIORITY frame for this stream
-  int SubmitPriority(const Http2Priority& priority, bool silent = false);
-
   // Submits an RST_STREAM frame using the given code
   void SubmitRstStream(const uint32_t code);
 
@@ -382,7 +377,7 @@ class Http2Stream : public AsyncWrap,
   void Destroy();
 
   // Completes Destroy() after set_destroyed(); may run deferred until after
-  // nghttp2_session_mem_recv() returns.
+  // nghttp2_session_mem_recv2() returns.
   void CompleteDestroyCleanup();
 
   bool is_destroyed() const {
@@ -522,7 +517,6 @@ class Http2Stream : public AsyncWrap,
   // JavaScript API
   static void GetID(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Destroy(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void Priority(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void PushPromise(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void RefreshState(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void ConsumeInbound(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -607,12 +601,12 @@ class Http2Stream::Provider {
   Provider();
   virtual ~Provider();
 
-  nghttp2_data_provider* operator*() { return &provider_; }
+  nghttp2_data_provider2* operator*() { return &provider_; }
 
   class Stream;
 
  protected:
-  nghttp2_data_provider provider_;
+  nghttp2_data_provider2 provider_;
 };
 
 class Http2Stream::Provider::Stream : public Http2Stream::Provider {
@@ -620,13 +614,13 @@ class Http2Stream::Provider::Stream : public Http2Stream::Provider {
   explicit Stream(Http2Stream* stream);
   Stream();
 
-  static ssize_t OnRead(nghttp2_session* session,
-                        int32_t id,
-                        uint8_t* buf,
-                        size_t length,
-                        uint32_t* flags,
-                        nghttp2_data_source* source,
-                        void* user_data);
+  static nghttp2_ssize OnRead(nghttp2_session* session,
+                              int32_t id,
+                              uint8_t* buf,
+                              size_t length,
+                              uint32_t* flags,
+                              nghttp2_data_source* source,
+                              void* user_data);
 };
 
 struct SessionJSFields {
@@ -694,7 +688,6 @@ class Http2Session : public AsyncWrap,
   // will be a pointer to the Http2Stream instance assigned.
   // This only works if the session is a client session.
   Http2Stream* SubmitRequest(
-      const Http2Priority& priority,
       const Http2Headers& headers,
       int32_t* ret,
       int options = 0);
@@ -839,7 +832,9 @@ class Http2Session : public AsyncWrap,
   bool IsFlushingBeforeClose() const;
 
   BaseObjectPtr<Http2Settings> PopSettings();
-  bool AddSettings(v8::Local<v8::Function> callback);
+  // Returns false if the settings were not sent. In that case, `error` is set
+  // if the reason is that nghttp2 did not accept them.
+  bool AddSettings(v8::Local<v8::Function> callback, int* error);
 
   void IncrementCurrentSessionMemory(uint64_t amount) {
     current_session_memory_ += amount;
@@ -907,6 +902,7 @@ class Http2Session : public AsyncWrap,
     uint32_t frame_count;
     uint32_t frame_sent;
     int32_t stream_count;
+    uint32_t closed_stream_count;
     size_t max_concurrent_streams;
     double stream_average_duration;
     SessionType session_type;
@@ -927,10 +923,8 @@ class Http2Session : public AsyncWrap,
   void FetchAllowedRemoteCustomSettings();
 
   // Frame Padding Strategies
-  ssize_t OnDWordAlignedPadding(size_t frameLength,
-                                size_t maxPayloadLen);
-  ssize_t OnMaxFrameSizePadding(size_t frameLength,
-                                size_t maxPayloadLen);
+  nghttp2_ssize OnDWordAlignedPadding(size_t frameLength, size_t maxPayloadLen);
+  nghttp2_ssize OnMaxFrameSizePadding(size_t frameLength, size_t maxPayloadLen);
 
   // Frame Handler
   int HandleDataFrame(const nghttp2_frame* frame);
@@ -991,11 +985,10 @@ class Http2Session : public AsyncWrap,
       const uint8_t* data,
       size_t len,
       void* user_data);
-  static ssize_t OnSelectPadding(
-      nghttp2_session* session,
-      const nghttp2_frame* frame,
-      size_t maxPayloadLen,
-      void* user_data);
+  static nghttp2_ssize OnSelectPadding(nghttp2_session* session,
+                                       const nghttp2_frame* frame,
+                                       size_t maxPayloadLen,
+                                       void* user_data);
   static int OnNghttpError(nghttp2_session* session,
                            int lib_error_code,
                            const char* message,
@@ -1067,6 +1060,14 @@ class Http2Session : public AsyncWrap,
   // Custom error code for errors that originated inside one of the callbacks
   // called by nghttp2_session_mem_recv.
   const char* custom_recv_error_code_ = nullptr;
+
+  // Copies a chunk of stream_buf_ into a smaller ArrayBuffer that is shared
+  // with other small chunks from the same read.
+  v8::Local<v8::ArrayBuffer> CopySmallChunk(const char* data,
+                                            size_t length,
+                                            size_t* offset);
+  v8::Global<v8::ArrayBuffer> small_chunks_ab_;
+  size_t small_chunks_used_ = 0;
 
   size_t max_outstanding_pings_ = kDefaultMaxPings;
   std::queue<BaseObjectPtr<Http2Ping>> outstanding_pings_;
@@ -1196,7 +1197,8 @@ class Http2Settings : public AsyncWrap {
   SET_MEMORY_INFO_NAME(Http2Settings)
   SET_SELF_SIZE(Http2Settings)
 
-  void Send();
+  // Returns 0, or an nghttp2 error code if the settings are not valid.
+  int Send();
   void Done(bool ack);
 
   v8::Local<v8::Function> callback() const;

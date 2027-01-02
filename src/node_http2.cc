@@ -14,9 +14,13 @@
 #include "util-inl.h"
 
 #include "nbytes.h"
+#if HAVE_OPENSSL
+#include "ncrypto.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -129,6 +133,17 @@ Http2Options::Http2Options(Http2State* http2_state, SessionType type) {
   if (type == NGHTTP2_SESSION_CLIENT) {
     nghttp2_option_set_builtin_recv_extension_type(option, NGHTTP2_ALTSVC);
     nghttp2_option_set_builtin_recv_extension_type(option, NGHTTP2_ORIGIN);
+
+    // nghttp2 closes the session if its outbound queue is too long after
+    // receiving data. On the client, that queue also holds the requests that
+    // wait for the peer to allow more concurrent streams. Their number is up
+    // to the application, and maxSessionMemory already limits them.
+    // Versions before 1.71.0, which may be used as a shared library, have
+    // neither the limit nor the option.
+#if NGHTTP2_VERSION_NUM >= 0x014700
+    nghttp2_option_set_max_outbound_queue_size(
+        option, std::numeric_limits<size_t>::max());
+#endif
   }
 
   AliasedUint32Array& buffer = http2_state->options_buffer;
@@ -281,6 +296,18 @@ Http2Settings::Http2Settings(Http2Session* session,
       startTime_(start_time) {
   callback_.Reset(env()->isolate(), callback);
   count_ = Init(session->http2_state(), entries_);
+
+  // Servers can not enable push, and clients must treat it as a connection
+  // error if they try to. See
+  // https://www.rfc-editor.org/rfc/rfc9113#section-6.5.2
+  if (session->type() == NGHTTP2_SESSION_SERVER) {
+    nghttp2_settings_entry* end =
+        std::remove_if(entries_, entries_ + count_, [](const auto& entry) {
+          return entry.settings_id == NGHTTP2_SETTINGS_ENABLE_PUSH &&
+                 entry.value != 0;
+        });
+    count_ = end - entries_;
+  }
 }
 
 Local<Function> Http2Settings::callback() const {
@@ -313,10 +340,9 @@ Local<Value> Http2Settings::Pack(
       env->isolate(),
       count * 6,
       BackingStoreInitializationMode::kUninitialized);
-  if (nghttp2_pack_settings_payload(static_cast<uint8_t*>(bs->Data()),
-                                    bs->ByteLength(),
-                                    entries,
-                                    count) < 0) {
+  if (nghttp2_pack_settings_payload2(
+          static_cast<uint8_t*>(bs->Data()), bs->ByteLength(), entries, count) <
+      0) {
     return scope.Escape(Undefined(env->isolate()));
   }
   Local<ArrayBuffer> ab = ArrayBuffer::New(env->isolate(), std::move(bs));
@@ -384,17 +410,27 @@ void Http2Settings::RefreshDefaults(Http2State* http2_state) {
   buffer[IDX_SETTINGS_COUNT + 1] = 0;  // no additional settings
 }
 
-
-void Http2Settings::Send() {
+int Http2Settings::Send() {
   Http2Scope h2scope(session_.get());
 
+  int ret = nghttp2_submit_settings(
+      session_->session(), NGHTTP2_FLAG_NONE, &entries_[0], count_);
+  CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
   // We have to update the local custom settings
-  session_->UpdateLocalCustomSettings(count_, &entries_[0]);
-  CHECK_EQ(nghttp2_submit_settings(
-      session_->session(),
-      NGHTTP2_FLAG_NONE,
-      &entries_[0],
-      count_), 0);
+  if (ret == 0) session_->UpdateLocalCustomSettings(count_, &entries_[0]);
+  return ret;
+}
+
+// Returns true for settings that have a dedicated option.
+static bool IsNativeSetting(int32_t id) {
+  switch (id) {
+#define V(name) case NGHTTP2_SETTINGS_##name:
+    HTTP2_SETTINGS(V)
+#undef V
+    return true;
+    default:
+      return false;
+  }
 }
 
 void Http2Session::UpdateLocalCustomSettings(size_t count,
@@ -402,7 +438,7 @@ void Http2Session::UpdateLocalCustomSettings(size_t count,
   size_t number = local_custom_settings_.number;
   for (size_t i = 0; i < count; ++i) {
     nghttp2_settings_entry& s_entry = entries[i];
-    if (s_entry.settings_id >= IDX_SETTINGS_COUNT) {
+    if (!IsNativeSetting(s_entry.settings_id)) {
       // look if already included
       size_t j = 0;
       while (j < number) {
@@ -433,29 +469,6 @@ void Http2Settings::Done(bool ack) {
                          Number::New(env()->isolate(), duration)};
   MakeCallback(callback(), arraysize(argv), argv);
 }
-
-// The Http2Priority class initializes an appropriate nghttp2_priority_spec
-// struct used when either creating a stream or updating its priority
-// settings.
-Http2Priority::Http2Priority(Environment* env,
-                             Local<Value> parent,
-                             Local<Value> weight,
-                             Local<Value> exclusive) {
-  Local<Context> context = env->context();
-  int32_t parent_;
-  int32_t weight_;
-  if (!parent->Int32Value(context).To(&parent_) ||
-      !weight->Int32Value(context).To(&weight_)) {
-    nghttp2_priority_spec_init(this, 0, 0, 0);
-    return;
-  }
-  bool exclusive_ = exclusive->IsTrue();
-  Debug(env, DebugCategory::HTTP2STREAM,
-        "Http2Priority: parent: %d, weight: %d, exclusive: %s\n",
-        parent_, weight_, exclusive_ ? "yes" : "no");
-  nghttp2_priority_spec_init(this, parent_, weight_, exclusive_ ? 1 : 0);
-}
-
 
 const char* Http2Session::TypeName() const {
   switch (session_type_) {
@@ -539,6 +552,12 @@ Http2Session::Callbacks::Callbacks(bool kHasGetPaddingCallback) {
   nghttp2_session_callbacks_set_on_invalid_header_callback2(
     callbacks_, OnInvalidHeader);
   nghttp2_session_callbacks_set_error_callback2(callbacks_, OnNghttpError);
+#if HAVE_OPENSSL
+  nghttp2_session_callbacks_set_rand_callback(
+      callbacks_, [](uint8_t* dest, size_t destlen) {
+        CHECK(ncrypto::CSPRNG(dest, destlen));
+      });
+#endif
   nghttp2_session_callbacks_set_send_data_callback(
     callbacks_, OnSendData);
   nghttp2_session_callbacks_set_on_invalid_frame_recv_callback(
@@ -547,8 +566,8 @@ Http2Session::Callbacks::Callbacks(bool kHasGetPaddingCallback) {
     callbacks_, OnFrameSent);
 
   if (kHasGetPaddingCallback) {
-    nghttp2_session_callbacks_set_select_padding_callback(
-      callbacks_, OnSelectPadding);
+    nghttp2_session_callbacks_set_select_padding_callback2(callbacks_,
+                                                           OnSelectPadding);
   }
 }
 
@@ -713,13 +732,16 @@ MaybeLocal<Object> Http2StreamPerformanceEntryTraits::GetDetails(
   SET(id_string, id)
 #undef SET
 
+// The times are 0 if the event did not happen.
 #define SET(name, val)                                                         \
   if (!obj->DefineOwnProperty(                                                 \
               env->context(),                                                  \
               env->name(),                                                     \
               Number::New(                                                     \
                   env->isolate(),                                              \
-                  (entry.details.val - entry.details.start_time) / 1e6))       \
+                  entry.details.val == 0                                       \
+                      ? 0                                                      \
+                      : (entry.details.val - entry.details.start_time) / 1e6)) \
            .IsJust()) {                                                        \
     return MaybeLocal<Object>();                                               \
   }
@@ -752,7 +774,7 @@ MaybeLocal<Object> Http2SessionPerformanceEntryTraits::GetDetails(
   SET(frames_received_string, frame_count)
   SET(frames_sent_string, frame_sent)
   SET(max_concurrent_streams_string, max_concurrent_streams)
-  SET(ping_rtt_string, ping_rtt)
+  SET(ping_rtt_string, ping_rtt / 1e6)
   SET(stream_average_duration_string, stream_average_duration)
   SET(stream_count_string, stream_count)
 
@@ -855,7 +877,7 @@ void Http2Session::Close(uint32_t code, bool socket_closed) {
   pending_close_code_ = code;
   pending_close_socket_closed_ = socket_closed;
 
-  // Do not flush GOAWAY from inside nghttp2_session_mem_recv() callbacks.
+  // Do not flush GOAWAY from inside nghttp2_session_mem_recv2() callbacks.
   // ConsumeHTTP2Data() finishes the close once mem_recv returns.
   if (is_receiving()) {
     set_close_pending();
@@ -940,15 +962,10 @@ BaseObjectPtr<Http2Stream> Http2Session::FindStream(int32_t id) {
 }
 
 bool Http2Session::CanAddStream() {
-  uint32_t maxConcurrentStreams =
-      nghttp2_session_get_local_settings(
-          session_.get(), NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS);
-  size_t maxSize =
-      std::min(streams_.max_size(), static_cast<size_t>(maxConcurrentStreams));
-  // We can add a new stream so long as we are less than the current
-  // maximum on concurrent streams and there's enough available memory
-  return streams_.size() < maxSize &&
-         has_available_session_memory(sizeof(Http2Stream));
+  // nghttp2 enforces the maximum number of concurrent streams. It can not be
+  // checked here, because streams_ also contains streams that were opened
+  // locally, and closed streams with data that was not read yet.
+  return has_available_session_memory(sizeof(Http2Stream));
 }
 
 void Http2Session::AddStream(Http2Stream* stream) {
@@ -1005,8 +1022,8 @@ BaseObjectPtr<Http2Stream> Http2Session::RemoveStream(int32_t id) {
 // that the total frame size, including header bytes, are 8-byte aligned.
 // If maxPayloadLen is smaller than the number of bytes necessary to align,
 // will return maxPayloadLen instead.
-ssize_t Http2Session::OnDWordAlignedPadding(size_t frameLen,
-                                            size_t maxPayloadLen) {
+nghttp2_ssize Http2Session::OnDWordAlignedPadding(size_t frameLen,
+                                                  size_t maxPayloadLen) {
   size_t r = (frameLen + 9) % 8;
   if (r == 0) return frameLen;  // If already a multiple of 8, return.
 
@@ -1022,8 +1039,8 @@ ssize_t Http2Session::OnDWordAlignedPadding(size_t frameLen,
 
 // Used as one of the Padding Strategy functions. Uses the maximum amount
 // of padding allowed for the current frame.
-ssize_t Http2Session::OnMaxFrameSizePadding(size_t frameLen,
-                                            size_t maxPayloadLen) {
+nghttp2_ssize Http2Session::OnMaxFrameSizePadding(size_t frameLen,
+                                                  size_t maxPayloadLen) {
   Debug(this, "using max frame size padding: %d", maxPayloadLen);
   return maxPayloadLen;
 }
@@ -1043,10 +1060,10 @@ void Http2Session::ConsumeHTTP2Data() {
         nghttp2_session_want_read(session_.get()));
   custom_recv_error_code_ = nullptr;
   set_receiving();
-  ssize_t ret =
-      nghttp2_session_mem_recv(session_.get(),
-                               reinterpret_cast<uint8_t*>(stream_buf_.base),
-                               stream_buf_.len);
+  nghttp2_ssize ret =
+      nghttp2_session_mem_recv2(session_.get(),
+                                reinterpret_cast<uint8_t*>(stream_buf_.base),
+                                stream_buf_.len);
   set_receiving(false);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
   CHECK_IMPLIES(custom_recv_error_code_ != nullptr, ret < 0);
@@ -1054,6 +1071,7 @@ void Http2Session::ConsumeHTTP2Data() {
   // We are done processing the current input chunk.
   DecrementCurrentSessionMemory(stream_buf_.len);
   stream_buf_ab_.Reset();
+  small_chunks_ab_.Reset();
   stream_buf_allocation_.reset();
   stream_buf_ = uv_buf_init(nullptr, 0);
 
@@ -1147,7 +1165,7 @@ int Http2Session::OnBeginHeadersCallback(nghttp2_session* handle,
       if (session->rejected_stream_count_++ >
           session->js_fields_->max_rejected_streams)
         return NGHTTP2_ERR_CALLBACK_FAILURE;
-      // Too many concurrent streams being opened
+      // There is not enough memory available for another stream
       nghttp2_submit_rst_stream(
           session->session(),
           NGHTTP2_FLAG_NONE,
@@ -1493,6 +1511,8 @@ int Http2Session::OnDataChunkReceived(nghttp2_session* handle,
   if (!stream || stream->is_destroyed())
     return 0;
 
+  if (stream->statistics_.first_byte == 0)
+    stream->statistics_.first_byte = uv_hrtime();
   stream->statistics_.received_bytes += len;
 
   // Repeatedly ask the stream's owner for memory, and copy the read data
@@ -1548,12 +1568,6 @@ int Http2Session::OnDataChunkReceived(nghttp2_session* handle,
     } else {
       stream->inbound_consumed_data_while_paused_ += avail;
     }
-
-    // If we have a gathered a lot of data for output, try sending it now.
-    if (session->outgoing_length_ > 4096 ||
-        stream->available_outbound_length_ > 4096) {
-      session->SendPendingData();
-    }
   } while (len != 0);
 
   return 0;
@@ -1561,12 +1575,12 @@ int Http2Session::OnDataChunkReceived(nghttp2_session* handle,
 
 // Called by nghttp2 when it needs to determine how much padding to use in
 // a DATA or HEADERS frame.
-ssize_t Http2Session::OnSelectPadding(nghttp2_session* handle,
-                                      const nghttp2_frame* frame,
-                                      size_t maxPayloadLen,
-                                      void* user_data) {
+nghttp2_ssize Http2Session::OnSelectPadding(nghttp2_session* handle,
+                                            const nghttp2_frame* frame,
+                                            size_t maxPayloadLen,
+                                            void* user_data) {
   Http2Session* session = static_cast<Http2Session*>(user_data);
-  ssize_t padding = frame->hd.length;
+  nghttp2_ssize padding = frame->hd.length;
 
   switch (session->padding_strategy_) {
     case PADDING_STRATEGY_NONE:
@@ -1611,6 +1625,45 @@ uv_buf_t Http2StreamListener::OnStreamAlloc(size_t size) {
   return uv_buf_init(nullptr, size);
 }
 
+// The maximum size of the buffer that a chunk of received data may keep alive.
+static constexpr size_t MaxRetainedSize(size_t chunk_length) {
+  return kHttp2MaxRetainedReadBufferFactor *
+         (chunk_length + kHttp2SessionDataChunkOverhead);
+}
+
+Local<ArrayBuffer> Http2Session::CopySmallChunk(const char* data,
+                                                size_t length,
+                                                size_t* offset) {
+  Isolate* isolate = env()->isolate();
+  const size_t max_size = MaxRetainedSize(length);
+
+  // Creating an ArrayBuffer is expensive, so share it between multiple chunks
+  // as long as it is not too large for any of them.
+  Local<ArrayBuffer> ab;
+  if (!small_chunks_ab_.IsEmpty())
+    ab = PersistentToLocal::Strong(small_chunks_ab_);
+
+  // JS may have detached the buffer, which also sets its length to 0.
+  if (ab.IsEmpty() || ab->ByteLength() > max_size ||
+      ab->ByteLength() < small_chunks_used_ + length) {
+    // There can not be more data than what is left in the read buffer.
+    const size_t remaining = stream_buf_.base + stream_buf_.len - data;
+    CHECK_LE(length, remaining);
+    ab = ArrayBuffer::New(isolate,
+                          ArrayBuffer::NewBackingStore(
+                              isolate,
+                              std::min(max_size, remaining),
+                              BackingStoreInitializationMode::kUninitialized));
+    small_chunks_ab_.Reset(isolate, ab);
+    small_chunks_used_ = 0;
+  }
+
+  *offset = small_chunks_used_;
+  memcpy(static_cast<char*>(ab->Data()) + small_chunks_used_, data, length);
+  small_chunks_used_ += length;
+  return ab;
+}
+
 void Http2StreamListener::OnStreamRead(ssize_t nread, const uv_buf_t& buf) {
   Http2Stream* stream = static_cast<Http2Stream*>(stream_);
   Http2Session* session = stream->session();
@@ -1620,6 +1673,16 @@ void Http2StreamListener::OnStreamRead(ssize_t nread, const uv_buf_t& buf) {
 
   if (nread < 0) {
     PassReadErrorToPreviousListener(nread);
+    return;
+  }
+
+  // Small chunks are copied, so that they do not keep the entire data read from
+  // the network alive for as long as JS holds on to them. That data may be much
+  // larger than what is charged against maxSessionMemory for the chunk.
+  if (session->stream_buf_.len > MaxRetainedSize(nread)) {
+    size_t offset;
+    Local<ArrayBuffer> ab = session->CopySmallChunk(buf.base, nread, &offset);
+    stream->CallJSOnreadMethod(nread, ab, offset);
     return;
   }
 
@@ -2152,15 +2215,15 @@ uint8_t Http2Session::SendPendingData() {
   if (is_sending())
     return 1;
 
-  // Do not call `nghttp2_session_mem_send()` while nghttp2 is processing
+  // Do not call `nghttp2_session_mem_send2()` while nghttp2 is processing
   // incoming data. Sending may close the stream and free nghttp2 state
-  // that is still in use by `nghttp2_session_mem_recv()`.
+  // that is still in use by `nghttp2_session_mem_recv2()`.
   if (is_receiving()) return 1;
 
   // This is cleared by ClearOutgoing().
   set_sending();
 
-  ssize_t src_length;
+  nghttp2_ssize src_length;
   const uint8_t* src;
 
   CHECK(outgoing_buffers_.empty());
@@ -2168,7 +2231,7 @@ uint8_t Http2Session::SendPendingData() {
 
   // Part One: Gather data from nghttp2
 
-  while ((src_length = nghttp2_session_mem_send(session_.get(), &src)) > 0) {
+  while ((src_length = nghttp2_session_mem_send2(session_.get(), &src)) > 0) {
     Debug(this, "nghttp2 has %d bytes to send", src_length);
     CopyDataIntoOutgoing(src, src_length);
   }
@@ -2176,7 +2239,7 @@ uint8_t Http2Session::SendPendingData() {
   CHECK_NE(src_length, NGHTTP2_ERR_NOMEM);
 
   if (stream_ == nullptr) {
-    // It would seem nice to bail out earlier, but `nghttp2_session_mem_send()`
+    // It would seem nice to bail out earlier, but `nghttp2_session_mem_send2()`
     // does take care of things like closing the individual streams after
     // a socket has been torn down, so we still need to call it.
     ClearOutgoing(UV_ECANCELED);
@@ -2255,7 +2318,9 @@ int Http2Session::OnSendData(
       void* user_data) {
   Http2Session* session = static_cast<Http2Session*>(user_data);
   BaseObjectPtr<Http2Stream> stream = session->FindStream(frame->hd.stream_id);
-  if (!stream) return 0;
+  // The stream is gone, and so is its data. Returning 0 would tell nghttp2 that
+  // the frame was sent, so have it reset the stream instead.
+  if (!stream) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
 
   // Send the frame header + a byte that indicates padding length.
   session->CopyDataIntoOutgoing(framehd, 9);
@@ -2311,7 +2376,6 @@ static bool HeadersEndStream(int options) {
 
 // Creates a new Http2Stream and submits a new http2 request.
 Http2Stream* Http2Session::SubmitRequest(
-    const Http2Priority& priority,
     const Http2Headers& headers,
     int32_t* ret,
     int options) {
@@ -2320,12 +2384,12 @@ Http2Stream* Http2Session::SubmitRequest(
   Http2Stream* stream = nullptr;
   Http2Stream::Provider::Stream prov;
   bool end_stream = HeadersEndStream(options);
-  *ret = nghttp2_submit_request(session_.get(),
-                                &priority,
-                                headers.data(),
-                                headers.length(),
-                                end_stream ? nullptr : *prov,
-                                nullptr);
+  *ret = nghttp2_submit_request2(session_.get(),
+                                 nullptr,
+                                 headers.data(),
+                                 headers.length(),
+                                 end_stream ? nullptr : *prov,
+                                 nullptr);
   CHECK_NE(*ret, NGHTTP2_ERR_NOMEM);
   if (*ret > 0) [[likely]] {
     stream = Http2Stream::New(this, *ret, NGHTTP2_HCAT_HEADERS, options);
@@ -2642,9 +2706,11 @@ void Http2Stream::CompleteDestroyCleanup() {
   }
 
   statistics_.end_time = uv_hrtime();
-  session_->statistics_.stream_average_duration =
-      ((statistics_.end_time - statistics_.start_time) /
-          session_->statistics_.stream_count) / 1e6;
+  Http2Session::Statistics& session_stats = session_->statistics_;
+  double duration = (statistics_.end_time - statistics_.start_time) / 1e6;
+  session_stats.stream_average_duration +=
+      (duration - session_stats.stream_average_duration) /
+      ++session_stats.closed_stream_count;
   EmitStatistics();
 }
 
@@ -2664,11 +2730,11 @@ int Http2Stream::SubmitResponse(const Http2Headers& headers, int options) {
 
   Http2Stream::Provider::Stream prov(this);
   bool end_stream = HeadersEndStream(options);
-  int ret = nghttp2_submit_response(session_->session(),
-                                    id_,
-                                    headers.data(),
-                                    headers.length(),
-                                    end_stream ? nullptr : *prov);
+  int ret = nghttp2_submit_response2(session_->session(),
+                                     id_,
+                                     headers.data(),
+                                     headers.length(),
+                                     end_stream ? nullptr : *prov);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
   return ret;
 }
@@ -2746,7 +2812,7 @@ int Http2Stream::SubmitEmptyTrailers() {
   Http2Scope h2scope(this);
   Debug(this, "sending empty trailers");
   Http2Stream::Provider::Stream prov(this);
-  int ret = nghttp2_submit_data(
+  int ret = nghttp2_submit_data2(
       session_->session(), NGHTTP2_FLAG_END_STREAM, id_, *prov);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
   return ret;
@@ -2764,25 +2830,6 @@ int Http2Stream::SubmitTrailers(const Http2Headers& headers) {
   return ret;
 }
 
-// Submit a PRIORITY frame to the connected peer.
-int Http2Stream::SubmitPriority(const Http2Priority& priority,
-                                bool silent) {
-  CHECK(!this->is_destroyed());
-  Http2Scope h2scope(this);
-  Debug(this, "sending priority spec");
-  int ret = silent ?
-      nghttp2_session_change_stream_priority(
-          session_->session(),
-          id_,
-          &priority) :
-      nghttp2_submit_priority(
-          session_->session(),
-          NGHTTP2_FLAG_NONE,
-          id_, &priority);
-  CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
-  return ret;
-}
-
 // Closes the Http2Stream by submitting an RST_STREAM frame to the connected
 // peer.
 void Http2Stream::SubmitRstStream(const uint32_t code) {
@@ -2793,9 +2840,9 @@ void Http2Stream::SubmitRstStream(const uint32_t code) {
     return code == NGHTTP2_CANCEL;
   };
 
-  // Do not call `nghttp2_session_mem_send()` while nghttp2 is processing
+  // Do not call `nghttp2_session_mem_send2()` while nghttp2 is processing
   // incoming data. Sending may close the stream and free nghttp2 state
-  // that is still in use by `nghttp2_session_mem_recv()`.
+  // that is still in use by `nghttp2_session_mem_recv2()`.
   if (session_->is_receiving() && available_outbound_length_ == 0) {
     if (is_stream_cancel(code)) {
       session_->AddPendingRstStream(id_);
@@ -3048,13 +3095,13 @@ Http2Stream::Provider::Stream::Stream(Http2Stream* stream)
   provider_.read_callback = Http2Stream::Provider::Stream::OnRead;
 }
 
-ssize_t Http2Stream::Provider::Stream::OnRead(nghttp2_session* handle,
-                                              int32_t id,
-                                              uint8_t* buf,
-                                              size_t length,
-                                              uint32_t* flags,
-                                              nghttp2_data_source* source,
-                                              void* user_data) {
+nghttp2_ssize Http2Stream::Provider::Stream::OnRead(nghttp2_session* handle,
+                                                    int32_t id,
+                                                    uint8_t* buf,
+                                                    size_t length,
+                                                    uint32_t* flags,
+                                                    nghttp2_data_source* source,
+                                                    void* user_data) {
   Http2Session* session = static_cast<Http2Session*>(user_data);
   Debug(session, "reading outbound data for stream %d", id);
   BaseObjectPtr<Http2Stream> stream = session->FindStream(id);
@@ -3190,6 +3237,8 @@ void Http2Session::SetLocalWindowSize(
     return;
   }
 
+  // This may submit a WINDOW_UPDATE frame.
+  Http2Scope h2scope(session);
   int result = nghttp2_session_set_local_window_size(
       session->session(), NGHTTP2_FLAG_NONE, 0, window_size);
 
@@ -3312,7 +3361,6 @@ void Http2Session::Request(const FunctionCallbackInfo<Value>& args) {
   int32_t ret = 0;
   Http2Stream* stream =
       session->Http2Session::SubmitRequest(
-          Http2Priority(env, args[2], args[3], args[4]),
           Http2Headers(env, headers),
           &ret,
           static_cast<int>(options));
@@ -3520,18 +3568,6 @@ void Http2Stream::PushPromise(const FunctionCallbackInfo<Value>& args) {
   args.GetReturnValue().Set(stream->object());
 }
 
-// Send a PRIORITY frame
-void Http2Stream::Priority(const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);
-  Http2Stream* stream;
-  ASSIGN_OR_RETURN_UNWRAP(&stream, args.This());
-
-  CHECK_EQ(stream->SubmitPriority(
-      Http2Priority(env, args[0], args[1], args[2]),
-      args[3]->IsTrue()), 0);
-  Debug(stream, "priority submitted");
-}
-
 // A TypedArray shared by C++ and JS land is used to communicate state
 // information about the Http2Stream. This updates the values in that
 // TypedArray so that the state can be read by JS.
@@ -3664,7 +3700,10 @@ void Http2Session::Settings(const FunctionCallbackInfo<Value>& args) {
   Http2Session* session;
   ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
   CHECK(args[0]->IsFunction());
-  args.GetReturnValue().Set(session->AddSettings(args[0].As<Function>()));
+  int error = 0;
+  bool added = session->AddSettings(args[0].As<Function>(), &error);
+  if (error != 0) return args.GetReturnValue().Set(error);
+  args.GetReturnValue().Set(added);
 }
 
 BaseObjectPtr<Http2Ping> Http2Session::PopPing() {
@@ -3716,7 +3755,7 @@ BaseObjectPtr<Http2Settings> Http2Session::PopSettings() {
   return settings;
 }
 
-bool Http2Session::AddSettings(Local<Function> callback) {
+bool Http2Session::AddSettings(Local<Function> callback, int* error) {
   Local<Object> obj;
   if (!env()->http2settings_constructor_template()
           ->NewInstance(env()->context())
@@ -3725,7 +3764,7 @@ bool Http2Session::AddSettings(Local<Function> callback) {
   }
 
   BaseObjectPtr<Http2Settings> settings =
-      MakeDetachedBaseObject<Http2Settings>(this, obj, callback, 0);
+      MakeDetachedBaseObject<Http2Settings>(this, obj, callback);
   if (!settings)
     return false;
 
@@ -3734,8 +3773,13 @@ bool Http2Session::AddSettings(Local<Function> callback) {
     return false;
   }
 
+  *error = settings->Send();
+  if (*error != 0) {
+    settings->Done(false);
+    return false;
+  }
+
   IncrementCurrentSessionMemory(sizeof(*settings));
-  settings->Send();
   outstanding_settings_.emplace(std::move(settings));
   return true;
 }
@@ -3775,7 +3819,7 @@ void Http2Ping::Send(const uint8_t* payload) {
 void Http2Ping::Done(bool ack, const uint8_t* payload) {
   uint64_t duration_ns = uv_hrtime() - startTime_;
   double duration_ms = duration_ns / 1e6;
-  if (session_) session_->statistics_.ping_rtt = duration_ns;
+  if (session_ && ack) session_->statistics_.ping_rtt = duration_ns;
 
   Isolate* isolate = env()->isolate();
   HandleScope handle_scope(isolate);
@@ -3912,7 +3956,6 @@ void Initialize(Local<Object> target,
     stream = FunctionTemplate::New(env->isolate());
     SetProtoMethod(isolate, stream, "id", Http2Stream::GetID);
     SetProtoMethod(isolate, stream, "destroy", Http2Stream::Destroy);
-    SetProtoMethod(isolate, stream, "priority", Http2Stream::Priority);
     SetProtoMethod(isolate, stream, "pushPromise", Http2Stream::PushPromise);
     SetProtoMethod(isolate, stream, "info", Http2Stream::Info);
     SetProtoMethod(isolate, stream, "trailers", Http2Stream::Trailers);

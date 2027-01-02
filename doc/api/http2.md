@@ -546,12 +546,21 @@ or stream.
 
 <!-- YAML
 added: v9.4.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68817
+    description: Throw an error for invalid values of `lastStreamID` and
+                 `opaqueData` that are too long, instead of not sending the
+                 frame.
 -->
 
 * `code` {number} An HTTP/2 error code
 * `lastStreamID` {number} The numeric ID of the last processed `Http2Stream`
+  that was opened by the peer. It must be odd for server sessions, and even for
+  client sessions. If it is `0`, the last processed stream is used.
 * `opaqueData` {Buffer|TypedArray|DataView} A `TypedArray` or `DataView`
   instance containing additional data to be carried within the `GOAWAY` frame.
+  The maximum length is 16376 bytes.
 
 Transmits a `GOAWAY` frame to the connected peer _without_ shutting down the
 `Http2Session`.
@@ -799,7 +808,8 @@ changes:
   right away if the session is already connected.
   * `err` {Error|null}
   * `settings` {HTTP/2 Settings Object} The updated `settings` object.
-  * `duration` {integer}
+  * `duration` {number} The number of milliseconds elapsed between sending the
+    `SETTINGS` frame and receiving its acknowledgment.
 
 Updates the current local settings for this `Http2Session` and sends a new
 `SETTINGS` frame to the connected HTTP/2 peer.
@@ -5553,11 +5563,14 @@ following additional properties:
   `Http2Stream`.
 * `id` {number} The identifier of the associated `Http2Stream`
 * `timeToFirstByte` {number} The number of milliseconds elapsed between the
-  `PerformanceEntry` `startTime` and the reception of the first `DATA` frame.
+  `PerformanceEntry` `startTime` and the reception of the first `DATA` frame,
+  or `0` if none was received.
 * `timeToFirstByteSent` {number} The number of milliseconds elapsed between
-  the `PerformanceEntry` `startTime` and sending of the first `DATA` frame.
+  the `PerformanceEntry` `startTime` and sending of the first `DATA` frame, or `0`
+  if none was sent.
 * `timeToFirstHeader` {number} The number of milliseconds elapsed between the
-  `PerformanceEntry` `startTime` and the reception of the first header.
+  `PerformanceEntry` `startTime` and the reception of the first header, or `0` if
+  none was received.
 
 If `name` is equal to `Http2Session`, the `PerformanceEntry` will contain the
 following additional properties:
@@ -5570,10 +5583,10 @@ following additional properties:
 * `maxConcurrentStreams` {number} The maximum number of streams concurrently
   open during the lifetime of the `Http2Session`.
 * `pingRTT` {number} The number of milliseconds elapsed since the transmission
-  of a `PING` frame and the reception of its acknowledgment. Only present if
-  a `PING` frame has been sent on the `Http2Session`.
+  of a `PING` frame and the reception of its acknowledgment, for the most
+  recent `PING` that was acknowledged, or `0` if there is none.
 * `streamAverageDuration` {number} The average duration (in milliseconds) for
-  all `Http2Stream` instances.
+  all `Http2Stream` instances that are closed.
 * `streamCount` {number} The number of `Http2Stream` instances processed by
   the `Http2Session`.
 * `type` {string} Either `'server'` or `'client'` to identify the type of
