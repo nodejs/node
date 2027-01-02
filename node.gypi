@@ -496,6 +496,11 @@
     }, {
       'defines': [ 'HAVE_DTLS=0' ]
     }],
+    [ 'node_use_http_serve=="true"', {
+      'defines': [ 'HAVE_HTTP_SERVE=1' ],
+    }, {
+      'defines': [ 'HAVE_HTTP_SERVE=0' ]
+    }],
     [ 'node_use_quic=="true"', {
       'conditions': [
         [ 'node_shared_openssl=="false"', {

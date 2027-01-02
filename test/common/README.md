@@ -280,6 +280,12 @@ Indicates whether `IPv6` is supported on this platform.
 Indicates whether V8 was built with its sandbox enabled, in which case
 `ArrayBuffer`s cannot reference memory outside of it.
 
+### `hasHttpServe`
+
+* [\<boolean>][<boolean>]
+
+Indicates whether Node.js was configured with `--experimental-http-serve`.
+
 ### `hasSQLite`
 
 * [\<boolean>][<boolean>]

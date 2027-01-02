@@ -1501,6 +1501,19 @@ added: v27.0.0-alpha.0.6.0
 Enable exposition of the [File API][] globals `FileReader`, `FileReaderSync`,
 and `ProgressEvent` on the global scope.
 
+### `--experimental-http-serve`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [Fetch Server API][] exposed as `http.fetchServer`.
+
+This flag has no effect unless Node.js was built with the
+`--experimental-http-serve` configure flag.
+
 ### `--experimental-import-meta-resolve`
 
 <!-- YAML
@@ -4513,6 +4526,7 @@ one is included in the list below.
 * `--experimental-dtls`
 * `--experimental-eventsource`
 * `--experimental-fileapi`
+* `--experimental-http-serve`
 * `--experimental-import-meta-resolve`
 * `--experimental-json-modules`
 * `--experimental-json5`
@@ -5133,6 +5147,7 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [EventSource Web API]: https://html.spec.whatwg.org/multipage/server-sent-events.html#server-sent-events
 [ExperimentalWarning: `vm.measureMemory` is an experimental feature]: vm.md#vmmeasurememoryoptions
 [FIPS mode]: crypto.md#fips-mode
+[Fetch Server API]: http_serve.md
 [File API]: https://w3c.github.io/FileAPI/
 [File System Permissions]: permissions.md#file-system-permissions
 [Loading ECMAScript modules using `require()`]: modules.md#loading-ecmascript-modules-using-require

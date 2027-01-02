@@ -32,7 +32,8 @@ if (!common.hasFFI) {
 // The JSON schema is generated from a build with the default configuration
 // options, where these are disabled and their options are not available.
 if (process.config.variables.node_use_quic ||
-    process.config.variables.node_use_dtls || common.hasV8Sandbox) {
+    process.config.variables.node_use_dtls ||
+    process.config.variables.node_use_http_serve || common.hasV8Sandbox) {
   common.skip('this test assumes default configuration options');
 }
 

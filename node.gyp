@@ -46,6 +46,7 @@
     'node_use_openssl%': 'true',
     'node_use_quic%': 'false',
     'node_use_dtls%': 'false',
+    'node_use_http_serve%': 'false',
     'node_use_sqlite%': 'true',
     'node_use_toml%': 'false',
     'node_use_ffi%': 'false',
@@ -1109,6 +1110,11 @@
                 '<@(library_files)',
                 '<@(deps_files)',
               ],
+            }],
+            [ 'node_use_http_serve!="true"', {
+              # The implementation is JavaScript only, so leaving it out of the
+              # build means not embedding it.
+              'action': [ '--exclude', 'lib/internal/http/serve' ],
             }],
           ],
           'outputs': [

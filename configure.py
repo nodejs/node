@@ -1127,6 +1127,12 @@ parser.add_argument('--experimental-dtls',
     default=None,
     help='build with experimental DTLS support')
 
+parser.add_argument('--experimental-http-serve',
+    action='store_true',
+    dest='experimental_http_serve',
+    default=None,
+    help='build with the experimental Fetch Server API (http.fetchServer)')
+
 parser.add_argument('--ninja',
     action='store_true',
     dest='use_ninja',
@@ -2585,6 +2591,9 @@ def configure_dtls(o):
 
   o['variables']['node_use_dtls'] = b(options.experimental_dtls)
 
+def configure_http_serve(o):
+  o['variables']['node_use_http_serve'] = b(options.experimental_http_serve)
+
 def configure_static(o):
   if options.fully_static or options.partly_static:
     if flavor == 'mac':
@@ -3121,6 +3130,7 @@ configure_v8(output, configurations)
 configure_openssl(output)
 configure_quic(output)
 configure_dtls(output)
+configure_http_serve(output)
 configure_intl(output)
 configure_static(output)
 configure_inspector(output)
