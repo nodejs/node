@@ -41,6 +41,8 @@ function test(getBuffer) {
   // the buffer length.
   buf.fill(0);
   assert.throws(() => { buf.toString('utf8'); }, message);
+  // Free the memory now, so that only one of the large buffers exists at a time.
+  buf.buffer.transfer(0);
 }
 
 test(() => Buffer(len));
