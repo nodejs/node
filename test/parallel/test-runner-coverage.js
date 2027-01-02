@@ -2,7 +2,7 @@
 const common = require('../common');
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
-const { readdirSync } = require('node:fs');
+const { readdirSync, writeFileSync } = require('node:fs');
 const { test } = require('node:test');
 const fixtures = require('../common/fixtures');
 const tmpdir = require('../common/tmpdir');
@@ -582,6 +582,26 @@ test('coverage includes untested files', skipIfNoInspector, () => {
   assertIncludesReport(result, report);
   assert.strictEqual(result.status, 0);
   assert(!findCoverageFileForPid(result.pid));
+});
+
+test('coverage include-all recognizes ESM imports with queries and fragments', skipIfNoInspector, (t) => {
+  t.after(() => tmpdir.refresh());
+  writeFileSync(tmpdir.resolve('query.mjs'), 'export const value = 1;\n');
+  writeFileSync(tmpdir.resolve('fragment.mjs'), 'export const value = 2;\n');
+  writeFileSync(tmpdir.resolve('index.test.mjs'), `
+    import './query.mjs?one';
+    import './query.mjs?two';
+    import './fragment.mjs#part';
+  `);
+
+  const result = spawnSync(process.execPath, [
+    '--test', '--experimental-test-coverage', '--test-coverage-include-all',
+    '--test-coverage-lines=100', '--test-reporter=lcov', 'index.test.mjs',
+  ], { cwd: tmpdir.path, encoding: 'utf8' });
+
+  // Keep both executions of query.mjs without adding an untested entry for either file.
+  assert.deepStrictEqual(result.stdout.match(/^SF:.+$/gm), ['SF:fragment.mjs', 'SF:query.mjs', 'SF:query.mjs']);
+  assert.strictEqual(result.status, 0, result.stderr);
 });
 
 test('untested files honor coverage include and exclude globs', skipIfNoInspector, () => {
