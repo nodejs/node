@@ -211,6 +211,7 @@ class ServerSocket {
     uv_close(reinterpret_cast<uv_handle_t*>(&tcp_socket_), FreeOnCloseCallback);
   }
   int port() const { return port_; }
+  const std::string& host() const { return host_; }
 
  private:
   template <typename UvHandle>
@@ -228,10 +229,10 @@ class ServerSocket {
   uv_tcp_t tcp_socket_;
   InspectorSocketServer* server_;
   int port_ = -1;
+  std::string host_;
 };
 
 void PrintDebuggerReadyMessage(
-    const std::string& host,
     const std::vector<InspectorSocketServer::ServerSocketPtr>& server_sockets,
     const std::vector<std::string>& ids,
     const char* verb,
@@ -244,7 +245,8 @@ void PrintDebuggerReadyMessage(
     for (const std::string& id : ids) {
       fprintf(out, "Debugger %s on %s\n",
               verb,
-              FormatWsAddress(host, server_socket->port(), id, true).c_str());
+              FormatWsAddress(server_socket->host(),
+                              server_socket->port(), id, true).c_str());
     }
   }
   fprintf(out,
@@ -300,8 +302,7 @@ void InspectorSocketServer::SessionTerminated(int session_id) {
   if (connected_sessions_.empty()) {
     if (was_attached && state_ == ServerState::kRunning
         && !server_sockets_.empty()) {
-      PrintDebuggerReadyMessage(host_,
-                                server_sockets_,
+      PrintDebuggerReadyMessage(server_sockets_,
                                 delegate_->GetTargetIds(),
                                 "ending",
                                 inspect_publish_uid_.console,
@@ -426,8 +427,7 @@ bool InspectorSocketServer::Start() {
   }
   delegate_.swap(delegate_holder);
   state_ = ServerState::kRunning;
-  PrintDebuggerReadyMessage(host_,
-                            server_sockets_,
+  PrintDebuggerReadyMessage(server_sockets_,
                             delegate_->GetTargetIds(),
                             "listening",
                             inspect_publish_uid_.console,
@@ -527,11 +527,20 @@ int ServerSocket::DetectPort() {
   if (err != 0)
     return err;
   int port;
-  if (addr.ss_family == AF_INET6)
-    port = reinterpret_cast<const sockaddr_in6*>(&addr)->sin6_port;
-  else
-    port = reinterpret_cast<const sockaddr_in*>(&addr)->sin_port;
+  char host[INET6_ADDRSTRLEN];
+  if (addr.ss_family == AF_INET6) {
+    const auto* addr6 = reinterpret_cast<const sockaddr_in6*>(&addr);
+    port = addr6->sin6_port;
+    err = uv_ip6_name(addr6, host, sizeof(host));
+  } else {
+    const auto* addr4 = reinterpret_cast<const sockaddr_in*>(&addr);
+    port = addr4->sin_port;
+    err = uv_ip4_name(addr4, host, sizeof(host));
+  }
+  if (err != 0)
+    return err;
   port_ = ntohs(port);
+  host_ = host;
   return err;
 }
 
