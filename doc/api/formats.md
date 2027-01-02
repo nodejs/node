@@ -2,9 +2,10 @@
 
 <!--introduced_in=REPLACEME-->
 
-The `node:formats/*` modules read data interchange formats into JavaScript
-values, and some also write them. Each format has its own module, and each module is documented in its
-own section with its own stability index.
+The `node:formats/*` modules parse data interchange formats into JavaScript
+values, and some also serialize JavaScript values to them. Each format has its
+own module, and each module is documented in its own section with its own
+stability index.
 
 The modules are only available under the `node:` scheme.
 
@@ -15,7 +16,7 @@ The modules are only available under the `node:` scheme.
 | `node:formats/toml`  | [TOML v1.1.0][]            |
 | `node:formats/yaml`  | [YAML 1.2][]               |
 
-The modules are designed to read data the application trusts, such as its own
+The modules are designed to parse data the application trusts, such as its own
 configuration files. An application that reads data from another source is
 responsible for limiting its size and validating the input.
 
@@ -29,8 +30,8 @@ added: REPLACEME
 
 <!-- source_link=lib/formats/json5.js -->
 
-The `node:formats/json5` module reads and writes [JSON5][], a superset of JSON
-with comments, unquoted keys, single-quoted strings, trailing commas,
+The `node:formats/json5` module parses and serializes [JSON5][], a superset of
+JSON with comments, unquoted keys, single-quoted strings, trailing commas,
 hexadecimal numbers, `Infinity` and `NaN`. Enable it with
 [`--experimental-json5`][]:
 
