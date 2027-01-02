@@ -440,6 +440,8 @@ uint32_t WASI::ArgsGet(WASI& wasi,
   CHECK_BOUNDS_OR_RETURN(memory.size, argv_buf_offset, wasi.uvw_.argv_buf_size);
   CHECK_BOUNDS_OR_RETURN(
       memory.size, argv_offset, wasi.uvw_.argc * UVWASI_SERDES_SIZE_uint32_t);
+  if (wasi.uvw_.argc == 0) return UVWASI_ESUCCESS;
+
   std::vector<char*> argv(wasi.uvw_.argc);
   char* argv_buf = &memory.data[argv_buf_offset];
   uvwasi_errno_t err = uvwasi_args_get(&wasi.uvw_, argv.data(), argv_buf);
@@ -516,6 +518,8 @@ uint32_t WASI::EnvironGet(WASI& wasi,
   CHECK_BOUNDS_OR_RETURN(memory.size,
                          environ_offset,
                          wasi.uvw_.envc * UVWASI_SERDES_SIZE_uint32_t);
+  if (wasi.uvw_.envc == 0) return UVWASI_ESUCCESS;
+
   std::vector<char*> environment(wasi.uvw_.envc);
   char* environ_buf = &memory.data[environ_buf_offset];
   uvwasi_errno_t err =
