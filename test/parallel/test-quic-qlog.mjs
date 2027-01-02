@@ -49,9 +49,21 @@ function assertQlogOutput(chunks, finReceived, side) {
 
   // The first record is the qlog header with format metadata.
   const header = JSON.parse(records[0]);
-
-  assert.ok(header.qlog_version !== undefined || header.qlog_format !== undefined,
-            `${side} qlog header should have qlog_version or qlog_format field`);
+  assert.strictEqual(header.file_schema,
+                     'urn:ietf:params:qlog:file:sequential',
+                     `${side} qlog header file_schema`);
+  assert.strictEqual(header.serialization_format,
+                     'application/qlog+json-seq',
+                     `${side} qlog header serialization_format`);
+  assert.ok(header.trace, `${side} qlog header should have a trace`);
+  assert.deepStrictEqual(header.trace.event_schemas,
+                         ['urn:ietf:params:qlog:events:quic-14'],
+                         `${side} qlog event schemas`);
+  assert.strictEqual(header.trace.vantage_point?.type, side,
+                     `${side} qlog vantage point`);
+  assert.strictEqual(header.trace.common_fields?.time_format,
+                     'relative_to_epoch',
+                     `${side} qlog time format`);
 
   for (let i = 1; i < records.length; i++) {
     const record = JSON.parse(records[i]);

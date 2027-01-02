@@ -181,8 +181,8 @@ void ngtcp2_ksl_free(ngtcp2_ksl *ksl);
 
 /*
  * ngtcp2_ksl_insert inserts |key| with its associated |data|.  On
- * successful insertion, the iterator points to the inserted node is
- * stored in |*it| if |it| is not NULL.
+ * successful insertion, the iterator that points to the inserted node
+ * is stored in |*it| if |it| is not NULL.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
@@ -194,6 +194,23 @@ void ngtcp2_ksl_free(ngtcp2_ksl *ksl);
  */
 int ngtcp2_ksl_insert(ngtcp2_ksl *ksl, ngtcp2_ksl_it *it,
                       const ngtcp2_ksl_key *key, void *data);
+
+/*
+ * ngtcp2_ksl_insert_front inserts |key| with its associated |data|.
+ * It assumes that |key| must sort strictly before the current first
+ * key.  On successful insertion, the iterator that points to the
+ * inserted node is stored in |*it| if |it| is not NULL.
+ *
+ * This function returns 0 if it succeeds, or one of the following
+ * negative error codes:
+ *
+ * NGTCP2_ERR_NOMEM
+ *     Out of memory.
+ * NGTCP2_ERR_INVALID_ARGUMENT
+ *     |key| already exists.
+ */
+int ngtcp2_ksl_insert_front(ngtcp2_ksl *ksl, ngtcp2_ksl_it *it,
+                            const ngtcp2_ksl_key *key, void *data);
 
 /*
  * ngtcp2_ksl_remove removes the |key| from |ksl|.
@@ -249,6 +266,15 @@ ngtcp2_ksl_it ngtcp2_ksl_lower_bound_search(const ngtcp2_ksl *ksl,
  */
 void ngtcp2_ksl_update_key(ngtcp2_ksl *ksl, const ngtcp2_ksl_key *old_key,
                            const ngtcp2_ksl_key *new_key);
+
+/*
+ * ngtcp2_ksl_update_key_hint replaces the key of nodes which has
+ * ngtcp2_ksl_it_key(|hint|) with |new_key|.  |hint| must not be NULL.
+ * |new_key| must be strictly greater than the previous node and
+ * strictly smaller than the next node.
+ */
+void ngtcp2_ksl_update_key_hint(ngtcp2_ksl *ksl, const ngtcp2_ksl_it *hint,
+                                const ngtcp2_ksl_key *new_key);
 
 /*
  * ngtcp2_ksl_begin returns the iterator which points to the first

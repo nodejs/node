@@ -95,10 +95,9 @@ int ngtcp2_acktr_add(ngtcp2_acktr *acktr, int64_t pkt_num, int active_ack,
 
       if (ngtcp2_ksl_it_begin(&it)) {
         if (ent->pkt_num + 1 == pkt_num) {
-          old_key = *ent;
           key.len = ent->len + 1;
 
-          ngtcp2_ksl_update_key(&acktr->ents, &old_key, &key);
+          ngtcp2_ksl_update_key_hint(&acktr->ents, &it, &key);
           added = 1;
         }
       } else {
@@ -116,10 +115,9 @@ int ngtcp2_acktr_add(ngtcp2_acktr *acktr, int64_t pkt_num, int active_ack,
             ngtcp2_ksl_remove_hint(&acktr->ents, NULL, &it, &old_key);
             added = 1;
           } else {
-            old_key = *ent;
             key.len = ent->len + 1;
 
-            ngtcp2_ksl_update_key(&acktr->ents, &old_key, &key);
+            ngtcp2_ksl_update_key_hint(&acktr->ents, &it, &key);
             added = 1;
           }
         } else if (prev_ent->pkt_num == pkt_num + (int64_t)prev_ent->len) {

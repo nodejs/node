@@ -124,6 +124,10 @@ std::expected<Request, Error> Stream::request_path() {
       req.path = util::percent_decode(req.path);
     }
 
+    if (std::ranges::contains(req.path, '\0')) {
+      return std::unexpected{Error::INVALID_ARGUMENT};
+    }
+
     assert(!req.path.empty());
 
     if (req.path[0] != '/') {
@@ -219,7 +223,7 @@ Stream::open_file(const std::filesystem::path &path) {
   } else {
     fe.fd = fd;
     // A file larger than the address space cannot be mapped.
-    if (std::cmp_greater(st.st_size, std::numeric_limits<size_t>::max())) {
+    if (!std::in_range<size_t>(st.st_size)) {
       close(fd);
       return std::unexpected{Error::INTEGER_OVERFLOW};
     }
@@ -362,10 +366,6 @@ Handler::~Handler() {
 
   ev_timer_stop(loop_, &timer_);
   ev_io_stop(loop_, &wev_);
-
-  if (qlog_) {
-    fclose(qlog_);
-  }
 }
 
 namespace {
@@ -718,11 +718,6 @@ void write_qlog(void *user_data, uint32_t flags, const void *data,
   h->write_qlog(data, datalen);
 }
 } // namespace
-
-void Handler::write_qlog(const void *data, size_t datalen) {
-  assert(qlog_);
-  fwrite(data, 1, datalen, qlog_);
-}
 
 std::expected<void, Error>
 Handler::init(const Endpoint &ep, const Address &local_addr,
@@ -1455,12 +1450,6 @@ std::expected<int, Error> create_sock(Address &local_addr, const char *addr,
       continue;
     }
 
-    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &val,
-                   static_cast<socklen_t>(sizeof(val))) == -1) {
-      close(fd);
-      continue;
-    }
-
     fd_set_recv_ecn(fd, rp->ai_family);
     fd_set_ip_mtu_discover(fd, rp->ai_family);
     fd_set_ip_dontfrag(fd, family);
@@ -1545,12 +1534,6 @@ std::expected<void, Error> add_endpoint(std::vector<Endpoint> &endpoints,
   } else if (setsockopt(fd, IPPROTO_IP, IP_PKTINFO, &val,
                         static_cast<socklen_t>(sizeof(val))) == -1) {
     std::println(stderr, "setsockopt: {}", strerror(errno));
-    close(fd);
-    return std::unexpected{Error::SYSCALL};
-  }
-
-  if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &val,
-                 static_cast<socklen_t>(sizeof(val))) == -1) {
     close(fd);
     return std::unexpected{Error::SYSCALL};
   }
@@ -1861,6 +1844,7 @@ void Server::read_pkt(const Endpoint &ep, const Address &local_addr,
     }
 
     if (!h->on_write()) {
+      remove(h.release());
       return;
     }
 
@@ -3144,9 +3128,9 @@ int main(int argc, char **argv) {
         // --origin
         auto origin = std::string_view{optarg};
 
-        if (auto max = std::numeric_limits<uint16_t>::max();
-            max < origin.size()) {
-          std::println(stderr, "origin: must be less than or equal to {}", max);
+        if (!std::in_range<uint16_t>(origin.size())) {
+          std::println(stderr, "origin: must be less than or equal to {}",
+                       std::numeric_limits<uint16_t>::max());
           exit(EXIT_FAILURE);
         }
 
@@ -3194,10 +3178,11 @@ int main(int argc, char **argv) {
           exit(EXIT_FAILURE);
         }
 
-        if (auto max = std::numeric_limits<size_t>::max(); *n > max) {
+        if (!std::in_range<size_t>(*n)) {
           std::println(
             stderr,
-            "write-stream-data-thresh: must be less than or equal to {}", max);
+            "write-stream-data-thresh: must be less than or equal to {}",
+            std::numeric_limits<size_t>::max());
           exit(EXIT_FAILURE);
         }
 
@@ -3226,7 +3211,7 @@ int main(int argc, char **argv) {
   if (auto n = util::parse_uint(port); !n) {
     std::println(stderr, "port: invalid port number");
     exit(EXIT_FAILURE);
-  } else if (*n > 65535) {
+  } else if (!std::in_range<uint16_t>(*n)) {
     std::println(stderr, "port: must not exceed 65535");
     exit(EXIT_FAILURE);
   } else {

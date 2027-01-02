@@ -243,9 +243,8 @@ int ngtcp2_map_insert(ngtcp2_map *map, ngtcp2_map_key_type key, void *data) {
      it works in this special case. */
   tablelen = (size_t)1 << map->hashbits;
 
-  /* Load factor is 7 / 8.  Because tablelen is power of 2, (tablelen
-     - (tablelen >> 3)) computes tablelen * 7 / 8. */
-  if (map->size + 1 >= (tablelen - (tablelen >> 3))) {
+  /* Load factor is 13 / 16.  */
+  if ((map->size + 1) * 16 >= tablelen * 13) {
     rv = map_resize(map, map->hashbits ? map->hashbits + 1
                                        : NGTCP2_INITIAL_HASHBITS);
     if (rv != 0) {

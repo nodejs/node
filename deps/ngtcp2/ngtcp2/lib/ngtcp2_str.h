@@ -53,6 +53,13 @@ const void *ngtcp2_get_bytes(void *dest, const void *src, size_t n);
 uint8_t *ngtcp2_encode_hex(uint8_t *dest, const uint8_t *data, size_t len);
 
 /*
+ * ngtcp2_encode_hex_byte encodes |byte| in hex string.  The buffer
+ * pointed by |dest| must have at least 2 byte space.  This function
+ * returns |dest| + 2.
+ */
+uint8_t *ngtcp2_encode_hex_byte(uint8_t *dest, uint8_t b);
+
+/*
  * ngtcp2_encode_uint_hexlen returns the number of bytes
  * ngtcp2_encode_uint_hex produces when |n| is given.
  */
@@ -115,5 +122,13 @@ size_t ngtcp2_encode_uintlen(uint64_t n);
  * the pointer to the buffer past the last byte written.
  */
 uint8_t *ngtcp2_encode_uint(uint8_t *dest, uint64_t n);
+
+/*
+ * ngtcp2_encode_duration_msf encodes |d| as fractional millisecond
+ * with nanosecond precision.  Its fractional part always consists of
+ * 6 digits.  This function returns the pointer to the buffer past the
+ * last byte written.
+ */
+uint8_t *ngtcp2_encode_duration_msf(uint8_t *dest, ngtcp2_duration d);
 
 #endif /* !defined(NGTCP2_STR_H) */

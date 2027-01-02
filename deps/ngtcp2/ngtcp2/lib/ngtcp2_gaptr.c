@@ -84,7 +84,7 @@ int ngtcp2_gaptr_push(ngtcp2_gaptr *gaptr, uint64_t offset, uint64_t datalen) {
     ngtcp2_range_cut(&l, &r, &k, &m);
 
     if (ngtcp2_range_len(&l)) {
-      ngtcp2_ksl_update_key(&gaptr->gap, &k, &l);
+      ngtcp2_ksl_update_key_hint(&gaptr->gap, &it, &l);
 
       if (ngtcp2_range_len(&r)) {
         rv = ngtcp2_ksl_insert(&gaptr->gap, &it, &r, NULL);
@@ -93,7 +93,7 @@ int ngtcp2_gaptr_push(ngtcp2_gaptr *gaptr, uint64_t offset, uint64_t datalen) {
         }
       }
     } else if (ngtcp2_range_len(&r)) {
-      ngtcp2_ksl_update_key(&gaptr->gap, &k, &r);
+      ngtcp2_ksl_update_key_hint(&gaptr->gap, &it, &r);
     }
 
     ngtcp2_ksl_it_next(&it);

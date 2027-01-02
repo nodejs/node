@@ -178,7 +178,7 @@ ngtcp2_ssize ngtcp2_rob_push(ngtcp2_rob *rob, uint64_t offset,
     ngtcp2_range_cut(&l, &r, &g, &m);
 
     if (ngtcp2_range_len(&l)) {
-      ngtcp2_ksl_update_key(&rob->gapksl, &g, &l);
+      ngtcp2_ksl_update_key_hint(&rob->gapksl, &it, &l);
 
       if (ngtcp2_range_len(&r)) {
         rv = ngtcp2_ksl_insert(&rob->gapksl, &it, &r, NULL);
@@ -187,7 +187,7 @@ ngtcp2_ssize ngtcp2_rob_push(ngtcp2_rob *rob, uint64_t offset,
         }
       }
     } else if (ngtcp2_range_len(&r)) {
-      ngtcp2_ksl_update_key(&rob->gapksl, &g, &r);
+      ngtcp2_ksl_update_key_hint(&rob->gapksl, &it, &r);
     }
 
     rv = rob_write_data(rob, m.begin, data + (m.begin - offset), mlen);
@@ -218,11 +218,11 @@ void ngtcp2_rob_remove_prefix(ngtcp2_rob *rob, uint64_t offset) {
     }
 
     if (offset < g.end) {
-      ngtcp2_ksl_update_key(&rob->gapksl, &g,
-                            &(ngtcp2_range){
-                              .begin = offset,
-                              .end = g.end,
-                            });
+      ngtcp2_ksl_update_key_hint(&rob->gapksl, &it,
+                                 &(ngtcp2_range){
+                                   .begin = offset,
+                                   .end = g.end,
+                                 });
 
       break;
     }

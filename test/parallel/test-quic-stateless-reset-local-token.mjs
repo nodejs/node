@@ -74,7 +74,7 @@ for (const { name, data } of records) {
   if (!name?.endsWith('packet_sent')) continue;
   for (const frame of data?.frames ?? []) {
     if (frame.frame_type === 'new_connection_id') {
-      tokens.push(Buffer.from(frame.stateless_reset_token.data, 'hex'));
+      tokens.push(Buffer.from(frame.stateless_reset_token, 'hex'));
     }
   }
 }

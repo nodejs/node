@@ -251,8 +251,14 @@ ngtcp2_ssize ngtcp2_strm_recv_reordering(ngtcp2_strm *strm, const uint8_t *data,
 /*
  * ngtcp2_strm_update_rx_offset tells that data up to |offset| bytes
  * are received in order.
+ *
+ * It returns 0 if it succeeds, or one of the following negative error
+ * codes:
+ *
+ * NGTCP2_ERR_INTERNAL
+ *     The reorder buffer is too fragmented.
  */
-void ngtcp2_strm_update_rx_offset(ngtcp2_strm *strm, uint64_t offset);
+int ngtcp2_strm_update_rx_offset(ngtcp2_strm *strm, uint64_t offset);
 
 /*
  * ngtcp2_strm_shutdown shutdowns |strm|.  |flags| should be one of
@@ -270,6 +276,8 @@ void ngtcp2_strm_shutdown(ngtcp2_strm *strm, uint32_t flags);
  *
  * NGTCP2_ERR_NOMEM
  *     Out of memory
+ * NGTCP2_ERR_INTERNAL
+ *     Too many frames are queued for retransmission.
  */
 int ngtcp2_strm_streamfrq_push(ngtcp2_strm *strm, ngtcp2_frame_chain *frc);
 
@@ -292,7 +300,10 @@ int ngtcp2_strm_streamfrq_pop(ngtcp2_strm *strm, ngtcp2_frame_chain **pfrc,
 
 /*
  * ngtcp2_strm_streamfrq_unacked_offset returns the smallest offset of
- * unacknowledged stream data held in strm->tx.streamfrq.
+ * unacknowledged stream data held in strm->tx.streamfrq.  It returns
+ * (uint64_t)-1 if strm->tx.streamfrq has nothing to send, that is,
+ * ngtcp2_strm_streamfrq_pop would not return any frame regardless of
+ * the space left.
  */
 uint64_t ngtcp2_strm_streamfrq_unacked_offset(const ngtcp2_strm *strm);
 
@@ -388,5 +399,11 @@ int ngtcp2_strm_require_retransmit_stream_data_blocked(
    portion of the data has not been received yet.  It returns the size
    of the buffered bytes discarded. */
 size_t ngtcp2_strm_discard_ordered_data(ngtcp2_strm *strm, uint64_t rx_offset);
+
+/*
+ * ngtcp2_strm_discard_rx_data discards all received data, including
+ * ordered and unordered data.
+ */
+void ngtcp2_strm_discard_rx_data(ngtcp2_strm *strm);
 
 #endif /* !defined(NGTCP2_STRM_H) */
