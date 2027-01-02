@@ -47,6 +47,11 @@ constexpr uint64_t kDefaultMaxSessionMemory = 10000000;
 // session retain an unbounded amount of memory.
 constexpr size_t kHttp2SessionDataChunkOverhead = 128;
 
+// A chunk of received data that is not copied keeps the whole buffer that was
+// read from the socket alive. Copy the chunk if that buffer is larger than the
+// memory that is charged for the chunk by more than this factor.
+constexpr size_t kHttp2MaxRetainedReadBufferFactor = 4;
+
 // Default connection-level flow control window (32MB) to improve throughput
 // on high-latency connections. See https://github.com/nodejs/node/issues/38426
 constexpr int32_t kDefaultConnectionWindowSize = 33554432;
@@ -1069,6 +1074,14 @@ class Http2Session : public AsyncWrap,
   // Custom error code for errors that originated inside one of the callbacks
   // called by nghttp2_session_mem_recv.
   const char* custom_recv_error_code_ = nullptr;
+
+  // Copies a chunk of stream_buf_ into a smaller ArrayBuffer that is shared
+  // with other small chunks from the same read.
+  v8::Local<v8::ArrayBuffer> CopySmallChunk(const char* data,
+                                            size_t length,
+                                            size_t* offset);
+  v8::Global<v8::ArrayBuffer> small_chunks_ab_;
+  size_t small_chunks_used_ = 0;
 
   size_t max_outstanding_pings_ = kDefaultMaxPings;
   std::queue<BaseObjectPtr<Http2Ping>> outstanding_pings_;

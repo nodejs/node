@@ -1071,6 +1071,7 @@ void Http2Session::ConsumeHTTP2Data() {
   // We are done processing the current input chunk.
   DecrementCurrentSessionMemory(stream_buf_.len);
   stream_buf_ab_.Reset();
+  small_chunks_ab_.Reset();
   stream_buf_allocation_.reset();
   stream_buf_ = uv_buf_init(nullptr, 0);
 
@@ -1628,6 +1629,45 @@ uv_buf_t Http2StreamListener::OnStreamAlloc(size_t size) {
   return uv_buf_init(nullptr, size);
 }
 
+// The maximum size of the buffer that a chunk of received data may keep alive.
+static constexpr size_t MaxRetainedSize(size_t chunk_length) {
+  return kHttp2MaxRetainedReadBufferFactor *
+         (chunk_length + kHttp2SessionDataChunkOverhead);
+}
+
+Local<ArrayBuffer> Http2Session::CopySmallChunk(const char* data,
+                                                size_t length,
+                                                size_t* offset) {
+  Isolate* isolate = env()->isolate();
+  const size_t max_size = MaxRetainedSize(length);
+
+  // Creating an ArrayBuffer is expensive, so share it between multiple chunks
+  // as long as it is not too large for any of them.
+  Local<ArrayBuffer> ab;
+  if (!small_chunks_ab_.IsEmpty())
+    ab = PersistentToLocal::Strong(small_chunks_ab_);
+
+  // JS may have detached the buffer, which also sets its length to 0.
+  if (ab.IsEmpty() || ab->ByteLength() > max_size ||
+      ab->ByteLength() < small_chunks_used_ + length) {
+    // There can not be more data than what is left in the read buffer.
+    const size_t remaining = stream_buf_.base + stream_buf_.len - data;
+    CHECK_LE(length, remaining);
+    ab = ArrayBuffer::New(isolate,
+                          ArrayBuffer::NewBackingStore(
+                              isolate,
+                              std::min(max_size, remaining),
+                              BackingStoreInitializationMode::kUninitialized));
+    small_chunks_ab_.Reset(isolate, ab);
+    small_chunks_used_ = 0;
+  }
+
+  *offset = small_chunks_used_;
+  memcpy(static_cast<char*>(ab->Data()) + small_chunks_used_, data, length);
+  small_chunks_used_ += length;
+  return ab;
+}
+
 void Http2StreamListener::OnStreamRead(ssize_t nread, const uv_buf_t& buf) {
   Http2Stream* stream = static_cast<Http2Stream*>(stream_);
   Http2Session* session = stream->session();
@@ -1637,6 +1677,16 @@ void Http2StreamListener::OnStreamRead(ssize_t nread, const uv_buf_t& buf) {
 
   if (nread < 0) {
     PassReadErrorToPreviousListener(nread);
+    return;
+  }
+
+  // Small chunks are copied, so that they do not keep the entire data read from
+  // the network alive for as long as JS holds on to them. That data may be much
+  // larger than what is charged against maxSessionMemory for the chunk.
+  if (session->stream_buf_.len > MaxRetainedSize(nread)) {
+    size_t offset;
+    Local<ArrayBuffer> ab = session->CopySmallChunk(buf.base, nread, &offset);
+    stream->CallJSOnreadMethod(nread, ab, offset);
     return;
   }
 
