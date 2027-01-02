@@ -337,6 +337,34 @@ node --expose-internals -r internal/test/binding lib/fs.js
 This only works if you preload `node:internal/test/binding` by command line
 flag.
 
+### Variants
+
+Some tests need to be executed multiple times under different configurations.
+To accomplish this without duplicating test files, add one or more `// Variant:`
+lines in the preamble of the test, each specifying one or more space-separated
+`KEY=VAL` pairs:
+
+```js
+// Variant: MODE=a EXTRA=1
+// Variant: MODE=b EXTRA=2
+
+require('../common');
+const assert = require('node:assert');
+
+const mode = process.env.NODE_TEST_VARIANT_MODE;
+const extra = process.env.NODE_TEST_VARIANT_EXTRA;
+```
+
+Each `KEY=VAL` pair is passed to the test process as the environment variable
+`NODE_TEST_VARIANT_<KEY>=<VAL>`.
+
+* When executed through `tools/test.py`, each `// Variant:` line is queued and
+  run as a separate subtest (in parallel for parallel tests). Each variant
+  contributes `1 / N` to the file's pass/fail progress count, and each variant
+  is counted individually in the final `Subtests:` summary.
+* When executed directly with `node`, the `common` module automatically spawns
+  the test once per variant unless `NODE_SKIP_VARIANT_CHECK` is set.
+
 ### Assertions
 
 When writing assertions, prefer the strict versions:

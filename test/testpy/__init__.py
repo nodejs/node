@@ -35,6 +35,8 @@ from io import open
 FLAGS_PATTERN = re.compile(r"//\s+Flags:(.*)")
 LS_RE = re.compile(r'^test-.*\.m?js$')
 ENV_PATTERN = re.compile(r"//\s+Env:(.*)")
+VARIANT_PATTERN = re.compile(r"^//\s+Variant:(.*)", re.MULTILINE)
+VARIANT_ENV_PREFIX = 'NODE_TEST_VARIANT_'
 NODE_TEST_PATTERN = re.compile(r"('|`|\")node:test\1")
 RLIMIT_AS_PATTERN = re.compile(r"//\s+RLIMIT_AS:\s*(\d+)")
 
@@ -60,10 +62,31 @@ class SimpleTestCase(test.TestCase):
         env[var] = value
     return env
 
+  def _parse_source_variants(self, source):
+    variants = []
+    for variant_match in VARIANT_PATTERN.finditer(source):
+      raw = variant_match.group(1).strip()
+      if not raw:
+        continue
+      env = {}
+      for pair in raw.split():
+        var, value = pair.split('=')
+        env[VARIANT_ENV_PREFIX + var] = value
+      variants.append((raw, env))
+    return variants
+
+  def GetVariants(self):
+    source = open(self.file, encoding='utf8').read()
+    return self._parse_source_variants(source)
+
   def GetLabel(self):
+    if self.variant:
+      return "%s %s [%s]" % (self.mode, self.GetName(), self.variant)
     return "%s %s" % (self.mode, self.GetName())
 
   def GetName(self):
+    if self.variant:
+      return self.path[-2]
     return self.path[-1]
 
   def GetRunConfiguration(self):
@@ -71,6 +94,8 @@ class SimpleTestCase(test.TestCase):
     source = open(self.file, encoding='utf8').read()
     flags_match = FLAGS_PATTERN.search(source)
     envs = self._parse_source_env(source)
+    if self.variant_envs:
+      envs.update(self.variant_envs)
     if flags_match:
       flags = flags_match.group(1).strip().split()
       # The following block reads config.gypi to extract the v8_enable_inspector
