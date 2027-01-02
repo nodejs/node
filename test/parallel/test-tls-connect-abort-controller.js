@@ -25,10 +25,11 @@ server.listen(0, common.mustCall(async () => {
     rejectUnauthorized: false,
   });
 
-  function assertAbort(socket, testName) {
-    return assert.rejects(() => once(socket, 'close'), {
+  async function assertAbort(socket, testName) {
+    await assert.rejects(() => once(socket, 'close'), {
       name: 'AbortError',
     }, `close ${testName} should have thrown`);
+    assert.strictEqual(socket.destroyed, true);
   }
 
   async function postAbort() {
