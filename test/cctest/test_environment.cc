@@ -425,6 +425,35 @@ TEST_F(EnvironmentTest, StopFromExitHandlerDoesNotLeakIntoNextEnvironment) {
   }
 }
 
+// This uses a made-up fd. Getting the same fd from two calls to open() is not
+// reliable, as other threads open and close files as well.
+TEST_F(EnvironmentTest, WarnsAboutUnmanagedFdOpenedTwice) {
+  const v8::HandleScope handle_scope(isolate_);
+  const Argv argv;
+  Env env{handle_scope, argv, node::EnvironmentFlags::kTrackUnmanagedFds};
+  v8::Local<v8::Array> warnings =
+      node::LoadEnvironment(*env,
+                            "const warnings = [];"
+                            "process.emitWarning = (w) => warnings.push(w);"
+                            "return warnings;")
+          .ToLocalChecked()
+          .As<v8::Array>();
+
+  constexpr int kFd = 123456;
+  (*env)->AddUnmanagedFd(kFd);
+  EXPECT_EQ(warnings->Length(), 0u);
+  (*env)->AddUnmanagedFd(kFd);
+  ASSERT_EQ(warnings->Length(), 1u);
+  node::Utf8Value warning(isolate_,
+                          warnings->Get(env.context(), 0).ToLocalChecked());
+  EXPECT_EQ(warning.ToString(),
+            "File descriptor 123456 opened in unmanaged mode twice");
+
+  // Otherwise the fd would be closed along with the Environment.
+  (*env)->RemoveUnmanagedFd(kFd);
+  EXPECT_EQ(warnings->Length(), 1u);
+}
+
 TEST_F(EnvironmentTest, CollectExternalReferencesFromSeveralThreads) {
   constexpr int kThreads = 8;
   const intptr_t* data[kThreads];
