@@ -2052,6 +2052,17 @@ before activating it on a different address.
 While using the `node:inspector` module, an attempt was made to connect when the
 inspector was already connected.
 
+<a id="ERR_INSPECTOR_ASYNC_DELIVERY_REQUIRED"></a>
+
+### `ERR_INSPECTOR_ASYNC_DELIVERY_REQUIRED`
+
+An operation that would re-enter the inspector back-end was attempted on a
+same-thread `inspector.Session` without `asyncDelivery: true`, such as posting
+`HeapProfiler.takeHeapSnapshot` with `reportProgress: true`, or calling
+`session.disconnect()` from a notification listener. Create the session with
+`asyncDelivery: true`, or use a remote inspector session. See
+[Asynchronous inspector delivery][].
+
 <a id="ERR_INSPECTOR_CLOSED"></a>
 
 ### `ERR_INSPECTOR_CLOSED`
@@ -2090,6 +2101,17 @@ inspector before it was connected.
 
 An API was called on the main thread that can only be used from
 the worker thread.
+
+<a id="ERR_INSPECTOR_REMOTE_SESSION_REQUIRED"></a>
+
+### `ERR_INSPECTOR_REMOTE_SESSION_REQUIRED`
+
+A method of an inspector protocol domain that has to be used from a remote
+inspector session, such as the `Debugger` domain, was posted on a same-thread
+`inspector.Session` created with `asyncDelivery: true`. Use the domain from a
+remote inspector session, such as one connected with
+`session.connectToMainThread()` in a worker thread, or a client connected over
+WebSocket. See [Asynchronous inspector delivery][].
 
 <a id="ERR_INTERNAL_ASSERTION"></a>
 
@@ -4891,6 +4913,7 @@ The public key in the certificate SubjectPublicKeyInfo could not be read.
 An error occurred trying to allocate memory. This should never happen.
 
 [ABORT_ERR]: #abort_err
+[Asynchronous inspector delivery]: inspector.md#asynchronous-delivery
 [DTLS AEAD usage limits]: dtls.md#aead-usage-limits
 [ES Module]: esm.md
 [ICU]: intl.md#internationalization-support
