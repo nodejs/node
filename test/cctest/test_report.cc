@@ -1,6 +1,12 @@
 #include "node.h"
+#include "node_errors.h"
+#include "node_options-inl.h"
 
+#include <atomic>
 #include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
 #include "gtest/gtest.h"
 #include "node_test_fixture.h"
 
@@ -122,4 +128,50 @@ TEST_F(ReportTest, ReportWithEnv) {
   node::LoadEnvironment(*env, "foo()").ToLocalChecked();
 
   EXPECT_TRUE(report_callback_called);
+}
+
+// Matches if `text` occurs exactly once.
+class ContainsOnceMatcher
+    : public testing::MatcherInterface<const std::string&> {
+ public:
+  explicit ContainsOnceMatcher(std::string_view text) : text_(text) {}
+
+  bool MatchAndExplain(const std::string& actual,
+                       testing::MatchResultListener*) const override {
+    const size_t pos = actual.find(text_);
+    return pos != std::string::npos &&
+           actual.find(text_, pos + 1) == std::string::npos;
+  }
+
+  void DescribeTo(std::ostream* os) const override {
+    *os << "contains \"" << text_ << "\" exactly once";
+  }
+
+ private:
+  const std::string text_;
+};
+
+// Parallel GC tasks can run out of memory at the same time. Only one of them
+// may write a report.
+TEST_F(ReportTest, ConcurrentOOMErrorsWriteOneReport) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  auto run_out_of_memory = []() {
+    node::per_process::cli_options->report_on_fatalerror = true;
+    node::per_process::cli_options->report_filename = "stderr";
+    constexpr int kThreads = 4;
+    std::atomic<int> ready{0};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < kThreads; i++) {
+      threads.emplace_back([&]() {
+        ready++;
+        while (ready.load() < kThreads) {
+        }
+        node::OOMErrorHandler("ConcurrentOOM", v8::OOMDetails{});
+      });
+    }
+    for (std::thread& thread : threads) thread.join();
+  };
+  const testing::Matcher<const std::string&> writes_one_report(
+      new ContainsOnceMatcher("\"trigger\": \"OOMError\""));
+  EXPECT_DEATH_IF_SUPPORTED(run_out_of_memory(), writes_one_report);
 }

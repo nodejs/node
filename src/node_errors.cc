@@ -190,6 +190,12 @@ static std::string GetErrorSource(Isolate* isolate,
 }
 
 static std::atomic<bool> is_in_oom{false};
+// Whether the current thread is the one that handles the OOM error.
+// NOLINTNEXTLINE(runtime/thread_local)
+static thread_local bool is_handling_oom = false;
+// How long other threads that run out of memory wait for that thread to abort
+// the process.
+static constexpr unsigned int kOOMAbortGraceMs = 30'000;
 // NOLINTNEXTLINE(runtime/thread_local)
 static thread_local std::atomic<bool> is_retrieving_js_stacktrace{false};
 // This is thread-local because it only guards re-entrancy within the current
@@ -656,7 +662,19 @@ static void ReportFatalException(Environment* env,
 void OOMErrorHandler(const char* location, const v8::OOMDetails& details) {
   // We should never recover from this handler so once it's true it's always
   // true.
-  is_in_oom.store(true);
+  if (is_in_oom.exchange(true)) {
+    // Several threads can run out of memory at the same time, e.g. parallel GC
+    // tasks. Only the first one prints the error and writes the report. The
+    // others must not return or abort before it is done. They do not wait
+    // forever, as the first thread may in turn be waiting for this one, e.g.
+    // for the part of the report that a Worker provides.
+    // If handling the error ran out of memory itself, there is nothing to wait
+    // for.
+    if (!is_handling_oom) uv_sleep(kOOMAbortGraceMs);
+    ABORT_NO_BACKTRACE();
+  }
+  is_handling_oom = true;
+
   const char* message =
       details.is_heap_oom ? "Allocation failed - JavaScript heap out of memory"
                           : "Allocation failed - process out of memory";
