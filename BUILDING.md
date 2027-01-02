@@ -753,7 +753,8 @@ Refs:
 * During installation of Visual Studio, select the "Desktop development with C++" workload.
   As of Node.js 24.0.0, ClangCL is required to compile on Windows.
   To install it, select the following two optional components:
-  * C++ Clang Compiler for Windows (Microsoft.VisualStudio.Component.VC.Llvm.Clang)
+  * C++ Clang Compiler for Windows (Microsoft.VisualStudio.Component.VC.Llvm.Clang),
+    not required when building with a standalone LLVM/Clang installation (see below)
   * MSBuild support for LLVM (clang-cl) toolset (Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset)
 * As an alternative to Visual Studio 2026, download Visual Studio 2022 Current channel Version 17.14 from the
   [Evergreen bootstrappers](https://learn.microsoft.com/en-us/visualstudio/releases/2022/release-history#evergreen-bootstrappers)
@@ -782,7 +783,19 @@ Optional components required to compile for Windows on ARM64:
 * MSVC Build Tools for ARM64/ARM64EC (Microsoft.VisualStudio.Component.VC.Tools.ARM64)
 * C++ ATL for ARM64 (Microsoft.VisualStudio.Component.VC.ATL.ARM64)
 
-NOTE: Currently we only support compiling with Clang that comes from Visual Studio.
+By default, Node.js is compiled with the Clang compiler bundled with Visual
+Studio. A standalone LLVM/Clang installation (for example, one installed from
+the [LLVM releases](https://releases.llvm.org/)) can be used instead by passing
+the `llvm-dir` option to `vcbuild.bat` with the path to the LLVM installation
+directory (the directory containing `bin\clang-cl.exe`):
+
+```powershell
+.\vcbuild llvm-dir "C:\Program Files\LLVM"
+```
+
+When building with a standalone LLVM/Clang, the "MSBuild support for LLVM
+(clang-cl) toolset" Visual Studio component is still required, but the
+"C++ Clang Compiler for Windows" component is not.
 
 When building with ClangCL, if the output from `vcbuild.bat` shows that the components are not installed,
 even when the Visual Studio Installer shows that they are installed, try removing the components
