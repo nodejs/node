@@ -1,0 +1,15 @@
+This directory shares code with the @fails-components/webtransport-common package.
+(see https://github.com/fails-components/webtransport, currently developed at the nodenative branch).
+The idea is that these two are kept in sync, in order to provide also
+a polyfill for the WebTransport API, which is not yet available in all browsers,
+or http/3 Webtransport may be blocked by a firewall or proxy as it is UDP traffic, until http/2 Webtransport is implemented in all browsers.
+
+Syncing shared code:
+Each shared `.js` file keeps its environment-specific imports at the top, followed by
+the marker comment `// === SHARED WEBTRANSPORT COMMON CODE ===`. Everything from that marker to EOF
+is kept identical between this directory and `@fails-components/webtransport-common/lib`.
+
+To sync shared bodies from the `@fails-components/webtransport-common` package into
+this directory:
+
+  node tools/sync-webtransport-common.mjs <path/to/common/lib> [--check] [--dry-run]
