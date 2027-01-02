@@ -94,6 +94,44 @@ TEST(DataQueue, InMemoryEntry) {
   CHECK_EQ(store.use_count(), 5);
 }
 
+TEST(DataQueue, InMemoryEntrySliceWithOffset) {
+  char buffer[] = "hello world";
+  size_t len = strlen(buffer);
+  std::shared_ptr<BackingStore> store = MakeStore(buffer);
+
+  std::unique_ptr<DataQueue::Entry> entry =
+      DataQueue::CreateInMemoryEntryFromBackingStore(store, 0, len);
+
+  // offset_ = 2, byte_length_ = 9 ("llo world")
+  std::unique_ptr<DataQueue::Entry> slice1 = entry->slice(2);
+  CHECK_EQ(slice1->size().value(), 9);
+
+  // Slicing a slice without an explicit end (offset_ <= byte_length_).
+  // Expected: "o world" (offset_ = 4, byte_length_ = 7).
+  std::unique_ptr<DataQueue::Entry> slice2 = slice1->slice(2);
+  CHECK_NOT_NULL(slice2);
+  CHECK_EQ(slice2->size().value(), 7);
+
+  // offset_ = 7, byte_length_ = 4 ("orld"), where offset_ > byte_length_.
+  std::unique_ptr<DataQueue::Entry> slice3 = entry->slice(7);
+  CHECK_EQ(slice3->size().value(), 4);
+
+  // Slicing without end when offset_ > byte_length_ must not underflow.
+  // Expected: "rld" (offset_ = 8, byte_length_ = 3).
+  std::unique_ptr<DataQueue::Entry> slice4 = slice3->slice(1);
+  CHECK_NOT_NULL(slice4);
+  CHECK_EQ(slice4->size().value(), 3);
+
+  // Overflowing start or end when offset_ > 0 must clamp safely.
+  std::unique_ptr<DataQueue::Entry> slice5 = slice3->slice(UINT64_MAX);
+  CHECK_NOT_NULL(slice5);
+  CHECK_EQ(slice5->size().value(), 0);
+
+  std::unique_ptr<DataQueue::Entry> slice6 = slice3->slice(1, UINT64_MAX);
+  CHECK_NOT_NULL(slice6);
+  CHECK_EQ(slice6->size().value(), 3);
+}
+
 TEST(DataQueue, IdempotentDataQueue) {
   char buffer1[] = "hello world";
   char buffer2[] = "what fun this is";

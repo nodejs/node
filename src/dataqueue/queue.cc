@@ -742,23 +742,13 @@ class InMemoryEntry final : public EntryImpl {
       return std::make_unique<InMemoryEntry>(backing_store_, start, len);
     };
 
-    start += offset_;
+    // Clamp relative to byte_length_ first so adding offset_ cannot overflow.
+    const uint64_t clamped_start = std::min(start, byte_length_);
+    const uint64_t clamped_end = maybeEnd.has_value()
+        ? std::max(clamped_start, std::min(maybeEnd.value(), byte_length_))
+        : byte_length_;
 
-    // The start cannot extend beyond the maximum end point of this entry.
-    start = std::min(start, offset_ + byte_length_);
-
-    if (maybeEnd.has_value()) {
-      uint64_t end = maybeEnd.value();
-      // The end cannot extend beyond the maximum end point of this entry,
-      // and the end must be equal to or greater than the start.
-      end = std::max(start, std::min(offset_ + end, offset_ + byte_length_));
-
-      return makeEntry(start, end - start);
-    }
-
-    // If no end is given, then the new length is the current length
-    // minus the adjusted start.
-    return makeEntry(start, byte_length_ - start);
+    return makeEntry(offset_ + clamped_start, clamped_end - clamped_start);
   }
 
   std::optional<uint64_t> size() const override { return byte_length_; }
