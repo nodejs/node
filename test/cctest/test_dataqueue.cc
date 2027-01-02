@@ -36,8 +36,9 @@ TEST(DataQueue, InMemoryEntry) {
   std::unique_ptr<DataQueue::Entry> entry =
       DataQueue::CreateInMemoryEntryFromBackingStore(store, 0, len);
 
-  // The entry is idempotent.
+  // The entry is idempotent and cloneable.
   CHECK(entry->is_idempotent());
+  CHECK(entry->is_cloneable());
 
   // The size is known.
   CHECK_EQ(entry->size().value(), len);
@@ -579,8 +580,10 @@ TEST(DataQueue, DataQueueEntry) {
   std::unique_ptr<DataQueue::Entry> entry =
       DataQueue::CreateDataQueueEntry(data_queue);
 
-  // The entry should be idempotent since the data queue is idempotent.
+  // The entry should be idempotent and cloneable since the data queue is.
   CHECK(entry->is_idempotent());
+  CHECK(entry->is_cloneable());
+  CHECK(data_queue->is_cloneable());
 
   // The entry size should match the data queue size.
   CHECK_EQ(entry->size().value(), data_queue->size().value());
