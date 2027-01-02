@@ -38,6 +38,23 @@ using v8::Uint32;
 using v8::Value;
 using v8_inspector::StringView;
 
+// V8 emits HeapProfiler.heapStatsUpdate from inside
+// HeapObjectsMap::PushHeapObjectsStats() and keeps using both the map and
+// the profiler agent afterwards. Running JavaScript at that point would let
+// the listener tear them down (e.g. via disconnect() or
+// HeapProfiler.disable) while they are still in use.
+bool IsHeapStatsUpdate(const StringView& message) {
+  constexpr std::string_view prefix =
+      "{\"method\":\"HeapProfiler.heapStatsUpdate\"";
+  if (message.length() < prefix.size()) return false;
+  for (size_t i = 0; i < prefix.size(); i++) {
+    const uint16_t c =
+        message.is8Bit() ? message.characters8()[i] : message.characters16()[i];
+    if (c != static_cast<uint8_t>(prefix[i])) return false;
+  }
+  return true;
+}
+
 struct LocalConnection {
   static std::unique_ptr<InspectorSession> Connect(
       Agent* inspector, std::unique_ptr<InspectorSessionDelegate> delegate) {
@@ -101,14 +118,24 @@ class JSBindingsConnection : public BaseObject {
   }
 
   void SendMessageToFrontend(const v8_inspector::StringView& message) {
-    if (in_gc_ || delivering_ || !pending_messages_.empty()) {
+    bool defer = in_gc_ || delivering_ || !pending_messages_.empty();
+    if (!defer && IsHeapStatsUpdate(message)) {
+      // Hold back heap stats, and any message following them, until V8 has
+      // finished producing them. Inside Dispatch() they are delivered as
+      // soon as the outermost dispatch returns, so that notifications are
+      // still observable right after Session.prototype.post() returns.
+      defer = true;
+      deferred_heap_stats_ = true;
+      flush_after_dispatch_ = dispatch_depth_ > 0;
+    }
+    if (defer) {
       pending_messages_.emplace_back(
           message.is8Bit()
               ? std::u16string(message.characters8(),
                                message.characters8() + message.length())
               : std::u16string(message.characters16(),
                                message.characters16() + message.length()));
-      ScheduleFlush();
+      if (!flush_after_dispatch_) ScheduleFlush();
       return;
     }
     Isolate* isolate = env()->isolate();
@@ -137,6 +164,7 @@ class JSBindingsConnection : public BaseObject {
 
   void FlushPendingMessages() {
     flush_scheduled_ = false;
+    deferred_heap_stats_ = false;
     if (pending_messages_.empty()) return;
     Isolate* isolate = env()->isolate();
     HandleScope handle_scope(isolate);
@@ -209,8 +237,29 @@ class JSBindingsConnection : public BaseObject {
     CHECK(info[0]->IsString());
 
     if (session->session_) {
+      BaseObjectPtr<JSBindingsConnection> strong_ref{session};
+      if (session->dispatch_depth_ == 0 && session->deferred_heap_stats_) {
+        // Heap stats deferred by an earlier timer tick are safe to deliver
+        // now. Do so before dispatching, so that they do not delay the
+        // messages produced by this command.
+        session->FlushPendingMessages();
+        if (!session->session_) {
+          // A listener disconnected the session while the queued
+          // notifications were delivered. Report it as Session.prototype
+          // .post() does when the session is not connected.
+          THROW_ERR_INSPECTOR_NOT_CONNECTED(session->env(),
+                                            "Session is not connected");
+          return;
+        }
+      }
+      session->dispatch_depth_++;
       session->session_->Dispatch(
           ToInspectorString(info.GetIsolate(), info[0])->string());
+      session->dispatch_depth_--;
+      if (session->dispatch_depth_ == 0 && session->flush_after_dispatch_) {
+        session->flush_after_dispatch_ = false;
+        session->FlushPendingMessages();
+      }
     }
   }
 
@@ -234,6 +283,9 @@ class JSBindingsConnection : public BaseObject {
   bool in_gc_ = false;
   bool delivering_ = false;
   bool flush_scheduled_ = false;
+  bool deferred_heap_stats_ = false;
+  bool flush_after_dispatch_ = false;
+  int dispatch_depth_ = 0;
 };
 
 static bool InspectorEnabled(Environment* env) {
