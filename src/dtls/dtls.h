@@ -59,6 +59,20 @@ constexpr size_t kMaxFirstFlightBytes = 8192;
 // an ordinary one.
 constexpr size_t kMaxDeferredSendBytes = 1024 * 1024;
 
+// Bounds on the initialRetransmitTimeout option. The floor is well above the
+// 15ms by which OpenSSL rounds a nearly-due timer down to "due now"
+// (dtls1_get_timeout()), so a configured value is honoured to within a third
+// of itself; anything shorter would mostly measure scheduling jitter. The
+// ceiling is the cap the backoff doubles up to.
+constexpr uint32_t kMinInitialRetransmitTimeoutMs = 50;
+constexpr uint32_t kMaxInitialRetransmitTimeoutMs = 60000;
+
+// The longest the retransmission timer may back off to: RFC 6347 section
+// 4.2.4.1 and RFC 9147 section 5.8.2 both say to double "up to no less than
+// 60 seconds", and it is where OpenSSL's own schedule stops
+// (dtls1_double_timeout()).
+constexpr uint32_t kMaxRetransmitTimeoutUs = 60000000;
+
 // ============================================================================
 // Stats X-macros: V(ENUM_NAME, field_name)
 

@@ -99,6 +99,11 @@ Local<FunctionTemplate> DTLSEndpoint::GetConstructorTemplate(Environment* env) {
     SetProtoMethod(isolate, tmpl, "setHandshakeTimeout", SetHandshakeTimeout);
     SetProtoMethod(
         isolate, tmpl, "setCcm8IntegrityLimit", SetCcm8IntegrityLimit);
+    SetProtoMethod(isolate,
+                   tmpl,
+                   "setInitialRetransmitTimeout",
+                   SetInitialRetransmitTimeout);
+    SetProtoMethod(isolate, tmpl, "setIdleTimeout", SetIdleTimeout);
     SetProtoMethod(isolate, tmpl, "setSessionLimits", SetSessionLimits);
     SetProtoMethod(isolate, tmpl, "setCallbacks", DoSetCallbacks);
 
@@ -132,6 +137,8 @@ void DTLSEndpoint::RegisterExternalReferences(
   registry->Register(SetSocketOptions);
   registry->Register(SetHandshakeTimeout);
   registry->Register(SetCcm8IntegrityLimit);
+  registry->Register(SetInitialRetransmitTimeout);
+  registry->Register(SetIdleTimeout);
   registry->Register(SetSessionLimits);
   registry->Register(DoSetCallbacks);
 }
@@ -1023,9 +1030,10 @@ void DTLSEndpoint::DrivePendingHandshake(const uint8_t* data,
   validating_[remote] = session;
 
   // Resumes the handshake at the suspended ClientHello. The session
-  // announces itself from inside if the cookie verifies, and destroys itself
-  // silently if it does not.
-  session->Start();
+  // announces itself first if the cookie can be checked there (DTLS 1.3),
+  // or from inside the handshake once OpenSSL has verified it (DTLS 1.2),
+  // and destroys itself silently if it does not verify.
+  session->StartPromoted();
 }
 
 void DTLSEndpoint::AnnounceSession(DTLSSession* session_ptr) {
@@ -1244,6 +1252,30 @@ void DTLSEndpoint::SetCcm8IntegrityLimit(
   CHECK(args[0]->IsUint32());
   // Read once per session, when it is created, like the MTU above.
   endpoint->ccm8_integrity_limit_ = args[0].As<Uint32>()->Value();
+}
+
+void DTLSEndpoint::SetInitialRetransmitTimeout(
+    const FunctionCallbackInfo<Value>& args) {
+  DTLSEndpoint* endpoint;
+  ASSIGN_OR_RETURN_UNWRAP(&endpoint, args.This());
+
+  // Range-checked in JavaScript; read once per session, like the MTU.
+  CHECK(args[0]->IsUint32());
+  uint32_t timeout = args[0].As<Uint32>()->Value();
+  CHECK(timeout >= kMinInitialRetransmitTimeoutMs &&
+        timeout <= kMaxInitialRetransmitTimeoutMs);
+  endpoint->initial_retransmit_timeout_ = timeout;
+}
+
+void DTLSEndpoint::SetIdleTimeout(const FunctionCallbackInfo<Value>& args) {
+  DTLSEndpoint* endpoint;
+  ASSIGN_OR_RETURN_UNWRAP(&endpoint, args.This());
+
+  // Validated in JavaScript as a non-negative safe integer; read once per
+  // session, like the handshake timeout.
+  CHECK(args[0]->IsNumber());
+  endpoint->idle_timeout_ =
+      static_cast<uint64_t>(args[0].As<Number>()->Value());
 }
 
 void DTLSEndpoint::DoSetCallbacks(const FunctionCallbackInfo<Value>& args) {

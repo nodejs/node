@@ -23,6 +23,7 @@
 #include <openssl/x509_vfy.h>
 #include <openssl/x509v3.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 
@@ -137,6 +138,9 @@ DTLSSession::DTLSSession(Environment* env,
                           HandleScope handle_scope(this->env()->isolate());
                           InternalCallbackScope callback_scope(this);
                           MarkPopErrorOnReturn mark_pop_error_on_return;
+                          // The timer has fired, so it is no longer running
+                          // for the idle deadline, whatever it was set for.
+                          idle_armed_ = false;
 
                           // Nothing to report for a peer that never proved
                           // it holds its address.
@@ -153,14 +157,29 @@ DTLSSession::DTLSSession(Environment* env,
                             return;
                           }
 
-                          DTLS_STAT_INCREMENT(DTLSSessionStats,
-                                              retransmit_count);
+                          // Nothing authenticated from the peer for the idle
+                          // timeout. Not a failure: the session closes as
+                          // session.close() would, telling the peer in case
+                          // it is still there.
+                          if (IdleDeadlineExpired()) {
+                            Close();
+                            return;
+                          }
+
                           int ret = DTLSv1_handle_timeout(ssl_.get());
                           if (ret < 0) {
                             // OpenSSL gave up first, having exhausted its own
                             // retransmit budget.
                             EmitHandshakeTimeout();
                             return;
+                          }
+                          // 0 means nothing was due, so nothing was sent, as
+                          // when woken for an idle deadline that the peer's
+                          // records have since pushed back; Cycle() re-arms
+                          // the timer for what remains.
+                          if (ret > 0) {
+                            DTLS_STAT_INCREMENT(DTLSSessionStats,
+                                                retransmit_count);
                           }
                           Cycle();
                         }),
@@ -179,6 +198,8 @@ DTLSSession::DTLSSession(Environment* env,
     handshake_deadline_ = uv_hrtime() / 1000000 + endpoint->handshake_timeout();
   }
   ccm8_integrity_limit_ = endpoint->ccm8_integrity_limit();
+  // Read once, like the handshake timeout; counted from the handshake's end.
+  idle_timeout_ = endpoint->idle_timeout();
   retransmit_timer_.Unref();
 
   // Update shared state.
@@ -188,8 +209,20 @@ DTLSSession::DTLSSession(Environment* env,
   // Store this session in SSL app data for callbacks.
   SSL_set_app_data(ssl_.get(), this);
 
-  // Set the MTU on the SSL object.
-  SSL_set_mtu(ssl_.get(), endpoint->mtu());
+  // Set the MTU on the SSL object. session.mtu can change it later.
+  mtu_ = endpoint->mtu();
+  SSL_set_mtu(ssl_.get(), mtu_);
+
+  // Set here, after SSL_set_app_data(), because the callback finds the
+  // session through it. A server session promoted from a pending handshake
+  // may still have a timer running from its HelloRetryRequest, but OpenSSL
+  // stops it once the cookie-bearing ClientHello has been read, so its own
+  // first flight starts a fresh timer through the callback like every other;
+  // the one running meanwhile was not started here, so it is not measured.
+  if (endpoint->initial_retransmit_timeout() > 0) {
+    initial_retransmit_us_ = endpoint->initial_retransmit_timeout() * 1000;
+  }
+  DTLS_set_timer_cb(ssl_.get(), RetransmitTimerCallback);
 
   // Set on the SSL rather than the SSL_CTX so that it holds for every session
   // whichever way the SSL was made, and survives an SNI callback swapping the
@@ -228,6 +261,8 @@ Local<FunctionTemplate> DTLSSession::GetConstructorTemplate(Environment* env) {
     SetProtoMethod(isolate, tmpl, "getVerifyError", GetVerifyError);
     SetProtoMethod(isolate, tmpl, "start", DoStart);
     SetProtoMethod(isolate, tmpl, "updateKey", DoUpdateKey);
+    SetProtoMethod(isolate, tmpl, "getMTU", GetMTU);
+    SetProtoMethod(isolate, tmpl, "setMTU", SetMTU);
 
     env->set_dtls_session_constructor_template(tmpl);
   }
@@ -267,6 +302,8 @@ void DTLSSession::RegisterExternalReferences(
   registry->Register(DoStart);
   registry->Register(DoUpdateKey);
   registry->Register(SetAeadLimitsForTesting);
+  registry->Register(GetMTU);
+  registry->Register(SetMTU);
 }
 
 BaseObjectPtr<DTLSSession> DTLSSession::Create(
@@ -464,6 +501,18 @@ void DTLSSession::Start() {
   Cycle();
 }
 
+void DTLSSession::StartPromoted() {
+  if (!started_ && !destroyed_ && !announced_ &&
+      DTLSContext::HelloCookieMatches(ssl_.get())) {
+    // The new-session handler may destroy the session.
+    BaseObjectPtr<DTLSSession> strong_ref{this};
+    OnAddressValidated();
+    Announce();
+    if (destroyed_) return;
+  }
+  Start();
+}
+
 void DTLSSession::Cycle() {
   if (destroyed_) return;
 
@@ -581,6 +630,8 @@ void DTLSSession::CycleInner() {
       // sends none at all to a client that cannot use them.
       second_ticket_due_ =
           first_ticket_sent_ && SSL_session_reused(ssl_.get()) == 0;
+      // The idle timeout runs from here.
+      last_activity_ = uv_now(env()->event_loop());
       state_->handshaking = 0;
       state_->open = 1;
       DTLS_STAT_RECORD_TIMESTAMP(DTLSSessionStats, handshake_completed_at);
@@ -626,7 +677,7 @@ void DTLSSession::ClearOut() {
     // DTLS 1.2 reports no decrypted record as such; see SSLMsgCallback().
     // DTLS reads one record per SSL_read().
     if (count_records_ && SSL_version(ssl_.get()) != DTLS1_3_VERSION) {
-      records_authenticated_++;
+      NoteAuthenticatedRecord();
     }
 
     // Only materialise the payload as a JS Buffer if something is listening.
@@ -876,11 +927,33 @@ void DTLSSession::EmitHandshakeTimeout() {
   EmitCallback(DTLS_CB_SESSION_ERROR, 1, argv);
 }
 
+void DTLSSession::NoteAuthenticatedRecord() {
+  records_authenticated_++;
+  // The loop's cached time: a load, not a clock read, for every record.
+  last_activity_ = uv_now(env()->event_loop());
+}
+
+uint64_t DTLSSession::IdleDeadline() const {
+  if (idle_timeout_ == 0 || !handshake_complete_ || closed_) return 0;
+  return last_activity_ + idle_timeout_;
+}
+
+bool DTLSSession::IdleDeadlineExpired() const {
+  uint64_t deadline = IdleDeadline();
+  return deadline != 0 && uv_now(env()->event_loop()) >= deadline;
+}
+
 void DTLSSession::UpdateTimer() {
   if (destroyed_) return;
 
+  // Every branch below but the idle one re-arms or stops the timer, which
+  // ends whatever it was running for.
+  bool idle_was_armed = idle_armed_;
+  idle_armed_ = false;
+
   struct timeval tv;
   bool have_timeout = DTLSv1_get_timeout(ssl_.get(), &tv);
+  if (!have_timeout) FlightCompleted();
 
   // An unannounced session has to wake at its validation deadline whether or
   // not OpenSSL wants to retransmit anything: a peer that sent the one
@@ -903,17 +976,31 @@ void DTLSSession::UpdateTimer() {
     if (timeout_ms == 0) timeout_ms = 1;  // Minimum 1ms.
 
     // Wake at the deadline if it falls first. The retransmit schedule doubles
-    // -- 1s, 3s, 7s, 15s, 31s -- so without this a 60s limit would not be
-    // noticed until 63s, and a shorter one could be out by almost its own
-    // length.
+    // -- by default 1s, 3s, 7s, 15s, 31s -- so without this a 60s limit
+    // would not be noticed until 63s, and a shorter one could be out by
+    // almost its own length.
     if (handshake_deadline_ > 0 && !handshake_complete_) {
       uint64_t now = uv_hrtime() / 1000000;
       uint64_t remaining =
           handshake_deadline_ > now ? handshake_deadline_ - now : 1;
       if (remaining < timeout_ms) timeout_ms = remaining;
     }
+    // Likewise the idle deadline, while a post-handshake flight is
+    // outstanding to a peer that may be gone.
+    if (uint64_t deadline = IdleDeadline()) {
+      uint64_t now = uv_now(env()->event_loop());
+      uint64_t remaining = deadline > now ? deadline - now : 1;
+      if (remaining < timeout_ms) timeout_ms = remaining;
+    }
 
     retransmit_timer_.Update(timeout_ms);
+  } else if (uint64_t deadline = IdleDeadline()) {
+    // Nothing to retransmit, only the idle deadline. Left running if it
+    // already is; see idle_armed_.
+    idle_armed_ = true;
+    if (idle_was_armed) return;
+    uint64_t now = uv_now(env()->event_loop());
+    retransmit_timer_.Update(deadline > now ? deadline - now : 1);
   } else {
     // No timeout needed (handshake complete or not started).
     retransmit_timer_.Stop();
@@ -1620,7 +1707,7 @@ void DTLSSession::SSLMsgCallback(int write_p,
                        : content_type == SSL3_RT_ALERT ||
                              content_type == SSL3_RT_HANDSHAKE ||
                              content_type == SSL3_RT_CHANGE_CIPHER_SPEC)) {
-      session->records_authenticated_++;
+      session->NoteAuthenticatedRecord();
     }
   }
 
@@ -1782,6 +1869,88 @@ void DTLSSession::DoUpdateKey(const FunctionCallbackInfo<Value>& args) {
   DTLSSession* session;
   ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
   session->UpdateKey(args[0]->IsTrue());
+}
+
+void DTLSSession::GetMTU(const FunctionCallbackInfo<Value>& args) {
+  DTLSSession* session;
+  ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
+  args.GetReturnValue().Set(session->mtu_);
+}
+
+void DTLSSession::SetMTU(const FunctionCallbackInfo<Value>& args) {
+  DTLSSession* session;
+  ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
+
+  // Range-checked in JavaScript against the same bounds as the option, all
+  // of which OpenSSL accepts (it refuses only values below 208).
+  CHECK(args[0]->IsUint32());
+  uint32_t mtu = args[0].As<Uint32>()->Value();
+  CHECK(mtu >= 256 && mtu <= 65535);
+  if (session->destroyed_) return;
+
+  // OpenSSL reads the MTU each time it writes a handshake message, fragmenting
+  // against it (dtls1_do_write()), and a retransmission goes back through the
+  // same path from the unfragmented copy it kept, so it is re-fragmented to
+  // whatever the MTU is by then. Nothing already handed to the socket is
+  // affected, and application data records are sized by send() regardless.
+  // Under DTLS 1.3 ACKs track each message's byte ranges across rounds, so a
+  // retransmission split differently from the original is still acknowledged
+  // correctly.
+  SSL_set_mtu(session->ssl_.get(), mtu);
+  session->mtu_ = mtu;
+}
+
+void DTLSSession::FlightCompleted() {
+  if (flight_started_ns_ == 0) return;
+  uint64_t elapsed_us = (uv_hrtime() - flight_started_ns_) / 1000;
+  flight_started_ns_ = 0;
+  // RFC 9147 section 5.8.2: keep the current timeout until a message is
+  // acknowledged without having been retransmitted, then use 1.5 times the
+  // round trip measured for it. The round trip includes the time the peer
+  // took to answer, so it errs long, which only delays a retransmission. The
+  // floor is the initialRetransmitTimeout option's, so that a fast path
+  // does not retransmit on scheduling jitter.
+  if (flight_retransmitted_) {
+    next_retransmit_us_ = flight_timeout_us_;
+    return;
+  }
+  next_retransmit_us_ = static_cast<unsigned int>(
+      std::clamp<uint64_t>(elapsed_us + elapsed_us / 2,
+                           uint64_t{kMinInitialRetransmitTimeoutMs} * 1000,
+                           kMaxRetransmitTimeoutUs));
+}
+
+unsigned int DTLSSession::RetransmitTimerCallback(SSL* ssl,
+                                                  unsigned int previous_us) {
+  auto* session = static_cast<DTLSSession*>(SSL_get_app_data(ssl));
+  // Installed only after the app data is set and never cleared, so this
+  // always finds the session; a fallback keeps a broken invariant harmless.
+  if (session == nullptr) {
+    return previous_us == 0
+               ? 1000000
+               : std::min(previous_us * 2, kMaxRetransmitTimeoutUs);
+  }
+  // 0 is a flight starting a fresh timer. OpenSSL stops the timer whenever a
+  // flight is complete -- the peer's answer arrived or, under DTLS 1.3,
+  // every message was acknowledged -- and UpdateTimer() notices that after
+  // the read that did it; when the next flight is written in the same pass,
+  // as a DTLS 1.2 peer's answer makes it, this is where the completed one
+  // is noticed instead. A partial DTLS 1.3 ACK does not stop the timer, so
+  // the backoff carries on for the messages still unacknowledged.
+  if (previous_us == 0) {
+    session->FlightCompleted();
+    session->flight_started_ns_ = uv_hrtime();
+    session->flight_retransmitted_ = false;
+    session->flight_timeout_us_ = session->FlightStartTimeout();
+    return session->flight_timeout_us_;
+  }
+  // Otherwise the timer expired and the flight is about to be retransmitted:
+  // double, as OpenSSL does without a callback, up to the same cap.
+  // previous_us is at most the cap, so doubling cannot overflow.
+  session->flight_retransmitted_ = true;
+  session->flight_timeout_us_ =
+      std::min(previous_us * 2, kMaxRetransmitTimeoutUs);
+  return session->flight_timeout_us_;
 }
 
 void DTLSSession::DoClose(const FunctionCallbackInfo<Value>& args) {

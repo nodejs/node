@@ -105,6 +105,12 @@ class DTLSContext final : public BaseObject {
   static void SetPendingState(SSL* ssl, PendingHandshakeState* state);
   static PendingHandshakeState* GetPendingState(SSL* ssl);
 
+  // True if the DTLS 1.3 ClientHello being processed -- in the ClientHello
+  // callback, or with the handshake suspended there -- carries, inside
+  // OpenSSL's HelloRetryRequest cookie, an application cookie minted for
+  // the peer. OpenSSL checks its own wrapper later, once it resumes.
+  static bool HelloCookieMatches(SSL* ssl);
+
   // True if a handshake on this context may negotiate DTLS 1.3, which
   // validates the peer address with a HelloRetryRequest cookie rather than
   // the HelloVerifyRequest DTLSv1_listen() is limited to.
@@ -240,11 +246,6 @@ class DTLSContext final : public BaseObject {
                             uint64_t window,
                             unsigned char* out,
                             unsigned int* out_len);
-
-  // True if the DTLS 1.3 ClientHello being processed carries, inside
-  // OpenSSL's HelloRetryRequest cookie, an application cookie minted for
-  // the peer. OpenSSL checks its own wrapper later, after this callback.
-  static bool HelloCookieMatches(SSL* ssl);
 
   // True if |cookie| is one CookieGenerateCallback() would have produced
   // for the peer of |ssl| in this time window or the last.

@@ -72,6 +72,12 @@ changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68553
     description: Added the `ccm8IntegrityLimit` option.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68731
+    description: Added the `initialRetransmitTimeout` option.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68731
+    description: Added the `idleTimeout` option.
   - version: v27.0.0-alpha.0.3.0
     pr-url: https://github.com/nodejs/node/pull/67837
     description: Added DTLS 1.3, enabled by default, and the `minVersion`
@@ -119,8 +125,9 @@ changes:
     receives a TLS alert. When `false`, the certificate is still requested and
     verified but the handshake completes regardless, leaving the decision to
     the application via [`session.authorized`][]. **Default:** `true`.
-  * `mtu` {number} Maximum size in bytes of a DTLS datagram. **Default:**
-    `1200`.
+  * `mtu` {number} Maximum size in bytes of a DTLS datagram, between `256`
+    and `65535`. [`session.mtu`][] changes it for one session.
+    **Default:** `1200`.
   * `handshakeTimeout` {number} Milliseconds a handshake may take before it is
     abandoned. `0` disables it. **Default:** `60000`. See
     [Handshake timeout][].
@@ -128,6 +135,15 @@ changes:
     under one key, in a session that negotiated AES-CCM-8, before the session
     is closed. Between `128` and `11863283`. **Default:** `128`. See
     [AEAD usage limits][].
+  * `initialRetransmitTimeout` {number} Milliseconds a session waits for an
+    answer before it first retransmits a flight, until it has measured the
+    round trip, between `50` and `60000`. Doubles with each retransmission up
+    to 60 seconds. Applies to every session the endpoint accepts.
+    **Default:** `1000`. See [Retransmission][].
+  * `idleTimeout` {number} Milliseconds an open session may go without
+    hearing from its peer before it is closed. `0` disables it. Applies to
+    every session the endpoint accepts. **Default:** `0`. See
+    [Idle timeout][].
   * `ipv6Only` {boolean} When `true`, an IPv6 endpoint serves IPv6 only. When
     `false`, binding `'::'` also accepts IPv4 peers, which arrive with mapped
     addresses such as `'::ffff:203.0.113.1'` -- anything keyed on the peer
@@ -202,6 +218,12 @@ changes:
   - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/68553
     description: Added the `ccm8IntegrityLimit` option.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68731
+    description: Added the `initialRetransmitTimeout` option.
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68731
+    description: Added the `idleTimeout` option.
   - version: v27.0.0-alpha.0.6.0
     pr-url: https://github.com/nodejs/node/pull/68344
     description: A pre-shared key may name the hash it is bound to under
@@ -262,8 +284,9 @@ changes:
   * `maxVersion` {string} The newest protocol version to offer, `'DTLSv1.2'`
     or `'DTLSv1.3'`. **Default:** `'DTLSv1.3'`, or `'DTLSv1.2'` when DTLS 1.3
     is not supported. See [Protocol versions][].
-  * `mtu` {number} Maximum size in bytes of a DTLS datagram. **Default:**
-    `1200`.
+  * `mtu` {number} Maximum size in bytes of a DTLS datagram, between `256`
+    and `65535`. [`session.mtu`][] changes it for one session.
+    **Default:** `1200`.
   * `handshakeTimeout` {number} Milliseconds a handshake may take before it is
     abandoned and `session.opened` rejects. `0` disables it. **Default:**
     `60000`. See [Handshake timeout][].
@@ -271,6 +294,13 @@ changes:
     under one key, in a session that negotiated AES-CCM-8, before the session
     is closed. Between `128` and `11863283`. **Default:** `128`. See
     [AEAD usage limits][].
+  * `initialRetransmitTimeout` {number} Milliseconds the session waits for an
+    answer before it first retransmits a flight, until it has measured the
+    round trip, between `50` and `60000`. Doubles with each retransmission up
+    to 60 seconds. **Default:** `1000`. See [Retransmission][].
+  * `idleTimeout` {number} Milliseconds the open session may go without
+    hearing from the server before it is closed. `0` disables it.
+    **Default:** `0`. See [Idle timeout][].
 * Returns: {DTLSSession}
 
 Connects to a DTLS server. Returns a `DTLSSession` whose `opened` property
@@ -666,6 +696,11 @@ admitted once there is room. Refusals are counted by
 Deployments serving many clients behind a single NAT may need to raise
 `maxSessionsPerHost`.
 
+A session also holds its place once its handshake is done, until it is
+closed, and a UDP peer can go away without saying so: a client that
+crashes, loses its network, or moves to a new address keeps its session on
+the server indefinitely. `idleTimeout` closes those; see [Idle timeout][].
+
 ## Handshake timeout
 
 A handshake that never finishes is abandoned after `handshakeTimeout`
@@ -682,16 +717,121 @@ exchange and then simply stops.
 The two limits coexist and whichever comes first ends the handshake. The
 retransmit schedule itself is untouched, deliberately -- compressing it to
 force earlier failure would cause spurious retransmissions on exactly the
-lossy links DTLS is meant for.
+lossy links DTLS is meant for. To change the schedule because the link's
+round trip time is known, use `initialRetransmitTimeout`; see
+[Retransmission][].
 
 The timeout covers resumed and PSK handshakes as well, and stops applying once
-the handshake completes; it is not an idle timeout.
+the handshake completes. For a session that goes quiet after that, see
+[Idle timeout][].
 
 A handshake can stall without either peer being at fault or aware.
 DTLS discards records it cannot authenticate rather than answering them
 (RFC 6347 section 4.1.2.1), so under DTLS 1.2 a mismatched pre-shared key or a
 cipher list with nothing in common produces silence rather than an alert. This
 timeout is what ends those.
+
+## Retransmission
+
+DTLS runs over UDP, so a lost handshake message is recovered by sending it
+again. Each flight of handshake messages starts a timer when it is sent, and
+if the peer's answer has not arrived when it fires the flight is sent again
+and the timer doubled. By default the timer starts at one second and backs
+off to at most 60 seconds, the values [RFC 6347][] section 4.2.4.1 and
+[RFC 9147][] section 5.8.2 recommend. After twelve retransmissions of one
+flight the handshake fails, unless [`handshakeTimeout`][] has ended it first.
+Each retransmission is counted in [`sessionStats.retransmitCount`][].
+
+`initialRetransmitTimeout` replaces the one second starting value, which a
+session uses until it has measured the round trip (see below). The doubling
+and the 60 second cap stay, as both RFCs require. RFC 9147 lets a
+deployment that knows its round trip time use a different value -- 1.5 times
+that round trip time when it is known, and 400 milliseconds for DTLS-SRTP --
+and lets constrained networks, such as multi-hop IoT meshes, use a longer one.
+
+```mjs
+import { connect } from 'node:dtls';
+
+// A WebRTC-style peer on a path known to be fast.
+const session = connect('192.0.2.1', 5004, {
+  ca,
+  srtp: 'SRTP_AEAD_AES_128_GCM',
+  initialRetransmitTimeout: 400,
+});
+```
+
+A flight is complete when the peer's answer arrives or, under DTLS 1.3, an
+acknowledgement covering every message in it. Each flight after the first
+then starts its timer from what the last one showed, as [RFC 9147][] section
+5.8.2 recommends:
+
+* After a flight that was not retransmitted, at 1.5 times the round trip
+  measured for it, from sending the flight to its completion, and at least
+  50 milliseconds. A client measures the round trip on its first flight, so
+  everything after that adapts to the path.
+* After a flight that was retransmitted, at the timeout it had backed off
+  to, until a flight completes without being retransmitted.
+
+The round trip includes the time the peer took to answer, so on a path
+where the peer is slow to answer it errs long, which only makes a
+retransmission later than it need be. A flight that is merely answered
+late, after the timer has fired, is retransmitted once more than necessary;
+the peer discards the copy.
+
+Under DTLS 1.3 the peer acknowledges handshake records as they arrive, and a
+retransmission resends only the messages it has not acknowledged; a partial
+acknowledgement does not reset the timer. The same timer, and the same
+starting value, applies to the messages sent after the handshake: a
+[KeyUpdate][Key updates] and a resumption ticket are retransmitted until
+acknowledged. Under DTLS 1.2 the whole flight is resent, and a session runs
+no retransmission timer once its handshake is complete.
+
+A starting value shorter than the round trip time retransmits every flight
+at least once, and too short a value across many sessions adds load at the
+moment a link is congested, which is why it cannot go below 50 milliseconds.
+It is honoured to within about 15 milliseconds. A server's value applies to
+the sessions it accepts once their peers' addresses are validated. Before
+that, nothing is retransmitted to a peer: a server only answers the datagrams
+the peer sends (see [Denial of service][]).
+
+## Idle timeout
+
+An open session that has heard nothing from its peer for `idleTimeout`
+milliseconds is closed. The session sends a close\_notify in case the peer
+is still there, as [`session.close()`][] does, and [`session.closed`][]
+resolves: a peer going quiet is not a failure, and `onerror` is not called.
+A server session's place against `maxSessions` is freed with it. The timeout
+is off by default.
+
+What resets the timer is a record from the peer that authenticates: one that
+decrypts under the session's keys and is not a replay. Application data
+counts, and so do the alerts, acknowledgements, key updates and resumption
+tickets the peer sends after the handshake. Nothing else does:
+
+* What this side sends does not. A server writing to a client that has gone
+  away still closes the session, and a client that only ever sends closes
+  its own session unless the server answers. node:dtls has no keepalive of
+  its own; an application that needs a quiet session to stay open sends
+  something itself, more often than the peer's `idleTimeout`.
+* A datagram that fails to decrypt, or repeats a record already received,
+  does not. These come from anyone who can send to the endpoint's port and
+  claim the peer's address, so counting them would let an off-path sender
+  keep a session open.
+
+The timer starts when the handshake completes; until then
+[`handshakeTimeout`][] applies instead. It costs nothing per session beyond
+the retransmission timer each session already has, and the peer's records do
+not restart it: it wakes at the deadline as it stood when it was set, and if
+the peer has been heard from since, waits out the remainder.
+
+```mjs
+import { listen } from 'node:dtls';
+
+// Sensors report every 30 seconds; give up on one after missing three.
+const endpoint = listen((session) => {
+  session.onmessage = (data) => record(session.remoteAddress, data);
+}, { cert, key, port: 5684, idleTimeout: 100_000 });
+```
 
 ## Pre-shared keys
 
@@ -1735,6 +1875,26 @@ added: v26.9.0
 The statistics collected for this session. Read only. The stats object is
 live and updated as data flows through the session.
 
+### `session.mtu`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Type: {number|undefined}
+
+The largest datagram, in bytes, that this session builds handshake records
+to fit. It starts as the `mtu` option of [`dtls.connect()`][], or for a
+server session that of [`dtls.listen()`][]. `undefined` once the session is
+closed or destroyed.
+
+Set it when the path MTU is learned while the session is open, from the
+application's knowledge of the network or a path MTU discovery mechanism of
+its own. It can be set at any point before the session is closed, including
+before the handshake completes, and takes an integer between 256 and 65535,
+like the option. Setting it on a closed or destroyed session throws
+`ERR_INVALID_STATE`. See [MTU considerations][].
+
 ### `session.exportKeyingMaterial(length, label[, context])`
 
 * `length` {number} Number of bytes to export. Must be an integer between
@@ -2037,9 +2197,26 @@ uses a conservative default MTU of 1200 bytes. This value works across
 virtually all network paths but may be suboptimal for local networks.
 
 This bounds the UDP payload, not the application payload: a record carries
-somewhat less once its header and MAC are accounted for. It is fixed when the
-endpoint is created and cannot be changed afterwards. It does not bound
-[`session.send()`][], which is limited by the DTLS record size instead.
+somewhat less once its header and MAC are accounted for. It bounds the
+handshake messages DTLS fragments, including those sent after the handshake
+such as DTLS 1.3 acknowledgements, KeyUpdates and resumption tickets. It
+does not bound [`session.send()`][], which is limited by the DTLS record size
+instead.
+
+Each session takes the MTU of its endpoint when it is created, and
+[`session.mtu`][] changes it for that session from then on. A change applies
+to every handshake record written afterwards, in both protocol versions:
+
+* Records already sent are not affected.
+* A flight retransmitted after the change is fragmented again to the new
+  MTU, since DTLS keeps each message whole and fragments it each time it is
+  sent. So a smaller MTU set because a flight is not getting through also
+  applies to that flight's next retransmission.
+* A server session is announced to the [`dtls.listen()`][] callback before
+  it writes its first flight, so setting `session.mtu` in the callback
+  shapes that flight.
+* Application data is unaffected: each [`session.send()`][] is one record,
+  however large.
 
 The MTU can be configured via the `mtu` option:
 
@@ -2056,8 +2233,10 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [AEAD usage limits]: #aead-usage-limits
 [Denial of service]: #denial-of-service
 [Handshake timeout]: #handshake-timeout
+[Idle timeout]: #idle-timeout
 [Key updates]: #key-updates
 [Known issues]: #known-issues
+[MTU considerations]: #mtu-considerations
 [PSK hash]: #psk-hash
 [Permission Model]: permissions.md#permission-model
 [Pre-shared keys]: #pre-shared-keys
@@ -2070,6 +2249,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [RFC 9146]: https://www.rfc-editor.org/rfc/rfc9146
 [RFC 9147]: https://www.rfc-editor.org/rfc/rfc9147
 [RFC 9325]: https://www.rfc-editor.org/rfc/rfc9325
+[Retransmission]: #retransmission
 [Server Name Indication]: #server-name-indication
 [Session failures]: #session-failures
 [Session resumption]: #session-resumption
@@ -2096,6 +2276,7 @@ The minimum allowed MTU is 256 bytes. The maximum is 65535.
 [`session.closed`]: #sessionclosed
 [`session.destroy()`]: #sessiondestroyerror
 [`session.exportKeyingMaterial()`]: #sessionexportkeyingmateriallength-label-context
+[`session.mtu`]: #sessionmtu
 [`session.onerror`]: #sessiononerror
 [`session.onkeylog`]: #sessiononkeylog
 [`session.onsessionticket`]: #sessiononsessionticket

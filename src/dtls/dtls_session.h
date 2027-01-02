@@ -177,6 +177,8 @@ class DTLSSession final : public AsyncWrap {
   static void GetVerifyError(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DoStart(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void DoUpdateKey(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void GetMTU(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void SetMTU(const v8::FunctionCallbackInfo<v8::Value>& args);
 
  public:
   // The core state machine pump. Processes pending OpenSSL I/O:
@@ -194,6 +196,15 @@ class DTLSSession final : public AsyncWrap {
   // built. Repeat calls do nothing.
   void Start();
 
+  // Start() for a server session promoted from a pending handshake, which is
+  // suspended at the ClientHello that should carry the cookie back. Under
+  // DTLS 1.3 the cookie is in that ClientHello, so the session can be
+  // announced before the handshake resumes and OpenSSL writes the server's
+  // first flight. The listen() callback then runs before that flight, as it
+  // does under DTLS 1.2, and anything it sets, such as session.mtu, applies
+  // to it.
+  void StartPromoted();
+
  private:
   // Read decrypted application data from OpenSSL and emit to JS.
   void ClearOut();
@@ -209,6 +220,14 @@ class DTLSSession final : public AsyncWrap {
   // resolves the session from the SSL and does nothing unless that session has
   // a keylog listener.
   static void SSLKeylogCallback(const SSL* ssl, const char* line);
+
+  // OpenSSL retransmission timer callback, installed on every session's SSL.
+  // |previous_us| is the timeout that just expired, or 0 when a flight starts
+  // a fresh timer; the return value is the next timeout. Runs inside OpenSSL
+  // and touches nothing but the session's record of the current flight and
+  // the timeout the next one starts at.
+  static unsigned int RetransmitTimerCallback(SSL* ssl,
+                                              unsigned int previous_us);
 
   // OpenSSL message callback, installed on every session's SSL. Counts the
   // KeyUpdate messages sent and received and the records counted against
@@ -238,6 +257,18 @@ class DTLSSession final : public AsyncWrap {
  private:
   bool HandshakeDeadlineExpired() const;
   void EmitHandshakeTimeout();
+
+  // The idle timeout. A record from the peer that authenticates once the
+  // handshake has completed is activity, and NoteAuthenticatedRecord() is
+  // called for each; nothing else is -- not what this side sends, and not a
+  // datagram that fails to decrypt or is dropped as a replay, which anyone
+  // who can send to this port could produce. IdleDeadline() is when the
+  // session closes without more, in loop time (uv_now()), or 0 when no idle
+  // timeout applies: none was set, the handshake has not completed, or the
+  // session is closing.
+  void NoteAuthenticatedRecord();
+  uint64_t IdleDeadline() const;
+  bool IdleDeadlineExpired() const;
 
   // The peer's chain verification result, with "no certificate, and none was
   // needed" (PSK) told apart from "a certificate that verified". Shared by
@@ -447,12 +478,52 @@ class DTLSSession final : public AsyncWrap {
   //
   // OpenSSL already gives up on its own, but only after DTLS1_TMO_ALERT_COUNT
   // retransmits on a doubling backoff capped at 60s -- measured at roughly
-  // eight minutes, which is a long time to hold a slot against maxSessions.
+  // eight minutes with the default 1s start, which is a long time to hold a
+  // slot against maxSessions.
   // This bounds it without touching the retransmission schedule, which has to
   // stay as it is: compressing it to force earlier failure would cause
   // spurious retransmits on exactly the lossy links DTLS is for. Whichever
   // limit trips first ends the handshake.
   uint64_t handshake_deadline_ = 0;
+
+  // The endpoint's idleTimeout in milliseconds, or 0 for none, and the loop
+  // time of the last activity (see IdleDeadline()). The idle deadline wakes
+  // the retransmission timer, which is armed for it once and then left
+  // alone: the peer's records only push the deadline later, so a timer set
+  // for the deadline as it stood fires early, if at all, and re-arms for what
+  // remains. idle_armed_ is whether the timer is running for that reason, so
+  // that UpdateTimer(), which runs after every datagram, does not restart it
+  // each time.
+  uint64_t idle_timeout_ = 0;
+  uint64_t last_activity_ = 0;
+  bool idle_armed_ = false;
+
+  // First retransmission timeout of a flight in microseconds until a round
+  // trip has been measured: the initialRetransmitTimeout option, or 1 second.
+  // See RetransmitTimerCallback().
+  unsigned int initial_retransmit_us_ = 1000000;
+  // What the next flight's timer starts at once a flight has completed (RFC
+  // 9147 section 5.8.2): 1.5 times the round trip of a flight that completed
+  // without being retransmitted, or the backed-off timeout of one that was.
+  // 0 until then.
+  unsigned int next_retransmit_us_ = 0;
+  // The flight whose timer is running: when it started (uv_hrtime()), or 0
+  // if none is or it can no longer be measured; whether it has been
+  // retransmitted; and its current timeout.
+  uint64_t flight_started_ns_ = 0;
+  bool flight_retransmitted_ = false;
+  unsigned int flight_timeout_us_ = 0;
+  // The timeout a new flight's timer starts at.
+  unsigned int FlightStartTimeout() const {
+    return next_retransmit_us_ != 0 ? next_retransmit_us_
+                                    : initial_retransmit_us_;
+  }
+  // The flight whose timer was running is complete: learn from it what the
+  // next one starts at.
+  void FlightCompleted();
+
+  // The MTU last given to SSL_set_mtu(). OpenSSL has no getter for it.
+  uint32_t mtu_ = 0;
 
   // The context this session was created from, kept alive for as long as the
   // session is. SSL_new() takes a reference to the SSL_CTX but not to the
