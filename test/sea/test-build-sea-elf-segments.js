@@ -15,18 +15,43 @@ const { readFileSync } = require('fs');
 const fixtures = require('../common/fixtures');
 const tmpdir = require('../common/tmpdir');
 
+function getLoadSegments(path) {
+  const elf = readFileSync(path);
+  assert.strictEqual(elf[4], 2);  // ELFCLASS64
+  const phoff = Number(elf.readBigUInt64LE(0x20));
+  const phentsize = elf.readUInt16LE(0x36);
+  const phnum = elf.readUInt16LE(0x38);
+  const segments = [];
+  for (let i = 0; i < phnum; i++) {
+    const at = phoff + i * phentsize;
+    if (elf.readUInt32LE(at) !== 1) continue;  // PT_LOAD
+    segments.push({
+      offset: elf.readBigUInt64LE(at + 0x08),
+      vaddr: elf.readBigUInt64LE(at + 0x10),
+      memsz: elf.readBigUInt64LE(at + 0x28),
+      align: elf.readBigUInt64LE(at + 0x30),
+    });
+  }
+  return segments;
+}
+
 tmpdir.refresh();
-const elf = readFileSync(buildSEA(fixtures.path('sea', 'basic')));
-assert.strictEqual(elf[4], 2);  // ELFCLASS64
-const phoff = Number(elf.readBigUInt64LE(0x20));
-const phentsize = elf.readUInt16LE(0x36);
-const phnum = elf.readUInt16LE(0x38);
+const segments = getLoadSegments(buildSEA(fixtures.path('sea', 'basic')));
+
+// Preserve support for 64 KiB arm64 kernels even on a 4 KiB build host.
+// Check the original executable because SEA generation can lower p_align.
+const pageSize = 64n * 1024n;
+if (process.arch === 'arm64' &&
+    getLoadSegments(process.execPath).every(({ align }) => align >= pageSize)) {
+  for (const { offset, vaddr } of segments) {
+    assert.strictEqual(vaddr % pageSize, offset % pageSize,
+                       `PT_LOAD at offset 0x${offset.toString(16)} and virtual address ` +
+                       `0x${vaddr.toString(16)} is not congruent modulo 64 KiB`);
+  }
+}
+
 const loads = [];
-for (let i = 0; i < phnum; i++) {
-  const at = phoff + i * phentsize;
-  if (elf.readUInt32LE(at) !== 1) continue;  // PT_LOAD
-  const vaddr = elf.readBigUInt64LE(at + 0x10);
-  const memsz = elf.readBigUInt64LE(at + 0x28);
+for (const { vaddr, memsz } of segments) {
   if (memsz > 0n) loads.push({ first: vaddr >> 12n, last: (vaddr + memsz - 1n) >> 12n });
 }
 loads.sort((a, b) => (a.first < b.first ? -1 : 1));
