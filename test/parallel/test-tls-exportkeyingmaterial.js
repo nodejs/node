@@ -89,6 +89,17 @@ const server = net.createServer(common.mustCall((s) => {
       code: 'ERR_OUT_OF_RANGE'
     });
 
+    // Lengths beyond the 32-bit signed integer range are rejected before
+    // reaching the TLS binding.
+    [2 ** 31, 2 ** 32 - 1, 2 ** 53].forEach((length) => {
+      assert.throws(() => {
+        tlsSocket.exportKeyingMaterial(length, 'a');
+      }, {
+        name: 'RangeError',
+        code: 'ERR_OUT_OF_RANGE'
+      });
+    });
+
     tlsSocket.end();
     server.close();
   }));
