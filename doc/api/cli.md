@@ -3084,6 +3084,9 @@ Worker threads that do not provide their part of the report within two
 seconds, for example because they are blocked in a synchronous operation such
 as [`child_process.execSync()`][], are left out of it.
 
+If the report is not completed within 30 seconds, for example because the file
+system does not respond, Node.js exits without completing it.
+
 ### `--report-on-signal`
 
 <!-- YAML

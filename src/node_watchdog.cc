@@ -113,8 +113,13 @@ void Watchdog::Timer(uv_timer_t* timer) {
 namespace {
 
 constexpr uint64_t kNanosecondsPerMillisecond = 1000 * 1000;
-// How long printing the diagnostics, writing the report and exiting may take.
+// How long printing the diagnostics and exiting may take. If a report is
+// written in between, this applies to each of them separately.
 constexpr uint64_t kProcessTimeoutExitGraceMs = 5000;
+// How long writing the report may take. A report that is cut off is not valid
+// JSON, so this only exists to exit eventually if writing it never finishes,
+// e.g. because the file system does not respond.
+constexpr uint64_t kProcessTimeoutReportGraceMs = 30000;
 // Printed when the process is still exiting, e.g. joining Worker threads, once
 // --process-timeout has expired.
 constexpr char kProcessNotFinishedExitingMessage[] =
@@ -471,6 +476,14 @@ std::string FormatWorkerStacks(Environment* env) {
     shared->notify.TimedWait(lock, deadline - now);
   }
 
+  // Do not wait for the same Worker threads again when writing the report.
+  env->ForEachWorker([&](worker::Worker* worker) {
+    const auto it = shared->entries.find(worker->thread_id());
+    if (it != shared->entries.end() && !it->second.responded) {
+      worker->set_unresponsive();
+    }
+  });
+
   std::string result;
   for (const auto& [thread_id, entry] : shared->entries) {
     result += SPrintF("Worker thread %d", thread_id);
@@ -500,8 +513,13 @@ struct ProcessTimeoutWatchdog::State {
     kArmed,
     // The deadline was reached and the main thread was interrupted.
     kFired,
-    // The main thread is printing diagnostics and exiting.
+    // The main thread is printing diagnostics and, without
+    // --report-on-process-timeout, exiting.
     kHandling,
+    // The main thread is writing the report.
+    kReporting,
+    // The main thread has written the report and is exiting.
+    kExiting,
     // The event loop has stopped and the Environment is being torn down.
     kStopping,
     // The process is exiting normally.
@@ -536,6 +554,13 @@ struct ProcessTimeoutWatchdog::State {
       if (now >= until) return;
       uv_cond_timedwait(&cond, &mutex, until - now);
     }
+  }
+
+  void EnterPhase(Phase next) {
+    uv_mutex_lock(&mutex);
+    phase = next;
+    uv_cond_signal(&cond);
+    uv_mutex_unlock(&mutex);
   }
 
   uv_mutex_t mutex;
@@ -661,17 +686,27 @@ void ProcessTimeoutWatchdog::Run(void* arg) {
                          kProcessTimeoutResponseGraceMs)));
     }
 
-    if (state->phase == Phase::kHandling) {
-      state->WaitWhile(Phase::kHandling,
-                       uv_hrtime() + kProcessTimeoutExitGraceMs *
-                                         kNanosecondsPerMillisecond);
-      if (state->phase == Phase::kHandling) {
-        ForceProcessTimeoutExit(
-            SPrintF("(node:%d) The process did not finish exiting within %dms "
-                    "after --process-timeout expired. Forcing exit.\n",
-                    uv_os_getpid(),
-                    kProcessTimeoutExitGraceMs));
-      }
+    // Each phase has its own limit, so that a slow report is not cut off
+    // because of the time that the diagnostics took, and the other way around.
+    for (const Phase phase :
+         {Phase::kHandling, Phase::kReporting, Phase::kExiting}) {
+      if (state->phase != phase) continue;
+      const bool reporting = phase == Phase::kReporting;
+      const uint64_t grace_ms =
+          reporting ? kProcessTimeoutReportGraceMs : kProcessTimeoutExitGraceMs;
+      state->WaitWhile(phase,
+                       uv_hrtime() + grace_ms * kNanosecondsPerMillisecond);
+      if (state->phase != phase) continue;
+      ForceProcessTimeoutExit(
+          reporting
+              ? SPrintF("\n(node:%d) The report was not completed within %dms. "
+                        "Forcing exit.\n",
+                        uv_os_getpid(),
+                        grace_ms)
+              : SPrintF("(node:%d) The process did not finish exiting within "
+                        "%dms after --process-timeout expired. Forcing exit.\n",
+                        uv_os_getpid(),
+                        grace_ms));
     }
   }
   // LCOV_EXCL_STOP
@@ -727,11 +762,13 @@ void ProcessTimeoutWatchdog::OnTimeout(Environment* env,
     fflush(stderr);
 
     if (state->report) {
+      state->EnterPhase(State::Phase::kReporting);
       TriggerNodeReport(env,
                         "Process timed out (--process-timeout)",
                         kProcessTimeoutReportTrigger,
                         "",
                         Local<Value>());
+      state->EnterPhase(State::Phase::kExiting);
     }
   }
 

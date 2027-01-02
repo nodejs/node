@@ -1596,6 +1596,8 @@ about why the process did not exit. Requires \fB--process-timeout\fR.
 Worker threads that do not provide their part of the report within two
 seconds, for example because they are blocked in a synchronous operation such
 as \fBchild_process.execSync()\fR, are left out of it.
+If the report is not completed within 30 seconds, for example because the file
+system does not respond, Node.js exits without completing it.
 .
 .It Fl -report-on-signal
 Enables report to be generated upon receiving the specified (or predefined)
