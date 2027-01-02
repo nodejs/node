@@ -134,3 +134,46 @@ assert.throws(() => {
 
   restoreStdout();
 }
+
+// ERR_INVALID_ARG_TYPE formatting must not throw on throwing getters or revoked Proxies
+// (nodejs/node#68765).
+{
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+
+  const revokedFn = Proxy.revocable(() => {}, {});
+  revokedFn.revoke();
+
+  const throwingNameFn = () => {};
+  Object.defineProperty(throwingNameFn, 'name', {
+    get() {
+      throw new Error('fn name read');
+    },
+  });
+
+  const invalidValues = [
+    {
+      get constructor() {
+        throw new Error('constructor read');
+      },
+    },
+    {
+      constructor: {
+        get name() {
+          throw new Error('name read');
+        },
+      },
+    },
+    revoked.proxy,
+    revokedFn.proxy,
+    throwingNameFn,
+  ];
+
+  for (const value of invalidValues) {
+    const err = new errors.codes.ERR_INVALID_ARG_TYPE('callback', 'function', value);
+    assert.strictEqual(err.code, 'ERR_INVALID_ARG_TYPE');
+    if (typeof value !== 'function') {
+      assert.throws(() => queueMicrotask(value), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+  }
+}
