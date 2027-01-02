@@ -3340,6 +3340,10 @@ added:
   - v18.1.0
   - v16.17.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68576
+    description: On Windows and macOS, pattern segments without wildcards are
+                 now matched case-insensitively after a `**` as well.
   - version: v20.0.0
     pr-url: https://github.com/nodejs/node/pull/46983
     description: The test runner is now stable.
@@ -3385,6 +3389,11 @@ the threshold specified, the process will exit with code `1`.
 <!-- YAML
 added:
   - v22.5.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68576
+    description: On Windows and macOS, pattern segments without wildcards are
+                 now matched case-insensitively as well.
 -->
 
 > Stability: 1 - Experimental
@@ -3416,6 +3425,11 @@ the threshold specified, the process will exit with code `1`.
 <!-- YAML
 added:
   - v22.5.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68576
+    description: On Windows and macOS, pattern segments without wildcards are
+                 now matched case-insensitively as well.
 -->
 
 > Stability: 1 - Experimental

@@ -290,6 +290,11 @@ added:
   - v22.5.0
   - v20.17.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68576
+    description: Case sensitivity no longer depends on the host platform.
+                 `path.win32.matchesGlob()` is always case-insensitive and
+                 `path.posix.matchesGlob()` is always case-sensitive.
   - version:
     - v24.8.0
     - v22.20.0
@@ -303,6 +308,10 @@ changes:
 
 The `path.matchesGlob()` method determines if `path` matches the `pattern`.
 See [Glob patterns][] for the syntax `pattern` accepts.
+
+`path.win32.matchesGlob()` is case-insensitive and `path.posix.matchesGlob()` is
+case-sensitive on every platform. Unlike [`fs.glob()`][], `path.matchesGlob()`
+is therefore case-sensitive on macOS.
 
 For example:
 
@@ -661,6 +670,7 @@ The API is accessible via `require('node:path').win32` or `require('node:path/wi
 [Glob patterns]: fs.md#glob-patterns
 [MSDN-Rel-Path]: https://docs.microsoft.com/en-us/windows/desktop/FileIO/naming-a-file#fully-qualified-vs-relative-paths
 [`TypeError`]: errors.md#class-typeerror
+[`fs.glob()`]: fs.md#fsglobpattern-options-callback
 [`path.parse()`]: #pathparsepath
 [`path.posix`]: #pathposix
 [`path.sep`]: #pathsep

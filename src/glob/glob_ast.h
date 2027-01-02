@@ -17,11 +17,6 @@ using PatternView = std::u16string_view;
 struct CompileFlags {
   bool windows = false;
   bool nocase = false;
-  // With nocase, fold case in magic segments only; literal segments keep
-  // matching exactly (minimatch's nocaseMagicOnly, which fs.glob and
-  // path.matchesGlob enable). Cleared for exclude patterns, see
-  // ReadWalkArguments().
-  bool nocase_magic_only = true;
   bool dot = false;
   bool match_base = false;
 };

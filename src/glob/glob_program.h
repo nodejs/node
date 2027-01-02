@@ -59,7 +59,7 @@ struct SegmentProgram {
   };
   Tier tier = Tier::kRegex;
   bool uflag = false;   // code-point semantics + 'iu' folding
-  bool nocase = false;  // fold case (kLiteral: only if !nocase_magic_only)
+  bool nocase = false;  // fold case
   bool dot = false;
 
   // If kLiteral: the text. If kStarDotExt/kQmarks: the extension.
@@ -81,7 +81,8 @@ struct SegmentProgram {
 struct PartMatcher {
   enum class Kind : uint8_t { kGlobstar, kLiteral, kProgram };
   Kind kind = Kind::kProgram;
-  PatternString literal;  // kLiteral: '===' comparison (Windows roots etc.)
+  PatternString literal;  // kLiteral: the text
+  bool nocase = false;    // kLiteral: fold case
 
   // Source info
   PatternString source;
