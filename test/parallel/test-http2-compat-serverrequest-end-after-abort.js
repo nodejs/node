@@ -138,6 +138,12 @@ server.listen(0, common.mustCall(() => {
 
   server.listen(0, common.mustCall(() => {
     const client = http2.connect(`http://localhost:${server.address().port}`);
+    // Depending on the timing, the client may get an ECONNRESET error before it
+    // has read the GOAWAY frame that the server sends.
+    client.on('error', (err) => {
+      if (err.code !== 'ECONNRESET')
+        throw err;
+    });
     const req = client.request({
       ':method': 'POST',
       'content-length': '1000',

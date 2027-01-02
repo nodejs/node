@@ -52,6 +52,8 @@ server.listen(0, common.mustCall(() => {
       assert.strictEqual(freeSocket.listenerCount('data'), 0);
       assert.strictEqual(freeSocket.listenerCount('readable'), 0);
 
+      const { bytesRead } = freeSocket;
+
       // Step 2: Server injects a poisoned response while socket is idle
       serverSocket.write(
         'HTTP/1.1 200 OK\r\n' +
@@ -61,13 +63,19 @@ server.listen(0, common.mustCall(() => {
         '\r\n'
       );
 
-      // Step 3: Allow the event loop to poll I/O so the guard can fire.
-      // In a real attack, there is always time between the poison arriving
-      // and the next client request. setTimeout(0) runs after the I/O poll
-      // phase, giving the guard a chance to receive the poisoned data.
-      setTimeout(common.mustCall(() => {
+      // Step 3: Wait until the client has received the poisoned data. There is
+      // no event for that, as the guard reads from the handle directly.
+      setImmediate(common.mustCallAtLeast(function check() {
+        if (freeSocket.bytesRead === bytesRead) {
+          setImmediate(check);
+          return;
+        }
         // The guard should have destroyed the poisoned socket
         assert.strictEqual(freeSocket.destroyed, true);
+        freeSocket.on('close', common.mustCall(sendRequest2));
+      }));
+
+      function sendRequest2() {
         assert.strictEqual(agent.freeSockets[name], undefined);
 
         // Step 4: Send request2 — should get a fresh connection
@@ -85,7 +93,7 @@ server.listen(0, common.mustCall(() => {
             server.close();
           }));
         }));
-      }), 50);
+      }
     }));
   }));
 }));

@@ -83,6 +83,12 @@ class ExternString: public ResourceType {
       return NewSimpleFromCopy(isolate, data, length);
     }
 
+    // V8 rejects strings of this length, so do not copy the data first.
+    if (length > static_cast<size_t>(String::kMaxLength)) {
+      isolate->ThrowException(node::ERR_STRING_TOO_LONG(isolate));
+      return MaybeLocal<Value>();
+    }
+
     TypeName* new_data = node::UncheckedMalloc<TypeName>(length);
     if (new_data == nullptr) {
       isolate->ThrowException(node::ERR_MEMORY_ALLOCATION_FAILED(isolate));
