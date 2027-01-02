@@ -321,7 +321,6 @@ MaybeDirectHandle<Object> Module::Evaluate(Isolate* isolate,
   }
 }
 
-Direct
 bool Module::EvaluateModuleSync(Isolate* isolate, Handle<Module> module) {
   MaybeDirectHandle<Object> maybe_result = Module::Evaluate(isolate, module);
   DirectHandle<Object> result;
@@ -345,7 +344,7 @@ bool Module::EvaluateModuleSync(Isolate* isolate, Handle<Module> module) {
   return true;
 }
 
-Handle<JSModuleNamespace> Module::GetModuleNamespace(
+DirectHandle<JSModuleNamespace> Module::GetModuleNamespace(
     Isolate* isolate, Handle<Module> module) {
   DirectHandle<HeapObject> object(module->module_namespace(), isolate);
   ReadOnlyRoots roots(isolate);
