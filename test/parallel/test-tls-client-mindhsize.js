@@ -73,7 +73,8 @@ function test(size, err, next, minDHSizeOverride) {
 // A client connection fails with an error when a client has an
 // 2048 bits minDHSize option and a server has 1024 bits dhparam
 function testDHE1024() {
-  test(1024, true, testDHE2048(false, null));
+  // Fix: wrap callback to ensure sequential execution of tests
+  test(1024, true, () => testDHE2048(false, null));
 }
 
 // Test a client connection when a client has an
@@ -94,10 +95,12 @@ if (!isBoringSSL) {
     // subgroup, while OpenSSL's built-in FFDHE group remains available.
     testDHE2048(true, () => test('auto', false, null, 2048));
   } else if (hasOpenSSL(4, 0)) {
-    // OpenSSL 4.0 implements RFC 7919 FFDHE negotiation for TLS 1.2 and
-    // ignores the server-supplied dhparam in favor of FFDHE-2048. The 3072
-    // success case is therefore replaced by a 2048 success case.
-    testDHE2048(true, () => test(2048, false, null, 2048));
+    // OpenSSL 4.0 defaults to security level 2, which rejects temp DH keys
+    // below 112 bits, so a 1024-bit dhparam cannot be loaded at all. It also
+    // implements RFC 7919 FFDHE negotiation for TLS 1.2 and uses FFDHE-2048
+    // (succeeds with minDHSize 2048). A 2048-bit client minDHSize requirement
+    // of 4096 fails. This gives 1 success + 1 error.
+    test(2048, false, () => test(2048, true, null, 4096), 2048);
   } else if (secLevel > 1) {
     // Minimum size for OpenSSL security level 2 and above is 2048 by default
     testDHE2048(true, testDHE3072);

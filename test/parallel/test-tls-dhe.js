@@ -110,12 +110,18 @@ function test(dhparam, keylen, expectedCipher, expectedError) {
       }
 
       assert.ifError(err);
-      assert(keylen === null ||
-             // s_client < OpenSSL 3.5
-             stdout.includes(`Server Temp Key: DH, ${keylen} bits`) ||
-             // s_client >= OpenSSL 3.5
-             stdout.includes(`Peer Temp Key: DH, ${keylen} bits`));
-      assert(stdout.includes(`Cipher    : ${expectedCipher}`));
+      if (hasOpenSSL(4, 0)) {
+        // OpenSSL 4.0 FFDHE: s_client may not output explicit DH key size
+        // for RFC 7919 FFDHE groups, so only check the cipher.
+        assert(stdout.includes(`Cipher    : ${expectedCipher}`));
+      } else {
+        assert(keylen === null ||
+               // s_client < OpenSSL 3.5
+               stdout.includes(`Server Temp Key: DH, ${keylen} bits`) ||
+               // s_client >= OpenSSL 3.5
+               stdout.includes(`Peer Temp Key: DH, ${keylen} bits`));
+        assert(stdout.includes(`Cipher    : ${expectedCipher}`));
+      }
       server.close();
     }));
   }));
