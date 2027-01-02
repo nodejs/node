@@ -962,15 +962,10 @@ BaseObjectPtr<Http2Stream> Http2Session::FindStream(int32_t id) {
 }
 
 bool Http2Session::CanAddStream() {
-  uint32_t maxConcurrentStreams =
-      nghttp2_session_get_local_settings(
-          session_.get(), NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS);
-  size_t maxSize =
-      std::min(streams_.max_size(), static_cast<size_t>(maxConcurrentStreams));
-  // We can add a new stream so long as we are less than the current
-  // maximum on concurrent streams and there's enough available memory
-  return streams_.size() < maxSize &&
-         has_available_session_memory(sizeof(Http2Stream));
+  // nghttp2 enforces the maximum number of concurrent streams. It can not be
+  // checked here, because streams_ also contains streams that were opened
+  // locally, and closed streams with data that was not read yet.
+  return has_available_session_memory(sizeof(Http2Stream));
 }
 
 void Http2Session::AddStream(Http2Stream* stream) {
@@ -1169,7 +1164,7 @@ int Http2Session::OnBeginHeadersCallback(nghttp2_session* handle,
       if (session->rejected_stream_count_++ >
           session->js_fields_->max_rejected_streams)
         return NGHTTP2_ERR_CALLBACK_FAILURE;
-      // Too many concurrent streams being opened
+      // There is not enough memory available for another stream
       nghttp2_submit_rst_stream(
           session->session(),
           NGHTTP2_FLAG_NONE,
