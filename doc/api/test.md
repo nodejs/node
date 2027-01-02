@@ -1855,6 +1855,10 @@ added:
   - v18.9.0
   - v16.19.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68576
+    description: On Windows and macOS, test file and coverage glob patterns now
+                 match segments without wildcards case-insensitively as well.
   - version: v27.0.0-alpha.0.5.0
     pr-url: https://github.com/nodejs/node/pull/68082
     description: Added the experimental `repeat` option.

@@ -1,6 +1,6 @@
 'use strict';
 
-require('../common');
+const common = require('../common');
 const assert = require('assert');
 const path = require('path');
 
@@ -23,7 +23,7 @@ const globs = {
     ['FOO\\BAR.JS', 'f*/@(bar|baz).js', true],
     ['a\\FOO\\b', '**/foo/b', true],
     ['\\\\HOST\\Share\\FOO', '//host/share/foo', true],
-    ['\u00c9', '\u00e9', true],
+    ['\u00c9', '\u00e9', common.hasIntl],
   ],
   posix: [
     ['foo/bar/baz', 'foo/[bcr]ar/baz', true], // Matches 'bar' or 'car' in 'foo/bar'

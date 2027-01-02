@@ -2342,6 +2342,11 @@ The `atime` and `mtime` arguments follow these rules:
 added:
   - v15.9.0
   - v14.18.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68576
+    description: On Windows and macOS, string `ignore` patterns now match
+                 segments without wildcards case-insensitively as well.
 -->
 
 * `filename` {string|Buffer|URL}
@@ -5526,6 +5531,10 @@ The `atime` and `mtime` arguments follow these rules:
 <!-- YAML
 added: v0.5.10
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68576
+    description: On Windows and macOS, string `ignore` patterns now match
+                 segments without wildcards case-insensitively as well.
   - version:
      - v26.1.0
      - v24.16.0
@@ -9774,9 +9783,14 @@ path.matchesGlob('.env', '.*'); // true
 
 #### Case sensitivity
 
-Matching is case-sensitive, except on Windows and macOS, where the file system
-is not case-sensitive itself. [`path.matchesGlob()`][] is case-insensitive only
-on Windows.
+Pattern matching in the `fs` APIs is case-insensitive on Windows and macOS, in
+keeping with the usual file system behavior, and case-sensitive on Linux and
+other platforms.
+
+Pattern matching in [`path.matchesGlob()`][] is case-insensitive on Windows, and
+case-sensitive otherwise. `path.win32.matchesGlob()` is always case-insensitive
+and `path.posix.matchesGlob()` is always case-sensitive, regardless of the host
+platform.
 
 ### File descriptors
 
