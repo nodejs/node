@@ -839,7 +839,9 @@ class Http2Session : public AsyncWrap,
   bool IsFlushingBeforeClose() const;
 
   BaseObjectPtr<Http2Settings> PopSettings();
-  bool AddSettings(v8::Local<v8::Function> callback);
+  // Returns false if the settings were not sent. In that case, `error` is set
+  // if the reason is that nghttp2 did not accept them.
+  bool AddSettings(v8::Local<v8::Function> callback, int* error);
 
   void IncrementCurrentSessionMemory(uint64_t amount) {
     current_session_memory_ += amount;
@@ -1196,7 +1198,8 @@ class Http2Settings : public AsyncWrap {
   SET_MEMORY_INFO_NAME(Http2Settings)
   SET_SELF_SIZE(Http2Settings)
 
-  void Send();
+  // Returns 0, or an nghttp2 error code if the settings are not valid.
+  int Send();
   void Done(bool ack);
 
   v8::Local<v8::Function> callback() const;

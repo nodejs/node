@@ -396,17 +396,15 @@ void Http2Settings::RefreshDefaults(Http2State* http2_state) {
   buffer[IDX_SETTINGS_COUNT + 1] = 0;  // no additional settings
 }
 
-
-void Http2Settings::Send() {
+int Http2Settings::Send() {
   Http2Scope h2scope(session_.get());
 
+  int ret = nghttp2_submit_settings(
+      session_->session(), NGHTTP2_FLAG_NONE, &entries_[0], count_);
+  CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
   // We have to update the local custom settings
-  session_->UpdateLocalCustomSettings(count_, &entries_[0]);
-  CHECK_EQ(nghttp2_submit_settings(
-      session_->session(),
-      NGHTTP2_FLAG_NONE,
-      &entries_[0],
-      count_), 0);
+  if (ret == 0) session_->UpdateLocalCustomSettings(count_, &entries_[0]);
+  return ret;
 }
 
 void Http2Session::UpdateLocalCustomSettings(size_t count,
@@ -3676,7 +3674,10 @@ void Http2Session::Settings(const FunctionCallbackInfo<Value>& args) {
   Http2Session* session;
   ASSIGN_OR_RETURN_UNWRAP(&session, args.This());
   CHECK(args[0]->IsFunction());
-  args.GetReturnValue().Set(session->AddSettings(args[0].As<Function>()));
+  int error = 0;
+  bool added = session->AddSettings(args[0].As<Function>(), &error);
+  if (error != 0) return args.GetReturnValue().Set(error);
+  args.GetReturnValue().Set(added);
 }
 
 BaseObjectPtr<Http2Ping> Http2Session::PopPing() {
@@ -3728,7 +3729,7 @@ BaseObjectPtr<Http2Settings> Http2Session::PopSettings() {
   return settings;
 }
 
-bool Http2Session::AddSettings(Local<Function> callback) {
+bool Http2Session::AddSettings(Local<Function> callback, int* error) {
   Local<Object> obj;
   if (!env()->http2settings_constructor_template()
           ->NewInstance(env()->context())
@@ -3746,8 +3747,13 @@ bool Http2Session::AddSettings(Local<Function> callback) {
     return false;
   }
 
+  *error = settings->Send();
+  if (*error != 0) {
+    settings->Done(false);
+    return false;
+  }
+
   IncrementCurrentSessionMemory(sizeof(*settings));
-  settings->Send();
   outstanding_settings_.emplace(std::move(settings));
   return true;
 }
