@@ -2417,8 +2417,13 @@ var require_diagnostics = __commonJS({
       trailers: diagnosticsChannel.channel("undici:request:trailers"),
       error: diagnosticsChannel.channel("undici:request:error"),
       // WebSocket
+      created: diagnosticsChannel.channel("undici:websocket:created"),
+      handshakeRequest: diagnosticsChannel.channel("undici:websocket:handshakeRequest"),
       open: diagnosticsChannel.channel("undici:websocket:open"),
       close: diagnosticsChannel.channel("undici:websocket:close"),
+      frameSent: diagnosticsChannel.channel("undici:websocket:frameSent"),
+      frameReceived: diagnosticsChannel.channel("undici:websocket:frameReceived"),
+      frameError: diagnosticsChannel.channel("undici:websocket:frameError"),
       socketError: diagnosticsChannel.channel("undici:websocket:socket_error"),
       ping: diagnosticsChannel.channel("undici:websocket:ping"),
       pong: diagnosticsChannel.channel("undici:websocket:pong"),
@@ -11217,14 +11222,7 @@ var require_agent = __commonJS({
             if (!dispatcher.destroyed) {
               dispatcher.close();
             }
-            let hasOrigin = false;
-            for (const k of this[kClients].keys()) {
-              if (k === origin || k === `${origin}#http1-only`) {
-                hasOrigin = true;
-                break;
-              }
-            }
-            if (!hasOrigin) {
+            if (this[kClients].size === 0 || !this[kClients].has(origin) && !this[kClients].has(`${origin}#http1-only`)) {
               this[kOrigins].delete(origin);
             }
           }, "closeClientIfUnused");
@@ -11463,6 +11461,10 @@ var require_socks5_utils = __commonJS({
       return address;
     }
     __name(stripIPv6Brackets, "stripIPv6Brackets");
+    function isSocks5Protocol(protocol) {
+      return protocol === "socks5:" || protocol === "socks5h:" || protocol === "socks:";
+    }
+    __name(isSocks5Protocol, "isSocks5Protocol");
     function parseAddress(address) {
       const normalizedAddress = stripIPv6Brackets(address);
       if (net.isIPv4(normalizedAddress)) {
@@ -11615,6 +11617,7 @@ var require_socks5_utils = __commonJS({
     __name(createReplyError, "createReplyError");
     module2.exports = {
       stripIPv6Brackets,
+      isSocks5Protocol,
       parseAddress,
       parseIPv6,
       buildAddressBuffer,
@@ -11969,7 +11972,7 @@ var require_socks5_proxy_agent = __commonJS({
     var DispatcherBase = require_dispatcher_base();
     var { ConnectTimeoutError, InvalidArgumentError } = require_errors();
     var { Socks5Client, STATES } = require_socks5_client();
-    var { stripIPv6Brackets } = require_socks5_utils();
+    var { stripIPv6Brackets, isSocks5Protocol } = require_socks5_utils();
     var { kBusy, kHasConnectedClient, kDispatch, kClose, kDestroy } = require_symbols();
     var Pool = require_pool();
     var buildConnector = require_connect();
@@ -12010,8 +12013,8 @@ var require_socks5_proxy_agent = __commonJS({
           throw new InvalidArgumentError("Proxy URL is mandatory");
         }
         const url = typeof proxyUrl === "string" ? new URL2(proxyUrl) : proxyUrl;
-        if (url.protocol !== "socks5:" && url.protocol !== "socks:") {
-          throw new InvalidArgumentError("Proxy URL must use socks5:// or socks:// protocol");
+        if (!isSocks5Protocol(url.protocol)) {
+          throw new InvalidArgumentError("Proxy URL must use socks5://, socks5h:// or socks:// protocol");
         }
         this[kProxyUrl] = url;
         this[kProxyHeaders] = options.headers || {};
@@ -12250,6 +12253,7 @@ var require_proxy_agent = __commonJS({
     var { channels } = require_diagnostics();
     var Socks5ProxyAgent = require_socks5_proxy_agent();
     var { hasSafeIterator } = require_util();
+    var { isSocks5Protocol } = require_socks5_utils();
     var kAgent = /* @__PURE__ */ Symbol("proxy agent");
     var kClient = /* @__PURE__ */ Symbol("proxy client");
     var kProxyHeaders = /* @__PURE__ */ Symbol("proxy headers");
@@ -12371,7 +12375,7 @@ var require_proxy_agent = __commonJS({
         const agentFactory = opts.factory || defaultAgentFactory;
         const factory = /* @__PURE__ */ __name((origin2, options) => {
           const { protocol: protocol2 } = new URL(origin2);
-          if (this[kProxy].protocol === "socks5:" || this[kProxy].protocol === "socks:") {
+          if (isSocks5Protocol(this[kProxy].protocol)) {
             return new Socks5ProxyAgent(this[kProxy].uri, {
               headers: this[kProxyHeaders],
               connect,
@@ -12402,7 +12406,7 @@ var require_proxy_agent = __commonJS({
           }
           return agentFactory(origin2, options);
         }, "factory");
-        if (protocol === "socks5:" || protocol === "socks:") {
+        if (isSocks5Protocol(protocol)) {
           this[kClient] = null;
         } else {
           this[kClient] = clientFactory(url, { connect });
@@ -16231,12 +16235,76 @@ var require_util3 = __commonJS({
   }
 });
 
+// lib/web/websocket/buffer-util.js
+var require_buffer_util = __commonJS({
+  "lib/web/websocket/buffer-util.js"(exports2, module2) {
+    "use strict";
+    var { websocketMask, websocketUnmask } = require("node:http");
+    function _mask(source, mask, output, offset, length) {
+      if (source !== output || offset !== 0) {
+        output.set(
+          source.length === length ? source : source.subarray(0, length),
+          offset
+        );
+      }
+      const fixedLength = length - (length & 3);
+      const { 0: mask0, 1: mask1, 2: mask2, 3: mask3 } = mask;
+      for (let i = 0; i < fixedLength; i += 4) {
+        output[i + offset] ^= mask0;
+        output[i + offset + 1] ^= mask1;
+        output[i + offset + 2] ^= mask2;
+        output[i + offset + 3] ^= mask3;
+      }
+      for (let i = fixedLength; i < length; ++i) {
+        output[i + offset] ^= mask[i & 3];
+      }
+    }
+    __name(_mask, "_mask");
+    function _unmask(buffer, mask) {
+      const length = buffer.length;
+      const fixedLength = length - (length & 3);
+      const { 0: mask0, 1: mask1, 2: mask2, 3: mask3 } = mask;
+      for (let i = 0; i < fixedLength; i += 4) {
+        buffer[i] ^= mask0;
+        buffer[i + 1] ^= mask1;
+        buffer[i + 2] ^= mask2;
+        buffer[i + 3] ^= mask3;
+      }
+      for (let i = fixedLength; i < length; ++i) {
+        buffer[i] ^= mask[i & 3];
+      }
+    }
+    __name(_unmask, "_unmask");
+    function maskImpl(source, mask, output, offset, length) {
+      if (length < 64) {
+        _mask(source, mask, output, offset, length);
+      } else {
+        websocketMask(source, mask, output, offset, length);
+      }
+    }
+    __name(maskImpl, "maskImpl");
+    function unmaskImpl(buffer, mask) {
+      if (buffer.length < 64) {
+        _unmask(buffer, mask);
+      } else {
+        websocketUnmask(buffer, mask);
+      }
+    }
+    __name(unmaskImpl, "unmaskImpl");
+    module2.exports = {
+      mask: typeof websocketMask === "function" ? maskImpl : _mask,
+      unmask: typeof websocketUnmask === "function" ? unmaskImpl : _unmask
+    };
+  }
+});
+
 // lib/web/websocket/frame.js
 var require_frame = __commonJS({
   "lib/web/websocket/frame.js"(exports2, module2) {
     "use strict";
     var { runtimeFeatures } = require_runtime_features();
     var { maxUnsigned16Bit, opcodes } = require_constants4();
+    var bufferutil = require_buffer_util();
     var BUFFER_SIZE = 8 * 1024;
     var buffer = null;
     var bufIdx = BUFFER_SIZE;
@@ -16246,7 +16314,7 @@ var require_frame = __commonJS({
         bufIdx = 0;
         randomFillSync(buffer ??= Buffer.allocUnsafeSlow(BUFFER_SIZE), 0, BUFFER_SIZE);
       }
-      return [buffer[bufIdx++], buffer[bufIdx++], buffer[bufIdx++], buffer[bufIdx++]];
+      return buffer.subarray(bufIdx, bufIdx += 4);
     }
     __name(generateMask, "generateMask");
     var WebsocketFrameSend = class {
@@ -16288,8 +16356,8 @@ var require_frame = __commonJS({
           buffer2.writeUIntBE(bodyLength, 4, 6);
         }
         buffer2[1] |= 128;
-        for (let i = 0; i < bodyLength; ++i) {
-          buffer2[offset + i] = frameData[i] ^ maskKey[i & 3];
+        if (typeof frameData !== "undefined") {
+          bufferutil.mask(frameData, maskKey, buffer2, offset, bodyLength);
         }
         return buffer2;
       }
@@ -16299,9 +16367,7 @@ var require_frame = __commonJS({
       static createFastTextFrame(buffer2) {
         const maskKey = generateMask();
         const bodyLength = buffer2.length;
-        for (let i = 0; i < bodyLength; ++i) {
-          buffer2[i] ^= maskKey[i & 3];
-        }
+        bufferutil.unmask(buffer2, maskKey);
         let payloadLength = bodyLength;
         let offset = 6;
         if (bodyLength > maxUnsigned16Bit) {
@@ -16348,6 +16414,7 @@ var require_connection = __commonJS({
     var { WebsocketFrameSend } = require_frame();
     var assert = require("node:assert");
     var { runtimeFeatures } = require_runtime_features();
+    var { channels } = require_diagnostics();
     var crypto = runtimeFeatures.has("crypto") ? require("node:crypto") : null;
     var warningEmitted = false;
     function establishWebSocketConnection(url, protocols, client, handler, options) {
@@ -16376,6 +16443,14 @@ var require_connection = __commonJS({
       }
       const permessageDeflate = "permessage-deflate; client_max_window_bits";
       request.headersList.append("sec-websocket-extensions", permessageDeflate, true);
+      if (handler.websocket && channels.handshakeRequest.hasSubscribers) {
+        channels.handshakeRequest.publish({
+          websocket: handler.websocket,
+          request: {
+            headers: request.headersList.entries
+          }
+        });
+      }
       const controller = fetching({
         request,
         useParallelQueue: true,
@@ -16470,6 +16545,13 @@ var require_connection = __commonJS({
           frame.frameData.write(reason, 2, "utf-8");
         } else {
           frame.frameData = emptyBuffer;
+        }
+        if (object.websocket && channels.frameSent.hasSubscribers) {
+          channels.frameSent.publish({
+            websocket: object.websocket,
+            opcode: opcodes.CLOSE,
+            payloadData: Buffer.from(frame.frameData)
+          });
         }
         object.socket.write(frame.createFrame(opcodes.CLOSE));
         object.closeState.add(sentCloseFrameState.SENT);
@@ -16612,6 +16694,7 @@ var require_receiver = __commonJS({
     var { PerMessageDeflate } = require_permessage_deflate();
     var { MessageSizeExceededError } = require_errors();
     var { defaultWebSocketMaxFragments, defaultWebSocketMaxPayloadSize } = require_constants();
+    var { channels } = require_diagnostics();
     var ByteParser = class extends Writable {
       static {
         __name(this, "ByteParser");
@@ -16661,10 +16744,28 @@ var require_receiver = __commonJS({
       }
       #validatePayloadLength() {
         if (this.#maxPayloadSize > 0 && !isControlFrame(this.#info.opcode) && this.#info.payloadLength + this.#fragmentsBytes > this.#maxPayloadSize) {
-          failWebsocketConnection(this.#handler, 1009, "Payload size exceeds maximum allowed size");
+          this.#failConnection(1009, "Payload size exceeds maximum allowed size");
           return false;
         }
         return true;
+      }
+      #failConnection(code, reason, error) {
+        if (this.#handler.websocket && channels.frameError.hasSubscribers) {
+          channels.frameError.publish({
+            websocket: this.#handler.websocket,
+            error: error ?? new Error(reason)
+          });
+        }
+        failWebsocketConnection(this.#handler, code, reason);
+      }
+      #publishFrameReceived(opcode, payload) {
+        if (this.#handler.websocket && channels.frameReceived.hasSubscribers) {
+          channels.frameReceived.publish({
+            websocket: this.#handler.websocket,
+            opcode,
+            payloadData: Buffer.from(payload)
+          });
+        }
       }
       /**
        * Runs whenever a new chunk is received.
@@ -16687,39 +16788,39 @@ var require_receiver = __commonJS({
             const rsv2 = buffer[0] & 32;
             const rsv3 = buffer[0] & 16;
             if (!isValidOpcode(opcode)) {
-              failWebsocketConnection(this.#handler, 1002, "Invalid opcode received");
+              this.#failConnection(1002, "Invalid opcode received");
               return callback();
             }
             if (masked) {
-              failWebsocketConnection(this.#handler, 1002, "Frame cannot be masked");
+              this.#failConnection(1002, "Frame cannot be masked");
               return callback();
             }
             if (rsv1 !== 0 && !this.#extensions.has("permessage-deflate")) {
-              failWebsocketConnection(this.#handler, 1002, "Expected RSV1 to be clear.");
+              this.#failConnection(1002, "Expected RSV1 to be clear.");
               return;
             }
             if (rsv2 !== 0 || rsv3 !== 0) {
-              failWebsocketConnection(this.#handler, 1002, "RSV1, RSV2, RSV3 must be clear");
+              this.#failConnection(1002, "RSV1, RSV2, RSV3 must be clear");
               return;
             }
             if (fragmented && !isTextBinaryFrame(opcode)) {
-              failWebsocketConnection(this.#handler, 1002, "Invalid frame type was fragmented.");
+              this.#failConnection(1002, "Invalid frame type was fragmented.");
               return;
             }
             if (isTextBinaryFrame(opcode) && this.#fragments.length > 0) {
-              failWebsocketConnection(this.#handler, 1002, "Expected continuation frame");
+              this.#failConnection(1002, "Expected continuation frame");
               return;
             }
             if (this.#info.fragmented && fragmented) {
-              failWebsocketConnection(this.#handler, 1002, "Fragmented frame exceeded 125 bytes.");
+              this.#failConnection(1002, "Fragmented frame exceeded 125 bytes.");
               return;
             }
             if ((payloadLength > 125 || fragmented) && isControlFrame(opcode)) {
-              failWebsocketConnection(this.#handler, 1002, "Control frame either too large or fragmented");
+              this.#failConnection(1002, "Control frame either too large or fragmented");
               return;
             }
             if (isContinuationFrame(opcode) && this.#fragments.length === 0 && !this.#info.compressed) {
-              failWebsocketConnection(this.#handler, 1002, "Unexpected continuation frame");
+              this.#failConnection(1002, "Unexpected continuation frame");
               return;
             }
             if (payloadLength <= 125) {
@@ -16759,7 +16860,7 @@ var require_receiver = __commonJS({
             const upper = buffer.readUInt32BE(0);
             const lower = buffer.readUInt32BE(4);
             if (upper !== 0 || lower > 2 ** 31 - 1) {
-              failWebsocketConnection(this.#handler, 1009, "Received payload length > 2^31 bytes.");
+              this.#failConnection(1009, "Received payload length > 2^31 bytes.");
               return;
             }
             this.#info.payloadLength = lower;
@@ -16773,6 +16874,7 @@ var require_receiver = __commonJS({
             }
             const body = this.consume(this.#info.payloadLength);
             if (isControlFrame(this.#info.opcode)) {
+              this.#publishFrameReceived(this.#info.opcode, body);
               this.#loop = this.parseControlFrame(body);
               this.#state = parserStates.INFO;
               if (this.#loop && this.#handler.socket.writableNeedDrain) {
@@ -16789,27 +16891,31 @@ var require_receiver = __commonJS({
                 if (!this.writeFragments(body)) {
                   return;
                 }
+                this.#publishFrameReceived(this.#info.opcode, body);
                 if (!this.#info.fragmented && this.#info.fin) {
                   websocketMessageReceived(this.#handler, this.#info.binaryType, this.consumeFragments());
                 }
                 this.#state = parserStates.INFO;
               } else {
+                const opcode = this.#info.opcode;
                 this.#extensions.get("permessage-deflate").decompress(
                   body,
                   this.#info.fin,
                   (error, data) => {
                     if (error) {
                       const code = error instanceof MessageSizeExceededError ? 1009 : 1007;
-                      failWebsocketConnection(this.#handler, code, error.message);
+                      this.#failConnection(code, error.message, error);
                       return;
                     }
                     if (!this.writeFragments(data)) {
                       return;
                     }
                     if (this.#maxPayloadSize > 0 && this.#fragmentsBytes > this.#maxPayloadSize) {
-                      failWebsocketConnection(this.#handler, 1009, new MessageSizeExceededError().message);
+                      const sizeErr = new MessageSizeExceededError();
+                      this.#failConnection(1009, sizeErr.message, sizeErr);
                       return;
                     }
+                    this.#publishFrameReceived(opcode, data);
                     if (!this.#info.fin) {
                       this.#state = parserStates.INFO;
                       this.#loop = true;
@@ -16871,7 +16977,7 @@ var require_receiver = __commonJS({
       }
       writeFragments(fragment) {
         if (this.#maxFragments > 0 && this.#fragments.length === this.#maxFragments) {
-          failWebsocketConnection(this.#handler, 1008, "Too many message fragments");
+          this.#failConnection(1008, "Too many message fragments");
           return false;
         }
         this.#fragmentsBytes += fragment.length;
@@ -16924,13 +17030,13 @@ var require_receiver = __commonJS({
         const { opcode, payloadLength } = this.#info;
         if (opcode === opcodes.CLOSE) {
           if (payloadLength === 1) {
-            failWebsocketConnection(this.#handler, 1002, "Received close frame with a 1-byte body.");
+            this.#failConnection(1002, "Received close frame with a 1-byte body.");
             return false;
           }
           this.#info.closeInfo = this.parseCloseBody(body);
           if (this.#info.closeInfo.error) {
             const { code, reason } = this.#info.closeInfo;
-            failWebsocketConnection(this.#handler, code, reason);
+            this.#failConnection(code, reason);
             return false;
           }
           if (!this.#handler.closeState.has(sentCloseFrameState.SENT) && !this.#handler.closeState.has(sentCloseFrameState.RECEIVED)) {
@@ -16940,6 +17046,13 @@ var require_receiver = __commonJS({
               body2.writeUInt16BE(this.#info.closeInfo.code, 0);
             }
             const closeFrame = new WebsocketFrameSend(body2);
+            if (this.#handler.websocket && channels.frameSent.hasSubscribers) {
+              channels.frameSent.publish({
+                websocket: this.#handler.websocket,
+                opcode: opcodes.CLOSE,
+                payloadData: Buffer.from(body2)
+              });
+            }
             this.#handler.socket.write(closeFrame.createFrame(opcodes.CLOSE));
             this.#handler.closeState.add(sentCloseFrameState.SENT);
           }
@@ -16949,6 +17062,13 @@ var require_receiver = __commonJS({
         } else if (opcode === opcodes.PING) {
           if (!this.#handler.closeState.has(sentCloseFrameState.RECEIVED)) {
             const frame = new WebsocketFrameSend(body);
+            if (this.#handler.websocket && channels.frameSent.hasSubscribers) {
+              channels.frameSent.publish({
+                websocket: this.#handler.websocket,
+                opcode: opcodes.PONG,
+                payloadData: Buffer.from(body)
+              });
+            }
             this.#handler.socket.write(frame.createFrame(opcodes.PONG));
             this.#handler.onPing(body);
           }
@@ -16974,6 +17094,8 @@ var require_sender = __commonJS({
     var { WebsocketFrameSend } = require_frame();
     var { opcodes, sendHints } = require_constants4();
     var FixedQueue = require_fixed_queue();
+    var bufferutil = require_buffer_util();
+    var { channels } = require_diagnostics();
     var SendQueue = class {
       static {
         __name(this, "SendQueue");
@@ -16988,19 +17110,36 @@ var require_sender = __commonJS({
       #running = false;
       /** @type {import('node:net').Socket} */
       #socket;
-      constructor(socket) {
+      /** @type {import('./websocket').WebSocket|undefined} */
+      #websocket;
+      constructor(socket, websocket) {
         this.#socket = socket;
+        this.#websocket = websocket;
       }
       add(item, cb, hint) {
         if (hint !== sendHints.blob) {
           if (!this.#running) {
             if (hint === sendHints.text) {
+              if (this.#websocket && channels.frameSent.hasSubscribers) {
+                channels.frameSent.publish({
+                  websocket: this.#websocket,
+                  opcode: opcodes.TEXT,
+                  payloadData: Buffer.from(item)
+                });
+              }
               const { 0: head, 1: body } = WebsocketFrameSend.createFastTextFrame(item);
               this.#socket.cork();
               this.#socket.write(head);
               this.#socket.write(body, cb);
               this.#socket.uncork();
             } else {
+              if (this.#websocket && channels.frameSent.hasSubscribers) {
+                channels.frameSent.publish({
+                  websocket: this.#websocket,
+                  opcode: opcodes.BINARY,
+                  payloadData: Buffer.from(toBuffer(item, hint))
+                });
+              }
               this.#socket.write(createFrame(item, hint), cb);
             }
           } else {
@@ -17034,6 +17173,9 @@ var require_sender = __commonJS({
           if (node.promise !== null) {
             await node.promise;
           }
+          if (this.#websocket && channels.frameSent.hasSubscribers) {
+            publishQueuedFrame(this.#websocket, node.frame);
+          }
           this.#socket.write(node.frame, node.callback);
           node.callback = node.frame = null;
         }
@@ -17055,6 +17197,28 @@ var require_sender = __commonJS({
       }
     }
     __name(toBuffer, "toBuffer");
+    function publishQueuedFrame(websocket, frame) {
+      const opcode = frame[0] & 15;
+      const len = frame[1] & 127;
+      let maskOffset = 2;
+      let bodyLength = len;
+      if (len === 126) {
+        bodyLength = frame.readUInt16BE(2);
+        maskOffset = 4;
+      } else if (len === 127) {
+        bodyLength = frame.readUIntBE(4, 6);
+        maskOffset = 10;
+      }
+      const dataOffset = maskOffset + 4;
+      const payloadData = Buffer.from(frame.subarray(dataOffset, dataOffset + bodyLength));
+      bufferutil.unmask(payloadData, frame.subarray(maskOffset, dataOffset));
+      channels.frameSent.publish({
+        websocket,
+        opcode,
+        payloadData
+      });
+    }
+    __name(publishQueuedFrame, "publishQueuedFrame");
     module2.exports = { SendQueue };
   }
 });
@@ -17067,7 +17231,7 @@ var require_websocket = __commonJS({
     var { webidl } = require_webidl();
     var { URLSerializer } = require_data_url();
     var { environmentSettingsObject } = require_util2();
-    var { staticPropertyDescriptors, states, sentCloseFrameState, sendHints, opcodes } = require_constants4();
+    var { staticPropertyDescriptors, states, sentCloseFrameState, sendHints, opcodes, emptyBuffer } = require_constants4();
     var {
       isConnecting,
       isEstablished,
@@ -17120,7 +17284,15 @@ var require_websocket = __commonJS({
       #handler = {
         onConnectionEstablished: /* @__PURE__ */ __name((response, extensions) => this.#onConnectionEstablished(response, extensions), "onConnectionEstablished"),
         onMessage: /* @__PURE__ */ __name((opcode, data) => this.#onMessage(opcode, data), "onMessage"),
-        onParserError: /* @__PURE__ */ __name((err) => failWebsocketConnection(this.#handler, null, err.message), "onParserError"),
+        onParserError: /* @__PURE__ */ __name((err) => {
+          if (channels.frameError.hasSubscribers) {
+            channels.frameError.publish({
+              websocket: this,
+              error: err
+            });
+          }
+          failWebsocketConnection(this.#handler, null, err.message);
+        }, "onParserError"),
         onParserDrain: /* @__PURE__ */ __name(() => this.#onParserDrain(), "onParserDrain"),
         onSocketData: /* @__PURE__ */ __name((chunk) => {
           if (!this.#parser.write(chunk)) {
@@ -17185,6 +17357,13 @@ var require_websocket = __commonJS({
           throw new DOMException("Invalid Sec-WebSocket-Protocol value", "SyntaxError");
         }
         this.#url = new URL(urlRecord.href);
+        this.#handler.websocket = this;
+        if (channels.created.hasSubscribers) {
+          channels.created.publish({
+            websocket: this,
+            url: URLSerializer(this.#url)
+          });
+        }
         const client = environmentSettingsObject.settingsObject;
         this.#handler.controller = establishWebSocketConnection(
           urlRecord,
@@ -17381,7 +17560,7 @@ var require_websocket = __commonJS({
         parser.on("drain", () => this.#handler.onParserDrain());
         parser.on("error", (err) => this.#handler.onParserError(err));
         this.#parser = parser;
-        this.#sendQueue = new SendQueue(response.socket);
+        this.#sendQueue = new SendQueue(response.socket, this);
         this.#handler.readyState = states.OPEN;
         const extensions = response.headersList.get("sec-websocket-extensions");
         if (extensions !== null) {
@@ -17415,7 +17594,13 @@ var require_websocket = __commonJS({
         if (type === opcodes.TEXT) {
           try {
             dataForEvent = utf8Decode(data);
-          } catch {
+          } catch (err) {
+            if (channels.frameError.hasSubscribers) {
+              channels.frameError.publish({
+                websocket: this,
+                error: err
+              });
+            }
             failWebsocketConnection(this.#handler, 1007, "Received invalid UTF-8 in text frame.");
             return;
           }
@@ -17479,6 +17664,13 @@ var require_websocket = __commonJS({
           const readyState = ws.#handler.readyState;
           if (isEstablished(readyState) && !isClosing(readyState) && !isClosed(readyState)) {
             const frame = new WebsocketFrameSend(buffer);
+            if (channels.frameSent.hasSubscribers) {
+              channels.frameSent.publish({
+                websocket: ws,
+                opcode: opcodes.PING,
+                payloadData: buffer ? Buffer.from(buffer) : emptyBuffer
+              });
+            }
             ws.#handler.socket.write(frame.createFrame(opcodes.PING));
           }
         }, "ping");
@@ -18642,6 +18834,20 @@ var require_readable = __commonJS({
       return util.isDisturbed(bodyReadable) || isLocked(bodyReadable);
     }
     __name(isUnusable, "isUnusable");
+    function onConsumeError(err) {
+      consumeFinish(this[kConsume], err);
+    }
+    __name(onConsumeError, "onConsumeError");
+    function onConsumeClose() {
+      if (this[kConsume].body !== null) {
+        consumeFinish(this[kConsume], new RequestAbortedError());
+      }
+    }
+    __name(onConsumeClose, "onConsumeClose");
+    function onConsumeEnd() {
+      consumeEnd(this[kConsume], this._readableState.encoding);
+    }
+    __name(onConsumeEnd, "onConsumeEnd");
     function consume(stream, type) {
       return new Promise((resolve, reject) => {
         if (isUnusable(stream)) {
@@ -18665,13 +18871,7 @@ var require_readable = __commonJS({
           };
           queueMicrotask(() => {
             stream[kConsume].started = true;
-            stream.on("error", function(err) {
-              consumeFinish(this[kConsume], err);
-            }).on("close", function() {
-              if (this[kConsume].body !== null) {
-                consumeFinish(this[kConsume], new RequestAbortedError());
-              }
-            });
+            stream.on("error", onConsumeError).on("close", onConsumeClose);
             consumeStart(stream[kConsume]);
           });
         }
@@ -18702,9 +18902,7 @@ var require_readable = __commonJS({
         consumeEnd(consume2, state.encoding);
         return;
       }
-      consume2.stream.on("end", function() {
-        consumeEnd(this[kConsume], this._readableState.encoding);
-      });
+      consume2.stream.on("end", onConsumeEnd);
       consume2.stream.resume();
       while (consume2.stream.read() != null) {
       }
@@ -19016,10 +19214,11 @@ var require_api_request = __commonJS({
         }
       }
       onResponseData(controller, chunk) {
-        if (!this.res) {
+        const res = this.res;
+        if (!res) {
           return;
         }
-        if (this.runInAsyncScope(() => this.res.push(chunk)) === false) {
+        if (this.runInAsyncScope(res.push, res, chunk) === false) {
           controller.pause();
         }
       }

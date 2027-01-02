@@ -621,6 +621,19 @@ This feature is only available with the `--experimental-network-inspection` flag
 Broadcasts the `Network.webSocketCreated` event to connected frontends. This event indicates that
 a WebSocket connection has been initiated.
 
+### `inspector.Network.webSocketWillSendHandshakeRequest([params])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `params` {Object}
+
+This feature is only available with the `--experimental-network-inspection` flag enabled.
+
+Broadcasts the `Network.webSocketWillSendHandshakeRequest` event to connected frontends. This event
+indicates that a WebSocket handshake request is about to be sent.
+
 ### `inspector.Network.webSocketHandshakeResponseReceived([params])`
 
 <!-- YAML
@@ -634,6 +647,45 @@ This feature is only available with the `--experimental-network-inspection` flag
 
 Broadcasts the `Network.webSocketHandshakeResponseReceived` event to connected frontends.
 This event indicates that the WebSocket handshake response has been received.
+
+### `inspector.Network.webSocketFrameReceived([params])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `params` {Object}
+
+This feature is only available with the `--experimental-network-inspection` flag enabled.
+
+Broadcasts the `Network.webSocketFrameReceived` event to connected frontends. This event indicates
+that a WebSocket frame has been received.
+
+### `inspector.Network.webSocketFrameSent([params])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `params` {Object}
+
+This feature is only available with the `--experimental-network-inspection` flag enabled.
+
+Broadcasts the `Network.webSocketFrameSent` event to connected frontends. This event indicates that
+a WebSocket frame has been sent.
+
+### `inspector.Network.webSocketFrameError([params])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `params` {Object}
+
+This feature is only available with the `--experimental-network-inspection` flag enabled.
+
+Broadcasts the `Network.webSocketFrameError` event to connected frontends. This event indicates that
+a WebSocket frame error has occurred.
 
 ### `inspector.Network.webSocketClosed([params])`
 
