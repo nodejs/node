@@ -105,6 +105,19 @@ const privateDsa = fixtures.readKey('dsa_private_encrypted_1025.pem',
 }
 
 {
+  // When loading a public key, a malformed public key or certificate in a PEM input should be reported as an error
+  // instead of silently falling back to a private key in the same input.
+  const der = Buffer.from([0x30, 0x03, 0x02, 0x01, 0x00]).toString('base64');
+  for (const label of ['PUBLIC KEY', 'RSA PUBLIC KEY', 'CERTIFICATE']) {
+    const malformed = `-----BEGIN ${label}-----\n${der}\n` +
+                      `-----END ${label}-----\n`;
+    for (const pem of [malformed + privatePem, privatePem + malformed]) {
+      assert.throws(() => createPublicKey(pem), { name: 'Error' });
+    }
+  }
+}
+
+{
   // Passing an existing public key object to createPublicKey should throw.
   const publicKey = createPublicKey(publicPem);
   assert.throws(() => createPublicKey(publicKey), {
