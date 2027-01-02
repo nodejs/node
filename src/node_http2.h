@@ -914,6 +914,7 @@ class Http2Session : public AsyncWrap,
     uint32_t frame_count;
     uint32_t frame_sent;
     int32_t stream_count;
+    uint32_t closed_stream_count;
     size_t max_concurrent_streams;
     double stream_average_duration;
     SessionType session_type;

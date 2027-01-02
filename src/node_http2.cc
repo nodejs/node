@@ -735,13 +735,16 @@ MaybeLocal<Object> Http2StreamPerformanceEntryTraits::GetDetails(
   SET(id_string, id)
 #undef SET
 
+// The times are 0 if the event did not happen.
 #define SET(name, val)                                                         \
   if (!obj->DefineOwnProperty(                                                 \
               env->context(),                                                  \
               env->name(),                                                     \
               Number::New(                                                     \
                   env->isolate(),                                              \
-                  (entry.details.val - entry.details.start_time) / 1e6))       \
+                  entry.details.val == 0                                       \
+                      ? 0                                                      \
+                      : (entry.details.val - entry.details.start_time) / 1e6)) \
            .IsJust()) {                                                        \
     return MaybeLocal<Object>();                                               \
   }
@@ -774,7 +777,7 @@ MaybeLocal<Object> Http2SessionPerformanceEntryTraits::GetDetails(
   SET(frames_received_string, frame_count)
   SET(frames_sent_string, frame_sent)
   SET(max_concurrent_streams_string, max_concurrent_streams)
-  SET(ping_rtt_string, ping_rtt)
+  SET(ping_rtt_string, ping_rtt / 1e6)
   SET(stream_average_duration_string, stream_average_duration)
   SET(stream_count_string, stream_count)
 
@@ -1511,6 +1514,8 @@ int Http2Session::OnDataChunkReceived(nghttp2_session* handle,
   if (!stream || stream->is_destroyed())
     return 0;
 
+  if (stream->statistics_.first_byte == 0)
+    stream->statistics_.first_byte = uv_hrtime();
   stream->statistics_.received_bytes += len;
 
   // Repeatedly ask the stream's owner for memory, and copy the read data
@@ -2709,9 +2714,11 @@ void Http2Stream::CompleteDestroyCleanup() {
   }
 
   statistics_.end_time = uv_hrtime();
-  session_->statistics_.stream_average_duration =
-      ((statistics_.end_time - statistics_.start_time) /
-          session_->statistics_.stream_count) / 1e6;
+  Http2Session::Statistics& session_stats = session_->statistics_;
+  double duration = (statistics_.end_time - statistics_.start_time) / 1e6;
+  session_stats.stream_average_duration +=
+      (duration - session_stats.stream_average_duration) /
+      ++session_stats.closed_stream_count;
   EmitStatistics();
 }
 
@@ -3852,7 +3859,7 @@ void Http2Ping::Send(const uint8_t* payload) {
 void Http2Ping::Done(bool ack, const uint8_t* payload) {
   uint64_t duration_ns = uv_hrtime() - startTime_;
   double duration_ms = duration_ns / 1e6;
-  if (session_) session_->statistics_.ping_rtt = duration_ns;
+  if (session_ && ack) session_->statistics_.ping_rtt = duration_ns;
 
   Isolate* isolate = env()->isolate();
   HandleScope handle_scope(isolate);
