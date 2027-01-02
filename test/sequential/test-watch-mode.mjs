@@ -943,6 +943,57 @@ process.on('message', (message) => {
     ]);
   });
 
+  it('should require a file to watch', async () => {
+    const { code, signal, stderr, stdout } = await common.spawnPromisified(execPath, ['--watch'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    assert.match(stderr, /--watch requires specifying a file/);
+    assert.strictEqual(stdout, '');
+    assert.strictEqual(code, 9);
+    assert.strictEqual(signal, null);
+  });
+
+  it('should require a file to watch when --watch comes from a config file', async () => {
+    const configFile = createTmpFile(JSON.stringify({ watch: { 'watch': true } }), '.json');
+    const { code, signal, stderr, stdout } = await common.spawnPromisified(execPath, [
+      `--config-file=${configFile}`,
+    ], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    assert.match(stderr, /--watch requires specifying a file/);
+    assert.strictEqual(stdout, '');
+    assert.strictEqual(code, 9);
+    assert.strictEqual(signal, null);
+  });
+
+  it('should require a file to watch when --watch comes from NODE_OPTIONS', {
+    skip: !!process.config.variables.node_without_node_options,
+  }, async () => {
+    const { code, signal, stderr, stdout } = await common.spawnPromisified(execPath, [], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, NODE_OPTIONS: '--watch' },
+    });
+
+    assert.match(stderr, /--watch requires specifying a file/);
+    assert.strictEqual(stdout, '');
+    assert.strictEqual(code, 9);
+    assert.strictEqual(signal, null);
+  });
+
+  it('should not require a file to watch for --help and --version', async () => {
+    for (const args of [['--watch', '--help'], ['--watch', '--version']]) {
+      const { code, signal, stderr } = await common.spawnPromisified(execPath, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      assert.strictEqual(stderr, '');
+      assert.strictEqual(code, 0);
+      assert.strictEqual(signal, null);
+    }
+  });
+
   it('should support multiple --env-file flags', async () => {
     const envKey = `TEST_ENV_A_${Date.now()}`;
     const envKey2 = `TEST_ENV_B_${Date.now()}`;
