@@ -34,15 +34,15 @@ server.listen(0, common.mustCall(async () => {
   const [headers] = await once(request, 'response');
   assert.strictEqual(headers[':status'], 413);
 
-  // Keep uploading without reading the response. The reset arrives partway
-  // through, and neither the write in flight then nor later ones may stall.
+  // Keep uploading without reading the response until the reset arrives. How
+  // many writes that takes depends on timing. Neither the write in flight then
+  // nor later ones may stall.
   const chunk = Buffer.alloc(16 * 1024);
-  for (let i = 0; i < 20; i++) {
-    await new Promise((resolve) => {
-      request.write(chunk, common.mustSucceed(resolve));
-    });
-  }
-  assert.strictEqual(request.closed, true);
+  const write = () => new Promise((resolve) => {
+    request.write(chunk, common.mustSucceed(resolve));
+  });
+  while (!request.closed) await write();
+  for (let i = 0; i < 5; i++) await write();
   assert.strictEqual(request.rstCode, http2.constants.NGHTTP2_NO_ERROR);
   assert.strictEqual(request.destroyed, false);
 

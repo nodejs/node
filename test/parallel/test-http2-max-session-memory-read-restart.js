@@ -91,7 +91,12 @@ server.listen(0, common.mustCall(() => {
     client.destroy();
     server.close();
     serverSession.destroy();
-    assert.ok(total < kTotalFrames / 4,
+    // Each queued 1-byte chunk is charged 129 bytes, so the limit of 1 MB is
+    // reached after 7752 frames. Reading only stops after the current socket
+    // read was processed, which can hold up to 64 KiB, or about 6550 more
+    // frames of 10 bytes, plus the rest of a partially received TLS record of
+    // up to 16 KiB. That is less than 16000 frames in total.
+    assert.ok(total < kTotalFrames / 2,
               `session kept reading past maxSessionMemory: ${total} bytes`);
   }), 50);
 }));

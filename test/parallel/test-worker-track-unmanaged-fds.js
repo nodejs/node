@@ -70,22 +70,8 @@ process.on('warning', (warning) => parentPort.postMessage({ warning }));
     assert.throws(() => fs.fstatSync(message.fd), { code: 'EBADF' });
   }
 
-  // There is a warning when an fd is unexpectedly opened twice.
-  {
-    const w = new Worker(`${preamble}
-    parentPort.postMessage(fs.openSync(__filename));
-    parentPort.once('message', () => {
-      const reopened = fs.openSync(__filename);
-      fs.closeSync(reopened);
-    });
-    `, { eval: true, trackUnmanagedFds: true });
-    const [ fd ] = await once(w, 'message');
-    fs.closeSync(fd);
-    w.postMessage('');
-    const [ { warning } ] = await once(w, 'message');
-    assert.match(warning.message,
-                 /File descriptor \d+ opened in unmanaged mode twice/);
-  }
+  // The warning for an fd that is opened twice is tested in
+  // test/cctest/test_environment.cc, as it depends on the fd being reused.
 
   // There is a warning when an fd is unexpectedly closed.
   {
