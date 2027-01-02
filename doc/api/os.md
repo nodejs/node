@@ -517,10 +517,11 @@ added: v27.0.0-alpha.0.2.0
 Returns the type of the file descriptor passed in. If `fd` is not a non-negative
 32-bit integer, an [`ERR_INVALID_FD`][] error is thrown. If `fd` does not refer
 to an open file descriptor, `'UNKNOWN'` is returned.
-A common use case for this function is checking whether standard input is passed into your process,
-and if it is, if it can be consumed by the process. For example, on Unix systems, if the type is `TTY`, it means
-you can prompt the user for new data while the process is running, and if it's `FILE` or `PIPE`, it means there is data
-available, but you shouldn't try to prompt for more.
+
+For example, a command-line tool can use `os.guessFileDescriptorType(0)` to
+decide whether to prompt for input when standard input is a terminal (`'TTY'`).
+A result of `'FILE'` or `'PIPE'` does not guarantee that data is available to
+read. The file may be empty, or the pipe may have no data yet.
 
 Currently, the following types for a file descriptor can be returned:
 
