@@ -25,7 +25,10 @@ function createLocalConnection(options) {
   return net.createConnection(options);
 }
 
-http.createServer(common.mustCall(function(req, res) {
+// This tests how the client formats the Host header, including the
+// invalid 'foo:1234:80' it produces for a hostname with a colon, so the
+// server-side Host validation is turned off.
+http.createServer({ requireHostHeader: false }, common.mustCall(function(req, res) {
   this.requests ||= 0;
   assert.strictEqual(req.headers.host, req.headers.expectedhost);
   res.end();
