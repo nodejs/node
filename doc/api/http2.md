@@ -2005,6 +2005,10 @@ server.on('stream', (stream) => {
 <!-- YAML
 added: v8.4.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68686
+    description: Respond to `HEAD` requests with headers only instead of
+                 throwing an error.
   - version:
     - v14.5.0
     - v12.19.0
@@ -2035,6 +2039,9 @@ closed using an `RST_STREAM` frame using the standard `INTERNAL_ERROR` code.
 
 When used, the `Http2Stream` object's `Duplex` interface will be closed
 automatically.
+
+If the request method is `HEAD`, only the headers are sent and no data is read
+from the file descriptor. The `options.statCheck` function is still called.
 
 ```mjs
 import { createServer } from 'node:http2';
@@ -2151,6 +2158,10 @@ server.on('stream', (stream) => {
 <!-- YAML
 added: v8.4.0
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68686
+    description: Respond to `HEAD` requests with headers only instead of
+                 throwing an error.
   - version:
     - v14.5.0
     - v12.19.0
@@ -2178,6 +2189,9 @@ or an `'error'` event will be emitted on the `Http2Stream` object.
 
 When used, the `Http2Stream` object's `Duplex` interface will be closed
 automatically.
+
+If the request method is `HEAD`, the file is opened and checked as usual, but
+only the headers, including `content-length`, are sent.
 
 The optional `options.statCheck` function may be specified to give user code
 an opportunity to set additional content headers based on the `fs.Stat` details
