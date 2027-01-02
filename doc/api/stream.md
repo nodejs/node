@@ -3306,8 +3306,10 @@ changes:
       `ReadableStream`) before backpressure is applied in reading from the given
       `stream.Readable`. If no value is provided, it will be taken from the
       given `stream.Readable`.
-    * `size` {Function} A function that size of the given chunk of data.
-      If no value is provided, the size will be `1` for all the chunks.
+    * `size` {Function} A function that returns the size of the given chunk of
+      data. If no `strategy` is provided, the size is `1` for all the chunks in
+      object mode. Otherwise, it is the `byteLength` of buffers and the `length`
+      of strings.
       * `chunk` {any}
       * Returns: {number}
   * `type` {string} Specifies the type of the created `ReadableStream`. Must be
