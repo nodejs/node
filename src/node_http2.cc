@@ -407,12 +407,24 @@ int Http2Settings::Send() {
   return ret;
 }
 
+// Returns true for settings that have a dedicated option.
+static bool IsNativeSetting(int32_t id) {
+  switch (id) {
+#define V(name) case NGHTTP2_SETTINGS_##name:
+    HTTP2_SETTINGS(V)
+#undef V
+    return true;
+    default:
+      return false;
+  }
+}
+
 void Http2Session::UpdateLocalCustomSettings(size_t count,
                                              nghttp2_settings_entry* entries) {
   size_t number = local_custom_settings_.number;
   for (size_t i = 0; i < count; ++i) {
     nghttp2_settings_entry& s_entry = entries[i];
-    if (s_entry.settings_id >= IDX_SETTINGS_COUNT) {
+    if (!IsNativeSetting(s_entry.settings_id)) {
       // look if already included
       size_t j = 0;
       while (j < number) {
