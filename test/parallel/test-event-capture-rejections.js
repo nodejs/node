@@ -18,7 +18,9 @@ const { EventEmitter, captureRejectionSymbol } = require('node:events');
   });
 }
 
-class NoConstructor extends EventEmitter {};
+function NoConstructor() {}
+Object.setPrototypeOf(NoConstructor.prototype, EventEmitter.prototype);
+Object.setPrototypeOf(NoConstructor, EventEmitter);
 
 function captureRejections() {
   const ee = new EventEmitter({ captureRejections: true });
