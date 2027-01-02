@@ -103,6 +103,13 @@ Jenkins CI run is required but has not started, `request-ci`. When the pull
 request author is not a collaborator, it is helpful to follow the CI run through
 completion and add `commit-queue` after the required CI is green.
 
+If the author has more than five commits on the `main` branch and the pull
+request has the `needs-ci` label, `request-ci` is added automatically shortly
+after a collaborator approves it, unless a CI has already been requested or
+started, or GitHub Actions checks are failing. If the failures are unrelated to
+the change, re-run the failed jobs or add `request-ci` manually. To prevent the
+label from being added, add the `blocked` label before approving.
+
 ### Handling own pull requests
 
 When you open a pull request, [start a CI](#testing-and-ci) right away. Later,
@@ -1035,7 +1042,9 @@ If you cannot find who to cc for a file, `git shortlog -n -s <file>` can help.
   [Testing and CI](#testing-and-ci)
 * `never-stale`: Issues and pull requests exempt from automatic stale handling
 * `request-ci`: When this label is added to a PR, CI will be started
-  automatically. See [Starting a Jenkins CI job](#starting-a-jenkins-ci-job)
+  automatically. See [Starting a Jenkins CI job](#starting-a-jenkins-ci-job).
+  Some approved PRs get this label automatically, see
+  [Author ready pull requests](#author-ready-pull-requests)
 * `resume-ci`: When this label is added to a PR, the latest linked CI run will be
   resumed if eligible. See [Starting a Jenkins CI job](#starting-a-jenkins-ci-job)
 * `stale`: Issues and pull requests with no activity for 90 days. See

@@ -1,0 +1,111 @@
+# Adds the `request-ci` label to pull requests from established contributors
+# once a collaborator has approved them. The label is then picked up by
+# auto-start-ci.yml, which starts the Jenkins CI.
+name: Auto Request CI
+
+on:
+  # `schedule` is used instead of `pull_request_review` because GITHUB_TOKEN is
+  # read-only when that event is triggered on a pull request from a fork.
+  schedule:
+    # Offset from auto-start-ci.yml so that it can pick up new labels sooner.
+    - cron: 1/5 * * * *
+
+concurrency: ${{ github.workflow }}
+
+permissions:
+  contents: read
+
+jobs:
+  request-ci:
+    if: github.repository == 'nodejs/node'
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: write
+      statuses: read
+    runs-on: ubuntu-slim
+    steps:
+      - name: Label approved pull requests from established contributors
+        # Explicit bash enables pipefail so that failed queries are not hidden.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Authors need more than this many commits on the default branch.
+          MIN_COMMITS: '5'
+          # Only recent approvals count, so that old pull requests do not all
+          # request a CI at once.
+          QUERY: |
+            query($search: String!, $endCursor: String) {
+              search(query: $search, type: ISSUE, first: 25, after: $endCursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  ... on PullRequest {
+                    number
+                    headRefOid
+                    author { __typename login }
+                    reviews(last: 100, states: APPROVED) {
+                      nodes { authorCanPushToRepository submittedAt commit { oid } }
+                    }
+                    timelineItems(last: 100, itemTypes: LABELED_EVENT) {
+                      nodes { ... on LabeledEvent { label { name } } }
+                    }
+                    commits(last: 1) {
+                      nodes {
+                        commit {
+                          status { context(name: "node-test-pull-request") { state } }
+                          statusCheckRollup {
+                            contexts(first: 1) {
+                              checkRunCountsByState { state count }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          # Skip pull requests that had a CI requested before, even if the label
+          # has been removed since, that have a Jenkins CI run on their head, or
+          # that have failing checks. Check runs do not include Jenkins results.
+          # Pull requests with failures are checked again on every run, in case
+          # the failed jobs pass when they are re-run.
+          FILTER: |
+            .data.search.nodes[]
+            | .headRefOid as $head
+            | select(.author.__typename == "User")
+            | select(any(.reviews.nodes[]; .authorCanPushToRepository and
+                .commit.oid == $head and .submittedAt >= env.SINCE))
+            | select(any(.timelineItems.nodes[];
+                .label.name == "request-ci" or .label.name == "resume-ci") | not)
+            | .commits.nodes[0].commit as $commit
+            | select($commit.status.context == null)
+            | select(any($commit.statusCheckRollup.contexts.checkRunCountsByState[]?;
+                (.state == "FAILURE" or .state == "TIMED_OUT") and .count > 0) | not)
+            | "\(.number) \(.author.login)"
+        run: |
+          SINCE=$(date --utc --date='1 day ago' +'%Y-%m-%dT%H:%M:%SZ')
+          export SINCE
+
+          search="repo:$GITHUB_REPOSITORY is:pr is:open draft:false review:approved"
+          search+=" label:needs-ci -label:request-ci -label:blocked updated:>=$SINCE"
+          candidates=$(gh api graphql --paginate \
+            -f query="$QUERY" -f search="$search" --jq "$FILTER")
+
+          failed=
+          while read -r number author; do
+            [ -n "$number" ] || continue
+            if ! commits=$(gh api --method GET "/repos/$GITHUB_REPOSITORY/commits" \
+                -f author="$author" -F per_page="$((MIN_COMMITS + 1))" --jq length); then
+              echo "::error::Could not count the commits of the author of #$number"
+              failed=1
+              continue
+            fi
+            if [ "$commits" -le "$MIN_COMMITS" ]; then
+              echo "#$number: skipped, $author has $commits landed commits"
+              continue
+            fi
+            echo "#$number: requesting CI"
+            gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --add-label request-ci || failed=1
+          done <<< "$candidates"
+          [ -z "$failed" ]
