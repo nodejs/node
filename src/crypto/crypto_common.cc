@@ -171,6 +171,12 @@ Local<Value> maybeString(Environment* env,
 }
 }  // namespace
 
+std::string GetSSLErrorCode(std::string_view reason) {
+  std::string code = "ERR_SSL_";
+  for (char c : reason) code.push_back(c == ' ' ? '_' : ToUpper(c));
+  return code;
+}
+
 MaybeLocal<Object> GetCipherInfo(Environment* env, const SSLPointer& ssl) {
   if (ssl.getCipher() == nullptr) return MaybeLocal<Object>();
   EscapableHandleScope scope(env->isolate());

@@ -1037,18 +1037,10 @@ void TLSWrap::ClearOut() {
               !DefineErrorProperty(env(), obj, env()->reason_string(), rs)) {
             return;
           }
-          // SSL has no API to recover the error name from the number, so we
-          // transform reason strings like "this error" to "ERR_SSL_THIS_ERROR",
-          // which ends up being close to the original error macro name.
-          std::string code(rs);
-          // TODO(RaisinTen): Pass an appropriate execution policy when it is
-          // implemented in our supported compilers.
-          std::transform(code.begin(), code.end(), code.begin(),
-                         [](char c) { return c == ' ' ? '_' : ToUpper(c); });
           if (!DefineErrorProperty(env(),
                                    obj,
                                    env()->code_string(),
-                                   ("ERR_SSL_" + code).c_str())) {
+                                   GetSSLErrorCode(rs).c_str())) {
             return;
           }
         }
