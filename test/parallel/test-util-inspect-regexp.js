@@ -121,6 +121,41 @@ for (const test of brokenTests) {
   expectColored(test);
 }
 
+// Non-vanilla RegExp instances (subclasses, null prototype, custom toStringTag)
+{
+  class MyRegExp extends RegExp {}
+
+  const tests = [
+    [
+      new MyRegExp('pattern'),
+      'MyRegExp \x1B[32m/\x1B[39m\x1B[33mp\x1B[39m\x1B[33ma\x1B[39m\x1B[33mt\x1B[39m\x1B[33mt\x1B[39m\x1B[33me\x1B[39m\x1B[33mr\x1B[39m\x1B[33mn\x1B[39m\x1B[32m/\x1B[39m',
+    ],
+    [
+      new MyRegExp('a', 'g'),
+      'MyRegExp \x1B[32m/\x1B[39m\x1B[33ma\x1B[39m\x1B[32m/\x1B[39m\x1B[31mg\x1B[39m',
+    ],
+    [
+      Object.assign(new MyRegExp('a', 'g'), { foo: 1 }),
+      'MyRegExp \x1B[32m/\x1B[39m\x1B[33ma\x1B[39m\x1B[32m/\x1B[39m\x1B[31mg\x1B[39m { foo: \x1B[33m1\x1B[39m }',
+    ],
+    [
+      Object.setPrototypeOf(/a/g, null),
+      '[RegExp: null prototype] \x1B[32m/\x1B[39m\x1B[33ma\x1B[39m\x1B[32m/\x1B[39m\x1B[31mg\x1B[39m',
+    ],
+    [
+      Object.defineProperty(/a/g, Symbol.toStringTag, { value: 'foo/bar' }),
+      'RegExp [foo/bar] \x1B[32m/\x1B[39m\x1B[33ma\x1B[39m\x1B[32m/\x1B[39m\x1B[31mg\x1B[39m',
+    ],
+  ];
+
+  for (const [regexp, expected] of tests) {
+    const colored = util.inspect(regexp, { colors: true });
+    const plain = util.inspect(regexp, { colors: false });
+    assert.strictEqual(util.stripVTControlCharacters(colored), plain);
+    assert.strictEqual(colored, expected);
+  }
+}
+
 {
   const regexp = /(?<year>\d{4})-\d{2}|\d{2}-(?<year>\d{4})/;
   const regular = util.inspect(regexp, { colors: true });
