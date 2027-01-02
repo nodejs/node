@@ -97,7 +97,7 @@ int WriteFileSync(v8::Isolate* isolate,
 // Default size used if fstat reports a file size of 0 for special files.
 static constexpr size_t kDefaultReadSize = 8192;
 
-// The resize_buffer callback is called with the file size after fstat, and must
+// The resize_buffer callback takes the requested buffer size in bytes and must
 // return a pointer to a buffer of at least that size. If the file grows during
 // reading, resize_buffer may be called again with a larger size; the callback
 // must preserve existing content and release old storage if needed.
@@ -124,10 +124,8 @@ int ReadFileSyncImpl(const char* path, ResizeBuffer resize_buffer) {
     uv_fs_req_cleanup(&req);
     return err;
   }
-  // SIZE_MAX is ~18 exabytes on 64-bit and ~4 GB on 32-bit systems.
-  // In both cases, the process is unlikely to have that much memory
-  // to hold the file content, so we just error with UV_EFBIG.
-  if (req.statbuf.st_size > static_cast<uint64_t>(SIZE_MAX)) {
+  // Make sure adding one byte to the file size won't overflow size_t.
+  if (req.statbuf.st_size >= static_cast<uint64_t>(SIZE_MAX)) {
     uv_fs_req_cleanup(&req);
     uv_fs_close(nullptr, &req, file, nullptr);
     uv_fs_req_cleanup(&req);
@@ -140,6 +138,9 @@ int ReadFileSyncImpl(const char* path, ResizeBuffer resize_buffer) {
   // size to start reading.
   if (size == 0) {
     size = kDefaultReadSize;
+  } else {
+    // Leave room for the EOF probe without growing the buffer.
+    ++size;
   }
 
   char* buffer = resize_buffer(size);
