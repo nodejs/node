@@ -676,7 +676,8 @@ int FileHandle::ReadStart() {
           keep_alive = std::move(req_wrap->in_flight_handle_);
           FS_ASYNC_TRACE_END1(
               req->fs_type, req_wrap, "result", static_cast<int>(req->result))
-          handle = req_wrap->file_handle_;
+          // The wrap may outlive the handle, e.g. while it is in the freelist.
+          handle = std::exchange(req_wrap->file_handle_, nullptr);
           CHECK_EQ(handle->current_read_.get(), req_wrap);
         }
 
