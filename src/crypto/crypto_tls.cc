@@ -1421,7 +1421,7 @@ void TLSWrap::ScheduleDeferredCycle() {
 }
 
 void TLSWrap::FlushPendingShutdown() {
-  if (!pending_shutdown_ || !ssl_) return;
+  if (!pending_shutdown_ || !IsAlive()) return;
 
   const bool can_send_close_notify =
       SSL_is_init_finished(ssl_.get()) && !is_awaiting_new_session();
@@ -1531,6 +1531,16 @@ void TLSWrap::EnableTrace(const FunctionCallbackInfo<Value>& args) {
 void TLSWrap::DestroySSL(const FunctionCallbackInfo<Value>& args) {
   TLSWrap* wrap;
   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+
+  // ssl_ must outlive any SSL library call still on the stack, so wait for it.
+  if (wrap->in_ssl_library_call()) {
+    Debug(wrap, "Deferring DestroySSL() issued from the SSL library's stack");
+    BaseObjectPtr<TLSWrap> strong_ref{wrap};
+    wrap->env()->SetImmediate(
+        [strong_ref](Environment* env) { strong_ref->Destroy(); });
+    return;
+  }
+
   wrap->Destroy();
   Debug(wrap, "DestroySSL() finished");
 }
