@@ -13,6 +13,7 @@
   * [Step 7: Push](#step-7-push)
   * [Step 8: Opening the pull request](#step-8-opening-the-pull-request)
   * [Step 9: Discuss and update](#step-9-discuss-and-update)
+    * [Asking for attention](#asking-for-attention)
     * [Approval and request changes workflow](#approval-and-request-changes-workflow)
   * [Step 10: Landing](#step-10-landing)
 * [Reviewing pull requests](#reviewing-pull-requests)
@@ -349,10 +350,32 @@ the pull request.
 There are a number of more advanced mechanisms for managing commits using
 `git rebase` that can be used, but are beyond the scope of this guide.
 
-Feel free to post a comment in the pull request to ping reviewers if you are
-awaiting an answer on something. If you encounter words or acronyms that
-seem unfamiliar, refer to this
+If you encounter words or acronyms that seem unfamiliar, refer to this
 [glossary](https://github.com/nodejs/node/blob/HEAD/glossary.md).
+
+#### Asking for attention
+
+Every comment on a pull request notifies everyone who is subscribed to it, and
+many collaborators are subscribed to the entire repository. New pull requests
+are already visible to collaborators without a reminder.
+
+New contributors (those who have had fewer than five pull requests land in
+`nodejs/node`) **must not** ping for attention on a pull request until it has
+been open for at least two weeks without a review or a CI run started by a
+collaborator or triager. Each review, CI run, or push to the pull request
+restarts the two weeks. This applies to each pull request separately.
+
+Pinging includes mentioning individuals or teams, and posting comments whose
+only purpose is to prompt a response, such as "any updates?" or "ready for
+review". Commenting to announce that you have pushed an update is also a ping.
+The push is already visible on the pull request.
+
+Replying to specific review feedback, answering questions, and asking for the details of
+a [failed CI run](#continuous-integration-testing), or for it to be restarted,
+are not pings and do not require waiting.
+
+After two weeks, post a single polite comment on the pull request. If there is
+still no response, wait at least another two weeks before posting again.
 
 #### Approval and request changes workflow
 
@@ -552,7 +575,8 @@ Only Node.js core collaborators and triagers can start a CI testing run. The
 specific details of how to do this are included in the new collaborator
 [Onboarding guide][]. Usually, a collaborator or triager will start a CI
 test run for you as approvals for the pull request come in.
-If not, you can ask a collaborator or triager to start a CI run.
+If not, you can ask a collaborator or triager to start a CI run, subject to the
+waiting period in [Asking for attention](#asking-for-attention).
 
 CI access is only available to collaborators and members of the platform
 teams.  If you are not yet in one of those teams then you will need someone

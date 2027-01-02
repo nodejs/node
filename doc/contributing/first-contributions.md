@@ -87,7 +87,9 @@ In Node.js, the group of people that can approve pull requests to be merged are
 are volunteers with limited bandwidth, and don't always pay attention to new
 pull requests, since the project is big and the volume of notifications can be overwhelming.
 
-When your pull request is not getting attention, you can
+**Do not ping for attention until your pull request has gone at least two weeks without a review,
+CI run, or update**. See [Asking for attention](./pull-requests.md#asking-for-attention) for what counts
+as a ping. After that, you can
 
 1. Try pinging collaborators who have shown interest in the original issues.
 2. Try asking for help in the
@@ -126,10 +128,12 @@ the squashing should be done.
 
 When you update your pull request, reviewers may not get notified automatically, depending on how
 they configure their notifications. They can also miss the notification, or just do not have the bandwidth
-to serve as volunteers in the project at the moment. You can try pinging them again to let them know about the
-updates. Be patient and don't overwhelm them with pings. As a reference, the general expected
-cadence for reviewers to respond to pull requests is around
-[48 hours to 7 days](./collaborator-guide.md#code-reviews).
+to serve as volunteers in the project at the moment.
+
+**Do not ping for attention after pushing an update**. Each push restarts the
+[two-week waiting period](./pull-requests.md#asking-for-attention). If the update addresses review comments,
+you can reply to those comments to say how, without mentioning anyone or asking for another review. If there is
+still no response after the waiting period, you can ping the reviewers.
 
 ### Q: There is a merge conflict in my pull request. What should I do?
 
@@ -161,9 +165,9 @@ needing approval.
 Due to similar security concerns, Jenkins CI runs can only be triggered by collaborators and
 triagers who have the permission to apply the `request-ci` label. But because the Jenkins CI tests
 a large matrix of platforms and configurations, and the infrastructure resources are limited,
-Jenkins CI runs always have to be triggered by humans and won't run automatically. When your
-pull request is ready for CI, you will need to ask for help from collaborators or triagers to
-trigger the Jenkins CI runs.
+Jenkins CI runs always have to be triggered by humans and won't run automatically. Collaborators
+or triagers usually do this while reviewing the pull request. If nobody has after the
+[two-week waiting period](./pull-requests.md#asking-for-attention), you can ask for help to trigger them.
 
 It takes time for a volunteer to verify that the pull request does not contain malicious code
 before approving the CI runs. Similar to the review process, be patient and respectful of
@@ -184,8 +188,8 @@ see the results directly.
 The Node.js CIs are known to be flaky. Consult the daily reports in
 [the reliability repository](https://github.com/nodejs/reliability/issues) to see if the same failures
 are showing up in other pull requests - if they do, it's very likely that they are unrelated to your
-change. In this case, you can ignore those failures and ask for help to trigger the CI runs again -
-often, these failures are intermittent and will disappear in the next run.
+change. In this case, you can ignore those failures and reply once to ask for the CI runs to be triggered
+again, without waiting two weeks - often, these failures are intermittent and will disappear in the next run.
 
 Tip: the flakes have been plaguing the project for a long time because there aren't enough volunteers
 to fix them. If you have the time and interest, try volunteering to fix the ones that you are
@@ -202,8 +206,8 @@ to the queue without waiting for a second approval. The
 waits until the pull request has either two approvals and has been open for 48 hours, or one approval
 and has been open for seven days. Triggering the commit queue still requires human judgement and
 depends on volunteers.
-You can ask for help either in the pull request or in the Slack channel similar
-to how you ask for help to get reviews and trigger CI runs.
+After the [two-week waiting period](./pull-requests.md#asking-for-attention), you can ask for help either
+in the pull request or in the Slack channel.
 
 ### Q: There's a comment saying that my pull request is landed, but instead I see my pull request closed, what happened?
 
