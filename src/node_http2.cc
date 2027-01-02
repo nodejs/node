@@ -3257,6 +3257,8 @@ void Http2Session::SetLocalWindowSize(
     return;
   }
 
+  // This may submit a WINDOW_UPDATE frame.
+  Http2Scope h2scope(session);
   int result = nghttp2_session_set_local_window_size(
       session->session(), NGHTTP2_FLAG_NONE, 0, window_size);
 
