@@ -286,6 +286,30 @@ MaybeHandle<Object> Module::Evaluate(Isolate* isolate, Handle<Module> module) {
   }
 }
 
+
+bool Module::EvaluateModuleSync(Isolate* isolate, Handle<Module> module) {
+  MaybeHandle<Object> maybe_result = Module::Evaluate(isolate, module);
+  Handle<Object> result;
+  if (!maybe_result.ToHandle(&result)) {
+    DCHECK(isolate->has_exception());
+    return false;
+  }
+
+  DCHECK(IsJSPromise(*result));
+  Handle<JSPromise> promise = Handle<JSPromise>::cast(result);
+  if (promise->status() == Promise::kRejected) {
+    if (!promise->has_handler()) {
+      isolate->ReportPromiseReject(promise, Handle<Object>(),
+                                   v8::kPromiseHandlerAddedAfterReject);
+    }
+    promise->set_has_handler(true);
+    isolate->Throw(promise->result());
+    return false;
+  }
+  DCHECK_EQ(promise->status(), Promise::kFulfilled);
+  return true;
+}
+
 Handle<JSModuleNamespace> Module::GetModuleNamespace(Isolate* isolate,
                                                      Handle<Module> module) {
   Handle<HeapObject> object(module->module_namespace(), isolate);
