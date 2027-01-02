@@ -863,11 +863,28 @@ const util = require('util');
   assert(blockList.check('198.18.0.1'));
   assert(blockList.check('198.19.255.255'));
 
+  // IPv4 local network control block (RFC 5771) and limited broadcast (RFC 919)
+  assert(blockList.check('224.0.0.1'));
+  assert(blockList.check('224.0.0.251'));
+  assert(blockList.check('255.255.255.255'));
+
+  // IPv6 interface-local and link-local multicast (RFC 4291)
+  assert(blockList.check('ff01::1', 'ipv6'));
+  assert(blockList.check('ff02::1', 'ipv6'));
+  assert(blockList.check('ff02::fb', 'ipv6'));
+  assert(blockList.check('ff12::1', 'ipv6'));
+
   // Public addresses should not match
   assert(!blockList.check('8.8.8.8'));
   assert(!blockList.check('1.1.1.1'));
   assert(!blockList.check('203.0.113.1'));
   assert(!blockList.check('2001:db8::1', 'ipv6'));
+
+  // Multicast scopes beyond the local link should not match
+  assert(!blockList.check('224.0.1.1'));
+  assert(!blockList.check('239.1.1.1'));
+  assert(!blockList.check('ff05::1', 'ipv6'));
+  assert(!blockList.check('ff0e::1', 'ipv6'));
 }
 
 // check() with invalid address string returns false (exercises checkString

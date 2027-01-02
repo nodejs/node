@@ -278,6 +278,12 @@ The included ranges are:
 * `fc00::/7` — IPv6 unique local (ULA)
 * `100.64.0.0/10` — RFC 6598 shared address space (CGNAT)
 * `198.18.0.0/15` — RFC 2544 benchmarking methodology
+* `224.0.0.0/24` — RFC 5771 IPv4 local network control block (multicast)
+* `255.255.255.255/32` — RFC 919 IPv4 limited broadcast
+* `ff01::/16` — RFC 4291 IPv6 interface-local multicast
+* `ff02::/16` — RFC 4291 IPv6 link-local multicast
+* `ff11::/16` — RFC 4291 IPv6 interface-local multicast (transient)
+* `ff12::/16` — RFC 4291 IPv6 link-local multicast (transient)
 
 ```js
 const blockList = new net.BlockList();
