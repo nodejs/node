@@ -296,7 +296,7 @@ bool Module::EvaluateModuleSync(Isolate* isolate, Handle<Module> module) {
   }
 
   DCHECK(IsJSPromise(*result));
-  Handle<JSPromise> promise = Cast<JSPromise>(result);
+  Handle<JSPromise> promise = Handle<JSPromise>::cast(result);
   if (promise->status() == Promise::kRejected) {
     if (!promise->has_handler()) {
       isolate->ReportPromiseReject(promise, Handle<Object>(),
