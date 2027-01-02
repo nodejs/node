@@ -1478,6 +1478,177 @@ buffer. Returns `false` if all or part of the data was queued in user memory.
 When `write` function is called with empty string or buffer, it does
 nothing and waits for more input.
 
+## Class: `http.FetchAgent`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Manages connections for [`fetch()`][], for both `http:` and `https:` URLs. Pass it
+as the `dispatcher` option of a single request, or use
+[`http.setGlobalDispatcher()`][] to use it for all requests.
+
+```mjs
+import { FetchAgent } from 'node:http';
+import { readFileSync } from 'node:fs';
+
+const dispatcher = new FetchAgent({
+  connections: 10,
+  headersTimeout: 10_000,
+  connect: {
+    // Trust a custom certificate authority.
+    ca: readFileSync('ca-cert.pem'),
+  },
+});
+
+const res = await fetch('https://localhost:8443', { dispatcher });
+console.log(await res.text());
+
+await dispatcher.close();
+```
+
+An `http.FetchAgent` cannot be used as the `agent` option of
+[`http.request()`][], and an [`http.Agent`][] cannot be used with `fetch()`.
+
+This class is the `Agent` class of the bundled [undici][]. Only the options and
+methods documented here are supported. Others, including `dispatch()`, can change
+in any release.
+
+### `new http.FetchAgent([options])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {Object}
+  * `allowH2` {boolean} Whether HTTP/2 can be used if the server supports it.
+    Only applies to `https:` URLs. **Default:** `true`.
+  * `bodyTimeout` {number} The maximum time in milliseconds between receiving
+    two chunks of the response body. Use `0` to disable the timeout.
+    **Default:** `300000` (5 minutes).
+  * `connect` {Object} Options used to establish connections. Accepts the
+    options of [`tls.connect()`][], such as `ca`, `cert`, `key` and `lookup`, and:
+    * `socketPath` {string} The path of a Unix domain socket or Windows named
+      pipe to connect to, instead of the host of the URL.
+    * `timeout` {number} The maximum time in milliseconds to establish a
+      connection. Use `0` to disable the timeout. **Default:** `10000`.
+  * `connections` {number|null} The maximum number of connections per origin.
+    `null` means there is no limit. **Default:** `null`.
+  * `headersTimeout` {number} The maximum time in milliseconds to wait for the
+    response headers. Use `0` to disable the timeout. **Default:** `300000`
+    (5 minutes).
+  * `keepAliveMaxTimeout` {number} The maximum idle time in milliseconds that a
+    server can request with a keep-alive hint. **Default:** `600000`
+    (10 minutes).
+  * `keepAliveTimeout` {number} The time in milliseconds after which an idle
+    connection is closed, unless the server sends a keep-alive hint.
+    **Default:** `4000`.
+
+Timeouts are approximate, and can take up to about a second longer than
+specified.
+
+### `fetchAgent.close()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Promise} Fulfills once all connections are closed.
+
+Closes the agent once all pending requests have completed. A request is pending
+until its response body has been consumed or canceled. New requests that use the
+agent are rejected.
+
+### `fetchAgent.destroy([error])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `error` {Error} The reason for closing the agent.
+* Returns: {Promise} Fulfills once all connections are closed.
+
+Closes the agent immediately, without waiting for pending requests. Pending
+`fetch()` calls are rejected with a {TypeError} whose `cause` is `error`. New
+requests that use the agent are rejected.
+
+## Class: `http.FetchProxyAgent`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+Sends [`fetch()`][] requests through a proxy. It is used in the same way as
+[`http.FetchAgent`][].
+
+```mjs
+import { FetchProxyAgent } from 'node:http';
+
+const dispatcher = new FetchProxyAgent('http://localhost:8000');
+
+const res = await fetch('https://nodejs.org/api/documentation.json', { dispatcher });
+console.log(await res.json());
+
+await dispatcher.close();
+```
+
+Requests to `https:` URLs are tunneled through the proxy using `CONNECT`, so the
+proxy cannot read them. Requests to `http:` URLs are forwarded by the proxy,
+unless the `proxyTunnel` option is `true`.
+
+To configure proxies using environment variables, or for [`http.request()`][],
+see [Built-in Proxy Support][].
+
+This class is the `ProxyAgent` class of the bundled [undici][]. Only the options
+and methods documented here are supported. Others, including `dispatch()`, can
+change in any release.
+
+### `new http.FetchProxyAgent(options)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `options` {string|URL|Object} The URL of the proxy, or an object with the
+  following properties:
+  * `headers` {Object} Additional headers sent to the proxy.
+  * `proxyTls` {Object} Options of [`tls.connect()`][] for the connection to the
+    proxy.
+  * `proxyTunnel` {boolean} If `true`, requests to `http:` URLs are also tunneled
+    using `CONNECT`. **Default:** `false`.
+  * `requestTls` {Object} Options of [`tls.connect()`][] for the connection to
+    the requested server.
+  * `token` {string} The value of the `Proxy-Authorization` header sent to the
+    proxy, such as `'Bearer <token>'`. Takes precedence over credentials in `uri`.
+  * `uri` {string|URL} The URL of the proxy. Required. Credentials in the URL are
+    sent to the proxy using basic authentication.
+
+The `allowH2`, `bodyTimeout`, `connections`, `headersTimeout`,
+`keepAliveMaxTimeout` and `keepAliveTimeout` options of [`http.FetchAgent`][] are
+also accepted.
+
+### `fetchProxyAgent.close()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Promise} Fulfills once all connections are closed.
+
+See [`fetchAgent.close()`][].
+
+### `fetchProxyAgent.destroy()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Promise} Fulfills once all connections are closed.
+
+Closes the agent immediately, without waiting for pending requests. Pending
+`fetch()` calls are rejected with a {TypeError}. New requests that use the agent
+are rejected.
+
 ## Class: `http.Server`
 
 <!-- YAML
@@ -4113,6 +4284,18 @@ const server = http.createServer((req, res) => {
 server.listen(8000);
 ```
 
+## `http.getGlobalDispatcher()`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* Returns: {Object} The current global dispatcher.
+
+Returns the dispatcher used by [`fetch()`][], {WebSocket} and {EventSource} when
+no `dispatcher` option is passed. This is an [`http.FetchAgent`][] unless it was changed, for
+example by [`http.setGlobalDispatcher()`][] or [built-in proxy support][].
+
 ## `http.globalAgent`
 
 <!-- YAML
@@ -4730,6 +4913,35 @@ try {
 }
 ```
 
+## `http.setGlobalDispatcher(dispatcher)`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `dispatcher` {Object} An instance of [`http.FetchAgent`][] or
+  [`http.FetchProxyAgent`][], or a value returned by
+  [`http.getGlobalDispatcher()`][].
+
+Sets the dispatcher used by [`fetch()`][], {WebSocket} and {EventSource} when no
+`dispatcher` option is passed. This also affects the `undici` package if it is
+installed, but not [`http.request()`][], which uses [`http.globalAgent`][].
+
+The previous dispatcher is not closed, so it can be restored later.
+
+```mjs
+import {
+  FetchProxyAgent,
+  getGlobalDispatcher,
+  setGlobalDispatcher,
+} from 'node:http';
+
+const previous = getGlobalDispatcher();
+setGlobalDispatcher(new FetchProxyAgent('http://localhost:8000'));
+// fetch() now uses the proxy.
+setGlobalDispatcher(previous);
+```
+
 ## `http.setMaxIdleHTTPParsers(max)`
 
 <!-- YAML
@@ -5101,16 +5313,22 @@ const agent2 = new http.Agent({ proxyEnv: process.env });
 [`destroy()`]: #agentdestroy
 [`dns.lookup()`]: dns.md#dnslookuphostname-options-callback
 [`dns.lookup()` hints]: dns.md#supported-getaddrinfo-flags
+[`fetch()`]: globals.md#fetch
+[`fetchAgent.close()`]: #fetchagentclose
 [`getHeader(name)`]: #requestgetheadername
 [`http.Agent`]: #class-httpagent
 [`http.ClientRequest`]: #class-httpclientrequest
+[`http.FetchAgent`]: #class-httpfetchagent
+[`http.FetchProxyAgent`]: #class-httpfetchproxyagent
 [`http.IncomingMessage`]: #class-httpincomingmessage
 [`http.ServerResponse`]: #class-httpserverresponse
 [`http.Server`]: #class-httpserver
 [`http.createServer()`]: #httpcreateserveroptions-requestlistener
 [`http.get()`]: #httpgetoptions-callback
+[`http.getGlobalDispatcher()`]: #httpgetglobaldispatcher
 [`http.globalAgent`]: #httpglobalagent
 [`http.request()`]: #httprequestoptions-callback
+[`http.setGlobalDispatcher()`]: #httpsetglobaldispatcherdispatcher
 [`http.setGlobalProxyFromEnv()`]: #httpsetglobalproxyfromenvproxyenv
 [`http.validateHeaderName()`]: #httpvalidateheadernamename-label
 [`http.validateHeaderValue()`]: #httpvalidateheadervaluename-value
@@ -5176,6 +5394,7 @@ const agent2 = new http.Agent({ proxyEnv: process.env });
 [`socket.setTimeout()`]: net.md#socketsettimeouttimeout-callback
 [`socket.unref()`]: net.md#socketunref
 [`stream.getDefaultHighWaterMark()`]: stream.md#streamgetdefaulthighwatermarkobjectmode
+[`tls.connect()`]: tls.md#tlsconnectoptions-callback
 [`url.parse()`]: url.md#urlparseurlstring-parsequerystring-slashesdenotehost
 [`writable.cork()`]: stream.md#writablecork
 [`writable.destroy()`]: stream.md#writabledestroyerror
@@ -5187,3 +5406,4 @@ const agent2 = new http.Agent({ proxyEnv: process.env });
 [initial delay]: net.md#socketsetkeepaliveenable-initialdelay-interval-count
 [request target]: https://datatracker.ietf.org/doc/html/rfc9112#section-3.2
 [token]: https://datatracker.ietf.org/doc/html/rfc9110#section-5.6.2
+[undici]: https://undici.nodejs.org
