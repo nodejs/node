@@ -125,6 +125,15 @@ function _validateContent(report, fields = []) {
     assert.strictEqual(typeof arg, 'string');
   });
   assert.strictEqual(header.nodejsVersion, process.version);
+  if (header.glibcVersionRuntime !== undefined) {
+    assert.strictEqual(typeof header.glibcVersionRuntime, 'string');
+  }
+  if (header.glibcVersionCompiler !== undefined) {
+    assert.strictEqual(typeof header.glibcVersionCompiler, 'string');
+    assert.match(header.glibcVersionCompiler, /^\d+\.\d+$/);
+    assert.strictEqual(typeof header.glibcVersionRuntime, 'string');
+    assert.match(header.glibcVersionRuntime, /^\d+\.\d+/);
+  }
   assert(Number.isSafeInteger(header.wordSize));
   assert.strictEqual(header.arch, os.arch());
   assert.strictEqual(header.platform, os.platform());

@@ -8,6 +8,10 @@
 
 <!-- YAML
 changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/00000
+    description: Populated `header.glibcVersionRuntime` in statically linked
+                 glibc builds.
   - version:
     - v23.3.0
     - v22.13.0
@@ -591,6 +595,31 @@ Diagnostic report has an associated single-digit version number (`report.header.
 uniquely representing the report format. The version number is bumped
 when new key is added or removed, or the data type of a value is changed.
 Report version definitions are consistent across LTS releases.
+
+### glibc version properties
+
+Some report properties are specific to a platform or build configuration.
+The presence or absence of an existing optional property does not change
+`report.header.reportVersion`.
+
+* `header.glibcVersionCompiler` {string} Optional. The major and minor
+  versions of the glibc headers used to compile Node.js, as specified by
+  `__GLIBC__` and `__GLIBC_MINOR__`.
+* `header.glibcVersionRuntime` {string} Optional. The version returned by
+  `gnu_get_libc_version()`. Node.js builds linked against glibc include this
+  property for both static and dynamic linking. On other builds, this property
+  may be present if `gnu_get_libc_version()` is available through dynamic
+  symbol lookup.
+
+Earlier versions of Node.js may omit `header.glibcVersionRuntime` in
+statically linked glibc builds (`--fully-static`) even when
+`header.glibcVersionCompiler` is present.
+
+These properties describe the Node.js build and its in-process runtime
+environment. They do not reliably identify the C library installed on the host
+or in a container (for example, a statically linked glibc executable can run in
+a container without glibc). The absence of `header.glibcVersionRuntime` alone
+does not establish that Node.js or the host uses `musl`.
 
 ### Version history
 

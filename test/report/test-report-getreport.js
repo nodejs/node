@@ -5,7 +5,14 @@ const helper = require('../common/report');
 
 {
   // Test with no arguments.
-  helper.validateContent(process.report.getReport());
+  const report = process.report.getReport();
+  helper.validateContent(report);
+  if (process.platform === 'linux' &&
+      report.sharedObjects.some((obj) => /(?:^|\/)libc\.so\.6$/.test(obj)) &&
+      !report.sharedObjects.some((obj) => obj.includes('musl'))) {
+    assert.strictEqual(typeof report.header.glibcVersionCompiler, 'string');
+    assert.strictEqual(typeof report.header.glibcVersionRuntime, 'string');
+  }
   assert.deepStrictEqual(helper.findReports(process.pid, process.cwd()), []);
 }
 
