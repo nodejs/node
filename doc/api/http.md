@@ -314,13 +314,18 @@ added: v8.1.0
 * `request` {http.ClientRequest}
 
 Called when `socket` is attached to `request` after being persisted because of
-the keep-alive options. Default behavior is to:
+the keep-alive options. Default behavior is to ref the socket and restore the
+agent's configured `timeout` (if any, and when the request does not specify its
+own `timeout`), e.g. after `keepSocketAlive()` shortened it from a server
+keep-alive hint:
 
 ```js
 socket.ref();
 ```
 
-This method can be overridden by a particular `Agent` subclass.
+This method can be overridden by a particular `Agent` subclass. Subclasses that
+override this method should call `super.reuseSocket(socket, request)` to
+preserve the default socket state restoration.
 
 The `socket` argument can be an instance of {net.Socket}, a subclass of
 {stream.Duplex}.
