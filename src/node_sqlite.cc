@@ -9,6 +9,7 @@
 #include "node_errors.h"
 #include "node_external_reference.h"
 #include "node_mem-inl.h"
+#include "node_process.h"
 #include "node_url.h"
 #include "simdutf.h"
 #include "sqlite3.h"
@@ -1645,7 +1646,27 @@ Database::~Database() {
   if (IsOpen()) {
     FinalizeStatements();
     DeleteSessions();
+    const bool in_transaction = sqlite3_get_autocommit(connection_.get()) == 0;
     connection_.reset();
+
+    // Implicit closes during environment teardown are expected and silent.
+    // Otherwise, defer the warning because GC callbacks can't call into JS.
+    if (env()->can_call_into_js()) {
+      env()->SetImmediate([location = open_config_.location(),
+                           in_transaction](Environment* env) {
+        USE(ProcessEmitWarningGeneric(
+            env,
+            SPrintF("Closing SQLite database '%s' on garbage collection. "
+                    "Close databases explicitly with close() or a 'using' "
+                    "declaration.%s",
+                    location,
+                    in_transaction
+                        ? " An unfinished transaction was rolled back."
+                        : ""),
+            "Warning",
+            "SQLITE_DATABASE_GC_CLOSE"));
+      });
+    }
   }
 }
 
