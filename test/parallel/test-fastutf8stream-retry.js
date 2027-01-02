@@ -41,7 +41,7 @@ function runTests(sync) {
           errOnNext = false;
           throw err;
         }
-        writeSync(...args);
+        return writeSync(...args);
       }, 3);
     } else {
       fsOverride.write = common.mustCall((...args) => {

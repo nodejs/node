@@ -1,321 +1,232 @@
 'use strict';
 
-// Tests for UTF-8 character preservation when partial writes split multi-byte characters.
-// See: https://github.com/nodejs/node/issues/61744
-
+// A short write can commit part of a UTF-8 character. Retrying must write
+// only the remaining bytes, including when the cut is inside a character.
 const common = require('../common');
 const tmpdir = require('../common/tmpdir');
 const assert = require('node:assert');
-const {
-  openSync,
-  write,
-  writeSync,
-} = require('node:fs');
-const { Utf8Stream } = require('node:fs');
-const { isMainThread } = require('node:worker_threads');
+const fs = require('node:fs');
 
 tmpdir.refresh();
-if (isMainThread) {
-  process.umask(0o000);
-}
-
 let fileCounter = 0;
 
-function getTempFile() {
-  return tmpdir.resolve(`fastutf8stream-partial-${process.pid}-${Date.now()}-${fileCounter++}.log`);
+// Commit every reported byte to a real file; reporting a short write without
+// writing its prefix would hide duplicate bytes on subsequent writes.
+function testWrite(data, steps, sync, flushSync = false) {
+  const dest = tmpdir.resolve(`partial-${fileCounter++}.log`);
+  steps = steps.slice();
+  const retryCount = steps.filter((step) => typeof step === 'string').length;
+  const nextWrite = common.mustCallAtLeast((data) => {
+    assert.strictEqual(stream.contentMode, 'utf8');
+    const step = steps.shift();
+    if (typeof step === 'string') {
+      throw Object.assign(new Error(step), { code: step });
+    }
+    const buf = Buffer.from(data);
+    return buf.subarray(0, step ?? buf.length);
+  });
+  const stream = new fs.Utf8Stream({
+    fd: fs.openSync(dest, 'w'),
+    sync,
+    minLength: flushSync ? 1000 : 0,
+    retryEAGAIN: retryCount ? common.mustCall(() => true, retryCount) : common.mustNotCall(),
+    fs: {
+      write(fd, data, ...args) {
+        const cb = args.at(-1);
+        let buf;
+        try {
+          buf = nextWrite(data);
+        } catch (err) {
+          process.nextTick(cb, err);
+          return;
+        }
+        fs.write(fd, buf, cb);
+      },
+      writeSync(fd, data) {
+        return fs.writeSync(fd, nextWrite(data));
+      },
+    },
+  });
+  stream.on('error', common.mustNotCall());
+  stream.on('finish', common.mustCall());
+  stream.on('close', common.mustCall(() => {
+    assert.strictEqual(stream.contentMode, 'utf8');
+    assert.deepStrictEqual(fs.readFileSync(dest), Buffer.from(data));
+  }));
+  stream.write(data);
+  if (flushSync) stream.flushSync();
+  stream.end();
 }
 
-runTests(false);
-runTests(true);
-
-function runTests(sync) {
-  // Test 1: Partial write splitting a 3-byte UTF-8 character (CJK)
-  // "abc中def" where "中" is 3 bytes (E4 B8 AD)
-  // Simulate partial write of 4 bytes: "abc" (3 bytes) + first byte of "中"
-  // The remaining buffer should be "中def" (not "def")
-  {
-    const dest = getTempFile();
-    const fd = openSync(dest, 'w');
-
-    let firstWrite = true;
-    const writtenChunks = [];
-    const fsOverride = {};
-
-    if (sync) {
-      fsOverride.writeSync = common.mustCall((...args) => {
-        const data = args[1];
-        writtenChunks.push(typeof data === 'string' ? data : data.toString());
-        if (firstWrite) {
-          firstWrite = false;
-          // Simulate partial write: only 4 bytes written out of 9
-          // This splits the 3-byte "中" character
-          return 4;
-        }
-        return writeSync(...args);
-      }, 2);
-    } else {
-      fsOverride.write = common.mustCall((...args) => {
-        const data = args[1];
-        writtenChunks.push(typeof data === 'string' ? data : data.toString());
-        const callback = args[args.length - 1];
-        if (firstWrite) {
-          firstWrite = false;
-          // Simulate partial write: only 4 bytes written out of 9
-          process.nextTick(callback, null, 4);
-          return;
-        }
-        return write(...args);
-      }, 2);
+for (const sync of [false, true]) {
+  for (const data of ['abc中def', 'hello🌍world', 'café!', '中', '🌍', 'ascii', '\ud800x\udc00']) {
+    // Include zero, character boundaries, every split within a character,
+    // and a full write, in both normal and explicit synchronous flushes.
+    for (let n = 0; n <= Buffer.byteLength(data); n++) {
+      testWrite(data, [n], sync);
+      testWrite(data, [n], sync, true);
     }
-
-    const stream = new Utf8Stream({
-      fd,
-      sync,
-      minLength: 0,
-      fs: fsOverride,
-    });
-
-    stream.on('ready', common.mustCall(() => {
-      stream.write('abc中def');
-      stream.end();
-
-      stream.on('finish', common.mustCall(() => {
-        // Verify the second chunk contains the preserved CJK character
-        assert.strictEqual(writtenChunks.length, 2);
-        assert.strictEqual(writtenChunks[0], 'abc中def'); // First attempt
-        assert.strictEqual(writtenChunks[1], '中def'); // Retry with preserved char
-      }));
-    }));
   }
+  testWrite('é中🌍!', [1, 0, 1, 1, 1, 1, 1, 1, 1, 1], sync);
+  for (const code of ['EAGAIN', 'EBUSY']) {
+    testWrite('abc中def', [4, code, 0, 1], sync);
+    testWrite('abc中def', [4, code, 0, 1], sync, true);
+  }
+}
 
-  // Test 2: Partial write splitting a 4-byte UTF-8 character (emoji)
-  // "hello🌍world" where "🌍" is 4 bytes (F0 9F 8C 8D)
-  // Simulate partial write of 7 bytes: "hello" (5 bytes) + first 2 bytes of "🌍"
-  // The remaining buffer should be "🌍world" (not a lone surrogate + "world")
-  {
-    const dest = getTempFile();
-    const fd = openSync(dest, 'w');
-
-    let firstWrite = true;
-    const writtenChunks = [];
-    const fsOverride = {};
-
-    if (sync) {
-      fsOverride.writeSync = common.mustCall((...args) => {
-        const data = args[1];
-        writtenChunks.push(typeof data === 'string' ? data : data.toString());
-        if (firstWrite) {
-          firstWrite = false;
-          // Simulate partial write: only 7 bytes written
-          return 7;
+// flushSync() can take over a split remainder from a 'write' listener or
+// while a retry timer is pending. In both cases it must precede queued data.
+for (const takeover of ['write', 'retry']) {
+  const dest = tmpdir.resolve(`takeover-${fileCounter++}.log`);
+  let calls = 0;
+  const stream = new fs.Utf8Stream({
+    fd: fs.openSync(dest, 'w'),
+    retryEAGAIN: takeover === 'retry' ? common.mustCall(() => {
+      process.nextTick(() => stream.flushSync());
+      return true;
+    }) : common.mustNotCall(),
+    fs: {
+      write: common.mustCall((fd, data, ...args) => {
+        const cb = args.at(-1);
+        if (++calls === 1) {
+          fs.write(fd, Buffer.from(data).subarray(0, 4), cb);
+        } else {
+          assert.strictEqual(takeover, 'retry');
+          assert.strictEqual(calls, 2);
+          process.nextTick(cb, Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' }));
         }
-        return writeSync(...args);
-      }, 2);
-    } else {
-      fsOverride.write = common.mustCall((...args) => {
-        const data = args[1];
-        writtenChunks.push(typeof data === 'string' ? data : data.toString());
-        const callback = args[args.length - 1];
-        if (firstWrite) {
-          firstWrite = false;
-          process.nextTick(callback, null, 7);
-          return;
-        }
-        return write(...args);
-      }, 2);
-    }
+      }, takeover === 'retry' ? 2 : 1),
+    },
+  });
+  stream.on('error', common.mustNotCall());
+  stream.on('finish', common.mustCall());
+  stream.on('close', common.mustCall(() => {
+    assert.deepStrictEqual(fs.readFileSync(dest), Buffer.from('abc中defé🌍'));
+  }));
+  if (takeover === 'write') {
+    stream.once('write', common.mustCall(() => stream.flushSync()));
+  }
+  stream.write('abc中def');
+  stream.write('é🌍');
+  stream.end();
+}
 
-    const stream = new Utf8Stream({
-      fd,
-      sync,
-      minLength: 0,
-      fs: fsOverride,
-    });
+// Without end(), a partial multi-byte write must still drain queued chunks.
+{
+  const dest = tmpdir.resolve(`queued-${fileCounter++}.log`);
+  const stream = new fs.Utf8Stream({
+    fd: fs.openSync(dest, 'w'),
+    maxWrite: 1,
+    fs: {
+      write(fd, data, ...args) {
+        fs.write(fd, Buffer.from(data).subarray(0, 1), args.at(-1));
+      },
+    },
+  });
+  stream.on('error', common.mustNotCall());
+  stream.once('drain', common.mustCall(() => {
+    assert.strictEqual(stream.writing, false);
+    assert.strictEqual(stream.contentMode, 'utf8');
+    assert.deepStrictEqual(fs.readFileSync(dest), Buffer.from('é中🌍'));
+    stream.end();
+  }));
+  stream.on('finish', common.mustCall());
+  stream.on('close', common.mustCall());
+  stream.write('é');
+  stream.write('中');
+  stream.write('🌍');
+}
 
-    stream.on('ready', common.mustCall(() => {
-      stream.write('hello🌍world');
-      stream.end();
-
-      stream.on('finish', common.mustCall(() => {
-        assert.strictEqual(writtenChunks.length, 2);
-        assert.strictEqual(writtenChunks[0], 'hello🌍world'); // First attempt
-        assert.strictEqual(writtenChunks[1], '🌍world'); // Retry with preserved emoji
-
-        // Verify no lone surrogates in the retry chunk
-        const retryChunk = writtenChunks[1];
-        for (let i = 0; i < retryChunk.length; i++) {
-          const code = retryChunk.charCodeAt(i);
-          if (code >= 0xD800 && code <= 0xDBFF) {
-            // High surrogate - next must be low surrogate
-            const next = retryChunk.charCodeAt(i + 1);
-            assert.ok(next >= 0xDC00 && next <= 0xDFFF,
-                      `Found lone high surrogate at position ${i}`);
-            i++; // Skip the low surrogate we just verified
-          } else if (code >= 0xDC00 && code <= 0xDFFF) {
-            // Low surrogate without preceding high surrogate
-            assert.fail(`Found lone low surrogate at position ${i}: 0x${code.toString(16)}`);
+// A failed synchronous flush must retain progress for a subsequent flush or
+// asynchronous write, including when another write is already in flight.
+for (const inFlight of [false, true]) {
+  for (const resume of ['flushSync', 'async']) {
+    const dest = tmpdir.resolve(`recovery-${fileCounter++}.log`);
+    let fail = !inFlight;
+    let partial = true;
+    let completeWrite;
+    const stream = new fs.Utf8Stream({
+      fd: fs.openSync(dest, 'w'),
+      retryEAGAIN: common.mustCall(() => false),
+      fs: {
+        write(fd, data, ...args) {
+          const cb = args.at(-1);
+          if (inFlight && completeWrite === undefined) {
+            completeWrite = () => fs.write(fd, data, cb);
+          } else if (!inFlight && partial) {
+            partial = false;
+            fs.write(fd, Buffer.from(data).subarray(0, 4), cb);
+          } else {
+            fs.write(fd, data, cb);
           }
-        }
-      }));
-    }));
-  }
-
-  // Test 3: Partial write at exactly 0 bytes (edge case)
-  {
-    const dest = getTempFile();
-    const fd = openSync(dest, 'w');
-
-    let firstWrite = true;
-    const writtenChunks = [];
-    const fsOverride = {};
-
-    if (sync) {
-      fsOverride.writeSync = common.mustCall((...args) => {
-        const data = args[1];
-        writtenChunks.push(typeof data === 'string' ? data : data.toString());
-        if (firstWrite) {
-          firstWrite = false;
-          return 0; // No bytes written
-        }
-        return writeSync(...args);
-      }, 2);
-    } else {
-      fsOverride.write = common.mustCall((...args) => {
-        const data = args[1];
-        writtenChunks.push(typeof data === 'string' ? data : data.toString());
-        const callback = args[args.length - 1];
-        if (firstWrite) {
-          firstWrite = false;
-          process.nextTick(callback, null, 0);
-          return;
-        }
-        return write(...args);
-      }, 2);
-    }
-
-    const stream = new Utf8Stream({
-      fd,
-      sync,
-      minLength: 0,
-      fs: fsOverride,
+        },
+        writeSync(fd, data) {
+          if (fail) {
+            fail = false;
+            throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });
+          }
+          if (partial) {
+            partial = false;
+            fail = true;
+            return fs.writeSync(fd, Buffer.from(data).subarray(0, 4));
+          }
+          return fs.writeSync(fd, data);
+        },
+      },
     });
-
-    stream.on('ready', common.mustCall(() => {
-      stream.write('中文');
-      stream.end();
-
-      stream.on('finish', common.mustCall(() => {
-        assert.strictEqual(writtenChunks.length, 2);
-        assert.strictEqual(writtenChunks[0], '中文');
-        assert.strictEqual(writtenChunks[1], '中文'); // Entire string retried
-      }));
+    stream.on('error', common.mustNotCall());
+    stream.on('finish', common.mustCall());
+    stream.on('close', common.mustCall(() => {
+      const data = Buffer.from('abc中def');
+      const expected = !inFlight ? data : resume === 'flushSync' ?
+        Buffer.concat([data, Buffer.from('prefix')]) :
+        Buffer.concat([data.subarray(0, 4), Buffer.from('prefix'), data.subarray(4)]);
+      assert.deepStrictEqual(fs.readFileSync(dest), expected);
     }));
-  }
-
-  // Test 4: Partial write splitting between characters (not mid-character)
-  // This should work the same as before - no character preservation needed
-  {
-    const dest = getTempFile();
-    const fd = openSync(dest, 'w');
-
-    let firstWrite = true;
-    const writtenChunks = [];
-    const fsOverride = {};
-
-    if (sync) {
-      fsOverride.writeSync = common.mustCall((...args) => {
-        const data = args[1];
-        writtenChunks.push(typeof data === 'string' ? data : data.toString());
-        if (firstWrite) {
-          firstWrite = false;
-          // Write exactly 3 bytes ("abc"), which is a clean character boundary
-          return 3;
-        }
-        return writeSync(...args);
-      }, 2);
-    } else {
-      fsOverride.write = common.mustCall((...args) => {
-        const data = args[1];
-        writtenChunks.push(typeof data === 'string' ? data : data.toString());
-        const callback = args[args.length - 1];
-        if (firstWrite) {
-          firstWrite = false;
-          process.nextTick(callback, null, 3);
-          return;
-        }
-        return write(...args);
-      }, 2);
-    }
-
-    const stream = new Utf8Stream({
-      fd,
-      sync,
-      minLength: 0,
-      fs: fsOverride,
-    });
-
-    stream.on('ready', common.mustCall(() => {
+    if (inFlight) {
+      stream.write('prefix');
       stream.write('abc中def');
-      stream.end();
-
-      stream.on('finish', common.mustCall(() => {
-        assert.strictEqual(writtenChunks.length, 2);
-        assert.strictEqual(writtenChunks[0], 'abc中def');
-        assert.strictEqual(writtenChunks[1], '中def'); // Remaining after 3 bytes
-      }));
-    }));
-  }
-
-  // Test 5: Single multi-byte character with partial write of 1 byte
-  {
-    const dest = getTempFile();
-    const fd = openSync(dest, 'w');
-
-    let firstWrite = true;
-    const writtenChunks = [];
-    const fsOverride = {};
-
-    if (sync) {
-      fsOverride.writeSync = common.mustCall((...args) => {
-        const data = args[1];
-        writtenChunks.push(typeof data === 'string' ? data : data.toString());
-        if (firstWrite) {
-          firstWrite = false;
-          // Write only 1 byte of a 3-byte character
-          return 1;
-        }
-        return writeSync(...args);
-      }, 2);
     } else {
-      fsOverride.write = common.mustCall((...args) => {
-        const data = args[1];
-        writtenChunks.push(typeof data === 'string' ? data : data.toString());
-        const callback = args[args.length - 1];
-        if (firstWrite) {
-          firstWrite = false;
-          process.nextTick(callback, null, 1);
-          return;
-        }
-        return write(...args);
-      }, 2);
-    }
-
-    const stream = new Utf8Stream({
-      fd,
-      sync,
-      minLength: 0,
-      fs: fsOverride,
-    });
-
-    stream.on('ready', common.mustCall(() => {
-      stream.write('中');
-      stream.end();
-
-      stream.on('finish', common.mustCall(() => {
-        assert.strictEqual(writtenChunks.length, 2);
-        assert.strictEqual(writtenChunks[0], '中');
-        assert.strictEqual(writtenChunks[1], '中'); // Full character retried
+      stream.once('write', common.mustCall(() => {
+        assert.throws(() => stream.flushSync(), { code: 'EAGAIN' });
+        if (resume === 'flushSync') stream.flushSync();
       }));
-    }));
+      stream.write('abc中def');
+    }
+    if (inFlight) {
+      assert.throws(() => stream.flushSync(), { code: 'EAGAIN' });
+      if (resume === 'flushSync') stream.flushSync();
+      completeWrite();
+    }
+    stream.end();
   }
+}
+
+// Appending input after an interrupted flush must not change the encoding of
+// a character whose leading bytes have already been committed.
+{
+  const dest = tmpdir.resolve(`surrogate-${fileCounter++}.log`);
+  let calls = 0;
+  const stream = new fs.Utf8Stream({
+    fd: fs.openSync(dest, 'w'),
+    minLength: 1000,
+    retryEAGAIN: common.mustCall(() => false),
+    fs: {
+      writeSync(fd, data) {
+        if (++calls === 1) {
+          return fs.writeSync(fd, Buffer.from(data).subarray(0, 1));
+        }
+        throw Object.assign(new Error('EAGAIN'), { code: 'EAGAIN' });
+      },
+    },
+  });
+  stream.on('error', common.mustNotCall());
+  stream.on('finish', common.mustCall());
+  stream.on('close', common.mustCall(() => {
+    assert.deepStrictEqual(fs.readFileSync(dest), Buffer.from('\ufffd\ufffd'));
+  }));
+  stream.write('\ud800');
+  assert.throws(() => stream.flushSync(), { code: 'EAGAIN' });
+  stream.write('\udc00');
+  stream.end();
 }

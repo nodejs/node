@@ -59,7 +59,7 @@ function runTests(sync) {
         err.code = 'EAGAIN';
         throw err;
       }
-      writeSync(...args);
+      return writeSync(...args);
     }, 2),
   };
 
