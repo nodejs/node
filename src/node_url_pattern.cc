@@ -69,9 +69,7 @@ using v8::Global;
 using v8::HandleScope;
 using v8::Isolate;
 using v8::Local;
-using v8::LocalVector;
 using v8::MaybeLocal;
-using v8::Name;
 using v8::NewStringType;
 using v8::Object;
 using v8::PropertyAttribute;
@@ -410,35 +408,57 @@ MaybeLocal<Object> URLPattern::URLPatternComponentResult::ToJSObject(
     Environment* env, const ada::url_pattern_component_result& result) {
   auto isolate = env->isolate();
   auto context = env->context();
-  LocalVector<Name> group_names(isolate);
-  LocalVector<Value> group_values(isolate);
-  group_names.reserve(result.groups.size());
-  group_values.reserve(result.groups.size());
+
+  Local<Value> input;
+  if (result.input.empty()) {
+    input = String::Empty(isolate);
+  } else if (!ToV8Value(context, result.input, isolate).ToLocal(&input)) {
+    return {};
+  }
+
+  // Per WebIDL, record<USVString, (USVString or undefined)> is a plain Object
+  // with %Object.prototype%, populated via CreateDataProperty so prototype
+  // setters (e.g. "__proto__") are bypassed and V8 shares fast-property Maps.
+  Local<Object> parsed_group = Object::New(isolate);
   for (const auto& [group_key, group_value] : result.groups) {
-    Local<Value> key;
-    if (!ToV8Value(context, group_key).ToLocal(&key)) {
-      return {};
-    }
-    group_names.push_back(key.As<Name>());
     Local<Value> value;
     if (group_value) {
-      if (!ToV8Value(env->context(), *group_value).ToLocal(&value)) {
+      if (group_value->empty()) {
+        value = String::Empty(isolate);
+      } else if (*group_value == result.input) {
+        value = input;
+      } else if (!ToV8Value(context, *group_value, isolate).ToLocal(&value)) {
         return {};
       }
     } else {
       value = Undefined(isolate);
     }
-    group_values.push_back(value);
-  }
-  auto parsed_group = Object::New(isolate,
-                                  Object::New(isolate),
-                                  group_names.data(),
-                                  group_values.data(),
-                                  group_names.size());
 
-  Local<Value> input;
-  if (!ToV8Value(env->context(), result.input).ToLocal(&input)) {
-    return {};
+    if (group_key.size() == 1 && group_key[0] >= '0' && group_key[0] <= '9') {
+      if (parsed_group
+              ->CreateDataProperty(
+                  context, static_cast<uint32_t>(group_key[0] - '0'), value)
+              .IsNothing()) {
+        return {};
+      }
+    } else {
+      if (group_key.size() >= static_cast<size_t>(String::kMaxLength))
+          [[unlikely]] {
+        ThrowErrStringTooLong(isolate);
+        return {};
+      }
+      Local<String> key;
+      if (!String::NewFromUtf8(isolate,
+                               group_key.data(),
+                               NewStringType::kInternalized,
+                               static_cast<int>(group_key.size()))
+               .ToLocal(&key)) {
+        return {};
+      }
+      if (parsed_group->CreateDataProperty(context, key, value).IsNothing()) {
+        return {};
+      }
+    }
   }
 
   auto tmpl = env->urlpatterncomponentresult_template();
@@ -451,7 +471,7 @@ MaybeLocal<Object> URLPattern::URLPatternComponentResult::ToJSObject(
     env->set_urlpatterncomponentresult_template(tmpl);
   }
   MaybeLocal<Value> values[] = {parsed_group, input};
-  return NewDictionaryInstance(env->context(), tmpl, values);
+  return NewDictionaryInstance(context, tmpl, values);
 }
 
 MaybeLocal<Value> URLPattern::URLPatternResult::ToJSValue(
