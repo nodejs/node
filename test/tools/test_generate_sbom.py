@@ -594,6 +594,13 @@ class TestGetConfigureCommand(unittest.TestCase):
   def test_missing_file_is_not_available(self):
     self.assertEqual(self._command_for(None), sbom.NOT_AVAILABLE)
 
+  def test_missing_file_does_not_warn(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      stderr = io.StringIO()
+      with contextlib.redirect_stderr(stderr):
+        sbom.get_configure_command(tmp)
+    self.assertEqual(stderr.getvalue(), '')
+
   def test_malformed_content_is_not_available(self):
     for content in ('', 'garbage\n', '#!/bin/sh\nset -x\n',
                     '#!/bin/sh\nexec ./other --debug\n',

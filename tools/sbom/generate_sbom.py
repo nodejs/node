@@ -162,7 +162,12 @@ def get_configure_command(root):
   newline, so the whole text after `exec ` is tokenized, not just one line.
   Only argv is recorded there, not environment variables such as CFLAGS.
   """
-  text = _read_text(Path(root) / 'config.status')
+  path = Path(root) / 'config.status'
+  # A tree that has not been configured, such as a fresh checkout, has no
+  # config.status. That is expected, so it is not worth a warning.
+  if not path.is_file():
+    return NOT_AVAILABLE
+  text = _read_text(path)
   if text is None:
     return NOT_AVAILABLE
   match = re.search(r'^exec (.*)\Z', text, re.MULTILINE | re.DOTALL)
@@ -651,7 +656,6 @@ DEP_CATALOG = [
     'name': 'igname',
     'description': 'YAML 1.2 parser and emitter',
     'purl_base': 'pkg:github/jasnell/igname',
-    'scope': 'optional',
     'use_flag': 'node_use_yaml',
     'version_fn': lambda root: version_from_c_macros(
       root / 'deps/igname/include/igname/igname.hpp',
