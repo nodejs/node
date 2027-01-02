@@ -424,6 +424,7 @@ async function testPullSyncArgumentValidation() {
     assert.throws(() => fh.pull({ start: 1.1 }), { code: 'ERR_OUT_OF_RANGE' });
     assert.throws(() => fh.pull({ limit: 1.1 }), { code: 'ERR_OUT_OF_RANGE' });
     assert.throws(() => fh.pull({ chunkSize: 1.1 }), { code: 'ERR_OUT_OF_RANGE' });
+    assert.throws(() => fh.pull({ chunkSize: 2 ** 31 }), { code: 'ERR_OUT_OF_RANGE' });
   } finally {
     await fh.close();
   }
