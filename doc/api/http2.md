@@ -546,12 +546,21 @@ or stream.
 
 <!-- YAML
 added: v9.4.0
+changes:
+  - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68817
+    description: Throw an error for invalid values of `lastStreamID` and
+                 `opaqueData` that are too long, instead of not sending the
+                 frame.
 -->
 
 * `code` {number} An HTTP/2 error code
 * `lastStreamID` {number} The numeric ID of the last processed `Http2Stream`
+  that was opened by the peer. It must be odd for server sessions, and even for
+  client sessions. If it is `0`, the last processed stream is used.
 * `opaqueData` {Buffer|TypedArray|DataView} A `TypedArray` or `DataView`
   instance containing additional data to be carried within the `GOAWAY` frame.
+  The maximum length is 16376 bytes.
 
 Transmits a `GOAWAY` frame to the connected peer _without_ shutting down the
 `Http2Session`.
