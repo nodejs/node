@@ -141,3 +141,33 @@ for (const method of ['asciiWrite', 'latin1Write', 'utf8Write']) {
   }));
   assert.strictEqual(calls, 1);
 }
+
+// An undefined offset defaults to zero without discarding a supplied length
+// or encoding.
+{
+  const buf = Buffer.alloc(8);
+  assert.strictEqual(buf.write('abcdef', undefined, 2), 2);
+  assert.deepStrictEqual(buf, Buffer.from([97, 98, 0, 0, 0, 0, 0, 0]));
+}
+{
+  const buf = Buffer.alloc(8);
+  assert.strictEqual(buf.write('6162', undefined, 2, 'hex'), 2);
+  assert.deepStrictEqual(buf, Buffer.from([97, 98, 0, 0, 0, 0, 0, 0]));
+}
+{
+  const buf = Buffer.alloc(8);
+  assert.strictEqual(buf.write('\u00e9', undefined, undefined, 'latin1'), 1);
+  assert.deepStrictEqual(buf, Buffer.from([0xe9, 0, 0, 0, 0, 0, 0, 0]));
+}
+{
+  const buf = Buffer.alloc(8);
+  assert.strictEqual(buf.write('\u00e9', undefined, 'latin1'), 1);
+  assert.deepStrictEqual(buf, Buffer.from([0xe9, 0, 0, 0, 0, 0, 0, 0]));
+}
+
+assert.throws(() => {
+  Buffer.alloc(4).write('a', undefined, 5);
+}, common.expectsError({
+  code: 'ERR_OUT_OF_RANGE',
+  name: 'RangeError',
+}));
