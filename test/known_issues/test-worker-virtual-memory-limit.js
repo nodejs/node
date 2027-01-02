@@ -27,6 +27,6 @@ if (process.argv[2] === 'child') {
 }
 
 const [cmd, opts] = common.escapePOSIXShell`ulimit -v 8388608 && exec "${process.execPath}" "${__filename}" child`;
-const child = spawnSync('/bin/sh', ['-c', cmd], { ...opts, encoding: 'utf8' });
+const child = spawnSync(cmd, { ...opts, encoding: 'utf8', shell: true });
 assert.strictEqual(child.signal, null, child.stderr);
 assert.strictEqual(child.status, 0, child.stderr);

@@ -12,6 +12,6 @@ const assert = require('assert');
 const { spawnSync } = require('child_process');
 
 const [cmd, opts] = common.escapePOSIXShell`echo "console.log(1)" | "${process.execPath}" /dev/stdin`;
-const child = spawnSync('/bin/sh', ['-c', cmd], { ...opts, encoding: 'utf8' });
+const child = spawnSync(cmd, { ...opts, encoding: 'utf8', shell: true });
 assert.strictEqual(child.stderr, '');
 assert.strictEqual(child.stdout, '1\n');

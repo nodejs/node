@@ -8,6 +8,9 @@ const common = require('../common');
 
 common.skipIfInspectorDisabled();
 
+if (!process.config.variables.node_use_node_snapshot)
+  common.skip('the issue is specific to the built-in snapshot');
+
 const assert = require('assert');
 const { Session } = require('inspector/promises');
 
