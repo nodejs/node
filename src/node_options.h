@@ -294,6 +294,7 @@ class EnvironmentOptions : public Options {
   DEFINE_BOOL_FIELD(trace_env_js_stack) = false;
   DEFINE_BOOL_FIELD(trace_env_native_stack) = false;
   DEFINE_BOOL_FIELD(use_system_ca) = false;
+  DEFINE_BOOL_FIELD(has_use_system_ca_flag) = false;
   DEFINE_BOOL_FIELD(extra_info_on_fatal_exception) = true;
   DEFINE_BOOL_FIELD(verify_base_objects) = IS_DEBUG;
   DEFINE_BOOL_FIELD(watch_mode) = false;
