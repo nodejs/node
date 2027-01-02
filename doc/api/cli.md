@@ -1628,6 +1628,16 @@ added:
 
 Enable experimental support for the QUIC protocol.
 
+### `--experimental-random`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+> Stability: 1.0 - Early development
+
+Enable the experimental [`node:util/random`][] module.
+
 ### `--experimental-sea-config`
 
 <!-- YAML
@@ -4522,6 +4532,7 @@ one is included in the list below.
 * `--experimental-package-map`
 * `--experimental-print-required-tla`
 * `--experimental-quic`
+* `--experimental-random`
 * `--experimental-repl-await`
 * `--experimental-require-module`
 * `--experimental-specifier-resolution`
@@ -5223,6 +5234,7 @@ node --stack-trace-limit=12 -p -e "Error.stackTraceLimit" # prints 12
 [`node:formats/yaml`]: formats.md#yaml
 [`node:logger`]: logger.md
 [`node:stream/iter`]: stream_iter.md
+[`node:util/random`]: util_random.md
 [`node:vfs`]: vfs.md
 [`permission.drop()`]: permissions.md#permissiondropscope-reference
 [`process.setUncaughtExceptionCaptureCallback()`]: process.md#processsetuncaughtexceptioncapturecallbackfn

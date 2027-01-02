@@ -96,6 +96,7 @@ class ExternalReferenceRegistry {
   V(process_methods)                                                           \
   V(process_object)                                                            \
   V(process_wrap)                                                              \
+  V(random)                                                                    \
   V(report)                                                                    \
   V(task_queue)                                                                \
   V(tcp_wrap)                                                                  \

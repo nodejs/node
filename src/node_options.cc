@@ -807,6 +807,10 @@ EnvironmentOptionsParser::EnvironmentOptionsParser() {
             BOOL_FIELD(experimental_bench),
             kAllowedInEnvvar,
             true);
+  AddOption("--experimental-random",
+            "experimental node:util/random module",
+            BOOL_FIELD(experimental_random),
+            kAllowedInEnvvar);
   AddOption("--experimental-abortcontroller", "", NoOp{}, kAllowedInEnvvar);
   AddOption("--experimental-eventsource",
             "experimental EventSource API",

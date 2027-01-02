@@ -91,6 +91,7 @@
   V(pipe_wrap)                                                                 \
   V(process_wrap)                                                              \
   V(process_methods)                                                           \
+  V(random)                                                                    \
   V(report)                                                                    \
   V(sea)                                                                       \
   V(serdes)                                                                    \
