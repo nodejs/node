@@ -106,7 +106,7 @@ The externally maintained libraries used by Node.js are:
 
 - merve, located at deps/merve, is licensed as follows:
   """
-    Copyright 2026 Yagiz Nizipli
+    Copyright 2026-2027 Yagiz Nizipli
 
     Permission is hereby granted, free of charge, to any person obtaining a copy of
     this software and associated documentation files (the "Software"), to deal in
@@ -130,7 +130,7 @@ The externally maintained libraries used by Node.js are:
   """
     MIT License
 
-    Copyright (c) 2026 James M Snell and igname contributors
+    Copyright (c) 2026-2027 James M Snell and igname contributors
 
     Permission is hereby granted, free of charge, to any person obtaining a copy
     of this software and associated documentation files (the "Software"), to deal
@@ -424,7 +424,7 @@ The externally maintained libraries used by Node.js are:
 
     COPYRIGHT AND PERMISSION NOTICE
 
-    Copyright © 1991-2026 Unicode, Inc.
+    Copyright © 1991-2027 Unicode, Inc.
 
     NOTICE TO USER: Carefully read the following legal agreement. BY
     DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
@@ -1234,8 +1234,8 @@ The externally maintained libraries used by Node.js are:
           same "printed page" as the copyright notice for easier
           identification within third-party archives.
 
-       Copyright 2017 - 2026 R. Thomas
-       Copyright 2017 - 2026 Quarkslab
+       Copyright 2017-2027 R. Thomas
+       Copyright 2017-2027 Quarkslab
 
        Licensed under the Apache License, Version 2.0 (the "License");
        you may not use this file except in compliance with the License.
@@ -1837,7 +1837,7 @@ The externally maintained libraries used by Node.js are:
     zlib.h -- interface of the 'zlib' general purpose compression library
     version 1.4, November 4th, 2026
 
-    Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
+    Copyright (C) 1995-2027 Jean-loup Gailly and Mark Adler
 
     This software is provided 'as-is', without any express or implied
     warranty.  In no event will the authors be held liable for any damages
@@ -2068,7 +2068,7 @@ The externally maintained libraries used by Node.js are:
   """
     MIT License
 
-    Copyright (c) 2026 James M Snell and pomodoro contributors
+    Copyright (c) 2026-2027 James M Snell and pomodoro contributors
 
     Permission is hereby granted, free of charge, to any person obtaining a copy
     of this software and associated documentation files (the "Software"), to deal
