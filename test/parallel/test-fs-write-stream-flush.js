@@ -4,6 +4,7 @@ const tmpdir = require('../common/tmpdir');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const { finished } = require('node:stream/promises');
 const test = require('node:test');
 const data = 'foo';
 let cnt = 0;
@@ -20,6 +21,22 @@ test('validation', () => {
       fs.createWriteStream(nextFile(), { flush });
     }, { code: 'ERR_INVALID_ARG_TYPE' });
   }
+});
+
+test('requires fs.fsync only when flush is true', async () => {
+  const customFs = { open: fs.open, write: fs.write, close: fs.close };
+
+  for (const options of [{}, { flush: false }]) {
+    const file = nextFile();
+    const stream = fs.createWriteStream(file, { fs: customFs, ...options });
+    stream.end(data);
+    await finished(stream);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), data);
+  }
+
+  assert.throws(() => {
+    fs.createWriteStream(nextFile(), { fs: customFs, flush: true });
+  }, { code: 'ERR_INVALID_ARG_TYPE', message: /options\.fs\.fsync/ });
 });
 
 test('performs flush', (t, done) => {
