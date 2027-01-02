@@ -22,6 +22,7 @@
 #include "util.h"  // NOLINT(build/include_inline)
 #include <cmath>
 #include <cstdint>
+#include <string_view>
 #include "util-inl.h"
 
 #include "debug_utils-inl.h"
@@ -31,6 +32,7 @@
 #include "node_internals.h"
 #include "node_snapshot_builder.h"
 #include "node_v8_platform-inl.h"
+#include "path.h"
 #include "string_bytes.h"
 #include "v8-value.h"
 
@@ -857,6 +859,125 @@ MaybeLocal<Value> ToV8Value(Local<Context> context,
     return MaybeLocal<Value>();
   }
   return StringBytes::Encode(isolate, str.data(), str.size(), UTF8);
+}
+
+namespace {
+
+constexpr bool IsWindowsPathSeparator(char c) noexcept {
+  return c == '\\' || c == '/';
+}
+
+constexpr bool IsAsciiWhitespace(char c) noexcept {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' ||
+         c == '\v';
+}
+
+constexpr std::string_view TrimTrailingAsciiWhitespace(
+    std::string_view s) noexcept {
+  while (!s.empty() && IsAsciiWhitespace(s.back())) {
+    s.remove_suffix(1);
+  }
+  return s;
+}
+
+size_t SkipUncRoot(std::string_view filename, size_t pos) noexcept {
+  // Skip server name.
+  while (pos < filename.size() && !IsWindowsPathSeparator(filename[pos])) {
+    ++pos;
+  }
+  // Skip separators between server and share.
+  while (pos < filename.size() && IsWindowsPathSeparator(filename[pos])) {
+    ++pos;
+  }
+  // Skip share name.
+  while (pos < filename.size() && !IsWindowsPathSeparator(filename[pos])) {
+    ++pos;
+  }
+  return pos;
+}
+
+}  // namespace
+
+bool IsWindowsBatchFile(std::string_view filename) {
+  if (filename.empty()) return false;
+
+  size_t pos = 0;
+
+  if (filename.size() >= 2 && IsWindowsPathSeparator(filename[0]) &&
+      IsWindowsPathSeparator(filename[1])) {
+    if (filename.size() >= 4 && (filename[2] == '?' || filename[2] == '.') &&
+        IsWindowsPathSeparator(filename[3])) {
+      pos = 4;
+      if (filename.size() >= pos + 4 &&
+          StringEqualNoCaseN(filename.data() + pos, "UNC", 3) &&
+          IsWindowsPathSeparator(filename[pos + 3])) {
+        pos += 4;
+        while (pos < filename.size() && IsWindowsPathSeparator(filename[pos])) {
+          ++pos;
+        }
+        pos = SkipUncRoot(filename, pos);
+      } else if (filename.size() >= pos + 2 &&
+                 IsWindowsDeviceRoot(filename[pos]) &&
+                 filename[pos + 1] == ':') {
+        pos += 2;
+      }
+    } else if (filename.size() > 2 && !IsWindowsPathSeparator(filename[2])) {
+      pos = SkipUncRoot(filename, 2);
+    } else {
+      pos = 2;
+    }
+  } else if (IsWindowsPathSeparator(filename[0])) {
+    pos = 1;
+  } else if (filename.size() >= 2 && IsWindowsDeviceRoot(filename[0]) &&
+             filename[1] == ':') {
+    pos = 2;
+  }
+
+  // Find the last surviving component without walking above the root.
+  std::string_view final_component;
+  size_t skip = 0;
+  size_t end = filename.size();
+  while (end > pos) {
+    while (end > pos && IsWindowsPathSeparator(filename[end - 1])) {
+      --end;
+    }
+
+    size_t start = end;
+    while (start > pos && !IsWindowsPathSeparator(filename[start - 1])) {
+      --start;
+    }
+    const std::string_view segment = filename.substr(start, end - start);
+    end = start;
+    const std::string_view trimmed = TrimTrailingAsciiWhitespace(segment);
+
+    if (trimmed.empty() || trimmed == ".") {
+      continue;
+    }
+    if (trimmed == "..") {
+      ++skip;
+      continue;
+    }
+    if (skip > 0) {
+      --skip;
+      continue;
+    }
+
+    final_component = segment;
+    break;
+  }
+
+  // Only the final component also ignores trailing dots.
+  while (!final_component.empty() &&
+         (final_component.back() == '.' ||
+          IsAsciiWhitespace(final_component.back()))) {
+    final_component.remove_suffix(1);
+  }
+
+  if (final_component.size() < 4) return false;
+  const std::string_view ext =
+      final_component.substr(final_component.size() - 4);
+  return StringEqualNoCaseN(ext.data(), ".bat", 4) ||
+         StringEqualNoCaseN(ext.data(), ".cmd", 4);
 }
 
 }  // namespace node
