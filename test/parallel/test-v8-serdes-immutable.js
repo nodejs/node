@@ -139,12 +139,12 @@ const source = immutable([9, 9, 65, 66, 67, 68, 9, 9]);
     return serializer.releaseBuffer();
   };
   const unknownIndex = serializeWith(function() {
-    this.writeUint32(15);
+    this.writeUint32(16);
     this.writeUint32(0);
   });
   assert.throws(() => v8.deserialize(unknownIndex), {
     code: 'ERR_INVALID_STATE',
-    message: /unknown ArrayBufferView type index 15/,
+    message: /unknown ArrayBufferView type index 16/,
   });
   const notABuffer = serializeWith(function() {
     this.writeUint32(1 | 0x80000000);
