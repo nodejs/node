@@ -227,6 +227,15 @@ exports.includesCert = function includesCert(certs, cert) {
 
 exports.TestTLSSocket = TestTLSSocket;
 
+// Returns the certificates that the root store always includes from the file
+// that Node.js was configured to load with --openssl-system-ca-path, if any, as
+// Node.js loads them (without duplicates or certificates whose trust settings
+// reject TLS server authentication). Requires --expose-internals.
+exports.getSystemCertPathCerts = function getSystemCertPathCerts() {
+  const { internalBinding } = require('internal/test/binding');
+  return internalBinding('crypto').getOpenSSLSystemCertPathCACertificates();
+};
+
 // Dumps certs into a file to pass safely into test/fixtures/list-certs.js
 exports.writeCerts = function writeCerts(certs, filename) {
   const fs = require('fs');

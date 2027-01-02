@@ -4,7 +4,11 @@
 
 const tls = require('tls');
 const assert = require('assert');
-const { assertEqualCerts, includesCert } = require('../common/tls');
+const {
+  assertEqualCerts,
+  extractMetadata,
+  includesCert,
+} = require('../common/tls');
 
 // Assert that NODE_EXTRA_CA_CERTS is set
 assert(process.env.NODE_EXTRA_CA_CERTS, 'NODE_EXTRA_CA_CERTS environment variable should be set');
@@ -21,10 +25,14 @@ for (const cert of extraCerts) {
   assert(!includesCert(bundledCerts, cert));
 }
 
-// Test setting it to initial defaults.
+// Test setting it to initial defaults. These may contain duplicates (e.g. a
+// certificate that is both bundled and in the --openssl-system-ca-path file),
+// which are only stored once.
+const uniqueDefaults = [...new Map(initialDefaults.map(
+  (cert) => [JSON.stringify(extractMetadata(cert)), cert])).values()];
 tls.setDefaultCACertificates(initialDefaults);
-assertEqualCerts(tls.getCACertificates('default'), initialDefaults);
-assertEqualCerts(tls.getCACertificates('default'), initialDefaults);
+assertEqualCerts(tls.getCACertificates('default'), uniqueDefaults);
+assertEqualCerts(tls.getCACertificates('default'), uniqueDefaults);
 
 // Test setting it to the bundled certificates.
 tls.setDefaultCACertificates(bundledCerts);
