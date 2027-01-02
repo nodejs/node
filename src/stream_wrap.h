@@ -49,6 +49,7 @@ class LibuvStreamWrap : public HandleWrap, public StreamBase {
   bool IsAlive() override;
   bool IsClosing() override;
   bool IsIPCPipe() override;
+  bool HasPendingRead() override;
 
   // JavaScript functions
   int ReadStart() override;

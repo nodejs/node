@@ -917,7 +917,9 @@ void TLSWrap::ClearOut() {
       if (static_cast<int>(buf.len) < avail)
         avail = buf.len;
       memcpy(buf.base, current, avail);
+      flags_.has_pending_clear_out = avail < length;
       EmitRead(avail, buf);
+      flags_.has_pending_clear_out = false;
 
       // Caveat emptor: OnRead() calls into JS land which can result in
       // the SSL context object being destroyed.  We have to carefully
@@ -2106,6 +2108,42 @@ void TLSWrap::HasPeerCertificate(const FunctionCallbackInfo<Value>& args) {
   args.GetReturnValue().Set(has_peer_cert);
 }
 
+void TLSWrap::HasPendingRead(const FunctionCallbackInfo<Value>& args) {
+  TLSWrap* wrap;
+  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+  args.GetReturnValue().Set(wrap->HasPendingRead());
+}
+
+bool TLSWrap::HasPendingRead() {
+  // IsClosing() can call into JS and destroy the SSL context.
+  if (IsClosing() || ssl_ == nullptr || flags_.eof) {
+    return false;
+  }
+
+  if (flags_.has_pending_clear_out) {
+    return true;
+  }
+
+  if (enc_in_ != nullptr && NodeBIO::FromBIO(enc_in_)->Length() > 0) {
+    return true;
+  }
+
+#ifdef OPENSSL_IS_BORINGSSL
+  if (SSL_pending(ssl_.get()) > 0) {
+    return true;
+  }
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+  if (SSL_has_pending(ssl_.get()) != 0) {
+    return true;
+  }
+#else
+#error "Unsupported crypto backend"
+#endif
+
+  // TLS may wrap another TLS stream with its own buffered records.
+  return underlying_stream()->HasPendingRead();
+}
+
 void TLSWrap::GetCertificate(const FunctionCallbackInfo<Value>& args) {
   TLSWrap* w;
   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
@@ -2661,6 +2699,7 @@ void TLSWrap::Initialize(
       isolate, t, "getPeerX509Certificate", GetPeerX509Certificate);
   SetProtoMethodNoSideEffect(
       isolate, t, "hasPeerCertificate", HasPeerCertificate);
+  SetProtoMethod(isolate, t, "hasPendingRead", HasPendingRead);
   SetProtoMethodNoSideEffect(isolate, t, "getPeerFinished", GetPeerFinished);
   SetProtoMethodNoSideEffect(isolate, t, "getProtocol", GetProtocol);
   SetProtoMethodNoSideEffect(isolate, t, "getSession", GetSession);
@@ -2724,6 +2763,7 @@ void TLSWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(GetPeerCertificate);
   registry->Register(GetPeerX509Certificate);
   registry->Register(HasPeerCertificate);
+  registry->Register(HasPendingRead);
   registry->Register(GetPeerFinished);
   registry->Register(GetNegotiatedGroup);
   registry->Register(GetProtocol);

@@ -111,6 +111,7 @@ class TLSWrap : public AsyncWrap,
   bool IsClosing() override;
   bool IsIPCPipe() override;
   int GetFD() override;
+  bool HasPendingRead() override;
   ShutdownWrap* CreateShutdownWrap(
       v8::Local<v8::Object> req_wrap_object) override;
   AsyncWrap* GetAsyncWrap() override;
@@ -268,6 +269,7 @@ class TLSWrap : public AsyncWrap,
       const v8::FunctionCallbackInfo<v8::Value>& args);
   static void HasPeerCertificate(
       const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void HasPendingRead(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetPeerFinished(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetProtocol(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void GetServername(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -387,6 +389,9 @@ class TLSWrap : public AsyncWrap,
     // The handshake in progress is the peer's attempt to renegotiate, which
     // the TLS library is refusing.
     bool renegotiation_refused : 1;
+    // ClearOut() is emitting a partial chunk and has remaining cleartext bytes
+    // in its local output buffer.
+    bool has_pending_clear_out : 1;
   };
   Flags flags_{};
 

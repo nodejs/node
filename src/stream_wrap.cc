@@ -353,28 +353,33 @@ void LibuvStreamWrap::SetBlocking(const FunctionCallbackInfo<Value>& args) {
 void LibuvStreamWrap::HasPendingRead(const FunctionCallbackInfo<Value>& args) {
   LibuvStreamWrap* wrap;
   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
-  args.GetReturnValue().Set(false);
+  args.GetReturnValue().Set(wrap->HasPendingRead());
+}
 
-  if (!wrap->IsAlive() || wrap->IsClosing()) return;
+bool LibuvStreamWrap::HasPendingRead() {
+  if (!IsAlive() || IsClosing()) {
+    return false;
+  }
 
-  if (!wrap->is_tcp() && !wrap->is_named_pipe()) return;
+  if (!is_tcp() && !is_named_pipe()) {
+    return false;
+  }
 
   uv_os_fd_t fd;
-  if (uv_fileno(reinterpret_cast<uv_handle_t*>(wrap->stream()), &fd) != 0)
-    return;
+  if (uv_fileno(reinterpret_cast<uv_handle_t*>(stream()), &fd) != 0) {
+    return false;
+  }
 
 #ifdef _WIN32
-  if (wrap->is_named_pipe()) {
+  if (is_named_pipe()) {
     // Named pipes cannot be probed with recv(): ask the pipe how many bytes
     // are waiting. A failing probe (e.g. a broken pipe) counts as pending so
     // the socket is not reused.
     DWORD bytes_available = 0;
     if (!PeekNamedPipe(fd, nullptr, 0, nullptr, &bytes_available, nullptr)) {
-      args.GetReturnValue().Set(true);
-      return;
+      return true;
     }
-    args.GetReturnValue().Set(bytes_available > 0);
-    return;
+    return bytes_available > 0;
   }
 #endif
 
@@ -388,7 +393,7 @@ void LibuvStreamWrap::HasPendingRead(const FunctionCallbackInfo<Value>& args) {
       case WSAEWOULDBLOCK:
       case WSAENOTCONN:
       case WSAENOTSOCK:
-        return;
+        return false;
     }
   }
 #else
@@ -408,12 +413,12 @@ void LibuvStreamWrap::HasPendingRead(const FunctionCallbackInfo<Value>& args) {
 #endif
       case ENOTCONN:
       case ENOTSOCK:
-        return;
+        return false;
     }
   }
 #endif
 
-  args.GetReturnValue().Set(true);
+  return true;
 }
 
 typedef SimpleShutdownWrap<ReqWrap<uv_shutdown_t>> LibuvShutdownWrap;
