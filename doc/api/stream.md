@@ -792,6 +792,7 @@ changes:
   JavaScript value other than `null`.
 * `encoding` {string} The encoding if `chunk` is a string
 * `callback` {Function} Callback for when the stream is finished.
+  If an error occurs, the `callback` will be called with the error as its first argument.
 * Returns: {this}
 
 Calling the `writable.end()` method signals that no more data will be written
