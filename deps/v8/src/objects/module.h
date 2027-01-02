@@ -78,6 +78,12 @@ class Module : public TorqueGeneratedModule<Module, HeapObject> {
   static V8_WARN_UNUSED_RESULT MaybeHandle<Object> Evaluate(
       Isolate* isolate, Handle<Module> module);
 
+  // Throws and returns false if evaluation rejects (or fails). Used for
+  // non-cyclic (SyntheticModule) dependencies during InnerModuleEvaluation.
+  static V8_WARN_UNUSED_RESULT bool EvaluateModuleSync(Isolate* isolate,
+                                                       Handle<Module> module);
+
+
   // Get the namespace object for [module].  If it doesn't exist yet, it is
   // created.
   static Handle<JSModuleNamespace> GetModuleNamespace(Isolate* isolate,

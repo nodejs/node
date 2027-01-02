@@ -1149,8 +1149,10 @@ MaybeHandle<Object> SourceTextModule::InnerModuleEvaluation(
         AddAsyncParentModule(isolate, required_module, module);
       }
     } else {
-      RETURN_ON_EXCEPTION(isolate, Module::Evaluate(isolate, requested_module),
-                          Object);
+      // Perform ? EvaluateModuleSync for non-cyclic dependencies.
+      if (!Module::EvaluateModuleSync(isolate, requested_module)) {
+        return MaybeHandle<Object>();
+      }
     }
   }
 
