@@ -1335,6 +1335,11 @@ Environment::~Environment() {
     cpu_profiler_->Dispose();
     cpu_profiler_ = nullptr;
   }
+  // A sampler that outlives the heap spaces it observes would unregister from
+  // them after V8 has freed them, so end it before the isolate can go away.
+  if (heap_profile_started_) {
+    StopHeapProfile();
+  }
   isolate_data_->RemoveEnvironment();
 }
 
@@ -2835,6 +2840,20 @@ CpuProfile* Environment::StopCpuProfile(ProfilerId profile_id) {
   CpuProfile* profile = cpu_profiler_->Stop(*it);
   pending_profiles_.erase(it);
   return profile;
+}
+
+bool Environment::StartHeapProfile(const HeapProfileOptions& options) {
+  if (!isolate()->GetHeapProfiler()->StartSamplingHeapProfiler(
+          options.sample_interval, options.stack_depth, options.flags)) {
+    return false;
+  }
+  heap_profile_started_ = true;
+  return true;
+}
+
+void Environment::StopHeapProfile() {
+  isolate()->GetHeapProfiler()->StopSamplingHeapProfiler();
+  heap_profile_started_ = false;
 }
 
 }  // namespace node

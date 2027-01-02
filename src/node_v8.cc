@@ -321,14 +321,13 @@ void StopCpuProfile(const FunctionCallbackInfo<Value>& args) {
 }
 
 void StartHeapProfile(const FunctionCallbackInfo<Value>& args) {
-  Isolate* isolate = args.GetIsolate();
+  Environment* env = Environment::GetCurrent(args);
   auto options = ParseHeapProfileOptions(args);
 
-  if (isolate->GetHeapProfiler()->StartSamplingHeapProfiler(
-          options.sample_interval, options.stack_depth, options.flags)) {
+  if (env->StartHeapProfile(options)) {
     return;
   }
-  THROW_ERR_HEAP_PROFILE_HAVE_BEEN_STARTED(isolate,
+  THROW_ERR_HEAP_PROFILE_HAVE_BEEN_STARTED(env->isolate(),
                                            "Heap profile has been started");
 }
 
@@ -338,7 +337,7 @@ void StopHeapProfile(const FunctionCallbackInfo<Value>& args) {
   std::string profile;
   bool success = node::SerializeHeapProfile(isolate, profile);
   if (success) {
-    isolate->GetHeapProfiler()->StopSamplingHeapProfiler();
+    env->StopHeapProfile();
     Local<Value> result;
     if (ToV8Value(env->context(), profile, isolate).ToLocal(&result)) {
       args.GetReturnValue().Set(result);
