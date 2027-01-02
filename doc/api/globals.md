@@ -585,22 +585,23 @@ in your Node.js process reading the `process.versions.undici` property.
 
 ### Custom dispatcher
 
-You can use a custom dispatcher to dispatch requests passing it in fetch's options object.
-The dispatcher must be compatible with `undici`'s
-[`Dispatcher` class](https://undici.nodejs.org/api/Dispatcher).
-
-```js
-fetch(url, { dispatcher: new MyAgent() });
-```
-
-It is possible to change the global dispatcher in Node.js by installing `undici` and using
-the `setGlobalDispatcher()` method. Calling this method will affect both `undici` and
-Node.js.
+A dispatcher controls how requests are sent, such as the number of connections,
+TLS options, or the proxy to use. Pass one in the options object to use it for a
+single request, or use [`http.setGlobalDispatcher()`][] to change the default.
 
 ```mjs
-import { setGlobalDispatcher } from 'undici';
-setGlobalDispatcher(new MyAgent());
+import { FetchAgent, FetchProxyAgent, setGlobalDispatcher } from 'node:http';
+
+// Use a dispatcher for a single request.
+await fetch(url, { dispatcher: new FetchAgent({ connections: 10 }) });
+
+// Use a dispatcher for all requests.
+setGlobalDispatcher(new FetchProxyAgent('http://localhost:8000'));
 ```
+
+For other dispatchers, install the `undici` package. They must be compatible with
+the [`Dispatcher` class](https://undici.nodejs.org/api/Dispatcher) of the bundled
+version of `undici`.
 
 ### Related classes
 
@@ -1831,6 +1832,7 @@ A browser-compatible implementation of [`WritableStreamDefaultWriter`][].
 [`fs.openAsBlob()`]: fs.md#fsopenasblobpath-options
 [`fsPromises.readFile()`]: fs.md#fspromisesreadfilepath-options
 [`globalThis`]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/globalThis
+[`http.setGlobalDispatcher()`]: http.md#httpsetglobaldispatcherdispatcher
 [`localStorage`]: https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage
 [`module`]: modules.md#module
 [`node:fs`]: fs.md
