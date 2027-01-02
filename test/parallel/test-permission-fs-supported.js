@@ -112,6 +112,12 @@ const ignoreList = [
   ...syncAndAsyncAPI('write'),
   ...syncAndAsyncAPI('writev'),
   ...syncAndAsyncAPI('glob'),
+  // Advisory file locks act on an open file descriptor, and opening the
+  // file already required permission. A lock doesn't change the file's
+  // data or metadata, and the OS allows locking a read-only descriptor.
+  ...syncAndAsyncAPI('lock'),
+  ...syncAndAsyncAPI('tryLock'),
+  ...syncAndAsyncAPI('unlock'),
 ];
 
 {

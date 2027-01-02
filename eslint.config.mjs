@@ -64,6 +64,7 @@ export default [
     '!test/fixtures/console',
     '!test/fixtures/errors',
     '!test/fixtures/eval',
+    '!test/fixtures/fs-lock',
     '!test/fixtures/source-map',
     'test/fixtures/source-map/*',
     '!test/fixtures/source-map/output',

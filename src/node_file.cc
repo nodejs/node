@@ -5938,6 +5938,7 @@ static void CreatePerIsolateProperties(IsolateData* isolate_data,
   SetConstructorFunction(isolate, target, "CpDirJob", cpj);
 
   StatWatcher::CreatePerIsolateProperties(isolate_data, target);
+  CreateFileLockPerIsolateProperties(isolate_data, target);
   BindingData::CreatePerIsolateProperties(isolate_data, target);
 
   target->Set(
@@ -6026,6 +6027,7 @@ BindingData* FSReqBase::binding_data() {
 void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(Access);
   StatWatcher::RegisterExternalReferences(registry);
+  RegisterFileLockExternalReferences(registry);
   BindingData::RegisterExternalReferences(registry);
 
   registry->Register(GetFormatOfExtensionlessFile);

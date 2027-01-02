@@ -179,6 +179,9 @@ if (common.hasCrypto) { // eslint-disable-line node-core/crypto-check
 
   const StatWatcher = binding.StatWatcher;
   testInitialized(new StatWatcher(), 'StatWatcher');
+
+  const FileLockWaiter = binding.FileLockWaiter;
+  testInitialized(new FileLockWaiter(), 'FileLockWaiter');
 }
 
 
