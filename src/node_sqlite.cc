@@ -480,6 +480,7 @@ class CustomAggregate {
     CallbackDepthGuard guard(self->db_.get());
     Environment* env = self->env_;
     Isolate* isolate = env->isolate();
+    HandleScope handle_scope(isolate);
     auto agg = self->GetAggregate(ctx);
 
     if (!agg) {
@@ -538,6 +539,7 @@ class CustomAggregate {
     CallbackDepthGuard guard(self->db_.get());
     Environment* env = self->env_;
     Isolate* isolate = env->isolate();
+    HandleScope handle_scope(isolate);
     auto agg = self->GetAggregate(ctx);
 
     if (!agg) {
@@ -833,6 +835,7 @@ void UserDefinedFunction::xFunc(sqlite3_context* ctx,
   CallbackDepthGuard guard(self->db_.get());
   Environment* env = self->env_;
   Isolate* isolate = env->isolate();
+  HandleScope handle_scope(isolate);
   auto recv = Undefined(isolate);
   auto fn = self->fn_.Get(isolate);
   LocalVector<Value> js_argv(isolate);
