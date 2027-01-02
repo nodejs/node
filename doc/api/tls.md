@@ -2449,6 +2449,9 @@ changes:
     If a string is returned that does not match one of the client's ALPN
     protocols, an error will be thrown. This option cannot be used with the
     `ALPNProtocols` option, and setting both options will throw an error.
+    When this option is set, a session is only resumed if the client offers
+    the same ALPN protocol list, in the same order, as in the original
+    connection; otherwise a full handshake is performed.
   * `enableTrace` {boolean} If `true`, [`tls.TLSSocket.enableTrace()`][] will be
     called on new connections. Tracing can be enabled after the secure
     connection is established, but this option must be used to trace the secure

@@ -136,7 +136,16 @@ ClientHelloResult EarlyClientHelloCallback(const ClientHelloContext& hello) {
     return ClientHelloResult::kFail;
   }
 
-  if (!w->PinServerName(*servername)) {
+  std::string_view alpn_offer;
+  if (w->get_alpn_callback_enabled()) {
+    auto offered = hello.alpn_protocols();
+    if (!offered.empty()) {
+      alpn_offer = {reinterpret_cast<const char*>(offered.data()),
+                    offered.size()};
+    }
+  }
+
+  if (!w->PinServerName(*servername, alpn_offer)) {
     hello.set_alert(SSL_AD_ILLEGAL_PARAMETER);
     return ClientHelloResult::kFail;
   }
@@ -1688,8 +1697,19 @@ void TLSWrap::SetMaxDHSize(const FunctionCallbackInfo<Value>& args) {
 // The connection's server name is fixed by its first ClientHello: later ones (a
 // renegotiation, or the second of a HelloRetryRequest) must ask for exactly the
 // same, as the connection's secure context was chosen for it.
-bool TLSWrap::PinServerName(std::string_view servername) {
+// With an ALPN callback, which can also choose the context through
+// setKeyCert(), the same applies to the offered ALPN protocols.
+bool TLSWrap::PinServerName(std::string_view servername,
+                            std::string_view alpn_offer) {
   if (flags_.servername_pinned) {
+    // A renegotiation may leave the ALPN extension out, in which case the
+    // callback does not run. The second ClientHello of a HelloRetryRequest
+    // has to repeat it unchanged.
+    if (alpn_offer != alpn_offer_ &&
+        !(flags_.established && alpn_offer.empty())) {
+      Debug(this, "ClientHello changed the ALPN protocols offered");
+      return false;
+    }
     if (servername == servername_) return true;
     Debug(this,
           "ClientHello asked for server name '%s', connection pinned to '%s'",
@@ -1699,6 +1719,7 @@ bool TLSWrap::PinServerName(std::string_view servername) {
   }
   flags_.servername_pinned = true;
   servername_ = servername;
+  alpn_offer_ = alpn_offer;
 
   if (!servername.empty()) {
     HandleScope handle_scope(env()->isolate());
@@ -1709,9 +1730,9 @@ bool TLSWrap::PinServerName(std::string_view servername) {
   }
 
   // Session resumption must only be allowed for sessions with exactly the same
-  // SNI. We use the SNI to derive the session id context, so no handshake can
-  // resume from a mismatched SNI value. Mismatches fall back to full
-  // handshakes:
+  // SNI (and ALPN offer, with an ALPN callback). We use them to derive the
+  // session id context, so no handshake can resume from a mismatched value.
+  // Mismatches fall back to full handshakes:
   return BindSessionsToServerName(servername);
 }
 
@@ -1732,6 +1753,11 @@ bool TLSWrap::BindSessionsToServerName(std::string_view servername) {
   std::string input = sc_->session_id_context();
   input += '\0';
   input += servername;
+  // The selected protocol is not known yet, so bind to what was offered.
+  if (flags_.alpn_callback_enabled) {
+    input += '\0';
+    input += alpn_offer_;
+  }
   // Hash this to guarantee the value fits in 32 bytes while keeping
   // values distinct:
   auto digest = ncrypto::hashDigest(
