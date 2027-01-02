@@ -293,6 +293,18 @@ Http2Settings::Http2Settings(Http2Session* session,
       startTime_(start_time) {
   callback_.Reset(env()->isolate(), callback);
   count_ = Init(session->http2_state(), entries_);
+
+  // Servers can not enable push, and clients must treat it as a connection
+  // error if they try to. See
+  // https://www.rfc-editor.org/rfc/rfc9113#section-6.5.2
+  if (session->type() == NGHTTP2_SESSION_SERVER) {
+    nghttp2_settings_entry* end =
+        std::remove_if(entries_, entries_ + count_, [](const auto& entry) {
+          return entry.settings_id == NGHTTP2_SETTINGS_ENABLE_PUSH &&
+                 entry.value != 0;
+        });
+    count_ = end - entries_;
+  }
 }
 
 Local<Function> Http2Settings::callback() const {
