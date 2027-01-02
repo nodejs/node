@@ -56,3 +56,28 @@ const args = [
     'a'.repeat(1024 * 1024 - 1)
   );
 }
+
+// Explicit undefined/null maxBuffer should fall back to the default (1024 * 1024).
+for (const maxBuffer of [undefined, null]) {
+  const errRet = spawnSync(
+    process.execPath,
+    ['-e', "console.log('a'.repeat(1024 * 1024))"],
+    { maxBuffer }
+  );
+
+  assert.ok(errRet.error, 'maxBuffer should error');
+  assert.strictEqual(errRet.error.code, 'ENOBUFS');
+  assert.strictEqual(getSystemErrorName(errRet.error.errno), 'ENOBUFS');
+
+  const okRet = spawnSync(
+    process.execPath,
+    ['-e', "console.log('a'.repeat(1024 * 1024 - 1))"],
+    { maxBuffer }
+  );
+
+  assert.ifError(okRet.error);
+  assert.strictEqual(
+    okRet.stdout.toString().trim(),
+    'a'.repeat(1024 * 1024 - 1)
+  );
+}
