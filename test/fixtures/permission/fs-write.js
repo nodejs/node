@@ -113,6 +113,19 @@ const relativeProtectedFolder = process.env.RELATIVEBLOCKEDFOLDER;
   }).then(common.mustCall());
 }
 
+// fs.createWebWritable
+{
+  assert.rejects(async () => {
+    const stream = fs.createWebWritable(blockedFile);
+    const writer = stream.getWriter();
+    await writer.write('example');
+  }, common.expectsError({
+    code: 'ERR_ACCESS_DENIED',
+    permission: 'FileSystemWrite',
+    resource: path.toNamespacedPath(blockedFile),
+  })).then(common.mustCall());
+}
+
 // fs.utimes
 {
   fs.utimes(blockedFile, new Date(), new Date(), common.expectsError({

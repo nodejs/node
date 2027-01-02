@@ -78,6 +78,19 @@ const regularFile = __filename;
   })).then(common.mustCall());
 }
 
+// fs.createWebReadable
+{
+  assert.rejects(async () => {
+    const stream = fs.createWebReadable(blockedFile);
+    const reader = stream.getReader();
+    await reader.read();
+  }, common.expectsError({
+    code: 'ERR_ACCESS_DENIED',
+    permission: 'FileSystemRead',
+    resource: path.toNamespacedPath(blockedFile),
+  })).then(common.mustCall());
+}
+
 // fs.stat
 {
   fs.stat(blockedFile, common.expectsError({
