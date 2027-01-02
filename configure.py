@@ -389,6 +389,27 @@ shared_optgroup.add_argument('--shared-http-parser-libpath',
     dest='shared_http_parser_libpath',
     help='a directory to search for the shared http_parser DLL')
 
+shared_optgroup.add_argument('--shared-igname',
+    action='store_true',
+    dest='shared_igname',
+    default=None,
+    help='link to a shared igname DLL instead of static linking')
+
+shared_optgroup.add_argument('--shared-igname-includes',
+    action='store',
+    dest='shared_igname_includes',
+    help='directory containing igname header files')
+
+shared_optgroup.add_argument('--shared-igname-libname',
+    action='store',
+    dest='shared_igname_libname',
+    help='alternative lib name to link to [default: %(default)s]')
+
+shared_optgroup.add_argument('--shared-igname-libpath',
+    action='store',
+    dest='shared_igname_libpath',
+    help='a directory to search for the shared igname DLL')
+
 shared_optgroup.add_argument('--shared-libuv',
     action='store_true',
     dest='shared_libuv',
@@ -1357,13 +1378,13 @@ def to_utf8(s):
 
 def pkg_config(pkg):
   """Run pkg-config on the specified package
-  Returns ("-l flags", "-I flags", "-L flags", "version")
-  otherwise (None, None, None, None)"""
+  Returns ("-l flags", "-I flags", "-L flags", "version", "other cflags")
+  otherwise (None, None, None, None, None)"""
   pkg_config = os.environ.get('PKG_CONFIG', 'pkg-config')
   args = []  # Print pkg-config warnings on first round.
   retval = []
   for flag in ['--libs-only-l', '--cflags-only-I',
-               '--libs-only-L', '--modversion']:
+               '--libs-only-L', '--modversion', '--cflags-only-other']:
     args += [flag]
     if isinstance(pkg, list):
       args += pkg
@@ -1377,7 +1398,7 @@ def pkg_config(pkg):
     except OSError as e:
       if e.errno != errno.ENOENT:
         raise e  # Unexpected error.
-      return (None, None, None, None)  # No pkg-config/pkgconf installed.
+      return (None, None, None, None, None)  # No pkg-config/pkgconf installed.
     retval.append(val)
     args = ['--silence-errors']
   return tuple(retval)
@@ -1971,7 +1992,6 @@ def configure_node(o):
   o['variables']['node_install_corepack'] = b(options.with_corepack)
   o['variables']['control_flow_guard'] = b(options.enable_cfg)
   o['variables']['node_use_amaro'] = b(not options.without_amaro)
-  o['variables']['node_use_yaml'] = b(not options.without_yaml)
   o['variables']['debug_node'] = b(options.debug_node)
   o['variables']['debug_symbols'] = b(options.debug_symbols)
   if options.debug_symbols:
@@ -2275,7 +2295,8 @@ def configure_napi(output):
   version = getnapibuildversion.get_napi_version()
   output['variables']['napi_build_version'] = version
 
-def configure_library(lib, output, pkgname=None, libraries_key='libraries', with_separate_include_var=False):
+def configure_library(lib, output, pkgname=None, libraries_key='libraries',
+                      with_separate_include_var=False, with_pkg_defines=False):
   shared_lib = 'shared_' + lib
   output['variables']['node_' + shared_lib] = b(getattr(options, shared_lib))
 
@@ -2286,7 +2307,7 @@ def configure_library(lib, output, pkgname=None, libraries_key='libraries', with
     output['variables'][f'node_{shared_lib}_include_dirs'] = include_dirs
 
   if getattr(options, shared_lib):
-    (pkg_libs, pkg_cflags, pkg_libpath, _) = pkg_config(pkgname or lib)
+    (pkg_libs, pkg_cflags, pkg_libpath, _, pkg_cflags_other) = pkg_config(pkgname or lib)
 
     if options.__dict__[shared_lib + '_includes']:
       include_dirs += [options.__dict__[shared_lib + '_includes']]
@@ -2295,6 +2316,10 @@ def configure_library(lib, output, pkgname=None, libraries_key='libraries', with
       include_dirs += [flag for flag in stripped_flags if flag]
 
     output['include_dirs'] += include_dirs
+
+    if with_pkg_defines and pkg_cflags_other:
+      output['defines'] += [flag[2:] for flag in shlex.split(pkg_cflags_other)
+                            if flag.startswith('-D') and len(flag) > 2]
 
     # libpath needs to be provided ahead libraries
     if options.__dict__[shared_lib + '_libpath']:
@@ -2379,7 +2404,7 @@ def configure_v8(o, configs):
       raise Exception('--enable-v8windbg is incompatible with --without-bundled-v8.')
     if options.enable_v8debughelper:
       raise Exception('--enable-v8debughelper is incompatible with --without-bundled-v8.')
-    (pkg_libs, pkg_cflags, pkg_libpath, _) = pkg_config("v8")
+    (pkg_libs, pkg_cflags, pkg_libpath, _, _) = pkg_config("v8")
     if pkg_libs and pkg_libpath:
       output['libraries'] += [pkg_libpath] + pkg_libs.split()
     if pkg_cflags:
@@ -2564,6 +2589,16 @@ def configure_ffi(o):
 def configure_toml(o):
   o['variables']['node_use_toml'] = b(not options.without_toml)
 
+def configure_yaml(o):
+  o['variables']['node_use_yaml'] = b(not options.without_yaml)
+  if options.without_yaml:
+    if options.shared_igname:
+      error('--without-yaml is incompatible with --shared-igname')
+    o['variables']['node_shared_igname'] = b(False)
+    return
+
+  configure_library('igname', o, with_pkg_defines=True)
+
 def configure_quic(o):
   if options.experimental_quic and options.without_ssl:
     error('--experimental-quic is incompatible with --without-ssl')
@@ -2721,7 +2756,7 @@ def configure_intl(o):
     if not pkgicu[0]:
       error('''Could not load pkg-config data for "icu-i18n".
        See above errors or the README.md.''')
-    (libs, cflags, libpath, icuversion) = pkgicu
+    (libs, cflags, libpath, icuversion, _) = pkgicu
     icu_ver_major = icuversion.split('.')[0]
     o['variables']['icu_ver_major'] = icu_ver_major
     if int(icu_ver_major) < icu_versions['minimum_icu']:
@@ -3115,6 +3150,7 @@ configure_sqlite(output);
 configure_ffi(output);
 configure_library('temporal_capi', output)
 configure_toml(output)
+configure_yaml(output)
 configure_library('uvwasi', output)
 configure_library('zstd', output, pkgname='libzstd')
 configure_v8(output, configurations)

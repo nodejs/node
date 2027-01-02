@@ -7,6 +7,7 @@
   withSQLite ? true,
   withSSL ? true,
   withTemporal ? true,
+  withYAML ? true,
 }:
 {
   inherit (pkgs)
@@ -70,4 +71,7 @@
 })
 // (pkgs.lib.optionalAttrs withTemporal {
   inherit (pkgs) temporal_capi;
+})
+// (pkgs.lib.optionalAttrs (withYAML && pkgs ? igname) {
+  inherit (pkgs) igname;
 })
