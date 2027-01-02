@@ -1047,41 +1047,34 @@ bool SocketAddressBlockListWrap::FastCheckString(
     int32_t family,
     // NOLINTNEXTLINE(runtime/references) This is V8 api.
     FastApiCallbackOptions& options) {
+  TRACK_V8_FAST_API_CALL("blocklist.checkString");
+
   // FastOneByteString is not NUL-terminated. Copy onto the stack
   // before any other work: a GC would invalidate `address`.
   //
-  // uv_ip6_addr only needs the address part (≤39 chars) plus an
-  // optional %zone. A zone longer than UV_IF_NAMESIZE is unknown
-  // (scope_id 0), same as omitting it. Keep that behavior when the
-  // full string does not fit so Fast API and CheckString agree.
+  // uv_ip6_addr accepts an arbitrary %zone and, depending on the libuv
+  // version, may truncate or accept an address part of 40+ chars (mixed
+  // notation). When an IPv6 string does not fit, hand all of it to libuv
+  // so Fast API and CheckString agree.
   constexpr size_t kMax = INET6_ADDRSTRLEN + UV_IF_NAMESIZE;
   char buf[kMax];
+  std::string overflow;
+  const char* str = buf;
   if (address.length < kMax) {
     memcpy(buf, address.data, address.length);
     buf[address.length] = '\0';
   } else if (family == AF_INET6) {
-    // uv_ip4_addr rejects %zone. Only IPv6 may drop an overlong zone
-    // (unknown zone → scope_id 0, same as uv_ip6_addr).
-    // uv_ip6_addr copies the address part into a 40-byte buffer
-    // (39 chars + NUL). A 40+ char prefix (mixed notation) is
-    // truncated and fails inet_pton — do not keep the full prefix.
-    const char* percent =
-        static_cast<const char*>(memchr(address.data, '%', address.length));
-    if (percent == nullptr) return false;
-    const size_t addr_len = static_cast<size_t>(percent - address.data);
-    if (addr_len >= 40) return false;
-    memcpy(buf, address.data, addr_len);
-    buf[addr_len] = '\0';
+    overflow.assign(address.data, address.length);
+    str = overflow.c_str();
   } else {
     return false;
   }
   USE(options);
 
-  TRACK_V8_FAST_API_CALL("blocklist.checkString");
   SocketAddressBlockListWrap* wrap =
       FromJSObject<SocketAddressBlockListWrap>(receiver);
   SocketAddress addr;
-  if (!SocketAddress::New(family, buf, 0, &addr)) return false;
+  if (!SocketAddress::New(family, str, 0, &addr)) return false;
   return wrap->blocklist_->Apply(addr);
 }
 
