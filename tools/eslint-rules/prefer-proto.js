@@ -28,7 +28,7 @@ module.exports = {
   create(context) {
     return {
       /* eslint @stylistic/js/max-len: 0 */
-      'CallExpression[arguments.length=1]:matches(\
+      'CallExpression[arguments.length=1][arguments.0.type="Literal"][arguments.0.raw="null"]:matches(\
         [callee.type="Identifier"][callee.name="ObjectCreate"],\
         [callee.type="MemberExpression"][callee.object.name="Object"][callee.property.name="create"]\
       )'(node) {
