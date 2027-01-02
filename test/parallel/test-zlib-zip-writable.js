@@ -200,6 +200,46 @@ test('ZipFile addEntry() promotes a spent streaming entry into a readable file-b
   }
 });
 
+test('adding an entry parsed from a data-descriptor member writes agreeing flags', async () => {
+  const FLAG_DATA_DESCRIPTOR = 0x0008;
+  async function* source() { yield Buffer.from('streamed payload'); }
+  const streamed = new zlib.ZipBuffer(await buildArchive([
+    zlib.ZipEntry.createStream('s.txt', source()),
+  ]));
+  const entry = streamed.get('s.txt');
+  assert.strictEqual(entry.flags & FLAG_DATA_DESCRIPTOR, FLAG_DATA_DESCRIPTOR);
+
+  for (const method of ['addEntry', 'addEntrySync']) {
+    const { filePath, cleanup } = await createTempZip([
+      await zlib.ZipEntry.create('seed.txt', Buffer.from('seed')),
+    ]);
+    try {
+      const zip = await zlib.ZipFile.open(filePath, { writable: true });
+      try {
+        await zip[method](entry);
+        // The entry is written with a fresh local header that has the final
+        // sizes and no data descriptor, so its central header must not
+        // advertise one - neither now nor after a later rewrite.
+        for (const rewrite of [() => {}, () => zip.delete('seed.txt')]) {
+          await rewrite();
+          const raw = await fs.readFile(filePath);
+          const centralPos = raw.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+          assert.notStrictEqual(centralPos, -1);
+          assert.strictEqual(raw.toString('latin1', centralPos + 46, centralPos + 51), 's.txt');
+          const localOffset = raw.readUInt32LE(centralPos + 42);
+          assert.strictEqual(raw.readUInt32LE(localOffset), 0x04034b50);
+          assert.strictEqual(raw.readUInt16LE(localOffset + 6) & FLAG_DATA_DESCRIPTOR, 0);
+          assert.strictEqual(raw.readUInt16LE(centralPos + 8) & FLAG_DATA_DESCRIPTOR, 0);
+        }
+      } finally {
+        await zip.close();
+      }
+    } finally {
+      await cleanup();
+    }
+  }
+});
+
 test('an in-place rewrite keeps central and local data-descriptor flags in agreement', async () => {
   const { filePath, cleanup } = await createTempZip([
     await zlib.ZipEntry.create('seed.txt', Buffer.from('seed')),
