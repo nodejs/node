@@ -301,6 +301,12 @@ Type: End-of-Life
 The `crypto.createCredentials()` API was removed. Please use
 [`tls.createSecureContext()`][] instead.
 
+An automated migration is available ([source](https://github.com/nodejs/userland-migrations/tree/main/recipes/createCredentials-to-createSecureContext)):
+
+```bash
+npx codemod@latest @nodejs/createCredentials-to-createSecureContext
+```
+
 ### DEP0011: `crypto.Credentials`
 
 <!-- YAML
@@ -3483,6 +3489,12 @@ option, or a non-nullish non-boolean value for `verbatim` option in
 [`dns.lookup()`][] and [`dnsPromises.lookup()`][] throws an
 `ERR_INVALID_ARG_TYPE` error.
 
+An automated migration is available ([source](https://github.com/nodejs/userland-migrations/tree/main/recipes/dns-lookup-options-coercion)):
+
+```bash
+npx codemod@latest @nodejs/dns-lookup-options-coercion
+```
+
 ### DEP0154: RSA-PSS generate key pair options
 
 <!-- YAML
@@ -4499,6 +4511,12 @@ The `node:_http_agent`, `node:_http_client`, `node:_http_common`, `node:_http_in
 `node:_http_outgoing` and `node:_http_server` modules are deprecated as they should be considered
 an internal nodejs implementation rather than a public facing API, use `node:http` instead.
 
+An automated migration is available ([source](https://github.com/nodejs/userland-migrations/tree/main/recipes/http-internal-modules-to-node-http)):
+
+```bash
+npx codemod@latest @nodejs/http-internal-modules-to-node-http
+```
+
 ### DEP0200: Closing fs.Dir on garbage collection
 
 <!-- YAML
@@ -4697,6 +4715,12 @@ throwing an error. This behavior is inconsistent with `hash.digest()` and
 may lead to subtle bugs. Calling `hmac.digest()` on a finalized `Hmac` instance
 will throw an error in a future version.
 
+An automated migration is available ([source](https://github.com/nodejs/userland-migrations/tree/main/recipes/crypto-hmac-digest-redundant)):
+
+```bash
+npx codemod@latest @nodejs/crypto-hmac-digest-redundant
+```
+
 ### DEP0207: `.aborted` property and `'aborted'` event in `node:http2`
 
 <!-- YAML
@@ -4750,6 +4774,12 @@ underlying stream are emitted from `req`. On the write-side you can use
 `res.on('close', …)` to hear about client aborts by checking
 `res.writableFinished` to confirm whether the response was written
 successfully before the response closed.
+
+An automated migration is available ([source](https://github.com/nodejs/userland-migrations/tree/main/recipes/http2-aborted-to-close)):
+
+```bash
+npx codemod@latest @nodejs/http2-aborted-to-close
+```
 
 ### DEP0208: `Server.prototype._listen2`
 
