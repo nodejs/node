@@ -316,7 +316,6 @@ class NgRcBufPointer : public MemoryRetainer {
   }
 
   NgRcBufPointer(NgRcBufPointer&& other) {
-    this->~NgRcBufPointer();
     buf_ = other.buf_;
     other.buf_ = nullptr;
   }
