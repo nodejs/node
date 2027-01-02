@@ -1610,6 +1610,13 @@ changes:
 This is the size (in bytes) of pre-allocated internal `Buffer` instances used
 for pooling. This value may be modified.
 
+A pool stays in memory for as long as any `Buffer` allocated from it is still
+referenced. A single small, long-lived `Buffer` can therefore retain up to
+`Buffer.poolSize` bytes, and increasing this value increases the amount of
+memory that can be retained that way. To keep small pieces of data for a long
+time, copy them into a `Buffer` created with [`Buffer.allocUnsafeSlow()`][],
+which never uses the pool.
+
 ### `buf[index]`
 
 * `index` {integer}
