@@ -61,7 +61,9 @@ int nghttp3_stream_new(nghttp3_stream **pstream, int64_t stream_id,
     .out_chunk_objalloc = out_chunk_objalloc,
     .stream_objalloc = stream_objalloc,
     .qpack_blocked_pe.index = NGHTTP3_PQ_BAD_INDEX,
+    .qenc_blocked_pe.index = NGHTTP3_PQ_BAD_INDEX,
     .mem = mem,
+    .type = NGHTTP3_STREAM_TYPE_UNKNOWN,
     .rx =
       {
         .http.status_code = -1,
@@ -160,6 +162,7 @@ void nghttp3_stream_del(nghttp3_stream *stream) {
     return;
   }
 
+  nghttp3_mem_free(stream->mem, stream->tx.pri.data);
   nghttp3_qpack_stream_context_free(&stream->qpack_sctx);
   delete_chunks(&stream->inq, stream->mem);
   delete_outq(&stream->outq, stream->mem);
@@ -250,13 +253,12 @@ int nghttp3_stream_fill_outq(nghttp3_stream *stream) {
     fr = nghttp3_ringbuf_get(frq, 0);
 
     switch (fr->hd.type) {
-    case NGHTTP3_FRAME_SETTINGS:
-      rv = nghttp3_stream_write_settings(stream, &fr->settings);
-      if (rv != 0) {
-        return rv;
-      }
-      break;
     case NGHTTP3_FRAME_HEADERS:
+      if (nghttp3_stream_get_write_offset(stream->conn->tx.qenc) <
+          stream->tx.qpack.required_qenc_write_offset) {
+        return 0;
+      }
+
       rv = nghttp3_stream_write_headers(stream, &fr->headers);
       if (rv != 0) {
         return rv;
@@ -275,18 +277,40 @@ int nghttp3_stream_fill_outq(nghttp3_stream *stream) {
         return 0;
       }
       break;
+    default:
+      /* TODO Not implemented */
+      break;
+    }
+
+    nghttp3_ringbuf_pop_front(frq);
+  }
+
+  return 0;
+}
+
+int nghttp3_stream_ctrl_fill_outq(nghttp3_stream *stream) {
+  nghttp3_ringbuf *frq = &stream->frq;
+  nghttp3_frame *fr;
+  int rv;
+
+  for (; nghttp3_ringbuf_len(frq) &&
+         stream->unsent_bytes < NGHTTP3_MIN_UNSENT_BYTES &&
+         stream->tx.offset - stream->ack_offset <
+           NGHTTP3_MAX_CTRL_UNACKED_BYTES;) {
+    fr = nghttp3_ringbuf_get(frq, 0);
+
+    switch (fr->hd.type) {
+    case NGHTTP3_FRAME_SETTINGS:
+      rv = nghttp3_stream_write_settings(stream, &fr->settings);
+      if (rv != 0) {
+        return rv;
+      }
+      break;
     case NGHTTP3_FRAME_GOAWAY:
       rv = nghttp3_stream_write_goaway(stream, &fr->goaway);
       if (rv != 0) {
         return rv;
       }
-      break;
-    case NGHTTP3_FRAME_PRIORITY_UPDATE:
-      rv = nghttp3_stream_write_priority_update(stream, &fr->priority_update);
-      if (rv != 0) {
-        return rv;
-      }
-      nghttp3_frame_priority_update_free(&fr->priority_update, stream->mem);
       break;
     case NGHTTP3_FRAME_ORIGIN:
       rv = nghttp3_stream_write_origin(stream, &fr->origin);
@@ -304,6 +328,24 @@ int nghttp3_stream_fill_outq(nghttp3_stream *stream) {
   }
 
   return 0;
+}
+
+nghttp3_ssize nghttp3_stream_ctrl_fill_outq_update_priority(
+  nghttp3_stream *stream, const nghttp3_frame_priority_update *fr) {
+  int rv;
+
+  if (stream->unsent_bytes >= NGHTTP3_MIN_UNSENT_BYTES ||
+      stream->tx.offset - stream->ack_offset >=
+        NGHTTP3_MAX_CTRL_UNACKED_BYTES) {
+    return 0;
+  }
+
+  rv = nghttp3_stream_write_priority_update(stream, fr);
+  if (rv != 0) {
+    return rv;
+  }
+
+  return 1;
 }
 
 int nghttp3_stream_write_stream_type(nghttp3_stream *stream) {
@@ -420,9 +462,12 @@ int nghttp3_stream_write_priority_update(
   int rv;
   nghttp3_buf *chunk;
   nghttp3_typed_buf tbuf;
-  uint64_t payloadlen;
+  nghttp3_buf pribuf;
+  uint64_t payloadlen =
+    nghttp3_put_uvarintlen((uint64_t)fr->pri_elem_id) + fr->datalen;
 
-  len = nghttp3_frame_write_priority_update_len(&payloadlen, fr);
+  len = nghttp3_frame_write_hd_len(fr->type, payloadlen);
+  len += nghttp3_put_uvarintlen((uint64_t)fr->pri_elem_id);
 
   rv = nghttp3_stream_ensure_chunk(stream, len);
   if (rv != 0) {
@@ -432,12 +477,29 @@ int nghttp3_stream_write_priority_update(
   chunk = nghttp3_stream_get_chunk(stream);
   nghttp3_typed_buf_shared_init(&tbuf, chunk);
 
-  chunk->last =
-    nghttp3_frame_write_priority_update(chunk->last, fr, payloadlen);
+  chunk->last = nghttp3_frame_write_hd(chunk->last, fr->type, payloadlen);
+  chunk->last = nghttp3_put_uvarint(chunk->last, (uint64_t)fr->pri_elem_id);
 
   tbuf.buf.last = chunk->last;
 
-  return nghttp3_stream_outq_add(stream, &tbuf);
+  rv = nghttp3_stream_outq_add(stream, &tbuf);
+  if (rv != 0) {
+    return rv;
+  }
+
+  if (fr->datalen) {
+    nghttp3_buf_wrap_init(&pribuf, fr->data, fr->datalen);
+    pribuf.last += fr->datalen;
+
+    nghttp3_typed_buf_init(&tbuf, &pribuf, NGHTTP3_BUF_TYPE_PRIVATE);
+
+    rv = nghttp3_stream_outq_add(stream, &tbuf);
+    if (rv != 0) {
+      return rv;
+    }
+  }
+
+  return 0;
 }
 
 int nghttp3_stream_write_origin(nghttp3_stream *stream,
@@ -503,8 +565,13 @@ int nghttp3_stream_write_header_block(nghttp3_stream *stream,
   uint8_t raw_pbuf[16];
   size_t pbuflen, rbuflen, ebuflen;
   uint64_t payloadlen;
+  uint64_t qenc_write_offset;
 
   nghttp3_buf_wrap_init(&pbuf, raw_pbuf, sizeof(raw_pbuf));
+
+  nghttp3_qpack_encoder_set_no_insert(
+    qenc, qenc_stream && qenc_stream->tx.offset - qenc_stream->ack_offset >=
+                           NGHTTP3_MAX_QENC_UNACKED_BYTES);
 
   rv = nghttp3_qpack_encoder_encode(qenc, &pbuf, rbuf, ebuf, stream->node.id,
                                     nva, nvlen);
@@ -551,8 +618,14 @@ int nghttp3_stream_write_header_block(nghttp3_stream *stream,
       return rv;
     }
     nghttp3_buf_init(rbuf);
-  } else if (rbuflen) {
-    chunk->last = nghttp3_cpymem(chunk->last, rbuf->pos, rbuflen);
+  } else {
+    /* Field section might be empty.  We still have to add the frame
+       header and field section prefix, which have been written to
+       chunk, to outq. */
+    if (rbuflen) {
+      chunk->last = nghttp3_cpymem(chunk->last, rbuf->pos, rbuflen);
+    }
+
     tbuf.buf.last = chunk->last;
 
     rv = nghttp3_stream_outq_add(stream, &tbuf);
@@ -591,6 +664,14 @@ int nghttp3_stream_write_header_block(nghttp3_stream *stream,
     }
     nghttp3_buf_reset(ebuf);
   }
+
+  qenc_write_offset =
+    nghttp3_qpack_encoder_get_stream_offset(qenc, stream->node.id);
+  if (qenc_write_offset) {
+    ++qenc_write_offset;
+  }
+
+  stream->tx.qpack.required_qenc_write_offset = qenc_write_offset;
 
   assert(0 == nghttp3_buf_len(&pbuf));
   assert(0 == nghttp3_buf_len(rbuf));
@@ -716,6 +797,11 @@ int nghttp3_stream_write_qpack_decoder_stream(nghttp3_stream *stream) {
 
   assert(qdec);
 
+  if (stream->tx.offset - stream->ack_offset >=
+      NGHTTP3_QPACK_MAX_UNACKED_DECODERLEN) {
+    return 0;
+  }
+
   len = nghttp3_qpack_decoder_get_decoder_streamlen2(qdec);
   if (len == 0) {
     return 0;
@@ -801,6 +887,14 @@ int nghttp3_stream_ensure_chunk(nghttp3_stream *stream, size_t need) {
   for (; n < need; n *= 2)
     ;
 
+  if (nghttp3_ringbuf_full(chunks)) {
+    size_t nlen = nghttp3_max(NGHTTP3_MIN_RBLEN, len * 2);
+    rv = nghttp3_ringbuf_reserve(chunks, nlen);
+    if (rv != 0) {
+      return rv;
+    }
+  }
+
   if (n == NGHTTP3_STREAM_MIN_CHUNK_SIZE) {
     p =
       (uint8_t *)nghttp3_objalloc_chunk_len_get(stream->out_chunk_objalloc, n);
@@ -809,14 +903,6 @@ int nghttp3_stream_ensure_chunk(nghttp3_stream *stream, size_t need) {
   }
   if (p == NULL) {
     return NGHTTP3_ERR_NOMEM;
-  }
-
-  if (nghttp3_ringbuf_full(chunks)) {
-    size_t nlen = nghttp3_max(NGHTTP3_MIN_RBLEN, len * 2);
-    rv = nghttp3_ringbuf_reserve(chunks, nlen);
-    if (rv != 0) {
-      return rv;
-    }
   }
 
   chunk = nghttp3_ringbuf_push_back(chunks);
@@ -841,11 +927,17 @@ int nghttp3_stream_is_blocked(const nghttp3_stream *stream) {
 }
 
 int nghttp3_stream_require_schedule(const nghttp3_stream *stream) {
+  if ((stream->flags &
+       (NGHTTP3_STREAM_FLAG_CLOSED | NGHTTP3_STREAM_FLAG_SHUT_WR)) ||
+      stream->qenc_blocked_pe.index != NGHTTP3_PQ_BAD_INDEX) {
+    return 0;
+  }
+
   return (!nghttp3_stream_outq_write_done(stream) &&
-          !(stream->flags & NGHTTP3_STREAM_FLAG_FC_BLOCKED) &&
-          !(stream->flags & NGHTTP3_STREAM_FLAG_SHUT_WR)) ||
+          !(stream->flags & NGHTTP3_STREAM_FLAG_FC_BLOCKED)) ||
          (nghttp3_ringbuf_len(&stream->frq) &&
-          !(stream->flags & NGHTTP3_STREAM_FLAG_READ_DATA_BLOCKED));
+          !(stream->flags & NGHTTP3_STREAM_FLAG_READ_DATA_BLOCKED)) ||
+         (stream->flags & NGHTTP3_STREAM_FLAG_SEND_PRIORITY_UPDATE);
 }
 
 size_t nghttp3_stream_writev(nghttp3_stream *stream, int *pfin,
@@ -1001,6 +1093,7 @@ int nghttp3_stream_buffer_data(nghttp3_stream *stream, const uint8_t *data,
   nghttp3_buf *buf;
   size_t nwrite;
   uint8_t *rawbuf;
+  size_t rawbuflen = NGHTTP3_STREAM_MIN_INQ_BUFLEN;
   size_t bufleft;
   int rv;
 
@@ -1011,6 +1104,11 @@ int nghttp3_stream_buffer_data(nghttp3_stream *stream, const uint8_t *data,
     buf->last = nghttp3_cpymem(buf->last, data, nwrite);
     data += nwrite;
     datalen -= nwrite;
+
+    /* Double the size of buffer so that the number of buffers stays
+       small even if data arrive in small pieces. */
+    rawbuflen =
+      nghttp3_min(nghttp3_buf_cap(buf) * 2, NGHTTP3_STREAM_CAP_INQ_BUFLEN);
   }
 
   for (; datalen;) {
@@ -1023,13 +1121,25 @@ int nghttp3_stream_buffer_data(nghttp3_stream *stream, const uint8_t *data,
       }
     }
 
-    rawbuf = nghttp3_mem_malloc(stream->mem, 16384);
+    if (datalen >= NGHTTP3_STREAM_CAP_INQ_BUFLEN) {
+      rawbuflen = datalen;
+    } else {
+      /* The buffered data is not reported as consumed, and the amount
+         of data is limited by QUIC flow control.  Keep the size of
+         buffer proportional to the amount of data so that the memory
+         is limited as well. */
+      for (; rawbuflen < datalen && rawbuflen < NGHTTP3_STREAM_CAP_INQ_BUFLEN;
+           rawbuflen *= 2)
+        ;
+    }
+
+    rawbuf = nghttp3_mem_malloc(stream->mem, rawbuflen);
     if (rawbuf == NULL) {
       return NGHTTP3_ERR_NOMEM;
     }
 
     buf = nghttp3_ringbuf_push_back(inq);
-    nghttp3_buf_wrap_init(buf, rawbuf, 16384);
+    nghttp3_buf_wrap_init(buf, rawbuf, rawbuflen);
     bufleft = nghttp3_buf_left(buf);
     nwrite = nghttp3_min(datalen, bufleft);
     buf->last = nghttp3_cpymem(buf->last, data, nwrite);
@@ -1038,6 +1148,57 @@ int nghttp3_stream_buffer_data(nghttp3_stream *stream, const uint8_t *data,
   }
 
   return 0;
+}
+
+static int stream_shrink_inq_buffer(nghttp3_stream *stream, nghttp3_buf *buf) {
+  size_t cap = nghttp3_buf_cap(buf);
+  size_t len = nghttp3_buf_len(buf);
+  size_t rawbuflen = NGHTTP3_STREAM_MIN_INQ_BUFLEN;
+  uint8_t *rawbuf;
+
+  if (len > cap / 2) {
+    return 0;
+  }
+
+  for (; rawbuflen < len; rawbuflen *= 2)
+    ;
+
+  if (rawbuflen >= cap) {
+    return 0;
+  }
+
+  rawbuf = nghttp3_mem_malloc(stream->mem, rawbuflen);
+  if (!rawbuf) {
+    return NGHTTP3_ERR_NOMEM;
+  }
+
+  memcpy(rawbuf, buf->pos, len);
+  nghttp3_buf_free(buf, stream->mem);
+  nghttp3_buf_wrap_init(buf, rawbuf, rawbuflen);
+  buf->last += len;
+
+  return 0;
+}
+
+int nghttp3_stream_shrink_buffered_data(nghttp3_stream *stream) {
+  nghttp3_ringbuf *inq = &stream->inq;
+  size_t len = nghttp3_ringbuf_len(inq);
+  int rv;
+
+  if (len == 0) {
+    return 0;
+  }
+
+  rv = stream_shrink_inq_buffer(stream, nghttp3_ringbuf_get(inq, 0));
+  if (rv != 0) {
+    return rv;
+  }
+
+  if (len == 1) {
+    return 0;
+  }
+
+  return stream_shrink_inq_buffer(stream, nghttp3_ringbuf_get(inq, len - 1));
 }
 
 size_t nghttp3_stream_get_buffered_datalen(nghttp3_stream *stream) {
@@ -1052,6 +1213,10 @@ size_t nghttp3_stream_get_buffered_datalen(nghttp3_stream *stream) {
   }
 
   return n;
+}
+
+int nghttp3_stream_buffered_data_empty(const nghttp3_stream *stream) {
+  return nghttp3_ringbuf_len(&stream->inq) == 0;
 }
 
 int nghttp3_stream_transit_rx_http_state(nghttp3_stream *stream,
@@ -1233,6 +1398,10 @@ int nghttp3_stream_empty_headers_allowed(const nghttp3_stream *stream) {
   default:
     return NGHTTP3_ERR_MALFORMED_HTTP_MESSAGING;
   }
+}
+
+uint64_t nghttp3_stream_get_write_offset(const nghttp3_stream *stream) {
+  return stream->tx.offset - stream->unsent_bytes;
 }
 
 int nghttp3_stream_uni(int64_t stream_id) { return (stream_id & 0x2) != 0; }

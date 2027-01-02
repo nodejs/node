@@ -85,10 +85,13 @@ struct nghttp3_conn {
   nghttp3_qpack_decoder qdec;
   nghttp3_qpack_encoder qenc;
   nghttp3_pq qpack_blocked_streams;
+  /* qpack_blocked_streams_cancelled is the number of streams in
+     qpack_blocked_streams for which QPACK Stream Cancellation has
+     been sent.  A remote endpoint no longer counts them as blocked
+     streams. */
+  size_t qpack_blocked_streams_cancelled;
   nghttp3_ratelim glitch_rlim;
-  struct {
-    nghttp3_pq spq;
-  } sched[NGHTTP3_URGENCY_LEVELS];
+  nghttp3_sched sched[NGHTTP3_URGENCY_LEVELS];
   const nghttp3_mem *mem;
   void *user_data;
   int server;
@@ -120,6 +123,9 @@ struct nghttp3_conn {
          streams that are currently open.  This field is for server
          use only. */
       size_t num_streams;
+      /* max_concurrent_streams is the maximum number of bidirectional
+         streams that the remote endpoint can create concurrently. */
+      size_t max_concurrent_streams;
     } bidi;
     nghttp3_proto_settings settings;
   } remote;
@@ -166,10 +172,18 @@ struct nghttp3_conn {
     struct {
       nghttp3_buf rbuf;
       nghttp3_buf ebuf;
+      /* blocked_streams contains the streams that are blocked by
+         QPACK encoder stream.  To avoid the deadlock due to the
+         connection flow control if the remote endpoint does not
+         extend it while buffering stream data, we need to send QPACK
+         encoder stream before stream data. */
+      nghttp3_pq blocked_streams;
     } qpack;
     nghttp3_stream *ctrl;
     nghttp3_stream *qenc;
     nghttp3_stream *qdec;
+    nghttp3_stream *strmq_head;
+    nghttp3_stream **strmq_tail;
     /* goaway_id is the latest ID sent in GOAWAY frame. */
     int64_t goaway_id;
   } tx;
@@ -211,7 +225,7 @@ int nghttp3_conn_on_priority_update(nghttp3_conn *conn,
 nghttp3_ssize nghttp3_conn_on_headers(nghttp3_conn *conn,
                                       nghttp3_stream *stream,
                                       const uint8_t *data, size_t datalen,
-                                      int fin);
+                                      int fin, nghttp3_tstamp ts);
 
 int nghttp3_conn_on_settings_entry_received(nghttp3_conn *conn,
                                             const nghttp3_frame_settings *fr);
@@ -223,6 +237,16 @@ void nghttp3_conn_qpack_blocked_streams_pop(nghttp3_conn *conn);
 
 void nghttp3_conn_qpack_blocked_streams_remove(nghttp3_conn *conn,
                                                nghttp3_stream *stream);
+
+int nghttp3_conn_qenc_blocked_streams_push(nghttp3_conn *conn,
+                                           nghttp3_stream *stream);
+
+void nghttp3_conn_qenc_blocked_streams_pop(nghttp3_conn *conn);
+
+void nghttp3_conn_qenc_blocked_streams_remove(nghttp3_conn *conn,
+                                              nghttp3_stream *stream);
+
+int nghttp3_conn_unblock_qenc_blocked_streams(nghttp3_conn *conn);
 
 int nghttp3_conn_schedule_stream(nghttp3_conn *conn, nghttp3_stream *stream);
 
@@ -238,5 +262,9 @@ int nghttp3_conn_reject_stream(nghttp3_conn *conn, nghttp3_stream *stream);
  * returns NULL if there is no such stream.
  */
 nghttp3_stream *nghttp3_conn_get_next_tx_stream(nghttp3_conn *conn);
+
+void nghttp3_conn_strmq_push(nghttp3_conn *conn, nghttp3_stream *stream);
+
+void nghttp3_conn_strmq_remove(nghttp3_conn *conn, nghttp3_stream *stream);
 
 #endif /* !defined(NGHTTP3_CONN_H) */

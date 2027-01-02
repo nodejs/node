@@ -246,6 +246,13 @@ typedef uint64_t nghttp3_duration;
 /**
  * @macro
  *
+ * :macro:`NGHTTP3_ERR_MAX_FIELD_SECTION_SIZE_EXCEEDED` indicates that
+ * the incoming field block exceeds max_field_section_size limit.
+ */
+#define NGHTTP3_ERR_MAX_FIELD_SECTION_SIZE_EXCEEDED -113
+/**
+ * @macro
+ *
  * :macro:`NGHTTP3_ERR_QPACK_DECOMPRESSION_FAILED` indicates that a
  * QPACK decompression failed.
  */
@@ -719,8 +726,9 @@ NGHTTP3_EXTERN void nghttp3_buf_init(nghttp3_buf *buf);
  * @function
  *
  * `nghttp3_buf_free` frees resources allocated for |buf| using |mem|
- * as memory allocator.  :member:`buf->begin <nghttp3_buf.begin>` must
- * be a heap buffer allocated by |mem|.
+ * as memory allocator.  If :member:`buf->begin <nghttp3_buf.begin>`
+ * points to any memory that is not initialized by `nghttp3_buf_init`,
+ * it must be a heap buffer allocated by |mem|.
  */
 NGHTTP3_EXTERN void nghttp3_buf_free(nghttp3_buf *buf, const nghttp3_mem *mem);
 
@@ -1274,13 +1282,15 @@ NGHTTP3_EXTERN void nghttp3_qpack_encoder_del(nghttp3_qpack_encoder *encoder);
  * written.  An application should write |pbuf| and |rbuf| to the
  * request stream in this order.
  *
- * The buffer pointed by |pbuf|, |rbuf|, and |ebuf| can be empty
- * buffer.  It is fine to pass a buffer initialized by
- * `nghttp3_buf_init(buf) <nghttp3_buf_init>`.  This function
- * allocates memory for these buffers as necessary.  In particular, it
- * frees and expands buffer if the current capacity of buffer is not
- * enough.  If :member:`nghttp3_buf.begin` of any buffer is not NULL,
- * it must be allocated by the same memory allocator passed to
+ * The buffer pointed by |pbuf|, |rbuf|, and |ebuf| must be
+ * initialized by `nghttp3_buf_init`.  Avoid initializing it with zero
+ * values.  Any caller-supplied backing storage must come from the
+ * allocator passed to `nghttp3_qpack_encoder_new`.  This function
+ * allocates memory for these buffers as necessary if it needs more
+ * space in the buffer.  In particular, it frees and expands buffer if
+ * the current capacity of buffer is not enough.  Any dynamically
+ * allocated memory pointed by :member:`nghttp3_buf.begin` must be
+ * allocated by the same memory allocator passed to
  * `nghttp3_qpack_encoder_new`.
  *
  * This function returns 0 if it succeeds, or one of the following
@@ -1386,6 +1396,21 @@ nghttp3_qpack_encoder_get_num_blocked_streams(nghttp3_qpack_encoder *encoder);
  */
 NGHTTP3_EXTERN size_t nghttp3_qpack_encoder_get_num_blocked_streams2(
   const nghttp3_qpack_encoder *encoder);
+
+/**
+ * @function
+ *
+ * `nghttp3_qpack_encoder_set_max_concurrent_streams` tells |encoder|
+ * the maximum number of concurrent request streams that |encoder|
+ * encodes QPACK field block concurrently.  This limits the number of
+ * field sections, and thus streams, that wait for acknowledgement
+ * from the decoder.
+ *
+ * .. version-added:: 1.20.0
+ */
+NGHTTP3_EXTERN void
+nghttp3_qpack_encoder_set_max_concurrent_streams(nghttp3_qpack_encoder *encoder,
+                                                 size_t max_concurrent_streams);
 
 /**
  * @struct
@@ -1698,10 +1723,9 @@ nghttp3_qpack_decoder_set_max_dtable_capacity(nghttp3_qpack_decoder *decoder,
  * @function
  *
  * `nghttp3_qpack_decoder_set_max_concurrent_streams` tells |decoder|
- * the maximum number of concurrent streams that a remote endpoint can
- * open, including both bidirectional and unidirectional streams which
- * potentially receive QPACK encoded HEADERS frame.  This value is
- * used as a hint to limit the length of decoder stream.
+ * the maximum number of concurrent request streams that |decoder|
+ * decodes QPACK field block concurrently.  This value is used as a
+ * hint to limit the length of decoder stream.
  */
 NGHTTP3_EXTERN void
 nghttp3_qpack_decoder_set_max_concurrent_streams(nghttp3_qpack_decoder *decoder,
@@ -1808,8 +1832,7 @@ typedef struct nghttp3_conn nghttp3_conn;
 typedef struct nghttp3_settings {
   /**
    * :member:`max_field_section_size` specifies the maximum header
-   * section (block) size.  nghttp3 library does not enforce this
-   * limit.  Applications are responsible for imposing their own
+   * section (block) size.  Applications should also impose their own
    * limits to protect against resource exhaustion.  See
    * https://datatracker.ietf.org/doc/html/rfc9114#section-4.2.2 for
    * details.
@@ -2847,6 +2870,8 @@ NGHTTP3_EXTERN int nghttp3_conn_is_stream_writable(nghttp3_conn *conn,
  *   :type:`nghttp3_read_data_callback`); or,
  * - the stream is half-closed local (e.g.,
  *   `nghttp3_conn_shutdown_stream_write` is called).
+ * - QPACK encoder stream data that this stream depends on is not
+ *   written yet.
  *
  * .. version-added:: 1.16.0
  */
@@ -2860,6 +2885,8 @@ NGHTTP3_EXTERN int nghttp3_conn_is_stream_writable2(const nghttp3_conn *conn,
  * further write operation to stream identified by |stream_id| is
  * prohibited.  This works like `nghttp3_conn_block_stream`, but it
  * cannot be unblocked by `nghttp3_conn_unblock_stream`.
+ *
+ * This function must not be called from any nghttp3 callbacks.
  */
 NGHTTP3_EXTERN void nghttp3_conn_shutdown_stream_write(nghttp3_conn *conn,
                                                        int64_t stream_id);
@@ -2878,6 +2905,8 @@ NGHTTP3_EXTERN void nghttp3_conn_shutdown_stream_write(nghttp3_conn *conn,
  *
  * This function does not fail if a stream denoted by |stream_id| is
  * not found, although it may fail with the other reasons.
+ *
+ * This function must not be called from any nghttp3 callbacks.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
@@ -2916,6 +2945,8 @@ NGHTTP3_EXTERN int nghttp3_conn_resume_stream(nghttp3_conn *conn,
  * identified by |stream_id| has been closed.  QUIC application error
  * code |app_error_code| is the reason of the closure.
  *
+ * This function must not be called from any nghttp3 callbacks.
+ *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
  *
@@ -2923,6 +2954,8 @@ NGHTTP3_EXTERN int nghttp3_conn_resume_stream(nghttp3_conn *conn,
  *     Stream not found.
  * :macro:`NGHTTP3_ERR_H3_CLOSED_CRITICAL_STREAM`
  *     A critical stream is closed.
+ * :macro:`NGHTTP3_ERR_NOMEM`
+ *     Out of memory.
  * :macro:`NGHTTP3_ERR_CALLBACK_FAILURE`
  *     User callback failed
  *
@@ -2949,6 +2982,8 @@ NGHTTP3_EXTERN int nghttp3_conn_close_stream(nghttp3_conn *conn,
  * :member:`nghttp3_callbacks.stream_close2` to
  * :member:`nghttp3_callbacks.stream_close`.
  *
+ * This function must not be called from any nghttp3 callbacks.
+ *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
  *
@@ -2956,6 +2991,8 @@ NGHTTP3_EXTERN int nghttp3_conn_close_stream(nghttp3_conn *conn,
  *     Stream not found.
  * :macro:`NGHTTP3_ERR_H3_CLOSED_CRITICAL_STREAM`
  *     A critical stream is closed.
+ * :macro:`NGHTTP3_ERR_NOMEM`
+ *     Out of memory.
  * :macro:`NGHTTP3_ERR_CALLBACK_FAILURE`
  *     User callback failed
  *
@@ -3015,10 +3052,9 @@ nghttp3_conn_set_max_client_streams_bidi(nghttp3_conn *conn,
  * @function
  *
  * `nghttp3_conn_set_max_concurrent_streams` tells |conn| the maximum
- * number of concurrent streams that a remote endpoint can open,
- * including both bidirectional and unidirectional streams which
- * potentially receive QPACK encoded HEADERS frame.  This value is
- * used as a hint to limit the internal resource consumption.
+ * number of concurrent bidirectional streams that a client can open.
+ * This value is used as a hint to limit the internal resource
+ * consumption.
  */
 NGHTTP3_EXTERN void
 nghttp3_conn_set_max_concurrent_streams(nghttp3_conn *conn,
@@ -3091,7 +3127,8 @@ typedef struct nghttp3_data_reader {
  * :macro:`NGHTTP3_ERR_NOMEM`
  *     Out of memory.
  * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
- *     The required memory for |nva| of length |nvlen| is too large.
+ *     The required memory for |nva| of length |nvlen| is too large;
+ *     or |nvlen| == 0.
  */
 NGHTTP3_EXTERN int nghttp3_conn_submit_request(
   nghttp3_conn *conn, int64_t stream_id, const nghttp3_nv *nva, size_t nvlen,
@@ -3136,7 +3173,8 @@ NGHTTP3_EXTERN int nghttp3_conn_submit_info(nghttp3_conn *conn,
  * :macro:`NGHTTP3_ERR_NOMEM`
  *     Out of memory.
  * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
- *     The required memory for |nva| of length |nvlen| is too large.
+ *     The required memory for |nva| of length |nvlen| is too large;
+ *     or |nvlen| == 0.
  */
 NGHTTP3_EXTERN int nghttp3_conn_submit_response(nghttp3_conn *conn,
                                                 int64_t stream_id,
@@ -3176,6 +3214,9 @@ NGHTTP3_EXTERN int nghttp3_conn_submit_trailers(nghttp3_conn *conn,
  * to stop creating new stream.  After a couple of RTTs later, call
  * `nghttp3_conn_shutdown` to start graceful shutdown.
  *
+ * This function does nothing if `nghttp3_conn_shutdown` has been
+ * called.
+ *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
  *
@@ -3192,6 +3233,8 @@ NGHTTP3_EXTERN int nghttp3_conn_submit_shutdown_notice(nghttp3_conn *conn);
  * RTTs.  After calling this function, the local endpoint starts
  * rejecting new incoming streams.  The existing streams are processed
  * normally.  See also `nghttp3_conn_is_drained`.
+ *
+ * Calling this function more than once does nothing, and returns 0.
  *
  * This function returns 0 if it succeeds, or one of the following
  * negative error codes:
@@ -3488,6 +3531,11 @@ NGHTTP3_EXTERN int nghttp3_conn_is_drained2(const nghttp3_conn *conn);
 /**
  * @function
  *
+ * .. warning::
+ *
+ *   .. version-deprecated:: 1.20.0
+ *     Use `nghttp3_pri_parse_priority2` instead.
+ *
  * `nghttp3_pri_parse_priority` parses Priority header field value
  * pointed by |value| of length |len|, and stores the result in the
  * object pointed by |dest|.  Priority header field is defined in
@@ -3507,6 +3555,42 @@ NGHTTP3_EXTERN int nghttp3_pri_parse_priority_versioned(int pri_version,
                                                         nghttp3_pri *dest,
                                                         const uint8_t *value,
                                                         size_t len);
+
+/**
+ * @function
+ *
+ * `nghttp3_pri_parse_priority2` parses Priority header field value
+ * pointed by |value| of length |len|, and stores the result in the
+ * object pointed by |dest|.  Priority header field is defined in
+ * :rfc:`9218`.
+ *
+ * This function does not initialize the object pointed by |dest|
+ * before storing the result.  If any invalid value is found in ``u``
+ * or it is not of type integer, |ini|->urgency is assigned to
+ * :member:`dest->urgency <nghttp3_pri.urgency>`.  Likewise, if ``i``
+ * is not of type boolean, |ini|->inc is assigned to
+ * :member:`dest->inc <nghttp3_pri.inc>`.
+ *
+ * When parsing Priority field, first initialize |*dest| with |*ini|.
+ * When calling this function multiple times (e.g., multiple Priority
+ * fields), keep using |dest| without initializing it in 2nd or later
+ * invocation of this function.  That is initialize |dest| just once,
+ * and keep using the same |ini|.  |dest| and |ini| must not point to
+ * the same object.
+ *
+ * This function returns 0 if it succeeds, or one of the following
+ * negative error codes:
+ *
+ * :macro:`NGHTTP3_ERR_INVALID_ARGUMENT`
+ *     Failed to parse the header field value.
+ *
+ * .. version-added:: 1.20.0
+ */
+NGHTTP3_EXTERN int nghttp3_pri_parse_priority2_versioned(int pri_version,
+                                                         nghttp3_pri *dest,
+                                                         const nghttp3_pri *ini,
+                                                         const uint8_t *value,
+                                                         size_t len);
 
 /**
  * @macrosection
@@ -3705,6 +3789,15 @@ NGHTTP3_EXTERN size_t nghttp3_put_uvarintlen(uint64_t n);
 #define nghttp3_pri_parse_priority(DEST, VALUE, LEN)                           \
   nghttp3_pri_parse_priority_versioned(NGHTTP3_PRI_VERSION, (DEST), (VALUE),   \
                                        (LEN))
+
+/*
+ * `nghttp3_pri_parse_priority2` is a wrapper around
+ * `nghttp3_pri_parse_priority2_versioned` to set the correct struct
+ * version.
+ */
+#define nghttp3_pri_parse_priority2(DEST, INI, VALUE, LEN)                     \
+  nghttp3_pri_parse_priority2_versioned(NGHTTP3_PRI_VERSION, (DEST), (INI),    \
+                                        (VALUE), (LEN))
 
 #ifdef __cplusplus
 }
