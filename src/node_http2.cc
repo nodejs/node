@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -129,6 +130,17 @@ Http2Options::Http2Options(Http2State* http2_state, SessionType type) {
   if (type == NGHTTP2_SESSION_CLIENT) {
     nghttp2_option_set_builtin_recv_extension_type(option, NGHTTP2_ALTSVC);
     nghttp2_option_set_builtin_recv_extension_type(option, NGHTTP2_ORIGIN);
+
+    // nghttp2 closes the session if its outbound queue is too long after
+    // receiving data. On the client, that queue also holds the requests that
+    // wait for the peer to allow more concurrent streams. Their number is up
+    // to the application, and maxSessionMemory already limits them.
+    // Versions before 1.71.0, which may be used as a shared library, have
+    // neither the limit nor the option.
+#if NGHTTP2_VERSION_NUM >= 0x014700
+    nghttp2_option_set_max_outbound_queue_size(
+        option, std::numeric_limits<size_t>::max());
+#endif
   }
 
   AliasedUint32Array& buffer = http2_state->options_buffer;
