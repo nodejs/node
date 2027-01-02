@@ -1060,10 +1060,11 @@ class Http2Session : public AsyncWrap,
   uint32_t chunks_sent_since_last_write_ = 0;
 
   uv_buf_t stream_buf_ = uv_buf_init(nullptr, 0);
-  // When processing input data, either stream_buf_ab_ or stream_buf_allocation_
-  // will be set. stream_buf_ab_ is lazily created from stream_buf_allocation_.
+  // stream_buf_allocation_ keeps the input data alive for as long as it is
+  // being processed, even if JavaScript detaches stream_buf_ab_, which is
+  // lazily created from it.
   v8::Global<v8::ArrayBuffer> stream_buf_ab_;
-  std::unique_ptr<v8::BackingStore> stream_buf_allocation_;
+  std::shared_ptr<v8::BackingStore> stream_buf_allocation_;
   // Custom error code for errors that originated inside one of the callbacks
   // called by nghttp2_session_mem_recv.
   const char* custom_recv_error_code_ = nullptr;
