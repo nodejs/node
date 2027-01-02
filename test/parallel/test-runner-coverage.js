@@ -2,8 +2,9 @@
 const common = require('../common');
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
-const { readdirSync } = require('node:fs');
+const { readdirSync, readFileSync } = require('node:fs');
 const { test } = require('node:test');
+const { pathToFileURL } = require('node:url');
 const fixtures = require('../common/fixtures');
 const tmpdir = require('../common/tmpdir');
 const skipIfNoInspector = {
@@ -19,6 +20,11 @@ function findCoverageFileForPid(pid) {
   return readdirSync(tmpdir.path).find((file) => {
     return regex.test(file);
   });
+}
+
+function readCoverageScriptUrls(pid) {
+  const file = tmpdir.resolve(findCoverageFileForPid(pid));
+  return JSON.parse(readFileSync(file, 'utf8')).result.map((script) => script.url);
 }
 
 function getTapCoverageFixtureReport() {
@@ -133,6 +139,8 @@ test('test tap coverage reporter', skipIfNoInspector, async (t) => {
     assert.strictEqual(result.stderr.toString(), '');
     assert.strictEqual(result.status, 0);
     assert(findCoverageFileForPid(result.pid));
+    // Files copied to NODE_V8_COVERAGE keep every script.
+    assert(readCoverageScriptUrls(result.pid).some((url) => url.startsWith('node:')));
   });
 
   await t.test('coverage is reported without NODE_V8_COVERAGE present', (t) => {
@@ -152,6 +160,20 @@ test('test tap coverage reporter', skipIfNoInspector, async (t) => {
     assert.strictEqual(result.status, 0);
     assert(!findCoverageFileForPid(result.pid));
   });
+});
+
+test('NODE_TEST_COVERAGE_FILTER keeps only the files of the project', skipIfNoInspector, (t) => {
+  t.after(() => tmpdir.refresh());
+  const fixture = fixtures.path('test-runner', 'coverage.js');
+  const pkg = fixtures.path('test-runner', 'coverage-include-all', 'node_modules', 'pkg', 'index.js');
+  const env = { ...process.env, NODE_V8_COVERAGE: tmpdir.path, NODE_TEST_COVERAGE_FILTER: '1' };
+  const result = spawnSync(process.execPath, ['--require', pkg, fixture], { env });
+  assert.strictEqual(result.status, 0);
+  const urls = readCoverageScriptUrls(result.pid);
+  assert(urls.includes(pathToFileURL(fixture).href));
+  for (const url of urls) {
+    assert(url.startsWith('file:') && !url.includes('/node_modules/'), url);
+  }
 });
 
 test('test spec coverage reporter', skipIfNoInspector, async (t) => {
