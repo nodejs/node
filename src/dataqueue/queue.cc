@@ -42,12 +42,49 @@ class EntryImpl : public DataQueue::Entry {
   virtual int reader_error() const { return UV_EINVAL; }
 };
 
+class EntryIndex {
+ public:
+  void Record(size_t index, uint64_t offset) {
+    if (index == 0 || index % kEntriesPerBlock != 0) return;
+    if (!block_ends_) block_ends_ = std::make_unique<std::vector<uint64_t>>();
+    block_ends_->push_back(offset);
+  }
+
+  size_t Locate(uint64_t* start) const {
+    if (!block_ends_ || *start == 0) return 0;
+    const auto& ends = *block_ends_;
+    const auto block = std::lower_bound(ends.begin(), ends.end(), *start);
+    if (block != ends.begin()) *start -= *(block - 1);
+    return (block - ends.begin()) * kEntriesPerBlock;
+  }
+
+  bool empty() const { return !block_ends_; }
+
+  EntryIndex Clone() const {
+    EntryIndex copy;
+    copy.block_ends_ = std::make_unique<std::vector<uint64_t>>(*block_ends_);
+    return copy;
+  }
+
+  size_t MemorySize() const {
+    if (!block_ends_) return 0;
+    return sizeof(*block_ends_) + block_ends_->capacity() * sizeof(uint64_t);
+  }
+
+ private:
+  static constexpr size_t kEntriesPerBlock = 64;
+  std::unique_ptr<std::vector<uint64_t>> block_ends_;
+};
+
 class DataQueueImpl final : public DataQueue,
                             public std::enable_shared_from_this<DataQueueImpl> {
  public:
   // Constructor for an idempotent, fixed sized DataQueue.
-  DataQueueImpl(std::vector<std::unique_ptr<Entry>>&& list, uint64_t size)
+  DataQueueImpl(std::vector<std::unique_ptr<Entry>>&& list,
+                uint64_t size,
+                EntryIndex&& index)
       : entries_(std::move(list)),
+        index_(std::move(index)),
         idempotent_(true),
         size_(size),
         capped_size_(0) {}
@@ -82,31 +119,34 @@ class DataQueueImpl final : public DataQueue,
 
     DCHECK_LE(start, end);
 
-    uint64_t len = end - start;
-    uint64_t remaining = end - start;
+    const uint64_t length = end - start;
+    uint64_t remaining = length;
     std::vector<std::unique_ptr<Entry>> slices;
-
-    if (remaining > 0) {
-      for (const auto& entry : entries_) {
-        // The size of every entry should be known since this is an
-        // idempotent queue.
-        uint64_t entrySize = entry->size().value();
-        if (start > entrySize) {
-          start -= entrySize;
-          continue;
-        }
-
-        uint64_t chunkStart = start;
-        uint64_t len = std::min(remaining, entrySize - chunkStart);
-        slices.emplace_back(entry->slice(chunkStart, chunkStart + len));
-        remaining -= len;
-        start = 0;
-
-        if (remaining == 0) break;
-      }
+    if (!index_.empty() && length == size && entries_.back()->size() != 0) {
+      slices.reserve(entries_.size());
+      for (const auto& entry : entries_) slices.emplace_back(entry->slice(0));
+      return std::make_shared<DataQueueImpl>(
+          std::move(slices), length, index_.Clone());
     }
 
-    return std::make_shared<DataQueueImpl>(std::move(slices), len);
+    EntryIndex slice_index;
+    for (size_t i = index_.Locate(&start); remaining > 0 && i < entries_.size();
+         ++i) {
+      const auto& entry = entries_[i];
+      const uint64_t entry_size = entry->size().value();
+      if (start > entry_size) {
+        start -= entry_size;
+        continue;
+      }
+      slice_index.Record(slices.size(), length - remaining);
+      const uint64_t chunk_size = std::min(remaining, entry_size - start);
+      slices.emplace_back(entry->slice(start, start + chunk_size));
+      remaining -= chunk_size;
+      start = 0;
+    }
+
+    return std::make_shared<DataQueueImpl>(
+        std::move(slices), length, std::move(slice_index));
   }
 
   std::optional<uint64_t> size() const override { return size_; }
@@ -166,6 +206,7 @@ class DataQueueImpl final : public DataQueue,
   void MemoryInfo(node::MemoryTracker* tracker) const override {
     tracker->TrackField(
         "entries", entries_, "std::vector<std::unique_ptr<Entry>>");
+    tracker->TrackFieldWithSize("index", index_.MemorySize());
   }
 
   void addBackpressureListener(BackpressureListener* listener) override {
@@ -221,10 +262,11 @@ class DataQueueImpl final : public DataQueue,
 
  private:
   std::vector<std::unique_ptr<Entry>> entries_;
+  EntryIndex index_;
   bool idempotent_;
+  bool locked_to_reader_ = false;
   std::optional<uint64_t> size_ = std::nullopt;
   std::optional<uint64_t> capped_size_ = std::nullopt;
-  bool locked_to_reader_ = false;
 
   std::unordered_set<BackpressureListener*> backpressure_listeners_;
 
@@ -733,32 +775,11 @@ class InMemoryEntry final : public EntryImpl {
   std::unique_ptr<Entry> slice(
       uint64_t start,
       std::optional<uint64_t> maybeEnd = std::nullopt) override {
-    const auto makeEntry = [&](uint64_t start,
-                               uint64_t len) -> std::unique_ptr<Entry> {
-      if (len == 0) {
-        return std::make_unique<EmptyEntry>();
-      }
-
-      return std::make_unique<InMemoryEntry>(backing_store_, start, len);
-    };
-
-    start += offset_;
-
-    // The start cannot extend beyond the maximum end point of this entry.
-    start = std::min(start, offset_ + byte_length_);
-
-    if (maybeEnd.has_value()) {
-      uint64_t end = maybeEnd.value();
-      // The end cannot extend beyond the maximum end point of this entry,
-      // and the end must be equal to or greater than the start.
-      end = std::max(start, std::min(offset_ + end, offset_ + byte_length_));
-
-      return makeEntry(start, end - start);
-    }
-
-    // If no end is given, then the new length is the current length
-    // minus the adjusted start.
-    return makeEntry(start, byte_length_ - start);
+    const uint64_t end =
+        std::min(maybeEnd.value_or(byte_length_), byte_length_);
+    if (start >= end) return std::make_unique<EmptyEntry>();
+    return std::make_unique<InMemoryEntry>(
+        backing_store_, offset_ + start, end - start);
   }
 
   std::optional<uint64_t> size() const override { return byte_length_; }
@@ -1196,33 +1217,20 @@ class FdEntry final : public EntryImpl {
 
 std::shared_ptr<DataQueue> DataQueue::CreateIdempotent(
     std::vector<std::unique_ptr<Entry>> list) {
-  // Any entry is invalid for an idempotent DataQueue if any of the entries
-  // are nullptr or is not idempotent.
+  EntryIndex index;
   uint64_t size = 0;
-  const auto isInvalid = [&size](auto& item) {
-    if (item == nullptr || !item->is_idempotent()) {
-      return true;  // true means the entry is not valid here.
+  for (size_t i = 0; i < list.size(); ++i) {
+    const auto& entry = list[i];
+    if (!entry || !entry->is_idempotent()) return nullptr;
+    const auto entry_size = entry->size();
+    if (!entry_size.has_value() || entry_size.value() > UINT64_MAX - size) {
+      return nullptr;
     }
-
-    // To keep from having to iterate over the entries
-    // again, we'll try calculating the size. If any
-    // of the entries are unable to provide a size, then
-    // we assume we cannot safely treat this entry as
-    // idempotent even if it claims to be.
-    if (item->size().has_value()) {
-      size += item->size().value();
-    } else {
-      return true;  // true means the entry is not valid here.
-    }
-
-    return false;
-  };
-
-  if (std::any_of(list.begin(), list.end(), isInvalid)) {
-    return nullptr;
+    index.Record(i, size);
+    size += entry_size.value();
   }
-
-  return std::make_shared<DataQueueImpl>(std::move(list), size);
+  return std::make_shared<DataQueueImpl>(
+      std::move(list), size, std::move(index));
 }
 
 std::shared_ptr<DataQueue> DataQueue::Create(std::optional<uint64_t> capped) {

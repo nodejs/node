@@ -653,3 +653,29 @@ TEST(DataQueue, DataQueueEntry) {
   CHECK(!pullIsPending);
   CHECK_EQ(status, node::bob::STATUS_CONTINUE);
 }
+
+TEST(DataQueue, RejectOverflowingIdempotentSize) {
+  std::vector<std::unique_ptr<DataQueue::Entry>> byte;
+  byte.push_back(
+      DataQueue::CreateInMemoryEntryFromBackingStore(MakeStore("x"), 0, 1));
+  auto queue = DataQueue::CreateIdempotent(std::move(byte));
+  for (int bit = 0; bit < 64; ++bit) {
+    ASSERT_NE(queue, nullptr);
+    ASSERT_EQ(queue->size().value(), uint64_t{1} << bit);
+    std::vector<std::unique_ptr<DataQueue::Entry>> pair;
+    pair.push_back(DataQueue::CreateDataQueueEntry(queue));
+    pair.push_back(DataQueue::CreateDataQueueEntry(queue));
+    queue = DataQueue::CreateIdempotent(std::move(pair));
+  }
+  EXPECT_EQ(queue, nullptr);
+}
+
+TEST(DataQueue, InMemorySliceUsesRelativeOffsets) {
+  auto entry = DataQueue::CreateInMemoryEntryFromBackingStore(
+      MakeStore("0123456789"), 0, 10);
+  auto middle = entry->slice(2, 8);
+  ASSERT_EQ(middle->size().value(), 6u);
+  EXPECT_EQ(middle->slice(1)->size().value(), 5u);
+  EXPECT_EQ(middle->slice(1, UINT64_MAX)->size().value(), 5u);
+  EXPECT_EQ(middle->slice(UINT64_MAX)->size().value(), 0u);
+}
