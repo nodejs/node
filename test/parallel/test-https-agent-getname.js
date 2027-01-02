@@ -177,6 +177,11 @@ assert.strictEqual(
   );
 
   assert.notStrictEqual(
+    agent.getName({ ...baseOptions, maxDHSize: 4096 }),
+    agent.getName({ ...baseOptions, maxDHSize: 8192 })
+  );
+
+  assert.notStrictEqual(
     agent.getName({ ...baseOptions, pskCallback() {} }),
     agent.getName({ ...baseOptions, pskCallback() {} })
   );

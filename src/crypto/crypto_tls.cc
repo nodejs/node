@@ -989,6 +989,24 @@ void TLSWrap::ClearOut() {
       case SSL_ERROR_SYSCALL:
         {
           unsigned long ssl_err = ERR_peek_error();  // NOLINT(runtime/int)
+#ifndef OPENSSL_IS_BORINGSSL
+          if (rejected_dh_size_ != 0) {
+            // OpenSSL reports any rejection here as "dh key too small".
+            ERR_clear_error();
+            const std::string message =
+                "DH parameter size " + std::to_string(rejected_dh_size_) +
+                " is greater than " + std::to_string(max_dh_size_);
+            error = Exception::Error(OneByteString(env()->isolate(), message));
+            if (error.IsEmpty() ||
+                !DefineErrorProperty(env(),
+                                     error.As<Object>(),
+                                     env()->code_string(),
+                                     "ERR_TLS_DH_PARAM_SIZE")) {
+              return;
+            }
+            break;
+          }
+#endif
 
           Local<Context> context = env()->isolate()->GetCurrentContext();
           if (context.IsEmpty()) [[unlikely]]
@@ -1624,6 +1642,47 @@ void TLSWrap::SetServername(const FunctionCallbackInfo<Value>& args) {
 
   Utf8Value servername(args.GetIsolate(), args[0].As<String>());
   SSL_set_tlsext_host_name(wrap->ssl_.get(), *servername);
+}
+
+#ifndef OPENSSL_IS_BORINGSSL
+// Runs while the ServerKeyExchange is processed, before the client computes
+// its DH keys.
+int TLSWrap::MaxDHSizeCallback(const SSL* s,
+                               const SSL_CTX* ctx,
+                               int op,
+                               int bits,
+                               int nid,
+                               void* other,
+                               void* ex) {
+  TLSWrap* w = static_cast<TLSWrap*>(SSL_get_app_data(s));
+  if (op == SSL_SECOP_TMP_DH && other != nullptr) {
+    const int size = EVP_PKEY_get_bits(static_cast<EVP_PKEY*>(other));
+    if (size > w->max_dh_size_) {
+      w->rejected_dh_size_ = size;
+      return 0;
+    }
+  }
+  return w->default_sec_cb_(s, ctx, op, bits, nid, other, ex);
+}
+#endif
+
+void TLSWrap::SetMaxDHSize(const FunctionCallbackInfo<Value>& args) {
+  TLSWrap* wrap;
+  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+
+  CHECK(args[0]->IsInt32());
+  CHECK(!wrap->flags_.started);
+  CHECK(wrap->is_client());
+  CHECK(wrap->ssl_);
+
+  // BoringSSL has no finite field DHE.
+#ifndef OPENSSL_IS_BORINGSSL
+  wrap->max_dh_size_ = args[0].As<v8::Int32>()->Value();
+  if (wrap->default_sec_cb_ == nullptr) {
+    wrap->default_sec_cb_ = SSL_get_security_callback(wrap->ssl_.get());
+    SSL_set_security_callback(wrap->ssl_.get(), MaxDHSizeCallback);
+  }
+#endif
 }
 
 // The connection's server name is fixed by its first ClientHello: later ones (a
@@ -2573,6 +2632,7 @@ void TLSWrap::Initialize(
   SetProtoMethod(isolate, t, "setKeyCert", SetKeyCert);
   SetProtoMethod(isolate, t, "setOCSPResponse", SetOCSPResponse);
   SetProtoMethod(isolate, t, "setServername", SetServername);
+  SetProtoMethod(isolate, t, "setMaxDHSize", SetMaxDHSize);
   SetProtoMethod(isolate, t, "setSession", SetSession);
   SetProtoMethod(isolate, t, "setVerifyMode", SetVerifyMode);
   SetProtoMethod(isolate, t, "start", Start);
@@ -2649,6 +2709,7 @@ void TLSWrap::RegisterExternalReferences(ExternalReferenceRegistry* registry) {
   registry->Register(SetKeyCert);
   registry->Register(SetOCSPResponse);
   registry->Register(SetServername);
+  registry->Register(SetMaxDHSize);
   registry->Register(SetSession);
   registry->Register(SetVerifyMode);
   registry->Register(Start);

@@ -287,6 +287,7 @@ class TLSWrap : public AsyncWrap,
   static void SetKeyCert(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetOCSPResponse(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetServername(const v8::FunctionCallbackInfo<v8::Value>& args);
+  static void SetMaxDHSize(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetSession(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void SetVerifyMode(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Start(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -327,6 +328,19 @@ class TLSWrap : public AsyncWrap,
   BaseObjectPtr<SecureContext> trust_context_;
   // The trust store set with SSL_set1_verify_cert_store(), owned by `ssl_`.
   X509_STORE* verify_store_ = nullptr;
+  // Upper bound, in bits, for the DH parameters offered by the server.
+  int max_dh_size_ = 0;
+  // Size of the DH parameters rejected for exceeding max_dh_size_.
+  int rejected_dh_size_ = 0;
+  int (*default_sec_cb_)(
+      const SSL*, const SSL_CTX*, int, int, int, void*, void*) = nullptr;
+  static int MaxDHSizeCallback(const SSL* s,
+                               const SSL_CTX* ctx,
+                               int op,
+                               int bits,
+                               int nid,
+                               void* other,
+                               void* ex);
 #endif
   std::string servername_;
 

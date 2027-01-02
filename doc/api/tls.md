@@ -1886,6 +1886,9 @@ was present (see [CVE-2021-44531][]). Applications that wish to accept
 added: v0.11.3
 changes:
   - version: REPLACEME
+    pr-url: https://github.com/nodejs/node/pull/68696
+    description: The `maxDHSize` option is now supported.
+  - version: REPLACEME
     pr-url: https://github.com/nodejs/node/pull/67618
     description: The `allowRenegotiation` option now defaults to `false`.
   - version: v27.0.0-alpha.0.2.0
@@ -1988,6 +1991,14 @@ changes:
     TLS connection. When a server offers a DH parameter with a size less
     than `minDHSize`, the TLS connection is destroyed and an error is thrown.
     **Default:** `1024`.
+  * `maxDHSize` {number} Maximum size of the DH parameter in bits to accept a
+    TLS connection. When a server offers a DH parameter with a size greater than
+    `maxDHSize` in a TLS 1.2 (or earlier) DHE key exchange, the handshake fails
+    with [`ERR_TLS_DH_PARAM_SIZE`][] before the client performs the key
+    exchange. Lower values limit the CPU time spent on it. When specified
+    explicitly, it must be greater than or equal to `minDHSize`, otherwise an
+    `ERR_OUT_OF_RANGE` error is thrown. The default matches the largest DH
+    modulus OpenSSL accepts. **Default:** `10000`.
   * `allowRenegotiation` {boolean} If `true`, the client accepts renegotiation
     requested by the server. Renegotiation is deprecated (see [DEP0213][]).
     **Default:** `false`.
@@ -2823,6 +2834,7 @@ added: v0.11.3
 [`--use-openssl-ca`]: cli.md#--use-bundled-ca---use-openssl-ca
 [`--use-system-ca`]: cli.md#--use-system-ca
 [`Duplex`]: stream.md#class-streamduplex
+[`ERR_TLS_DH_PARAM_SIZE`]: errors.md#err_tls_dh_param_size
 [`ERR_TLS_RENEGOTIATION_DISABLED`]: errors.md#err_tls_renegotiation_disabled
 [`ERR_TLS_RENEGOTIATION_UNSUPPORTED`]: errors.md#err_tls_renegotiation_unsupported
 [`NODE_EXTRA_CA_CERTS`]: cli.md#node_extra_ca_certsfile
