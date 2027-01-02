@@ -10,6 +10,7 @@
     "#subpath/null": null,
     "#subpath/*.asdf": "./test.js",
     "#external": "pkgexports/valid-cjs",
+    "#builtin": "path",
     "#external/subpath/*": "pkgexports/sub/*",
     "#external/invalidsubpath/": "pkgexports/sub",
     "#belowbase": "../belowbase",
