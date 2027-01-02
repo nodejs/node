@@ -1,80 +1,94 @@
-# Index
+---
+introduced_in: v0.10.0
+type: misc
+title: Index
+mdx: true
+---
 
-<!--introduced_in=v0.10.0-->
+# About this documentation
 
-* [About this documentation](documentation.md)
+Welcome to the official API reference documentation for Node.js!
 
-<hr class="line"/>
+Node.js is a JavaScript runtime built on the [V8 JavaScript engine][].
 
-* [Assertion testing](assert.md)
-* [Asynchronous context tracking](async_context.md)
-* [Async hooks](async_hooks.md)
-* [Benchmark runner](bench.md)
-* [Buffer](buffer.md)
-* [C++ addons](addons.md)
-* [C/C++ addons with Node-API](n-api.md)
-* [C++ embedder API](embedding.md)
-* [Child processes](child_process.md)
-* [Cluster](cluster.md)
-* [Command-line options](cli.md)
-* [Console](console.md)
-* [Crypto](crypto.md)
-* [Debugger](debugger.md)
-* [Deprecated APIs](deprecations.md)
-* [Diagnostics Channel](diagnostics_channel.md)
-* [DNS](dns.md)
-* [Domain](domain.md)
-* [Environment Variables](environment_variables.md)
-* [Errors](errors.md)
-* [Events](events.md)
-* [File system](fs.md)
-* [FFI](ffi.md)
-* [Formats](formats.md)
-* [Globals](globals.md)
-* [HTTP](http.md)
-* [HTTP/2](http2.md)
-* [HTTPS](https.md)
-* [Inspector](inspector.md)
-* [Internationalization](intl.md)
-* [Iterable Streams API](stream_iter.md)
-* [Logger](logger.md)
-* [Modules: CommonJS modules](modules.md)
-* [Modules: ECMAScript modules](esm.md)
-* [Modules: `node:module` API](module.md)
-* [Modules: Packages](packages.md)
-* [Modules: TypeScript](typescript.md)
-* [Net](net.md)
-* [OS](os.md)
-* [Path](path.md)
-* [Performance hooks](perf_hooks.md)
-* [Permissions](permissions.md)
-* [Process](process.md)
-* [Punycode](punycode.md)
-* [Query strings](querystring.md)
-* [Readline](readline.md)
-* [REPL](repl.md)
-* [Report](report.md)
-* [Single executable applications](single-executable-applications.md)
-* [SQLite](sqlite.md)
-* [Stream](stream.md)
-* [String decoder](string_decoder.md)
-* [Test runner](test.md)
-* [Timers](timers.md)
-* [TLS/SSL](tls.md)
-* [Trace events](tracing.md)
-* [TTY](tty.md)
-* [UDP/datagram](dgram.md)
-* [URL](url.md)
-* [Utilities](util.md)
-* [V8](v8.md)
-* [Virtual File System](vfs.md)
-* [VM](vm.md)
-* [WASI](wasi.md)
-* [Web Crypto API](webcrypto.md)
-* [Web Streams API](webstreams.md)
-* [Worker threads](worker_threads.md)
-* [Zlib](zlib.md)
+## Stability index
 
-<hr class="line"/>
+Throughout the documentation are indications of a section's stability. Some APIs
+are so proven and so relied upon that they are unlikely to ever change at all.
+Others are brand new and experimental, or known to be hazardous.
 
-* [Code repository and issue tracker](https://github.com/nodejs/node)
+The stability indexes are as follows:
+
+> Stability: 0 - Deprecated. The feature may emit warnings. Backward
+> compatibility is not guaranteed.
+
+> Stability: 1 - Experimental. The feature is not subject to
+> [semantic versioning][] rules. Non-backward compatible changes or removal may
+> occur in any future release. Use of the feature is not recommended in
+> production environments.
+>
+> Experimental features are subdivided into stages:
+>
+> * 1.0 - Early development. Experimental features at this stage are unfinished
+>   and subject to substantial change.
+> * 1.1 - Active development. Experimental features at this stage are nearing
+>   minimum viability.
+> * 1.2 - Release candidate. Experimental features at this stage are hopefully
+>   ready to become stable. No further breaking changes are anticipated but may
+>   still occur in response to user feedback or the features' underlying
+>   specification development. We encourage user testing and feedback so that
+>   we can know that this feature is ready to be marked as stable.
+>
+> Experimental features leave the experimental status typically either by
+> graduating to stable, or are removed without a deprecation cycle.
+
+> Stability: 2 - Stable. Compatibility with the npm ecosystem is a high
+> priority.
+
+> Stability: 3 - Legacy. Although this feature is unlikely to be removed and is
+> still covered by semantic versioning guarantees, it is no longer actively
+> maintained, and other alternatives are available.
+
+Features are marked as legacy rather than being deprecated if their use does no
+harm, and they are widely relied upon within the npm ecosystem. Bugs found in
+legacy features are unlikely to be fixed.
+
+Use caution when making use of Experimental features, particularly when
+authoring libraries. Users may not be aware that experimental features are being
+used. Bugs or behavior changes may surprise users when Experimental API
+modifications occur. To avoid surprises, use of an Experimental feature may need
+a command-line flag. Experimental features may also emit a [warning][].
+
+<p id="#stability-overview"></p>
+
+## Documentation overview
+
+<DocumentationIndex />
+
+## Mardown source
+
+Every `.html` document has a corresponding Markdown `.md` source file. This allows developers and contributors to access the original documentation in Markdown format.
+
+## JSON output
+
+Every `.html` document has a corresponding `.json` document. This is for IDEs
+and other utilities that consume the documentation.
+
+## System calls and man pages
+
+Node.js functions which wrap a system call will document that. The docs link
+to the corresponding man pages which describe how the system call works.
+
+Most Unix system calls have Windows analogues. Still, behavior differences may
+be unavoidable.
+
+## Contributing
+
+Report errors in this documentation in [the issue tracker][]. See
+[the contributing guide][] for directions on how to submit pull requests.
+
+[V8 JavaScript engine]: https://v8.dev/
+[semantic versioning]: https://semver.org/
+[the contributing guide]: https://github.com/nodejs/node/blob/HEAD/CONTRIBUTING.md
+[the issue tracker]: https://github.com/nodejs/node/issues/new
+[warning]: process.md#event-warning
