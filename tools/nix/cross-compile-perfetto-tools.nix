@@ -49,12 +49,19 @@ let
     ];
   };
   update =
-    _: entry:
+    key: entry:
+    let
+      crossPkgs = pkgs.pkgsCross.${entry.crossSystem}.pkgsStatic;
+      inherit (crossPkgs.perfetto.stdenv.hostPlatform) isStatic isMusl config;
+    in
+    assert pkgs.lib.assertMsg isStatic
+      "${key} (${entry.crossSystem}) must be statically linked (got ${config})";
+    assert pkgs.lib.assertMsg isMusl "${key} (${entry.crossSystem}) must target musl (got ${config})";
     entry
     // {
       storePath =
         (import shellFile {
-          pkgs = pkgs.pkgsCross.${entry.crossSystem}.pkgsStatic;
+          pkgs = crossPkgs;
           withPerfetto = true;
         }).TRACE_PROCESSOR_SHELL_PATH;
     };

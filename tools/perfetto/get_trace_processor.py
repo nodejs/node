@@ -94,7 +94,9 @@ def release_name():
 
   os_name = OS_NAMES.get(platform.system())
   arch = ARCH_NAMES.get(platform.machine())
-  print(f'get_trace_processor: Detected {os_name}-{arch}')
+  if os_name is None or arch is None:
+    print(f'get_trace_processor: No official Perfetto pre-built binaries for {platform.system()}-{platform.machine()}, switching to musl build')
+    return None
 
   # Perfetto's Linux releases link against glibc. On musl (e.g. Alpine), use
   # the static musl build from Cachix instead.
@@ -111,9 +113,9 @@ def release_name():
       print('get_trace_processor: Current platform does not support pre-built binaries, switching to musl build')
       return None
 
-  if os_name is None or arch is None:
-    return None
-  return f'{os_name}-{arch}'
+  target_platform=f'{os_name}-{arch}'
+  print(f'get_trace_processor: Pre-built binaries available for {target_platform}')
+  return target_platform
 
 
 def download(url):
@@ -141,7 +143,8 @@ def download_from_cachix():
   with open(cross_compile_info) as f:
     entry = json.load(f).get(name, {})
   if 'storePath' not in entry:
-    sys.exit(f'No perfetto release for {platform.system()} {platform.machine()}')
+    print(f'get_trace_processor: No entry for {name} in {cross_compile_info}')
+    sys.exit('Failed to find a cached musl build for the current platform')
 
   _, _, _, store_name, artifact = entry['storePath'].split('/', 4)
   store_hash = store_name.split('-', 1)[0]
