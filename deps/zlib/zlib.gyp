@@ -252,7 +252,11 @@
                   ],
                 }],
                 ['target_arch=="arm64"', {
-                  'defines': [ 'INFLATE_CHUNK_READ_64LE' ],
+                  'defines': [
+                    'INFLATE_CHUNK_READ_64LE',
+                    'DEFLATE_COMPARE256_64LE',
+                    'DEFLATE_CHUNK_WRITE_64LE',
+                  ],
                 }],
               ],
             }],
