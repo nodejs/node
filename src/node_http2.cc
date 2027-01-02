@@ -2339,7 +2339,9 @@ int Http2Session::OnSendData(
       void* user_data) {
   Http2Session* session = static_cast<Http2Session*>(user_data);
   BaseObjectPtr<Http2Stream> stream = session->FindStream(frame->hd.stream_id);
-  if (!stream) return 0;
+  // The stream is gone, and so is its data. Returning 0 would tell nghttp2 that
+  // the frame was sent, so have it reset the stream instead.
+  if (!stream) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
 
   // Send the frame header + a byte that indicates padding length.
   session->CopyDataIntoOutgoing(framehd, 9);
