@@ -292,13 +292,6 @@ class Http2Options {
   size_t max_outstanding_settings_ = kDefaultMaxSettings;
 };
 
-struct Http2Priority : public nghttp2_priority_spec {
-  Http2Priority(Environment* env,
-                v8::Local<v8::Value> parent,
-                v8::Local<v8::Value> weight,
-                v8::Local<v8::Value> exclusive);
-};
-
 class Http2StreamListener : public StreamListener {
  public:
   uv_buf_t OnStreamAlloc(size_t suggested_size) override;
@@ -365,9 +358,6 @@ class Http2Stream : public AsyncWrap,
   int SubmitEmptyTrailers();
   void OnTrailers();
   void EmitWantTrailers();
-
-  // Submit a PRIORITY frame for this stream
-  int SubmitPriority(const Http2Priority& priority, bool silent = false);
 
   // Submits an RST_STREAM frame using the given code
   void SubmitRstStream(const uint32_t code);
@@ -527,7 +517,6 @@ class Http2Stream : public AsyncWrap,
   // JavaScript API
   static void GetID(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void Destroy(const v8::FunctionCallbackInfo<v8::Value>& args);
-  static void Priority(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void PushPromise(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void RefreshState(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void ConsumeInbound(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -699,7 +688,6 @@ class Http2Session : public AsyncWrap,
   // will be a pointer to the Http2Stream instance assigned.
   // This only works if the session is a client session.
   Http2Stream* SubmitRequest(
-      const Http2Priority& priority,
       const Http2Headers& headers,
       int32_t* ret,
       int options = 0);

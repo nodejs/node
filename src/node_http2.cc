@@ -470,29 +470,6 @@ void Http2Settings::Done(bool ack) {
   MakeCallback(callback(), arraysize(argv), argv);
 }
 
-// The Http2Priority class initializes an appropriate nghttp2_priority_spec
-// struct used when either creating a stream or updating its priority
-// settings.
-Http2Priority::Http2Priority(Environment* env,
-                             Local<Value> parent,
-                             Local<Value> weight,
-                             Local<Value> exclusive) {
-  Local<Context> context = env->context();
-  int32_t parent_;
-  int32_t weight_;
-  if (!parent->Int32Value(context).To(&parent_) ||
-      !weight->Int32Value(context).To(&weight_)) {
-    nghttp2_priority_spec_init(this, 0, 0, 0);
-    return;
-  }
-  bool exclusive_ = exclusive->IsTrue();
-  Debug(env, DebugCategory::HTTP2STREAM,
-        "Http2Priority: parent: %d, weight: %d, exclusive: %s\n",
-        parent_, weight_, exclusive_ ? "yes" : "no");
-  nghttp2_priority_spec_init(this, parent_, weight_, exclusive_ ? 1 : 0);
-}
-
-
 const char* Http2Session::TypeName() const {
   switch (session_type_) {
     case NGHTTP2_SESSION_SERVER: return "server";
@@ -2399,7 +2376,6 @@ static bool HeadersEndStream(int options) {
 
 // Creates a new Http2Stream and submits a new http2 request.
 Http2Stream* Http2Session::SubmitRequest(
-    const Http2Priority& priority,
     const Http2Headers& headers,
     int32_t* ret,
     int options) {
@@ -2409,7 +2385,7 @@ Http2Stream* Http2Session::SubmitRequest(
   Http2Stream::Provider::Stream prov;
   bool end_stream = HeadersEndStream(options);
   *ret = nghttp2_submit_request2(session_.get(),
-                                 &priority,
+                                 nullptr,
                                  headers.data(),
                                  headers.length(),
                                  end_stream ? nullptr : *prov,
@@ -2850,25 +2826,6 @@ int Http2Stream::SubmitTrailers(const Http2Headers& headers) {
   Debug(this, "sending %d trailers", headers.length());
   int ret = nghttp2_submit_trailer(
       session_->session(), id_, headers.data(), headers.length());
-  CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
-  return ret;
-}
-
-// Submit a PRIORITY frame to the connected peer.
-int Http2Stream::SubmitPriority(const Http2Priority& priority,
-                                bool silent) {
-  CHECK(!this->is_destroyed());
-  Http2Scope h2scope(this);
-  Debug(this, "sending priority spec");
-  int ret = silent ?
-      nghttp2_session_change_stream_priority(
-          session_->session(),
-          id_,
-          &priority) :
-      nghttp2_submit_priority(
-          session_->session(),
-          NGHTTP2_FLAG_NONE,
-          id_, &priority);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
   return ret;
 }
@@ -3404,7 +3361,6 @@ void Http2Session::Request(const FunctionCallbackInfo<Value>& args) {
   int32_t ret = 0;
   Http2Stream* stream =
       session->Http2Session::SubmitRequest(
-          Http2Priority(env, args[2], args[3], args[4]),
           Http2Headers(env, headers),
           &ret,
           static_cast<int>(options));
@@ -3610,18 +3566,6 @@ void Http2Stream::PushPromise(const FunctionCallbackInfo<Value>& args) {
   }
   Debug(parent, "push stream %d created", stream->id());
   args.GetReturnValue().Set(stream->object());
-}
-
-// Send a PRIORITY frame
-void Http2Stream::Priority(const FunctionCallbackInfo<Value>& args) {
-  Environment* env = Environment::GetCurrent(args);
-  Http2Stream* stream;
-  ASSIGN_OR_RETURN_UNWRAP(&stream, args.This());
-
-  CHECK_EQ(stream->SubmitPriority(
-      Http2Priority(env, args[0], args[1], args[2]),
-      args[3]->IsTrue()), 0);
-  Debug(stream, "priority submitted");
 }
 
 // A TypedArray shared by C++ and JS land is used to communicate state
@@ -4012,7 +3956,6 @@ void Initialize(Local<Object> target,
     stream = FunctionTemplate::New(env->isolate());
     SetProtoMethod(isolate, stream, "id", Http2Stream::GetID);
     SetProtoMethod(isolate, stream, "destroy", Http2Stream::Destroy);
-    SetProtoMethod(isolate, stream, "priority", Http2Stream::Priority);
     SetProtoMethod(isolate, stream, "pushPromise", Http2Stream::PushPromise);
     SetProtoMethod(isolate, stream, "info", Http2Stream::Info);
     SetProtoMethod(isolate, stream, "trailers", Http2Stream::Trailers);
