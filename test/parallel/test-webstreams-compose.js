@@ -437,7 +437,7 @@ const {
   )
   .on('data', common.mustNotCall())
   .on('end', common.mustNotCall())
-  .on('error', common.mustNotCall())
+  .on('error', common.expectsError({ code: 'ERR_STREAM_WRITE_AFTER_END' }))
   .end('xyz');
 }
 
