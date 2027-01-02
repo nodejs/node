@@ -136,6 +136,23 @@ ClientHelloResult EarlyClientHelloCallback(const ClientHelloContext& hello) {
     return ClientHelloResult::kFail;
   }
 
+  // RFC 6066 requires an ASCII host name; internationalized names are sent
+  // as A-labels. Other bytes have no single agreed interpretation.
+  for (unsigned char c : *servername) {
+    if (c > 0x7f) {
+      Debug(w, "ClientHello asked for a non-ASCII server name");
+#ifdef OPENSSL_IS_BORINGSSL
+      // The early callback otherwise sends a handshake_failure alert.
+      SSL_send_fatal_alert(hello.ssl(), SSL_AD_ILLEGAL_PARAMETER);
+#elif NCRYPTO_USE_OPENSSL_PROVIDER
+      hello.set_alert(SSL_AD_ILLEGAL_PARAMETER);
+#else
+#error "Unsupported crypto backend"
+#endif
+      return ClientHelloResult::kFail;
+    }
+  }
+
   if (!w->PinServerName(*servername)) {
     hello.set_alert(SSL_AD_ILLEGAL_PARAMETER);
     return ClientHelloResult::kFail;
