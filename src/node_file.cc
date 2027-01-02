@@ -1154,25 +1154,41 @@ static void ExistsSync(const FunctionCallbackInfo<Value>& args) {
   THROW_IF_INSUFFICIENT_PERMISSIONS(
       env, permission::PermissionScope::kFileSystemRead, path.ToStringView());
 
+#ifdef _WIN32
+  // 1. Check if the path exists with `GetFileAttributesW()`. The returned
+  //    `FILE_ATTRIBUTE_*` flags also tell if the path is a link (see step 2).
+  bool exists = false;
+  FS_SYNC_TRACE_BEGIN(access);
+  const ssize_t pathw_len = uv_wtf8_length_as_utf16(*path);
+  DWORD attr = INVALID_FILE_ATTRIBUTES;
+  if (pathw_len >= 0) {
+    MaybeStackBuffer<uint16_t> pathw(static_cast<size_t>(pathw_len));
+    uv_wtf8_to_utf16(*path, pathw.out(), static_cast<size_t>(pathw_len));
+    attr = GetFileAttributesW(reinterpret_cast<LPCWSTR>(pathw.out()));
+    exists = attr != INVALID_FILE_ATTRIBUTES;
+  }
+  FS_SYNC_TRACE_END(access);
+
+  // 2. If the path is a link, check if its target exists with `uv_fs_stat()`,
+  //    because `GetFileAttributesW()` succeeds even for a broken link.
+  if (exists && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+    uv_fs_t req;
+    auto make = OnScopeLeave([&req]() { uv_fs_req_cleanup(&req); });
+    FS_SYNC_TRACE_BEGIN(stat);
+    exists = uv_fs_stat(nullptr, &req, *path, nullptr) == 0;
+    FS_SYNC_TRACE_END(stat);
+  }
+
+  args.GetReturnValue().Set(exists);
+#else
   uv_fs_t req;
   auto make = OnScopeLeave([&req]() { uv_fs_req_cleanup(&req); });
   FS_SYNC_TRACE_BEGIN(access);
   int err = uv_fs_access(nullptr, &req, path.out(), 0, nullptr);
   FS_SYNC_TRACE_END(access);
 
-#ifdef _WIN32
-  // In case of an invalid symlink, `uv_fs_access` on win32
-  // will **not** return an error and is therefore not enough.
-  // Double check with `uv_fs_stat()`.
-  if (err == 0) {
-    uv_fs_req_cleanup(&req);
-    FS_SYNC_TRACE_BEGIN(stat);
-    err = uv_fs_stat(nullptr, &req, path.out(), nullptr);
-    FS_SYNC_TRACE_END(stat);
-  }
-#endif  // _WIN32
-
   args.GetReturnValue().Set(err == 0);
+#endif  // _WIN32
 }
 
 // Used to speed up module loading.  Returns 0 if the path refers to
