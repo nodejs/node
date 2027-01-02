@@ -9,6 +9,18 @@ const {
   NodeEventTarget,
 } = require('internal/event_target');
 
+class PausableEmitter extends EventEmitter {
+  paused = false;
+
+  pause() {
+    this.paused = true;
+  }
+
+  resume() {
+    this.paused = false;
+  }
+}
+
 async function basic() {
   const ee = new EventEmitter();
   process.nextTick(() => {
@@ -401,6 +413,68 @@ async function abortListenerRemovedAfterComplete() {
   }
 }
 
+async function returnResumesPausedEmitter() {
+  const ee = new PausableEmitter();
+  const iterable = on(ee, 'foo', { highWaterMark: 1 });
+
+  ee.emit('foo', 'bar');
+  ee.emit('foo', 42);
+  assert.strictEqual(ee.paused, true);
+
+  await iterable.return();
+  assert.strictEqual(ee.paused, false);
+  assert.strictEqual(ee.listenerCount('foo'), 0);
+}
+
+async function breakResumesPausedEmitter() {
+  const ee = new PausableEmitter();
+  const iterable = on(ee, 'foo', { highWaterMark: 1 });
+
+  ee.emit('foo', 'bar');
+  ee.emit('foo', 42);
+  ee.emit('foo', 43);
+
+  for await (const event of iterable) {
+    assert.deepStrictEqual(event, ['bar']);
+    // Two events are still buffered, so the emitter is still paused.
+    assert.strictEqual(ee.paused, true);
+    break;
+  }
+
+  assert.strictEqual(ee.paused, false);
+}
+
+async function returnResumesEmitterEmittingOnResume() {
+  const ee = new PausableEmitter();
+  // Some emitters deliver what they held back as soon as they are resumed.
+  ee.resume = common.mustCall(function() {
+    this.paused = false;
+    this.emit('foo', 43);
+  });
+  const iterable = on(ee, 'foo', { highWaterMark: 1 });
+
+  ee.emit('foo', 'bar');
+  ee.emit('foo', 42);
+  assert.strictEqual(ee.paused, true);
+
+  await iterable.return();
+  assert.strictEqual(ee.paused, false);
+}
+
+async function returnDoesNotResumeClosedEmitter() {
+  const ee = new PausableEmitter();
+  ee.resume = common.mustNotCall();
+  const iterable = on(ee, 'foo', { highWaterMark: 1, close: ['close'] });
+
+  ee.emit('foo', 'bar');
+  ee.emit('foo', 42);
+  assert.strictEqual(ee.paused, true);
+
+  // The emitter is done on its own, there is nothing to resume.
+  ee.emit('close');
+  await iterable.return();
+}
+
 async function run() {
   const funcs = [
     basic,
@@ -421,6 +495,10 @@ async function run() {
     eventTargetAbortableOnAfter2,
     abortableOnAfterDone,
     abortListenerRemovedAfterComplete,
+    returnResumesPausedEmitter,
+    breakResumesPausedEmitter,
+    returnResumesEmitterEmittingOnResume,
+    returnDoesNotResumeClosedEmitter,
   ];
 
   for (const fn of funcs) {
