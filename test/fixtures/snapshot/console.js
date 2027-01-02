@@ -2,8 +2,10 @@ const {
   setDeserializeMainFunction,
 } = require('v8').startupSnapshot;
 
-console.log(JSON.stringify(Object.keys(console), null, 2));
+function printConsoleTypes() {
+  const types = Object.keys(console).map((key) => [key, typeof console[key]]);
+  console.log(JSON.stringify(types));
+}
 
-setDeserializeMainFunction(() => {
-  console.log(JSON.stringify(Object.keys(console), null, 2));
-});
+printConsoleTypes();
+setDeserializeMainFunction(printConsoleTypes);
