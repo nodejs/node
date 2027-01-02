@@ -3797,7 +3797,7 @@ bool Http2Session::AddSettings(Local<Function> callback, int* error) {
   }
 
   BaseObjectPtr<Http2Settings> settings =
-      MakeDetachedBaseObject<Http2Settings>(this, obj, callback, 0);
+      MakeDetachedBaseObject<Http2Settings>(this, obj, callback);
   if (!settings)
     return false;
 

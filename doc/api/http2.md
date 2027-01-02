@@ -799,7 +799,8 @@ changes:
   right away if the session is already connected.
   * `err` {Error|null}
   * `settings` {HTTP/2 Settings Object} The updated `settings` object.
-  * `duration` {integer}
+  * `duration` {number} The number of milliseconds elapsed between sending the
+    `SETTINGS` frame and receiving its acknowledgment.
 
 Updates the current local settings for this `Http2Session` and sends a new
 `SETTINGS` frame to the connected HTTP/2 peer.
