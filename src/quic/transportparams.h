@@ -9,7 +9,6 @@
 #include <optional>
 #include "bindingdata.h"
 #include "cid.h"
-#include "data.h"
 #include "tokens.h"
 
 namespace node::quic {
@@ -152,20 +151,6 @@ class TransportParams final {
 
   uint64_t initial_max_streams_bidi() const;
   uint64_t initial_max_streams_uni() const;
-
-  // Returns a Store containing the encoded transport parameters.
-  // If an error occurs during encoding, or if the parameters could
-  // not be encoded, an empty Store will be returned.
-  Store Encode(Environment* env, Version version = Version::V1) const;
-
-  // Returns the encoded size in bytes, or 0 on error.
-  ssize_t EncodedSize(Version version = Version::V1) const;
-
-  // Encode into a caller-provided buffer. Returns the number of bytes
-  // written, or a negative value on error.
-  ssize_t EncodeInto(uint8_t* buf,
-                     size_t len,
-                     Version version = Version::V1) const;
 
   // Returns a JavaScript object representing the transport parameters.
   v8::MaybeLocal<v8::Object> ToObject(Environment* env) const;

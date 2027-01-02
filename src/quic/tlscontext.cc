@@ -23,7 +23,6 @@
 #include "defs.h"
 #include "session.h"
 #include "tlscontext.h"
-#include "transportparams.h"
 
 namespace node {
 
@@ -287,10 +286,6 @@ bool OSSLContext::set_verify_hostname(std::string_view hostname) const {
 
 bool OSSLContext::set_early_data_enabled(bool enabled) const {
   return SSL_set_quic_tls_early_data_enabled(*this, enabled) == 1;
-}
-
-bool OSSLContext::set_transport_params(const ngtcp2_vec& tp) const {
-  return SSL_set_quic_tls_transport_params(*this, tp.base, tp.len) == 1;
 }
 
 bool OSSLContext::get_early_data_accepted() const {
@@ -909,6 +904,8 @@ void TLSSession::Initialize(
 
   ossl_context_.Initialize(std::move(ssl), &ref_, session(), ctx);
 
+  // ngtcp2's OpenSSL adapter installs and retains the encoded local transport
+  // parameters after ngtcp2 commits them, which happens later on the server.
   switch (ctx.side()) {
     case Side::SERVER: {
       if (!ossl_context_.ConfigureServer(options.enable_early_data))
@@ -976,26 +973,6 @@ void TLSSession::Initialize(
       }
 
       break;
-    }
-  }
-
-  // Encode transport parameters directly into a stack buffer to avoid
-  // a heap allocation. Transport parameters are typically < 256 bytes.
-  {
-    TransportParams tp(ngtcp2_conn_get_local_transport_params(*session_));
-    // Preflight to get the encoded size.
-    ssize_t size = tp.EncodedSize();
-    if (size > 0) {
-      MaybeStackBuffer<uint8_t, 512> buf(size);
-      ssize_t written = tp.EncodeInto(buf.out(), size);
-      if (written > 0) {
-        ngtcp2_vec vec = {buf.out(), static_cast<size_t>(written)};
-        if (!ossl_context_.set_transport_params(vec)) {
-          validation_error_ = "Failed to set transport parameters";
-          ossl_context_.reset();
-          return;
-        }
-      }
     }
   }
 }
