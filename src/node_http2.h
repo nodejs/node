@@ -387,7 +387,7 @@ class Http2Stream : public AsyncWrap,
   void Destroy();
 
   // Completes Destroy() after set_destroyed(); may run deferred until after
-  // nghttp2_session_mem_recv() returns.
+  // nghttp2_session_mem_recv2() returns.
   void CompleteDestroyCleanup();
 
   bool is_destroyed() const {
@@ -612,12 +612,12 @@ class Http2Stream::Provider {
   Provider();
   virtual ~Provider();
 
-  nghttp2_data_provider* operator*() { return &provider_; }
+  nghttp2_data_provider2* operator*() { return &provider_; }
 
   class Stream;
 
  protected:
-  nghttp2_data_provider provider_;
+  nghttp2_data_provider2 provider_;
 };
 
 class Http2Stream::Provider::Stream : public Http2Stream::Provider {
@@ -625,13 +625,13 @@ class Http2Stream::Provider::Stream : public Http2Stream::Provider {
   explicit Stream(Http2Stream* stream);
   Stream();
 
-  static ssize_t OnRead(nghttp2_session* session,
-                        int32_t id,
-                        uint8_t* buf,
-                        size_t length,
-                        uint32_t* flags,
-                        nghttp2_data_source* source,
-                        void* user_data);
+  static nghttp2_ssize OnRead(nghttp2_session* session,
+                              int32_t id,
+                              uint8_t* buf,
+                              size_t length,
+                              uint32_t* flags,
+                              nghttp2_data_source* source,
+                              void* user_data);
 };
 
 struct SessionJSFields {
@@ -935,10 +935,8 @@ class Http2Session : public AsyncWrap,
   void FetchAllowedRemoteCustomSettings();
 
   // Frame Padding Strategies
-  ssize_t OnDWordAlignedPadding(size_t frameLength,
-                                size_t maxPayloadLen);
-  ssize_t OnMaxFrameSizePadding(size_t frameLength,
-                                size_t maxPayloadLen);
+  nghttp2_ssize OnDWordAlignedPadding(size_t frameLength, size_t maxPayloadLen);
+  nghttp2_ssize OnMaxFrameSizePadding(size_t frameLength, size_t maxPayloadLen);
 
   // Frame Handler
   int HandleDataFrame(const nghttp2_frame* frame);
@@ -999,11 +997,10 @@ class Http2Session : public AsyncWrap,
       const uint8_t* data,
       size_t len,
       void* user_data);
-  static ssize_t OnSelectPadding(
-      nghttp2_session* session,
-      const nghttp2_frame* frame,
-      size_t maxPayloadLen,
-      void* user_data);
+  static nghttp2_ssize OnSelectPadding(nghttp2_session* session,
+                                       const nghttp2_frame* frame,
+                                       size_t maxPayloadLen,
+                                       void* user_data);
   static int OnNghttpError(nghttp2_session* session,
                            int lib_error_code,
                            const char* message,

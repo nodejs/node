@@ -340,10 +340,9 @@ Local<Value> Http2Settings::Pack(
       env->isolate(),
       count * 6,
       BackingStoreInitializationMode::kUninitialized);
-  if (nghttp2_pack_settings_payload(static_cast<uint8_t*>(bs->Data()),
-                                    bs->ByteLength(),
-                                    entries,
-                                    count) < 0) {
+  if (nghttp2_pack_settings_payload2(
+          static_cast<uint8_t*>(bs->Data()), bs->ByteLength(), entries, count) <
+      0) {
     return scope.Escape(Undefined(env->isolate()));
   }
   Local<ArrayBuffer> ab = ArrayBuffer::New(env->isolate(), std::move(bs));
@@ -590,8 +589,8 @@ Http2Session::Callbacks::Callbacks(bool kHasGetPaddingCallback) {
     callbacks_, OnFrameSent);
 
   if (kHasGetPaddingCallback) {
-    nghttp2_session_callbacks_set_select_padding_callback(
-      callbacks_, OnSelectPadding);
+    nghttp2_session_callbacks_set_select_padding_callback2(callbacks_,
+                                                           OnSelectPadding);
   }
 }
 
@@ -901,7 +900,7 @@ void Http2Session::Close(uint32_t code, bool socket_closed) {
   pending_close_code_ = code;
   pending_close_socket_closed_ = socket_closed;
 
-  // Do not flush GOAWAY from inside nghttp2_session_mem_recv() callbacks.
+  // Do not flush GOAWAY from inside nghttp2_session_mem_recv2() callbacks.
   // ConsumeHTTP2Data() finishes the close once mem_recv returns.
   if (is_receiving()) {
     set_close_pending();
@@ -1046,8 +1045,8 @@ BaseObjectPtr<Http2Stream> Http2Session::RemoveStream(int32_t id) {
 // that the total frame size, including header bytes, are 8-byte aligned.
 // If maxPayloadLen is smaller than the number of bytes necessary to align,
 // will return maxPayloadLen instead.
-ssize_t Http2Session::OnDWordAlignedPadding(size_t frameLen,
-                                            size_t maxPayloadLen) {
+nghttp2_ssize Http2Session::OnDWordAlignedPadding(size_t frameLen,
+                                                  size_t maxPayloadLen) {
   size_t r = (frameLen + 9) % 8;
   if (r == 0) return frameLen;  // If already a multiple of 8, return.
 
@@ -1063,8 +1062,8 @@ ssize_t Http2Session::OnDWordAlignedPadding(size_t frameLen,
 
 // Used as one of the Padding Strategy functions. Uses the maximum amount
 // of padding allowed for the current frame.
-ssize_t Http2Session::OnMaxFrameSizePadding(size_t frameLen,
-                                            size_t maxPayloadLen) {
+nghttp2_ssize Http2Session::OnMaxFrameSizePadding(size_t frameLen,
+                                                  size_t maxPayloadLen) {
   Debug(this, "using max frame size padding: %d", maxPayloadLen);
   return maxPayloadLen;
 }
@@ -1084,10 +1083,10 @@ void Http2Session::ConsumeHTTP2Data() {
         nghttp2_session_want_read(session_.get()));
   custom_recv_error_code_ = nullptr;
   set_receiving();
-  ssize_t ret =
-      nghttp2_session_mem_recv(session_.get(),
-                               reinterpret_cast<uint8_t*>(stream_buf_.base),
-                               stream_buf_.len);
+  nghttp2_ssize ret =
+      nghttp2_session_mem_recv2(session_.get(),
+                                reinterpret_cast<uint8_t*>(stream_buf_.base),
+                                stream_buf_.len);
   set_receiving(false);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
   CHECK_IMPLIES(custom_recv_error_code_ != nullptr, ret < 0);
@@ -1599,12 +1598,12 @@ int Http2Session::OnDataChunkReceived(nghttp2_session* handle,
 
 // Called by nghttp2 when it needs to determine how much padding to use in
 // a DATA or HEADERS frame.
-ssize_t Http2Session::OnSelectPadding(nghttp2_session* handle,
-                                      const nghttp2_frame* frame,
-                                      size_t maxPayloadLen,
-                                      void* user_data) {
+nghttp2_ssize Http2Session::OnSelectPadding(nghttp2_session* handle,
+                                            const nghttp2_frame* frame,
+                                            size_t maxPayloadLen,
+                                            void* user_data) {
   Http2Session* session = static_cast<Http2Session*>(user_data);
-  ssize_t padding = frame->hd.length;
+  nghttp2_ssize padding = frame->hd.length;
 
   switch (session->padding_strategy_) {
     case PADDING_STRATEGY_NONE:
@@ -2239,15 +2238,15 @@ uint8_t Http2Session::SendPendingData() {
   if (is_sending())
     return 1;
 
-  // Do not call `nghttp2_session_mem_send()` while nghttp2 is processing
+  // Do not call `nghttp2_session_mem_send2()` while nghttp2 is processing
   // incoming data. Sending may close the stream and free nghttp2 state
-  // that is still in use by `nghttp2_session_mem_recv()`.
+  // that is still in use by `nghttp2_session_mem_recv2()`.
   if (is_receiving()) return 1;
 
   // This is cleared by ClearOutgoing().
   set_sending();
 
-  ssize_t src_length;
+  nghttp2_ssize src_length;
   const uint8_t* src;
 
   CHECK(outgoing_buffers_.empty());
@@ -2255,7 +2254,7 @@ uint8_t Http2Session::SendPendingData() {
 
   // Part One: Gather data from nghttp2
 
-  while ((src_length = nghttp2_session_mem_send(session_.get(), &src)) > 0) {
+  while ((src_length = nghttp2_session_mem_send2(session_.get(), &src)) > 0) {
     Debug(this, "nghttp2 has %d bytes to send", src_length);
     CopyDataIntoOutgoing(src, src_length);
   }
@@ -2263,7 +2262,7 @@ uint8_t Http2Session::SendPendingData() {
   CHECK_NE(src_length, NGHTTP2_ERR_NOMEM);
 
   if (stream_ == nullptr) {
-    // It would seem nice to bail out earlier, but `nghttp2_session_mem_send()`
+    // It would seem nice to bail out earlier, but `nghttp2_session_mem_send2()`
     // does take care of things like closing the individual streams after
     // a socket has been torn down, so we still need to call it.
     ClearOutgoing(UV_ECANCELED);
@@ -2409,12 +2408,12 @@ Http2Stream* Http2Session::SubmitRequest(
   Http2Stream* stream = nullptr;
   Http2Stream::Provider::Stream prov;
   bool end_stream = HeadersEndStream(options);
-  *ret = nghttp2_submit_request(session_.get(),
-                                &priority,
-                                headers.data(),
-                                headers.length(),
-                                end_stream ? nullptr : *prov,
-                                nullptr);
+  *ret = nghttp2_submit_request2(session_.get(),
+                                 &priority,
+                                 headers.data(),
+                                 headers.length(),
+                                 end_stream ? nullptr : *prov,
+                                 nullptr);
   CHECK_NE(*ret, NGHTTP2_ERR_NOMEM);
   if (*ret > 0) [[likely]] {
     stream = Http2Stream::New(this, *ret, NGHTTP2_HCAT_HEADERS, options);
@@ -2755,11 +2754,11 @@ int Http2Stream::SubmitResponse(const Http2Headers& headers, int options) {
 
   Http2Stream::Provider::Stream prov(this);
   bool end_stream = HeadersEndStream(options);
-  int ret = nghttp2_submit_response(session_->session(),
-                                    id_,
-                                    headers.data(),
-                                    headers.length(),
-                                    end_stream ? nullptr : *prov);
+  int ret = nghttp2_submit_response2(session_->session(),
+                                     id_,
+                                     headers.data(),
+                                     headers.length(),
+                                     end_stream ? nullptr : *prov);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
   return ret;
 }
@@ -2837,7 +2836,7 @@ int Http2Stream::SubmitEmptyTrailers() {
   Http2Scope h2scope(this);
   Debug(this, "sending empty trailers");
   Http2Stream::Provider::Stream prov(this);
-  int ret = nghttp2_submit_data(
+  int ret = nghttp2_submit_data2(
       session_->session(), NGHTTP2_FLAG_END_STREAM, id_, *prov);
   CHECK_NE(ret, NGHTTP2_ERR_NOMEM);
   return ret;
@@ -2884,9 +2883,9 @@ void Http2Stream::SubmitRstStream(const uint32_t code) {
     return code == NGHTTP2_CANCEL;
   };
 
-  // Do not call `nghttp2_session_mem_send()` while nghttp2 is processing
+  // Do not call `nghttp2_session_mem_send2()` while nghttp2 is processing
   // incoming data. Sending may close the stream and free nghttp2 state
-  // that is still in use by `nghttp2_session_mem_recv()`.
+  // that is still in use by `nghttp2_session_mem_recv2()`.
   if (session_->is_receiving() && available_outbound_length_ == 0) {
     if (is_stream_cancel(code)) {
       session_->AddPendingRstStream(id_);
@@ -3139,13 +3138,13 @@ Http2Stream::Provider::Stream::Stream(Http2Stream* stream)
   provider_.read_callback = Http2Stream::Provider::Stream::OnRead;
 }
 
-ssize_t Http2Stream::Provider::Stream::OnRead(nghttp2_session* handle,
-                                              int32_t id,
-                                              uint8_t* buf,
-                                              size_t length,
-                                              uint32_t* flags,
-                                              nghttp2_data_source* source,
-                                              void* user_data) {
+nghttp2_ssize Http2Stream::Provider::Stream::OnRead(nghttp2_session* handle,
+                                                    int32_t id,
+                                                    uint8_t* buf,
+                                                    size_t length,
+                                                    uint32_t* flags,
+                                                    nghttp2_data_source* source,
+                                                    void* user_data) {
   Http2Session* session = static_cast<Http2Session*>(user_data);
   Debug(session, "reading outbound data for stream %d", id);
   BaseObjectPtr<Http2Stream> stream = session->FindStream(id);
