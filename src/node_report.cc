@@ -246,6 +246,8 @@ static void WriteNodeReport(Isolate* isolate,
     size_t expected_results = 0;
 
     env->ForEachWorker([&](Worker* w) {
+      // Already waited for by --process-timeout-worker-stacks.
+      if (w->is_unresponsive()) return;
       expected_results += w->RequestInterrupt(
           [shared, w, trigger = std::string(trigger)](Environment* env) {
             std::ostringstream os;

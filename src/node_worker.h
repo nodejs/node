@@ -69,6 +69,10 @@ class Worker : public AsyncWrap {
   // Whether the Worker keeps the parent's event loop alive, see
   // `worker.ref()` and `worker.unref()`. Only valid on the parent thread.
   bool has_ref() const { return has_ref_; }
+  // Whether the Worker thread did not respond to --process-timeout in time, so
+  // that it is not waited for again. Only valid on the parent thread.
+  bool is_unresponsive() const { return unresponsive_; }
+  void set_unresponsive() { unresponsive_ = true; }
 
   static void New(const v8::FunctionCallbackInfo<v8::Value>& args);
   static void StartThread(const v8::FunctionCallbackInfo<v8::Value>& args);
@@ -143,6 +147,7 @@ class Worker : public AsyncWrap {
   bool stopped_ = true;
 
   bool has_ref_ = true;
+  bool unresponsive_ = false;
   uint64_t environment_flags_ = EnvironmentFlags::kNoFlags;
 
   // The real Environment of the worker object. It has a lesser
