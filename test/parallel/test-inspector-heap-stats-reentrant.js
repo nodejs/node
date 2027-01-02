@@ -56,21 +56,21 @@ session.once('HeapProfiler.heapStatsUpdate', common.mustCall((event) => {
   allocations.length = 0;
   session.disconnect();
   assert(Array.isArray(event.params.statsUpdate));
-}));
 
-// The same notification from the tracking timer, disabling the profiler
-// from inside the listener.
-const disableSession = createSession();
-const disableAllocations = [];
-const disableInterval = setInterval(() => {
-  disableAllocations.length = 0;
-  disableAllocations.push(...Array.from({ length: 1000 }, (_, i) => ({ i })));
-}, 10);
+  // Allocation tracking is isolate-wide. Start the next session only after
+  // disconnecting the first, then disable the profiler from its timer listener.
+  const disableSession = createSession();
+  const disableAllocations = [];
+  const disableInterval = setInterval(() => {
+    disableAllocations.length = 0;
+    disableAllocations.push(...Array.from({ length: 1000 }, (_, i) => ({ i })));
+  }, 10);
 
-disableSession.once('HeapProfiler.heapStatsUpdate', common.mustCall((event) => {
-  clearInterval(disableInterval);
-  disableAllocations.length = 0;
-  disableSession.post('HeapProfiler.disable');
-  assert(Array.isArray(event.params.statsUpdate));
-  disableSession.disconnect();
+  disableSession.once('HeapProfiler.heapStatsUpdate', common.mustCall((event) => {
+    clearInterval(disableInterval);
+    disableAllocations.length = 0;
+    disableSession.post('HeapProfiler.disable');
+    assert(Array.isArray(event.params.statsUpdate));
+    disableSession.disconnect();
+  }));
 }));
