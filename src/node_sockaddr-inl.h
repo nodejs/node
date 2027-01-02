@@ -237,11 +237,6 @@ typename T::Type* SocketAddressLRU<T>::Upsert(const SocketAddress& address,
   return &map_[address]->second;
 }
 
-v8::MaybeLocal<v8::Value> SocketAddressBlockList::Rule::ToV8String(
-    Environment* env) {
-  std::string str = ToString();
-  return ToV8Value(env->context(), str);
-}
 }  // namespace node
 
 #endif  // defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
