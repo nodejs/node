@@ -252,6 +252,20 @@
           },],
           ['OS=="mac" and configuring_node', {
             'conditions': [
+              # GYP generates debug info on macOS by default, even in Release.
+              ['debug_symbols!="true"', {
+                'xcode_settings': {
+                  'GCC_GENERATE_DEBUGGING_SYMBOLS': 'NO',
+                },
+                'conditions': [
+                  # Keep file and line numbers in UBSan reports.
+                  ['ubsan==1', {
+                    'xcode_settings': {
+                      'OTHER_CFLAGS': ['-gline-tables-only'],
+                    },
+                  }],
+                ],
+              }],
               ['enable_pgo_generate=="true"', {
                 'xcode_settings': {
                   'OTHER_CFLAGS': ['<(pgo_generate)'],
