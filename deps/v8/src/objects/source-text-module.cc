@@ -1365,9 +1365,12 @@ MaybeDirectHandle<Object> SourceTextModule::InnerModuleEvaluation(
         AddAsyncParentModule(isolate, required_module, module);
       }
     } else {
-      // b. Set index to ? InnerModuleEvaluation(requiredModule, stack, index).
+      // 1. If module is not a Cyclic Module Record, then
+      //    a. Perform ? EvaluateModuleSync(module).
       // (Out of order because InnerModuleEvaluation is type-driven.)
-      RETURN_ON_EXCEPTION(isolate, Module::Evaluate(isolate, requested_module));
+      if (!Module::EvaluateModuleSync(isolate, requested_module)) {
+        return MaybeDirectHandle<Object>();
+      }
     }
   }
 
@@ -1471,7 +1474,9 @@ bool SourceTextModule::ReadyForSyncExecution(Isolate* isolate,
   }
 
   if (!IsSourceTextModule(*module)) {
-    return true;
+    // Synthetic modules that are mid-evaluation are not ready for sync
+    // re-entry; already-linked / evaluated / errored ones are.
+    return module->status() != Module::kEvaluating;
   }
 
   Handle<SourceTextModule> source_text_module = Cast<SourceTextModule>(module);

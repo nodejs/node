@@ -317,6 +317,52 @@ MaybeDirectHandle<Object> Module::Evaluate(Isolate* isolate,
   }
 }
 
+
+// https://tc39.es/proposal-defer-import-eval/#sec-EvaluateModuleSync
+bool Module::EvaluateModuleSync(Isolate* isolate, Handle<Module> module) {
+  // 2. If ReadyForSyncExecution(module) is false, throw a TypeError exception.
+  {
+    Zone zone(isolate->allocator(), ZONE_NAME);
+    UnorderedModuleSet seen_modules(&zone);
+    if (!SourceTextModule::ReadyForSyncExecution(isolate, module,
+                                                 &seen_modules)) {
+      isolate->Throw(*isolate->factory()->NewTypeError(
+          MessageTemplate::kNotReadyForSyncExec));
+      return false;
+    }
+  }
+
+  // 3. Let promise be module.Evaluate().
+  MaybeDirectHandle<Object> maybe_result = Module::Evaluate(isolate, module);
+  DirectHandle<Object> result;
+  if (!maybe_result.ToHandle(&result)) {
+    DCHECK(isolate->has_exception());
+    return false;
+  }
+
+  // If there's a result, it needs to be a promise with either Reject or
+  // Fulfilled status.
+  DCHECK(IsJSPromise(*result));
+  DirectHandle<JSPromise> promise = Cast<JSPromise>(result);
+  // 5. If promise.[[PromiseState]] is rejected, then
+  if (promise->status() == Promise::kRejected) {
+    // a. If promise.[[PromiseIsHandled]] is false, perform
+    // HostPromiseRejectionTracker(promise, "handle").
+    if (!promise->has_handler()) {
+      isolate->ReportPromiseReject(promise, DirectHandle<Object>(),
+                                   v8::kPromiseHandlerAddedAfterReject);
+    }
+    // b. Set promise.[[PromiseIsHandled]] to true.
+    promise->set_has_handler(true);
+    // c. Throw promise.[[PromiseResult]].
+    isolate->Throw(promise->result());
+    return false;
+  }
+  DCHECK_EQ(promise->status(), Promise::kFulfilled);
+  // 6. Return UNUSED.
+  return true;
+}
+
 Handle<Cell> Module::GetModuleNamespaceCell(Isolate* isolate,
                                             Handle<Module> module,
                                             ModuleImportPhase phase) {
@@ -478,43 +524,11 @@ Maybe<PropertyAttributes> JSModuleNamespace::GetPropertyAttributes(
   }
 }
 
-// https://tc39.es/proposal-defer-import-eval/#sec-EvaluateModuleSync
+// https://tc39.es/proposal-defer-import-eval/#sec-GetModuleExportsList
 void JSDeferredModuleNamespace::EvaluateModuleSync(
     Isolate* isolate, DirectHandle<JSDeferredModuleNamespace> holder) {
-  Handle<Module> module = handle(holder->module(), isolate);
-
-  // https://tc39.es/proposal-defer-import-eval/#sec-GetModuleExportsList
-  Zone zone(isolate->allocator(), ZONE_NAME);
-  UnorderedModuleSet seenModules(&zone);
-  if (!SourceTextModule::ReadyForSyncExecution(isolate, module, &seenModules)) {
-    isolate->Throw(*isolate->factory()->NewTypeError(
-        MessageTemplate::kNotReadyForSyncExec));
-    return;
-  }
-
-  MaybeDirectHandle<Object> maybe_result = Module::Evaluate(isolate, module);
-  DirectHandle<Object> result;
-  if (!maybe_result.ToHandle(&result)) {
-    return;
-  }
-
-  // If there's a result, it needs to be a promise with either Reject or
-  // Fulfilled status.
-  DCHECK(IsJSPromise(*result));
-  DirectHandle<JSPromise> promise = Cast<JSPromise>(result);
-  // 5. If promise.[[PromiseState]] is rejected, then
-  if (promise->status() == Promise::kRejected) {
-    // a. If promise.[[PromiseIsHandled]] is false, perform
-    // HostPromiseRejectionTracker(promise, "handle").
-    if (!promise->has_handler()) {
-      isolate->ReportPromiseReject(promise, DirectHandle<Object>(),
-                                   v8::kPromiseHandlerAddedAfterReject);
-    }
-    promise->set_has_handler(true);
-    isolate->Throw(promise->result());
-    return;
-  }
-  DCHECK_EQ(promise->status(), Promise::kFulfilled);
+  // Callers check isolate->has_exception().
+  USE(Module::EvaluateModuleSync(isolate, handle(holder->module(), isolate)));
 }
 
 bool JSDeferredModuleNamespace::TriggersEvaluation(LookupIterator* it) {
