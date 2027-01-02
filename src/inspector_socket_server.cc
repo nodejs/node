@@ -243,10 +243,12 @@ void PrintDebuggerReadyMessage(
   }
   for (const auto& server_socket : server_sockets) {
     for (const std::string& id : ids) {
-      fprintf(out, "Debugger %s on %s\n",
+      fprintf(out,
+              "Debugger %s on %s\n",
               verb,
-              FormatWsAddress(server_socket->host(),
-                              server_socket->port(), id, true).c_str());
+              FormatWsAddress(
+                  server_socket->host(), server_socket->port(), id, true)
+                  .c_str());
     }
   }
   fprintf(out,
@@ -537,8 +539,7 @@ int ServerSocket::DetectPort() {
     port = addr4->sin_port;
     err = uv_ip4_name(addr4, host, sizeof(host));
   }
-  if (err != 0)
-    return err;
+  if (err != 0) return err;
   port_ = ntohs(port);
   host_ = host;
   return err;
