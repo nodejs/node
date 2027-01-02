@@ -71,4 +71,24 @@ describe('events.addAbortListener', () => {
     disposable[Symbol.dispose]();
     controller.abort();
   });
+
+  it('should invoke the listener with consistent thisArg binding', async () => {
+    const abortedLater = new AbortController();
+    let thisArgForLater;
+    events.addAbortListener(abortedLater.signal, common.mustCall(function() {
+      thisArgForLater = this;
+    }));
+    abortedLater.abort();
+
+    const abortedNow = AbortSignal.abort();
+    let thisArgForNow;
+    events.addAbortListener(abortedNow, common.mustCall(function() {
+      thisArgForNow = this ?? 'should be the signal';
+    }));
+
+    await new Promise(setImmediate);
+
+    assert.strictEqual(thisArgForLater, abortedLater.signal);
+    assert.strictEqual(thisArgForNow, abortedNow);
+  });
 });
