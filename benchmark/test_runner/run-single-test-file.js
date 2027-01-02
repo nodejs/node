@@ -6,9 +6,9 @@ const { run } = require('node:test');
 const { writeFileSync, mkdirSync } = require('node:fs');
 const { join } = require('node:path');
 
-const fixtureContent = "const test = require('node:test'); test('test has ran');";
-
-function makeTestDirWithFiles(dirPath, count) {
+function makeTestDirWithFiles(dirPath, count, testsPerFile) {
+  const fixtureContent = "const test = require('node:test'); " +
+    `for (let i = 0; i < ${testsPerFile}; i++) test('test has ran');`;
   mkdirSync(dirPath);
   for (let i = 0; i < count; i++) {
     writeFileSync(join(dirPath, `test-${i}.js`), fixtureContent);
@@ -19,10 +19,10 @@ function getTestDirPath(numberOfTestFiles) {
   return tmpdir.resolve(`${numberOfTestFiles}-tests`);
 }
 
-function setup(numberOfTestFiles) {
+function setup(numberOfTestFiles, testsPerFile) {
   tmpdir.refresh();
   const dirPath = getTestDirPath(numberOfTestFiles);
-  makeTestDirWithFiles(dirPath, numberOfTestFiles);
+  makeTestDirWithFiles(dirPath, numberOfTestFiles, testsPerFile);
 }
 
 /**
@@ -33,6 +33,7 @@ function setup(numberOfTestFiles) {
  */
 const bench = common.createBenchmark(main, {
   numberOfTestFiles: [1, 10, 100],
+  testsPerFile: [1, 1000],
   isolation: ['none', 'process'],
 }, {
   // We don't want to test the reporter here
@@ -53,7 +54,7 @@ async function runBenchmark({ numberOfTestFiles, isolation }) {
 }
 
 function main(params) {
-  setup(params.numberOfTestFiles);
+  setup(params.numberOfTestFiles, params.testsPerFile);
   bench.start();
   runBenchmark(params).then(() => {
     bench.end(1);
