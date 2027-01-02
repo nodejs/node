@@ -175,7 +175,11 @@ changes:
     the server-provided `keep-alive: timeout=...` hint when determining socket
     expiration time. This buffer helps ensure the agent closes the socket
     slightly before the server does, reducing the chance of sending a request
-    on a socket that’s about to be closed by the server.
+    on a socket that is about to be closed by the server. When `keepAlive` is
+    enabled, the resulting value lowers the socket timeout only if `timeout` is
+    set and the result is shorter than `timeout`; when `timeout` is not set, a
+    positive result is ignored. If the result is `0` or less, the socket is not
+    kept alive regardless of whether `timeout` is set.
     **Default:** `1000`.
   * `maxSockets` {number} Maximum number of sockets to allow per host.
     If the same host opens multiple concurrent connections, each request
@@ -205,8 +209,14 @@ changes:
     the `'fifo'` scheduling will maximize the number of open sockets,
     while the `'lifo'` scheduling will keep it as low as possible.
     **Default:** `'lifo'`.
-  * `timeout` {number} Socket timeout in milliseconds.
-    This will set the timeout when the socket is created.
+  * `timeout` {number} Socket inactivity timeout in milliseconds.
+    This sets the timeout when the socket is created and applies for the
+    lifetime of the socket. When an idle socket in the free pool times out, the
+    agent destroys it. When a socket has a request in flight, a `'timeout'`
+    event is emitted on the request, but the request is not aborted. When
+    `keepAlive` is enabled and the server sends a `keep-alive: timeout=...`
+    hint that is shorter than this value (after subtracting
+    `agentKeepAliveTimeoutBuffer`), the shorter value is used instead.
   * `proxyEnv` {Object|undefined} Environment variables for proxy configuration.
     See [Built-in Proxy Support][] for details. **Default:** `undefined`; when
     Node.js is configured to use the environment proxy, defaults to `process.env`
