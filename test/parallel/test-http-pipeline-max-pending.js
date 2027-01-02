@@ -226,8 +226,9 @@ testLimit({
   }));
 }
 
-// The connection is upgraded after a large number of requests. The server must
-// not resume the socket on its own after that.
+// The connection is upgraded after a large number of requests. The server waits
+// for their responses first, and must not resume the socket on its own after
+// that.
 function testUpgrade({ body, readImmediately, observe, connect }) {
   const count = 1000;
   const responses = [];
@@ -253,9 +254,7 @@ function testUpgrade({ body, readImmediately, observe, connect }) {
       }));
     });
     if (readImmediately) return read();
-    responses.at(-1).on('finish', common.mustCall(() => {
-      setTimeout(read, common.platformTimeout(50));
-    }));
+    setTimeout(read, common.platformTimeout(50));
   }));
 
   // With such a listener, the parser does not read from the handle directly.
@@ -273,7 +272,7 @@ function testUpgrade({ body, readImmediately, observe, connect }) {
                  `Upgrade: b\r\nContent-Length: ${body.length}\r\n\r\n`);
     if (body) client.write(body);
     whenStalled(() => responses.length, common.mustCall(() => {
-      assert(upgradeStream);
+      assert(!upgradeStream);
       client.write('upgraded');
       setTimeout(common.mustCall(() => responses.forEach(respond)),
                  common.platformTimeout(50));
