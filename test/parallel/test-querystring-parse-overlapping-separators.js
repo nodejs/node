@@ -91,6 +91,20 @@ assert.deepStrictEqual(qs.parse('a===%4++1é', '&', '==='),
 assert.deepStrictEqual(qs.parse('a===% 41é', '&', '==='),
                        { __proto__: null, a: '% 41é' });
 
+// Decoding must stop at the field boundary even if the delimiter or the
+// next field contains a '+' or a percent escape.
+for (const length of [4, 64]) {
+  const prefix = 'x'.repeat(length);
+  assert.deepStrictEqual(
+    qs.parse(`${prefix}+a%41===c+d%42&&e%20===${prefix}+g`, '&&', '==='),
+    { '__proto__': null, [`${prefix} aA`]: 'c dB', 'e ': `${prefix} g` },
+  );
+  assert.deepStrictEqual(
+    qs.parse(`${prefix}+=>a+b%41`, '&&', '+=>'),
+    { __proto__: null, [prefix]: 'a bA' },
+  );
+}
+
 // maxKeys edge cases with multi-character separators.
 assert.deepStrictEqual(qs.parse('a-->b&c-->d', '&', '->', { maxKeys: 1 }),
                        { '__proto__': null, 'a-': 'b' });
