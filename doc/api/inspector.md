@@ -621,6 +621,20 @@ This feature is only available with the `--experimental-network-inspection` flag
 Broadcasts the `Network.webSocketCreated` event to connected frontends. This event indicates that
 a WebSocket connection has been initiated.
 
+### `inspector.Network.webSocketWillSendHandshakeRequest([params])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `params` {Object}
+
+This feature is only available with the `--experimental-network-inspection` flag enabled.
+
+Broadcasts the `Network.webSocketWillSendHandshakeRequest` event to connected frontends.
+This event indicates that a WebSocket handshake request is about to be sent.
+The `timestamp` parameter uses monotonic seconds and `wallTime` uses Unix epoch seconds.
+
 ### `inspector.Network.webSocketHandshakeResponseReceived([params])`
 
 <!-- YAML
@@ -634,6 +648,44 @@ This feature is only available with the `--experimental-network-inspection` flag
 
 Broadcasts the `Network.webSocketHandshakeResponseReceived` event to connected frontends.
 This event indicates that the WebSocket handshake response has been received.
+
+### `inspector.Network.webSocketFrameReceived([params])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `params` {Object}
+
+This feature is only available with the `--experimental-network-inspection` flag enabled.
+
+Broadcasts the `Network.webSocketFrameReceived` event to connected frontends.
+This event indicates that a WebSocket message or control frame has been received.
+For automatic HTTP/1.1 upgrade inspection, fragmented data frames are assembled
+into complete messages before emission, while control frames are reported
+independently. For text messages (`opcode` `1`), `response.payloadData` is UTF-8
+text; for binary and control frames it is base64-encoded. Messages exceeding the
+internal observation budget or affected by lost `permessage-deflate`
+decompression state may be omitted.
+
+### `inspector.Network.webSocketFrameSent([params])`
+
+<!-- YAML
+added: REPLACEME
+-->
+
+* `params` {Object}
+
+This feature is only available with the `--experimental-network-inspection` flag enabled.
+
+Broadcasts the `Network.webSocketFrameSent` event to connected frontends.
+This event indicates that a WebSocket message or control frame has been sent.
+For automatic HTTP/1.1 upgrade inspection, fragmented data frames are assembled
+into complete messages before emission, while control frames are reported
+independently. For text messages (`opcode` `1`), `response.payloadData` is UTF-8
+text; for binary and control frames it is base64-encoded. Messages exceeding the
+internal observation budget or affected by lost `permessage-deflate`
+decompression state may be omitted.
 
 ### `inspector.Network.webSocketClosed([params])`
 

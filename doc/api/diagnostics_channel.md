@@ -1794,6 +1794,18 @@ avoid logging or exporting sensitive body data.
 
 Emitted when client receives a response.
 
+##### Event: `'http.client.request.upgrade'`
+
+* `request` {http.ClientRequest}
+* `response` {http.IncomingMessage}
+* `socket` {net.Socket}
+* `head` {Buffer}
+* `protocol` {string}
+
+Emitted when an HTTP/1.1 client request upgrades to WebSocket.
+The `head` value matches the `upgradeHead` argument emitted with the request's
+`'upgrade'` event.
+
 ##### Event: `'http.server.request.start'`
 
 * `request` {http.IncomingMessage}
@@ -1819,6 +1831,96 @@ The event is emitted before the response is sent.
 * `server` {http.Server}
 
 Emitted when server sends a response.
+
+##### Event: `'http.server.request.upgrade'`
+
+* `request` {http.IncomingMessage}
+* `socketOrStream` {net.Socket|stream.Duplex}
+* `head` {Buffer}
+* `protocol` {string}
+
+Emitted when an HTTP/1.1 server hands a WebSocket upgrade request to the
+server's `'upgrade'` listener. The event fires before the listener decides
+whether to accept the upgrade with a `101 Switching Protocols` response.
+The `socketOrStream` value matches the upgraded object exposed to the server's
+`'upgrade'` event.
+
+#### WebSocket
+
+> Stability: 1 - Experimental
+
+The following WebSocket diagnostics channels currently observe HTTP/1.1
+WebSocket upgrades handled by the built-in `http` and `https` modules.
+Server-side frame channels only emit after the server writes an accepted
+`101 Switching Protocols` WebSocket handshake response.
+
+Each frame event reports the wire frame observed on the socket. `compressed`
+reflects the RFC 6455 `RSV1` bit on that wire frame. Frames larger than the
+internal observation budget are skipped rather than buffered indefinitely.
+
+For unmasked frames, `payload` may reference a slice of the underlying buffer
+without copying. Subscribers must treat `payload` as read-only and copy it if
+they retain it beyond the callback. Modifying `payload` in place can alter the
+bytes observed by the application or sent on the wire.
+
+Code running in the same process can subscribe by channel name and receive
+WebSocket frame payloads, which may contain credentials or other sensitive
+information. Subscribers should avoid logging or exporting sensitive payload
+data.
+
+##### Event: `'websocket.client.frameSent'`
+
+* `request` {http.ClientRequest}
+* `response` {http.IncomingMessage}
+* `socket` {net.Socket}
+* `opcode` {number}
+* `fin` {boolean}
+* `masked` {boolean}
+* `compressed` {boolean}
+* `payloadLength` {number}
+* `payload` {Buffer}
+
+Emitted when a complete WebSocket frame sent by the client has been observed.
+
+##### Event: `'websocket.client.frameReceived'`
+
+* `request` {http.ClientRequest}
+* `response` {http.IncomingMessage}
+* `socket` {net.Socket}
+* `opcode` {number}
+* `fin` {boolean}
+* `masked` {boolean}
+* `compressed` {boolean}
+* `payloadLength` {number}
+* `payload` {Buffer}
+
+Emitted when a complete WebSocket frame received by the client has been observed.
+
+##### Event: `'websocket.server.frameSent'`
+
+* `request` {http.IncomingMessage}
+* `socket` {net.Socket}
+* `opcode` {number}
+* `fin` {boolean}
+* `masked` {boolean}
+* `compressed` {boolean}
+* `payloadLength` {number}
+* `payload` {Buffer}
+
+Emitted when a complete WebSocket frame sent by the server has been observed.
+
+##### Event: `'websocket.server.frameReceived'`
+
+* `request` {http.IncomingMessage}
+* `socket` {net.Socket}
+* `opcode` {number}
+* `fin` {boolean}
+* `masked` {boolean}
+* `compressed` {boolean}
+* `payloadLength` {number}
+* `payload` {Buffer}
+
+Emitted when a complete WebSocket frame received by the server has been observed.
 
 #### HTTP/2
 
