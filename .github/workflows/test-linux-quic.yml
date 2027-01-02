@@ -16,6 +16,7 @@ on:
       - src/node_bob*
       - lib/quic.js
       - lib/http3.js
+      - lib/internal/capsules/**
       - lib/internal/quic/**
       - lib/stream/iter.js
       - lib/internal/streams/iter/**
@@ -23,6 +24,7 @@ on:
       - test/common/quic*
       - test/common/quic/**
       - test/parallel/*quic*
+      - test/parallel/*capsules*
       - test/parallel/test-stream-iter-*
     types: [opened, synchronize, reopened, ready_for_review]
 
