@@ -404,6 +404,56 @@ assert.throws(() => generateX509CertificateSync(options(
 });
 assert.strictEqual(invalidProofPolicyCalls, 1);
 
+// A DER request must not come with a PEM request, be it inside or behind it.
+{
+  const encode = (tag, value) => Buffer.concat([
+    Buffer.of(tag, 0x82, value.length >> 8, value.length & 0xff),
+    value,
+  ]);
+  // Swap the 73 byte BIT STRING of the signature for the given text.
+  const withSignature = (text) => encode(0x30, Buffer.concat([
+    csrDer.subarray(4, -73),
+    encode(0x03, Buffer.from(`\0\n${text}\n`)),
+  ]));
+  const shortCsrDer = Buffer.from(
+    '303f30330201003000302a300506032b65700321002b5c08a2eaa7ba2034e1bdd6acc6be' +
+    'c4a20a2297c77ad35946fde1f5f05fefafa000300506032b6570030100',
+    'hex',
+  );
+  for (const input of [
+    withSignature(csr),
+    withSignature(csr).subarray(0, -1),
+    Buffer.concat([csrDer, Buffer.from(`\n${csr}\n`)]),
+    Buffer.concat([shortCsrDer, Buffer.from(`\n${csr}\n`)]),
+  ]) {
+    assert.throws(() => generateX509CertificateSync(
+      options(input, common.mustNotCall()),
+    ), {
+      code: 'ERR_INVALID_ARG_VALUE',
+      message: /options\.csr/,
+    });
+  }
+
+  // PEM text of another kind is part of the DER request.
+  assert.throws(() => generateX509CertificateSync(
+    options(withSignature(fixtures.readKey('agent1-cert.pem'))),
+  ), {
+    code: 'ERR_CRYPTO_OPERATION_FAILED',
+    message: /Certificate request signature verification failed/,
+  });
+}
+
+// Text before a PEM request is ignored, whatever character it starts with.
+assertRequestCertificate(generateX509CertificateSync(options(`0\u00e9\n${csr}`)));
+
+// A PEM certificate in an extension is not what the caller gets back.
+assertRequestCertificate(generateX509CertificateSync(options(csr, () => [{
+  type: 'raw',
+  oid: '1.2.3.4',
+  critical: false,
+  value: Buffer.from(`\n${fixtures.readKey('agent1-cert.pem')}`),
+}])));
+
 (async () => {
   let returned = false;
   let policyInput;

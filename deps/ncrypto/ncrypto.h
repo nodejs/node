@@ -2202,6 +2202,11 @@ bool SafeX509SubjectAltNamePrint(const BIOPointer& out,
                                  const X509_EXTENSION* ext);
 bool SafeX509InfoAccessPrint(const BIOPointer& out, const X509_EXTENSION* ext);
 
+// Whether a certificate or certificate request is DER/BER encoded, not PEM.
+// Such input is kept away from the PEM reader, which discards all it is given
+// until a BEGIN line and so would pick up one found in or behind the object.
+bool IsBinaryX509(Buffer<const unsigned char> buffer);
+
 // ============================================================================
 // SPKAC
 
