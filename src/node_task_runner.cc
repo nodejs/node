@@ -180,7 +180,9 @@ std::string EscapeShell(const std::string_view input) {
   static const std::regex tripleSingleQuote("\\\\\"\"\"");
   escaped = std::regex_replace(escaped, leadingQuotePairs, "");
   escaped = std::regex_replace(escaped, tripleSingleQuote, "\\\"");
-  escaped = std::regex_replace(escaped, std::regex("%"), "^%");
+  // Move each % outside the quotes as ^% so cmd.exe does not expand
+  // %VAR% and does not leave a literal caret in the argument.
+  escaped = std::regex_replace(escaped, std::regex("%"), "\"^%\"");
 #else
   // Replace single quotes("'") with `'"'"'` and wrap the result
   // in single quotes.
