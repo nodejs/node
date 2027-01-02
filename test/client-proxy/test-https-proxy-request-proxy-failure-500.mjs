@@ -27,6 +27,11 @@ await once(server, 'listening');
 // Start a proxy server that sends 500 response back.
 const proxy = http.createServer();
 proxy.on('connect', common.mustCall((req, res) => {
+  res.on('error', (err) => {
+    if (err.code !== 'ECONNRESET') {
+      throw err;
+    }
+  });
   res.write('HTTP/1.1 500 Connection Error\r\n\r\n');
   res.end('Proxy error: test error');
 }, 1));
