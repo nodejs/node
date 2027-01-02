@@ -23,10 +23,91 @@ body:
       description: |
         UNIX: output of `uname -a`
         Windows: output of `"$([Environment]::OSVersion.VersionString) $(('x86', 'x64')[[Environment]::Is64BitOperatingSystem])"` in PowerShell console
-  - type: input
+  - type: dropdown
     attributes:
       label: Subsystem
-      description: If known, please specify affected core module name
+      description: >
+        You can select multiple subsystems. Reopen the dropdown to add another.
+        If a subsystem is missing, select Other and name it below.
+      multiple: true
+      # Use GitHub label names or define aliases in .github/workflows/label-bug-report.yml.
+      options:
+        - addons
+        - assert
+        - async_hooks
+        - async_local_storage
+        - bench
+        - buffer
+        - build
+        - child_process
+        - cli
+        - cluster
+        - config
+        - console
+        - crypto
+        - debugger
+        - dgram
+        - diagnostics_channel
+        - dns
+        - domain
+        - dotenv
+        - dtls
+        - esm
+        - events
+        - fetch
+        - ffi
+        - fs
+        - http
+        - http2
+        - http3
+        - https
+        - inspector
+        - Intl
+        - libuv
+        - loaders
+        - module
+        - net
+        - node-api
+        - node:test
+        - node:v8
+        - os
+        - path
+        - perf_hooks
+        - permission
+        - process
+        - promises
+        - punycode
+        - querystring
+        - quic
+        - readline
+        - repl
+        - report
+        - sea
+        - sqlite
+        - stream
+        - stream/web
+        - string_decoder
+        - strip-types
+        - timers
+        - tls
+        - trace_events
+        - tty
+        - url
+        - util
+        - v8 engine
+        - vfs
+        - vm
+        - wasi
+        - wasm
+        - webcrypto
+        - worker_threads
+        - zlib
+        - Other
+  - type: input
+    attributes:
+      label: Additional subsystem details
+      description: Name any unlisted subsystems or specify the affected APIs.
+      placeholder: e.g. fs.glob(), path.matchesGlob()
   - type: textarea
     attributes:
       label: What steps will reproduce the bug?
